@@ -41,9 +41,9 @@ jobs:
         with:
           path: site/build
 
-  # Skipped until Pages is on: Settings, Pages, Source, "GitHub Actions".
+  # Needs Pages to be on: Settings, Pages, Source, "GitHub Actions".
   deploy:
-    if: github.ref == 'refs/heads/master' && github.event.repository.has_pages
+    if: github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     permissions:
