@@ -12,4 +12,4 @@ export const pages = [
 export const repository = 'https://github.com/aewing/blood-runes';
 
 /** Where the site is. Shared links and search engines need whole addresses. */
-export const address = 'https://aewing.github.io/blood-runes';
+export const address = 'https://runes.vibes.dev';
