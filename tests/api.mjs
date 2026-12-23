@@ -93,7 +93,7 @@ if (isMainThread) {
 		}
 	};
 
-	const { parse } = createRequire(path.join(fs.realpathSync(svelte), 'package.json'))('acorn');
+	const { parse, tokenizer } = createRequire(path.join(fs.realpathSync(svelte), 'package.json'))('acorn');
 	const is_javascript = (code) => {
 		try {
 			return !!parse(code, { sourceType: 'module', ecmaVersion: 'latest' });
@@ -101,8 +101,10 @@ if (isMainThread) {
 			return false;
 		}
 	};
+	/** The code without its comments and layout. */
+	const tokens = (code) => Array.from(tokenizer(code, { sourceType: 'module', ecmaVersion: 'latest' }), ({ type, value }) => `${type.label} ${value?.pattern ?? value}`).join('\n');
 	/** Where we differ on purpose, because Svelte fails on something that it should refuse or accept. */
-	const known_difference = (expected, actual) => {
+	const known_difference = (expected, actual, source) => {
 		if (expected.startsWith('crash')) return actual.startsWith('crash') ? undefined : 'only Svelte crashes';
 		const [a, b] = [expected, actual].map((json) => (json.startsWith('{') ? JSON.parse(json) : {}));
 		// its parser ran into an error of its own code
@@ -110,20 +112,22 @@ if (isMainThread) {
 		// Svelte drops the type or can't print it
 		if (/ casts like `\(x: T\)` /.test(b.error?.message)) return 'only we refuse a cast';
 		if (a.js && b.js && !is_javascript(a.js.code) && is_javascript(b.js.code)) return 'only our code is valid';
+		// acorn counts lines here that Svelte does not, so Svelte loses the place of comments
+		if (/\r(?!\n)|[\u2028\u2029]/.test(source) && a.js && b.js && a.js.code !== b.js.code && tokens(a.js.code) === tokens(b.js.code)) return 'only Svelte moves a comment';
 	};
 
 	for (const [i, file] of files.entries()) {
 		if (i % workerData.workers !== workerData.part) continue;
 		let source = fs.readFileSync(file, 'utf8');
 		if (damage) source = damaged(random(seed * 1e6 + i), source, trees);
-		if (/<svelte:options[^>]* runes=\{false\}/.test(source)) continue;
+		if (/<svelte:options[^>]* runes\s*=\s*\{\s*false\s*\}/.test(source)) continue;
 		const options = () => (trees ? tree_options : modules ? module_options : component_options)(random(seed * 1e6 + i), file, source);
 		const [expected, actual] = [theirs, ours].map((compiler) =>
 			trees ? describe_trees(compiler, source, options) : describe(modules ? compiler.compileModule : compiler.compile, source, options)
 		);
 		let result = expected.startsWith('{\n "error"') ? 'same error' : 'same';
 		let text;
-		const known = expected === actual ? undefined : known_difference(expected, actual);
+		const known = expected === actual ? undefined : known_difference(expected, actual, source);
 		if (known) result = known;
 		else if (expected !== actual) {
 			result = 'different';

@@ -27,6 +27,7 @@ const { js, css, warnings } = compile('<h1>Hello</h1>', { generate: 'client' });
 
 - **Always runes mode.** Svelte compiles a component without runes in legacy mode. Here every component is compiled as if `runes` were `true`, so `export let` and `$:` are errors. `migrate` rewrites most of those components. `runes: false` is the error `legacy_mode_unsupported`.
 - **Casts like `(x: T)`** outside of parameters are an error, as in TypeScript. Svelte drops them or crashes.
+- **Comments stay in place** in files with a line break other than `\n` or `\r\n`, such as a lone `\r`. Svelte drops them or moves them into other code.
 - **Very deep nesting** is an error that says so.
 - **Trees have no keys without a value.** Where Svelte's `parse` gives `index: undefined`, the key is missing here. As JSON the trees are the same.
 - **`ast` in the result of `compile`** is made when it is first read.
