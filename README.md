@@ -14,11 +14,7 @@ Blood Runes replaces `svelte/compiler` in a Vite or SvelteKit app. It is a port 
 
 These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GHz, from [benchmarks you can run](docs/benchmarks.md). The components come from published libraries. A real app also contains other code, so it gains less, and in a small app you won't notice the difference.
 
-**Before you try it:**
-
-- It supports one version of Svelte at a time, currently 5.63.0.
-- It is days old. The first commit is from 22 December 2026, and we don't know of any app that uses it in production.
-- Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). You can [check the result yourself](docs/questions.md#how-do-i-know-that-the-output-is-right).
+It supports one version of Svelte at a time, currently 5.63.0. [How it is tested](docs/checks.md) explains how we know that the output is the same.
 
 ## Try it
 
