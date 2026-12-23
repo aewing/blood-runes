@@ -50,8 +50,9 @@ pub struct Touch {
   pub scope: u32
 }
 
-/// The promise a binding waits for: `list[index]`, where `list` is the name of the variable.
-@derive(Copy, Eq)
+/// A promise to wait for: `list[index]`, where `list` is the name of the variable. Bindings that get
+/// their values in the same step can have blockers that look the same and still count as two.
+@derive(Copy)
 pub struct Blocker {
   pub list: u32
   pub index: u32
@@ -81,7 +82,8 @@ pub struct Binding {
   pub deep: bool = false
   /// For a rest prop, the names it leaves out.
   pub excluded: Option<Vec<u32>> = .None
-  pub blocker: Option<Blocker> = .None
+  /// The promise to wait for before reading it, as an id in `Analysis.blockers`.
+  pub blocker: u32 = 0
 }
 
 pub fn Binding.updated(binding: Binding) -> bool { binding.mutated || binding.reassigned }

@@ -54,6 +54,14 @@ The compiler is a port of [Svelte](https://github.com/sveltejs/svelte)'s, releas
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 > THE SOFTWARE.
 
+## aria-query and axobject-query
+
+The tables in `pkg/analyze/src/aria.blood` are generated from [aria-query](https://github.com/A11yance/aria-query) and [axobject-query](https://github.com/A11yance/axobject-query), copyright 2020 A11yance, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). `tools/aria.mjs` selects and rearranges them.
+
+## fuzzyset.js
+
+Suggestions for misspelled names follow the steps of [fuzzyset.js](https://github.com/Glench/fuzzyset.js), as adapted in Svelte.
+
 ## Unicode data
 
 The character tables in `pkg/js` and `pkg/template` are derived from the Unicode Character Database, copyright Unicode, Inc., under the [Unicode License v3](https://www.unicode.org/license.txt).

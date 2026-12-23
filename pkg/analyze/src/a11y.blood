@@ -1,0 +1,650 @@
+namespace runes.analyze
+
+// The accessibility warnings about elements.
+
+/// The value of an attribute, as far as it is written in the source.
+priv enum Written {
+  /// There is no such attribute, or its value is not known.
+  Unknown
+  /// An attribute without a value.
+  True
+  Text(str)
+}
+
+/// What the checks need to know about an element.
+priv struct Checked {
+  id: u32
+  element: runes.template.Element
+  name: str
+  /// The attributes by name, without the ones for events.
+  attributes: Map<str, u32>
+  /// The same, with those that have the same name.
+  all: Vec<u32>
+  handlers: Vec<str>
+  has_spread: bool = false
+  is_dynamic: bool
+}
+
+priv fn written(a: Analysis, id: u32) -> Written {
+  let .Attribute(attribute) = a.data(id) else { return .Unknown }
+  if attribute.value is .True { return .True }
+  if text_value(a, attribute.value) is .Some(part) { .Text(std.text.from_utf8_lossy(a.component.data(part))) } else { .Unknown }
+}
+
+priv fn Checked.has(c: Checked, name: str) -> bool { c.attributes.contains(name) }
+
+priv fn Checked.get(c: Checked, a: Analysis, name: str) -> Written { written(a, c.attributes.lookup(name) ?? NONE) }
+
+/// The text of an attribute, if it has one.
+priv fn Checked.text(c: Checked, a: Analysis, name: str) -> Option<str> {
+  if c.get(a, name) is .Text(text) { .Some(text.clone()) } else { .None }
+}
+
+priv fn Checked.is(c: Checked, a: Analysis, name: str, value: str) -> bool { c.text(a, name) is .Some(text) && text == value }
+
+priv fn Checked.handles(c: Checked, name: str) -> bool { c.handlers.any({ handler => handler == name }) }
+
+/// The events of the element that are in a list, without repeats.
+priv fn Checked.handlers_in(c: Checked, list: str) -> Vec<str> {
+  let out: Vec<str> = []
+  for i in 0..c.handlers.len() { if in_words(list, c.handlers[i]) { out.push(c.handlers[i].clone()) } }
+  out
+}
+
+priv fn role_kind(role: Option<str>) -> Option<RoleKind> {
+  let .Some(name) = role else { return .None }
+  for i in 0..ROLES.len() { if ROLES[i].name == name { return .Some(ROLES[i].kind) } }
+  .None
+}
+
+priv fn is_presentation(role: Option<str>) -> bool { role is .Some(name) && (name == "presentation" || name == "none") }
+
+priv fn find_pair(pairs: [Pair], name: str) -> Option<str> {
+  for i in 0..pairs.len() { if pairs[i].name == name { return .Some(pairs[i].value.clone()) } }
+  .None
+}
+
+priv fn to_words(list: str) -> Vec<str> {
+  let out: Vec<str> = []
+  for word in list.split(" ") { if word.len() > 0 { out.push(word.clone()) } }
+  out
+}
+
+/// `a, b or c`.
+priv fn list_words(words: Vec<str>, conjunction: str) -> str {
+  let out = ""
+  for i in 0..words.len() {
+    if i > 0 { out.push(if i + 1 == words.len() { " $conjunction " } else { ", " }) }
+    out.push(words[i])
+  }
+  out
+}
+
+priv fn quoted(list: str) -> Vec<str> {
+  let words = to_words(list)
+  for i in 0..words.len() { words[i] = "\"${words[i]}\"" }
+  words
+}
+
+/// The parts of a text between white space, by JavaScript's `\s`.
+priv fn split_spaces(text: str) -> Vec<str> {
+  let bytes = std.bytes.of_str(text)
+  let out: Vec<str> = []
+  let start = 0u64
+  let i = 0u64
+  while i < bytes.len() {
+    let end = skip_space(bytes, i)
+    if end == i {
+      i += runes.js.decode(bytes, i).width
+      continue
+    }
+    out.push(std.text.from_utf8_lossy(bytes[start..i]))
+    start = end
+    i = end
+  }
+  out.push(std.text.from_utf8_lossy(bytes[start..]))
+  out
+}
+
+/// The roles in a `role` attribute.
+priv fn role_tokens(value: str) -> Vec<str> {
+  let out: Vec<str> = []
+  let bytes = std.bytes.of_str(std.text.ascii_lower_str(value))
+  let start = 0u64
+  for i in 0..bytes.len() + 1 {
+    if i < bytes.len() && !is_html_blank(bytes[i..i + 1]) { continue }
+    if i > start { out.push(std.text.from_utf8_lossy(bytes[start..i])) }
+    start = i + 1
+  }
+  out
+}
+
+/// The first role that exists, or else the whole value.
+priv fn effective_role(value: Option<str>) -> Option<str> {
+  let .Some(text) = value else { return .None }
+  let tokens = role_tokens(text)
+  for i in 0..tokens.len() {
+    if role_kind(.Some(tokens[i].clone())) is .Some(kind) && kind != .Abstract { return .Some(tokens[i].clone()) }
+  }
+  .Some(text.clone())
+}
+
+/// Whether an element has the attributes in a pattern.
+priv fn has_attributes(a: Analysis, c: Checked, attributes: str) -> bool {
+  for word in attributes.split(" ") {
+    if word.is_empty() { continue }
+    let at = std.bytes.find_byte(word, 0, word.len(), '=')
+    let fits = if at == word.len() { c.has(word) } else {
+      c.is(a, std.text.from_utf8_lossy(part(word, 0, at)), std.text.from_utf8_lossy(part(word, at + 1, word.len())))
+    }
+    if !fits { return false }
+  }
+  true
+}
+
+/// Whether an element can be used, only shows something, or neither.
+priv fn interactivity(a: Analysis, c: Checked) -> RoleKind {
+  for i in 0..ELEMENT_PATTERNS.len() {
+    if ELEMENT_PATTERNS[i].name == c.name && has_attributes(a, c, ELEMENT_PATTERNS[i].attributes) {
+      return if ELEMENT_PATTERNS[i].interactive { .Interactive } else { .NonInteractive }
+    }
+  }
+  .Other
+}
+
+/// Whether an element has a role by itself.
+priv fn has_role(a: Analysis, c: Checked, role: str) -> bool {
+  for i in 0..ELEMENT_ROLES.len() {
+    if ELEMENT_ROLES[i].name == c.name && in_words(ELEMENT_ROLES[i].roles, role) && has_attributes(a, c, ELEMENT_ROLES[i].attributes) { return true }
+  }
+  false
+}
+
+priv fn implicit_role(a: Analysis, c: Checked) -> Option<str> {
+  if c.name != "menuitem" && c.name != "input" { return find_pair(IMPLICIT_ROLES, c.name) }
+  let .Some(kind) = c.text(a, "type") else { return .None }
+  if c.name == "menuitem" { return find_pair(MENU_ITEM_ROLES, kind) }
+  if c.has("list") && in_words(COMBOBOX_IF_LIST, kind) { return .Some("combobox") }
+  find_pair(INPUT_ROLES, kind)
+}
+
+priv fn is_hidden(a: Analysis, c: Checked) -> bool {
+  if c.name == "input" && c.is(a, "type", "hidden") { return true }
+  c.has("aria-hidden") && match c.get(a, "aria-hidden") {
+    .Text(text) => text == "true"
+    _ => true
+  }
+}
+
+priv fn is_disabled(a: Analysis, c: Checked) -> bool {
+  let disabled = match c.get(a, "disabled") {
+    .Unknown => false
+    .True => true
+    .Text(text) => text.len() > 0
+  }
+  disabled || c.is(a, "aria-disabled", "true")
+}
+
+/// Whether the closest element around is one of some. A dynamic one could be.
+priv fn is_inside(a: Analysis, id: u32, names: str) -> bool {
+  let parent = a.component.node(id).parent
+  while parent != NONE {
+    if element_of(a, parent) is .Some(element) {
+      if element.kind == .SvelteElement { return true }
+      if element.kind == .Regular { return in_words(names, a.component.slice(element.name)) }
+    }
+    parent = a.component.node(parent).parent
+  }
+  false
+}
+
+/// Whether there is anything in an element, for someone who can't see it.
+priv fn has_content(a: Analysis, element: runes.template.Element) -> bool {
+  for id in a.component.siblings(a.component.first(element.fragment)) {
+    if a.data(id) is .Text(_) && is_blank(a.component.data(id)) { continue }
+    if element_of(a, id) is .Some(child) && child.kind is .Regular | .SvelteElement {
+      if find_attribute(a, child, "popover") != NONE { continue }
+      let name = a.component.slice(child.name)
+      if name.eq("img") && find_attribute(a, child, "alt") != NONE || name.eq("selectedcontent") { return true }
+      if !has_content(a, child) { continue }
+    }
+    return true
+  }
+  false
+}
+
+/// Whether there is something in a `<label>` that it can be for.
+priv fn has_control(a: Analysis, node: Ref) -> bool {
+  if node is .Template(id) {
+    if a.data(id) is .RenderTag { .. } { return true }
+    if element_of(a, id) is .Some(element) {
+      if element.kind is .SvelteElement | .Slot | .Component { return true }
+      if element.kind == .Regular && in_words(LABELABLE, a.component.slice(element.name)) { return true }
+    }
+    for child in children_of(a, node) { if child is .Template(_) && has_control(a, child) { return true } }
+  }
+  false
+}
+
+/// Whether `autoplay` or `muted` can be on.
+priv fn has_media_attribute(a: Analysis, c: Checked, name: str, scope: u32) -> bool {
+  for id in a.component.siblings(c.element.attributes) {
+    match a.data(id) {
+      // `bind:muted` only does something on the client.
+      .Directive(directive) if directive.kind == .Bind => {
+        if !a.options.server && a.component.slice(directive.name).eq(name) { return true }
+      }
+      .Attribute(attribute) => {
+        let own = a.component.slice(attribute.name)
+        if !runes.css.lower(own)[..].eq(name) { continue }
+        let expression = value_expression(a, attribute.value)
+        let is_on = true
+        if expression != NONE {
+          let found = a.evaluate(scope, expression)
+          if found.is_known { is_on = if found.value is .String(text) && text.is_empty() { a.options.server } else { found.value.truthy() } }
+        } else if !a.options.server && (own.eq("autofocus") || own.eq("muted") || own.eq("defaultValue") || own.eq("defaultChecked")) {
+          // `muted=""` becomes a property there, and an empty text turns it off.
+          is_on = !(written(a, id) is .Text(text) && text.is_empty())
+        }
+        if is_on { return true }
+      }
+      _ => {}
+    }
+  }
+  false
+}
+
+priv fn is_valid_autocomplete(value: str) -> bool {
+  let tokens = split_spaces(std.text.lower(value.trim()))
+  let i = 0u64
+  if tokens[0].starts_with("section-") { i += 1 }
+  if i < tokens.len() && in_words(ADDRESS_TYPE_TOKENS, tokens[i]) { i += 1 }
+  if i < tokens.len() && (tokens[i].is_empty() || in_words(AUTOFILL_FIELD_NAME_TOKENS, tokens[i])) { i += 1 } else {
+    if i < tokens.len() && in_words(CONTACT_TYPE_TOKENS, tokens[i]) { i += 1 }
+    if i == tokens.len() || !in_words(AUTOFILL_CONTACT_FIELD_NAME_TOKENS, tokens[i]) { return false }
+    i += 1
+  }
+  if i < tokens.len() && tokens[i] == "webauthn" { i += 1 }
+  i == tokens.len()
+}
+
+/// `javascript:` after anything that is not part of a word.
+priv fn is_script_link(value: str) -> bool {
+  let bytes = std.bytes.of_str(std.text.ascii_lower_str(value))
+  let i = 0u64
+  while i < bytes.len() && !(std.text.is_ascii_alnum(bytes[i]) || bytes[i] == '_') { i += 1 }
+  bytes[i..].starts_with("javascript:")
+}
+
+/// Whether a text has one of the words that every image could have in its `alt`.
+priv fn is_redundant_alt(value: str) -> bool {
+  let word = ""
+  for byte in std.bytes.of_str("${std.text.ascii_lower_str(value)} ") {
+    if std.text.is_ascii_alnum(byte) || byte == '_' {
+      word.push_byte(byte)
+      continue
+    }
+    if word == "image" || word == "picture" || word == "photo" { return true }
+    word = ""
+  }
+  false
+}
+
+priv fn warn_missing_attribute(mut a: Analysis, id: u32, name: str, attributes: str) {
+  let node = a.component.node(id)
+  let words = to_words(attributes)
+  let first = words[0].byte(0)
+  let article = if first == 'a' || first == 'e' || first == 'i' || first == 'o' || first == 'u' || words[0] == "href" { "an" } else { "a" }
+  a.warn(.Template(id), runes.diagnostics.warnings.a11y_missing_attribute(node.start, node.end, name, article, list_words(words, "or")))
+}
+
+/// Warns about what is wrong with an element for people who use a screen reader or no mouse.
+priv fn check_accessibility(mut a: Analysis, id: u32, element: runes.template.Element, s: State) {
+  let node = a.component.node(id)
+  let here = Ref.Template(id)
+  let c = Checked {
+    id,
+    element,
+    name: std.text.from_utf8_lossy(a.component.slice(element.name)),
+    attributes: Map.new(),
+    all: [],
+    handlers: [],
+    is_dynamic: element.kind == .SvelteElement,
+  }
+  let has_editable_binding = false
+  for item in a.component.siblings(element.attributes) {
+    match a.data(item) {
+      .Attribute(attribute) => {
+        let name = std.text.from_utf8_lossy(a.component.slice(attribute.name))
+        if is_event(a, attribute) { add_word(mut c.handlers, a.component.slice(attribute.name)[2..]) } else {
+          c.all.push(item)
+          c.attributes.insert(name, item)
+        }
+      }
+      .SpreadAttribute { .. } => c.has_spread = true
+      .Directive(directive) => {
+        let name = a.component.slice(directive.name)
+        if directive.kind == .On { add_word(mut c.handlers, name) }
+        if directive.kind == .Bind && in_words("textContent innerHTML innerText", name) { has_editable_binding = true }
+      }
+      _ => {}
+    }
+  }
+  let own = interactivity(a, c)
+  let is_interactive = own == .Interactive
+  for item in a.component.siblings(element.attributes) {
+    if a.data(item) is .Attribute(attribute) { check_attribute(mut a, c, item, attribute, own) }
+  }
+
+  let has_role = c.has("role")
+  let role = effective_role(c.text(a, "role"))
+  let kind = role_kind(role)
+  let presents = is_presentation(role)
+  let hidden = is_hidden(a, c)
+  if c.handles("click") && !c.is_dynamic && !hidden && (!has_role || role is .Some(_) && !presents) && !is_interactive && !c.has_spread
+    && !c.handles("keydown") && !c.handles("keyup") && !c.handles("keypress") {
+    a.warn(here, runes.diagnostics.warnings.a11y_click_events_have_key_events(node.start, node.end, c.name))
+  }
+  let current = if has_role { role.clone() } else { implicit_role(a, c) }
+  if !c.is_dynamic && !is_interactive && !(kind is .Some(.Interactive)) && c.has("tabindex") {
+    let can_focus = if c.text(a, "tabindex") is .Some(text) { Value.text(text).to_number() >= 0.0 } else { true }
+    if can_focus { a.warn(here, runes.diagnostics.warnings.a11y_no_noninteractive_tabindex(node.start, node.end)) }
+  }
+  if current is .Some(name) { check_role_properties(mut a, c, name, has_role) }
+  if !c.has_spread && !c.has("contenteditable") && !hidden && !presents && (!is_interactive && kind is .Some(.NonInteractive) || own == .NonInteractive && !has_role)
+    && c.handlers_in(RECOMMENDED_INTERACTIVE_HANDLERS).len() > 0 {
+    a.warn(here, runes.diagnostics.warnings.a11y_no_noninteractive_element_interactions(node.start, node.end, c.name))
+  }
+  if !c.has_spread && (!has_role || role is .Some(_)) && !hidden && !presents && own == .Other
+    && !(kind is .Some(.Interactive | .NonInteractive | .Abstract)) {
+    let handlers = c.handlers_in(INTERACTIVE_HANDLERS)
+    if handlers.len() > 0 {
+      a.warn(here, runes.diagnostics.warnings.a11y_no_static_element_interactions(node.start, node.end, c.name, list_words(handlers, "or")))
+    }
+  }
+  if !c.has_spread && c.handles("mouseover") && !c.handles("focus") && !c.handles("focusin") {
+    a.warn(here, runes.diagnostics.warnings.a11y_mouse_events_have_key_events(node.start, node.end, "mouseover", "focus"))
+  }
+  if !c.has_spread && c.handles("mouseout") && !c.handles("blur") && !c.handles("focusout") {
+    a.warn(here, runes.diagnostics.warnings.a11y_mouse_events_have_key_events(node.start, node.end, "mouseout", "blur"))
+  }
+
+  let is_labelled = c.has("aria-label") || c.has("aria-labelledby") || c.has("title")
+  if !check_by_name(mut a, c, is_labelled, s) { return }
+  if !c.has_spread && c.name != "a" && find_pair(REQUIRED_ATTRIBUTES, c.name) is .Some(required) {
+    let words = to_words(required)
+    if !words.any({ word => c.has(word) }) { warn_missing_attribute(mut a, id, c.name, required) }
+  }
+  if in_words(DISTRACTING_ELEMENTS, c.name) { a.warn(here, runes.diagnostics.warnings.a11y_distracting_elements(node.start, node.end, c.name)) }
+  if !c.has_spread && !is_labelled && !has_editable_binding && in_words(REQUIRED_CONTENT, c.name) && !has_content(a, element) {
+    a.warn(here, runes.diagnostics.warnings.a11y_missing_content(node.start, node.end, c.name))
+  }
+}
+
+priv fn add_word(mut list: Vec<str>, word: [u8]) {
+  let text = std.text.from_utf8_lossy(word)
+  if !list.any({ known => known == text }) { list.push(text) }
+}
+
+priv fn check_attribute(mut a: Analysis, c: Checked, item: u32, attribute: runes.template.Attribute, own: RoleKind) {
+  let node = a.component.node(item)
+  let here = Ref.Template(item)
+  let name = std.text.lower(std.text.from_utf8_lossy(a.component.slice(attribute.name)))
+  let value = written(a, item)
+  if name.starts_with("aria-") {
+    if in_words(INVISIBLE_ELEMENTS, c.name) { a.warn(here, runes.diagnostics.warnings.a11y_aria_attributes(node.start, node.end, c.name)) }
+    let kind = std.text.from_utf8_lossy(part(name, 5, name.len()))
+    if !in_words(ARIA_ATTRIBUTES, kind) {
+      let suggestion = fuzzy_match(kind, to_words(ARIA_ATTRIBUTES))
+      a.warn(here, runes.diagnostics.warnings.a11y_unknown_aria_attribute(node.start, node.end, kind, suggestion))
+    }
+    if name == "aria-hidden" && in_words("h1 h2 h3 h4 h5 h6", c.name) {
+      a.warn(here, runes.diagnostics.warnings.a11y_hidden(node.start, node.end, c.name))
+    }
+    check_aria_value(mut a, item, name, value)
+    if name == "aria-activedescendant" && !c.is_dynamic && own != .Interactive && !c.has("tabindex") && !c.has_spread {
+      a.warn(here, runes.diagnostics.warnings.a11y_aria_activedescendant_has_tabindex(node.start, node.end))
+    }
+  }
+  match name {
+    "role" => {
+      if in_words(INVISIBLE_ELEMENTS, c.name) { a.warn(here, runes.diagnostics.warnings.a11y_misplaced_role(node.start, node.end, c.name)) }
+      if value is .Text(text) {
+        let tokens = role_tokens(text)
+        for i in 0..tokens.len() { check_role(mut a, c, item, tokens[i], own) }
+      }
+    }
+    "accesskey" => a.warn(here, runes.diagnostics.warnings.a11y_accesskey(node.start, node.end))
+    "autofocus" => {
+      if c.name != "dialog" && !is_inside(a, c.id, "dialog") { a.warn(here, runes.diagnostics.warnings.a11y_autofocus(node.start, node.end)) }
+    }
+    "scope" => {
+      if !c.is_dynamic && c.name != "th" { a.warn(here, runes.diagnostics.warnings.a11y_misplaced_scope(node.start, node.end)) }
+    }
+    "tabindex" => {
+      let is_positive = match value {
+        .Unknown => false
+        .True => true
+        .Text(text) => Value.text(text).to_number() > 0.0
+      }
+      if is_positive { a.warn(here, runes.diagnostics.warnings.a11y_positive_tabindex(node.start, node.end)) }
+    }
+    _ => {}
+  }
+}
+
+priv fn check_role(mut a: Analysis, c: Checked, item: u32, role: str, own: RoleKind) {
+  let node = a.component.node(item)
+  let here = Ref.Template(item)
+  let element = a.component.node(c.id)
+  let kind = role_kind(.Some(role.clone()))
+  if kind is .Some(.Abstract) {
+    a.warn(here, runes.diagnostics.warnings.a11y_no_abstract_role(node.start, node.end, role))
+  } else if kind is .None {
+    let names: Vec<str> = []
+    for i in 0..ROLES.len() { names.push(ROLES[i].name.clone()) }
+    a.warn(here, runes.diagnostics.warnings.a11y_unknown_role(node.start, node.end, role, fuzzy_match(role, names)))
+  }
+  if implicit_role(a, c) is .Some(implicit) && implicit == role && !in_words("ul ol li menu", c.name)
+    && !((c.name == "a" || c.name == "area") && !c.has("href")) {
+    a.warn(here, runes.diagnostics.warnings.a11y_no_redundant_roles(node.start, node.end, role))
+  }
+  if find_pair(OUTER_ROLES, c.name) is .Some(implicit) && implicit == role && !is_inside(a, c.id, "section article") {
+    a.warn(here, runes.diagnostics.warnings.a11y_no_redundant_roles(node.start, node.end, role))
+  }
+  if !c.is_dynamic && !c.has_spread && !has_role(a, c, role) {
+    for i in 0..ROLES.len() {
+      if ROLES[i].name != role { continue }
+      let required = to_words(ROLES[i].required)
+      let missing = required.any({ name => !c.has(name) })
+      if missing {
+        let list = list_words(quoted(ROLES[i].required), "and")
+        a.warn(here, runes.diagnostics.warnings.a11y_role_has_required_aria_props(node.start, node.end, role, list))
+      }
+    }
+  }
+  let presents = role == "presentation" || role == "none"
+  let is_interactive = kind is .Some(.Interactive)
+  if c.has_spread { return }
+  if !is_disabled(a, c) && !is_hidden(a, c) && !presents && is_interactive && own == .Other && !c.has("tabindex")
+    && c.handlers_in(INTERACTIVE_HANDLERS).len() > 0 {
+    a.warn(.Template(c.id), runes.diagnostics.warnings.a11y_interactive_supports_focus(element.start, element.end, role))
+  }
+  if own == .Interactive && (kind is .Some(.NonInteractive) || presents) {
+    a.warn(.Template(c.id), runes.diagnostics.warnings.a11y_no_interactive_element_to_noninteractive_role(element.start, element.end, c.name, role))
+  }
+  if own == .NonInteractive && is_interactive && !in_words(find_pair(ALLOWED_ROLES, c.name) ?? "", role) {
+    a.warn(.Template(c.id), runes.diagnostics.warnings.a11y_no_noninteractive_element_to_interactive_role(element.start, element.end, c.name, role))
+  }
+}
+
+/// Checks the type of the value of an `aria-` attribute.
+priv fn check_aria_value(mut a: Analysis, item: u32, name: str, value: Written) {
+  let text = match value {
+    .Unknown => return
+    .True => ""
+    .Text(text) => text.clone()
+  }
+  let i = std.slice.find_index(ARIA_PROPERTIES) { property => property.name == name } ?? return
+  let node = a.component.node(item)
+  let here = Ref.Template(item)
+  match ARIA_PROPERTIES[i].kind {
+    .Id | .String => {
+      if text.is_empty() { a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type(node.start, node.end, name, "non-empty string")) }
+    }
+    .Number => {
+      if text.is_empty() || std.f64.is_nan(Value.text(text).to_number()) {
+        a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type(node.start, node.end, name, "number"))
+      }
+    }
+    .Boolean => {
+      if text != "true" && text != "false" { a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type_boolean(node.start, node.end, name)) }
+    }
+    .Idlist => if text.is_empty() { a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type_idlist(node.start, node.end, name)) }
+    .Integer => {
+      let number = Value.text(text).to_number()
+      if text.is_empty() || !std.f64.is_finite(number) || std.f64.trunc(number) != number {
+        a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type_integer(node.start, node.end, name))
+      }
+    }
+    .Token => {
+      if !to_words(ARIA_PROPERTIES[i].values).any({ known => known == std.text.lower(text) }) {
+        let values = list_words(quoted(ARIA_PROPERTIES[i].values), "or")
+        a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type_token(node.start, node.end, name, values))
+      }
+    }
+    .Tokenlist => {
+      let known = to_words(ARIA_PROPERTIES[i].values)
+      if split_spaces(std.text.lower(text)).any({ token => !known.any({ word => word == token }) }) {
+        let values = list_words(quoted(ARIA_PROPERTIES[i].values), "or")
+        a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type_tokenlist(node.start, node.end, name, values))
+      }
+    }
+    .Tristate => {
+      if text != "true" && text != "false" && text != "mixed" {
+        a.warn(here, runes.diagnostics.warnings.a11y_incorrect_aria_attribute_type_tristate(node.start, node.end, name))
+      }
+    }
+  }
+}
+
+/// Warns about `aria-` attributes that a role does not have.
+priv fn check_role_properties(mut a: Analysis, c: Checked, role: str, is_written: bool) {
+  let i = std.slice.find_index(ROLES) { known => known.name == role } ?? return
+  for item in c.all {
+    let .Attribute(attribute) = a.data(item) else { continue }
+    let name = std.text.from_utf8_lossy(a.component.slice(attribute.name))
+    let is_property = std.slice.any(ARIA_PROPERTIES, { property => property.name == name })
+    if !is_property || in_words(ROLES[i].properties, name) { continue }
+    let node = a.component.node(item)
+    a.warn(.Template(item), if is_written {
+      runes.diagnostics.warnings.a11y_role_supports_aria_props(node.start, node.end, name, role)
+    } else {
+      runes.diagnostics.warnings.a11y_role_supports_aria_props_implicit(node.start, node.end, name, role, c.name)
+    })
+  }
+}
+
+/// The checks for certain elements. Returns whether the general ones after it still count.
+priv fn check_by_name(mut a: Analysis, c: Checked, is_labelled: bool, s: State) -> bool {
+  let node = a.component.node(c.id)
+  let here = Ref.Template(c.id)
+  match c.name {
+    "a" | "button" => {
+      let hidden = c.is(a, "aria-hidden", "true") || !(c.get(a, "inert") is .Unknown)
+      if !c.has_spread && !hidden && !is_labelled && !has_content(a, c.element) {
+        a.warn(here, runes.diagnostics.warnings.a11y_consider_explicit_label(node.start, node.end))
+      }
+      if c.name == "button" { return true }
+      let link = if c.has("href") { "href" } else { "xlink:href" }
+      if c.has(link) {
+        if c.text(a, link) is .Some(target) && (target.is_empty() || target == "#" || is_script_link(target)) {
+          let own = a.component.node(c.attributes.lookup(link) ?? NONE)
+          a.warn(here_of(c, link), runes.diagnostics.warnings.a11y_invalid_attribute(own.start, own.end, target, link))
+        }
+      } else if !c.has_spread && !is_given(a, c, "id") && !is_given(a, c, "name") && !c.is(a, "aria-disabled", "true") {
+        warn_missing_attribute(mut a, c.id, c.name, "href")
+      }
+    }
+    "input" => {
+      if c.is(a, "type", "image") && !c.has_spread && !c.has("alt") && !c.has("aria-label") && !c.has("aria-labelledby") {
+        warn_missing_attribute(mut a, c.id, "input type=\"image\"", "alt aria-label aria-labelledby")
+      }
+      if c.has("type") && c.has("autocomplete") {
+        let (value, valid) = match c.get(a, "autocomplete") {
+          .Unknown => ("", true)
+          .True => ("true", false)
+          .Text(text) => (text.clone(), text.is_empty() || is_valid_autocomplete(text))
+        }
+        if !valid {
+          let own = a.component.node(c.attributes.lookup("autocomplete") ?? NONE)
+          let kind = c.text(a, "type") ?? "..."
+          a.warn(here_of(c, "autocomplete"), runes.diagnostics.warnings.a11y_autocomplete_valid(own.start, own.end, value, kind))
+        }
+      }
+    }
+    "img" => {
+      let hidden = c.get(a, "aria-hidden") is .True || c.is(a, "aria-hidden", "true")
+      if c.text(a, "alt") is .Some(text) && !hidden && !c.has_spread && is_redundant_alt(text) {
+        let own = a.component.node(c.attributes.lookup("alt") ?? NONE)
+        a.warn(here_of(c, "alt"), runes.diagnostics.warnings.a11y_img_redundant_alt(own.start, own.end))
+      }
+    }
+    "label" => {
+      if !c.has_spread && !c.has("for") && !has_control(a, .Template(c.element.fragment)) {
+        a.warn(here, runes.diagnostics.warnings.a11y_label_has_associated_control(node.start, node.end))
+      }
+    }
+    "audio" | "video" => {
+      if !c.has_spread && has_media_attribute(a, c, "autoplay", s.scope) && !has_media_attribute(a, c, "muted", s.scope) {
+        a.warn(here, runes.diagnostics.warnings.a11y_autoplay(node.start, node.end, c.name))
+      }
+      if c.name == "audio" { return true }
+      // Without a `src` it could play a stream.
+      if c.has("muted") || c.is(a, "aria-hidden", "true") || c.has_spread || !c.has("src") { return false }
+      let has_caption = a.component.siblings(a.component.first(c.element.fragment)).any({ child => is_caption_track(a, child) })
+      if !has_caption { a.warn(here, runes.diagnostics.warnings.a11y_media_has_caption(node.start, node.end)) }
+    }
+    "figcaption" => {
+      if !is_inside(a, c.id, "figure") { a.warn(here, runes.diagnostics.warnings.a11y_figcaption_parent(node.start, node.end)) }
+    }
+    "figure" => {
+      let children = a.component.siblings(a.component.first(c.element.fragment))
+      children.retain { child => !(a.data(child) is .Comment(_) || a.data(child) is .Text(_) && is_visibly_blank(a.component.data(child))) }
+      let i = std.slice.find_index(children, { child => is_regular(a, child) && element_of(a, child) is .Some(other) && a.component.slice(other.name).eq("figcaption") }) ?? 0
+      if i > 0 && i < children.len() - 1 {
+        let own = a.component.node(children[i])
+        a.warn(.Template(children[i]), runes.diagnostics.warnings.a11y_figcaption_index(own.start, own.end))
+      }
+    }
+    _ => {}
+  }
+  true
+}
+
+priv fn here_of(c: Checked, name: str) -> Ref { .Template(c.attributes.lookup(name) ?? NONE) }
+
+/// Whether an attribute has a value that is not empty.
+priv fn is_given(a: Analysis, c: Checked, name: str) -> bool {
+  match c.get(a, name) {
+    .Unknown => false
+    .True => true
+    .Text(text) => text.len() > 0
+  }
+}
+
+priv fn is_visibly_blank(text: [u8]) -> bool { std.slice.all(text) { byte => byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n' } }
+
+/// `<track kind="captions">`, or a `<track>` that could be one.
+priv fn is_caption_track(a: Analysis, id: u32) -> bool {
+  if !is_regular(a, id) { return false }
+  let .Some(element) = element_of(a, id) else { return false }
+  if !a.component.slice(element.name).eq("track") { return false }
+  a.component.siblings(element.attributes).any({ item =>
+    match a.data(item) {
+      .SpreadAttribute { .. } => true
+      .Attribute(attribute) => a.component.slice(attribute.name).eq("kind") && written(a, item) is .Text(text) && std.text.lower(text) == "captions"
+      _ => false
+    }
+  })
+}

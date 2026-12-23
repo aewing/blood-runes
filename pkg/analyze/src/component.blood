@@ -1,0 +1,431 @@
+namespace runes.analyze
+
+// The whole analysis of a component. The order of the steps is that of `analyze_component` in Svelte,
+// because it decides which error or warning comes first.
+
+/// Finds out everything that the output needs to know about a component.
+pub fn analyze(move component: runes.template.Component, move options: Options) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  let a = Analysis.new(move component, move options)
+  apply_component_options(mut a)?
+  a.warnings.append_cloned(a.component.warnings)
+  a.find_scopes()?
+  find_stores(mut a)?
+  name_component(mut a)?
+  warn_about_options(mut a)
+  find_blockers(mut a)
+  for (name, is_rest) in [("$$$$props", false), ("$$$$restProps", true)] {
+    let used = first_use(mut a, name)
+    if used == NONE { continue }
+    let span = a.js(used).span
+    if is_rest { fail runes.diagnostics.errors.legacy_rest_props_invalid(span.start, span.end) }
+    fail runes.diagnostics.errors.legacy_props_invalid(span.start, span.end)
+  }
+  attach_ignores(mut a)
+  walk_script(mut a, a.component.module, .Module, a.scopes.module)?
+  walk_script(mut a, a.component.instance, .Instance, a.scopes.instance)?
+  a.seen_props = false
+  a.filled_slots.push([])
+  let slots = (a.filled_slots.len() - 1).to_u32()
+  let scope = a.scopes.template
+  let state = State { section: .Template, scope, depth: a.scopes.depth(scope), slots }
+  visit_fragment(mut a, a.component.fragment, state)?
+  warn_about_updates(mut a)
+  warn_about_context(mut a)
+  check_module_exports(mut a)?
+  if !a.custom_element {
+    for used in uses_of(mut a, "$$$$slots") {
+      let span = a.js(used).span
+      a.warn(.Js(used), runes.diagnostics.warnings.slots_deprecated(span.start, span.end))
+    }
+  }
+  if a.event_directive != NONE && a.uses_event_attributes && a.data(a.event_directive) is .Directive(directive) {
+    let node = a.component.node(a.event_directive)
+    let name = std.text.from_utf8_lossy(a.component.slice(directive.name))
+    fail runes.diagnostics.errors.mixed_event_handler_syntaxes(node.start, node.end, name)
+  }
+  if a.uses_render_tags && (a.uses_slots || !a.custom_element && a.slot_names.len() > 0) { fail slot_conflict(a) }
+  analyze_style(mut a)?
+  finish_elements(mut a)
+  a
+}
+
+/// Finds out everything about a `.svelte.js` module.
+pub fn analyze_module(source: [u8], move options: Options) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module })
+  if parsed.errors.len() > 0 {
+    let at = parsed.errors[0].span.start
+    fail runes.diagnostics.errors.js_parse_error(at, at, parsed.errors[0].message)
+  }
+  let runes.js.Output { tree, .. } = move parsed
+  let root = tree.root
+  let a = Analysis.new(runes.template.Component.of_module(move tree), move options)
+  a.scopes.module = a.create_scopes(.Js(root), NONE, false)?
+  let scope = a.scopes.module
+  for atom in a.scopes.scopes[scope.to_u64()].references.keys() {
+    let name = a.name(atom)
+    if !name.starts_with("$$") || name == "$$$$props" || name == "$$$$restProps" || name == "$$$$slots" { continue }
+    let uses = a.scopes.scopes[scope.to_u64()].references.get_cloned(atom) ?? []
+    let first = a.js(uses[0]).span
+    if name.len() == 1 || name.starts_with("$$$$") { fail runes.diagnostics.errors.global_reference_invalid(first.start, first.end, name) }
+    if !is_rune_name(name) && find_binding(a, scope, a.text(atom)[1..]) != NONE {
+      fail runes.diagnostics.errors.store_invalid_subscription_module(first.start, first.end)
+    }
+  }
+  attach_ignores(mut a)
+  visit_js(mut a, root, State { section: .File, scope, depth: 0 })?
+  a
+}
+
+/// The options in `<svelte:options>` go before those of the compiler.
+priv fn apply_component_options(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let enabled = !(a.options.custom_renderer is .Default)
+  if !(a.component.options.custom_renderer is .Default) {
+    let attribute = option_attribute(a, "customRenderer")
+    if !enabled && attribute != NONE {
+      let node = a.component.node(attribute)
+      fail runes.diagnostics.errors.svelte_options_customrenderer_disabled(node.start, node.end)
+    }
+    a.options.custom_renderer = a.component.options.custom_renderer.clone()
+  }
+  let has_renderer = has_custom_renderer(a)
+  let css = option_attribute(a, "css")
+  if css != NONE { a.options.inject_css = a.component.options.css_injected }
+  if has_renderer && css != NONE {
+    let node = a.component.node(css)
+    fail runes.diagnostics.errors.incompatible_with_custom_renderer(node.start, node.end, "`css: 'injected'`")
+  }
+  if a.component.options.element_namespace is .Some(name) { a.options.element_namespace = name.clone() }
+  a.custom_element = a.options.custom_element || a.component.options.custom_element is .Some(_)
+  a.inject_styles = a.options.inject_css && !has_renderer || a.custom_element
+}
+
+/// An attribute of `<svelte:options>`, or `NONE`.
+priv fn option_attribute(a: Analysis, name: str) -> u32 {
+  if element_of(a, a.component.options.node) is .Some(element) { find_attribute(a, element, name) } else { NONE }
+}
+
+/// The identifiers with a name that nothing in the component declares.
+priv fn uses_of(mut a: Analysis, name: str) -> Vec<u32> {
+  let atom = a.intern(name)
+  a.scopes.scopes[a.scopes.module.to_u64()].references.get_cloned(atom) ?? []
+}
+
+priv fn first_use(mut a: Analysis, name: str) -> u32 {
+  let uses = uses_of(mut a, name)
+  if uses.is_empty() { NONE } else { uses[0] }
+}
+
+/// Declares `$name` for each store that is used that way.
+priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let module = a.scopes.module
+  let instance = a.scopes.instance
+  for atom in a.scopes.scopes[module.to_u64()].references.keys() {
+    let name = a.name(atom)
+    if !name.starts_with("$$") || name == "$$$$props" || name == "$$$$restProps" || name == "$$$$slots" { continue }
+    let uses = a.scopes.scopes[module.to_u64()].references.get_cloned(atom) ?? []
+    let first = a.js(uses[0]).span
+    if name.len() == 1 || name.starts_with("$$$$") { fail runes.diagnostics.errors.global_reference_invalid(first.start, first.end, name) }
+    let store_name = std.text.from_utf8_lossy(a.text(atom)[1..])
+    let store = a.intern(store_name)
+    let declared = a.scopes.get(instance, store)
+    if is_rune_name(name) && !hides_rune(a, name, declared) { continue }
+
+    // A store of the instance script can't replace a rune in the module script.
+    let own = a.scopes.scopes[instance.to_u64()].references.get_cloned(atom) ?? []
+    if own.len() != uses.len() {
+      let program = program(a, a.component.module)
+      let in_module: Vec<u32> = []
+      for used in uses { if root_of(a, .Js(used)) == program { in_module.push(used) } }
+      for used in in_module {
+        if is_rune_call(a, used, module) { continue }
+        let span = a.js(used).span
+        fail runes.diagnostics.errors.store_invalid_subscription(span.start, span.end)
+      }
+      a.scopes.scopes[module.to_u64()].references.insert(atom, in_module)
+      if own.is_empty() { continue }
+    } else {
+      let _ = a.scopes.scopes[module.to_u64()].references.remove(atom)
+    }
+
+    for used in own {
+      let scope = NONE
+      let node = a.parent(.Js(used))
+      while scope == NONE && !(node is .None) {
+        scope = a.scopes.at(node)
+        node = a.parent(node)
+      }
+      let owner = a.scopes.owner(scope, store)
+      if owner == NONE || owner == module || owner == instance { continue }
+      let span = a.js(used).span
+      fail runes.diagnostics.errors.store_invalid_scoped_subscription(span.start, span.end)
+    }
+    if declared == NONE {
+      if store_name[..].len() > 0 && std.text.is_ascii_lower(a.text(store)[0]) {
+        let span = a.js(own[0]).span
+        fail runes.diagnostics.errors.global_reference_invalid(span.start, span.end, name)
+      }
+    } else if is_rune_name(name) {
+      for used in own {
+        if kind_of(a, a.parent(.Js(used))) != .Call { continue }
+        let span = a.js(used).span
+        a.warn(.Js(used), runes.diagnostics.warnings.store_rune_conflict(span.start, span.end, store_name))
+      }
+    }
+    let node = make_identifier(mut a, name, runes.js.Span.nowhere(), .None)
+    let binding = a.declare(instance, node, .StoreSub, .Synthetic, .None)?
+    a.scopes.bindings[binding.to_u64()].references = own
+  }
+}
+
+/// Whether `$state` or the like is a store, because of what is declared as `state`.
+priv fn hides_rune(a: Analysis, name: str, declared: u32) -> bool {
+  if declared == NONE { return false }
+  let i = declared.to_u64()
+  // `const state = $state(0)` is fine.
+  let rune = Rune.None
+  for node in a.scopes.declarators.keys_view() {
+    let .Js(declarator) = node else { continue }
+    if a.js(declarator).kind != .Declarator { continue }
+    let declares = a.scopes.declarators.get_view(node) ?? continue
+    if declares.contains(declared) {
+      rune = a.rune(a.scopes.instance, a.js(declarator).b)
+      break
+    }
+  }
+  if rune != .None && (name == "$$props" || rune != .Props) { return false }
+  // `import { derived } from 'svelte/store'` can be next to `$derived`.
+  let is_store_function = name == "$$derived" && a.scopes.bindings[i].initial is .Js(from) && a.js(from).kind == .Import
+    && a.text(a.js(a.js(from).b).a).eq("svelte/store")
+  !is_store_function
+}
+
+/// The outermost node around a node.
+priv fn root_of(a: Analysis, node: Ref) -> Ref {
+  let root = node
+  loop {
+    let parent = a.parent(root)
+    if parent is .None { return root }
+    root = parent
+  }
+}
+
+/// Whether `$name` is called as a rune, by itself or as in `$name.raw()`.
+priv fn is_rune_call(a: Analysis, used: u32, scope: u32) -> bool {
+  let callee = used
+  let parent = a.parent(.Js(used))
+  if parent is .Js(member) && a.js(member).kind is .Member | .Index && a.js(member).a == used {
+    callee = member
+    parent = a.parent(parent)
+  }
+  parent is .Js(call) && a.js(call).kind == .Call && a.js(call).a == callee && a.rune(scope, call) != .None
+}
+
+priv fn part(text: [u8], start: u64, end: u64) -> [u8] { text[start..end] }
+
+/// The name of a component by its file, or by its folder for an `index.svelte`.
+priv fn name_from_file(filename: [u8]) -> str {
+  let base = file_name(filename)
+  let folder = ""
+  if base.len() < filename.len() { folder = file_name(filename[..filename.len() - base.len() - 1]) }
+  let name = base.clone()
+  let end = std.bytes.find(base, 0, base.len(), b".svelte")
+  if end < base.len() { name = "${std.text.from_utf8_lossy(part(base, 0, end))}${std.text.from_utf8_lossy(part(base, end + 7, base.len()))}" }
+  if name == "index" && folder.len() > 0 && folder != "src" { name = folder }
+  let width = 0u64
+  if name.len() > 0 { width = runes.js.decode(name, 0).width }
+  let start = std.text.from_utf8_lossy(part(name, 0, width))
+  let rest = std.text.from_utf8_lossy(part(name, width, name.len()))
+  "${std.text.upper(start)}$rest"
+}
+
+priv fn name_component(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  a.file_name = name_from_file(a.options.filename ?? "(unknown)")
+  let name = a.options.name ?? a.file_name.clone()
+  if name.starts_with("$$") { name = "_$name" }
+  a.component_name = a.generate(a.scopes.module, name)
+}
+
+priv fn warn_about_options(mut a: Analysis) {
+  let options = a.component.options.node
+  let .Some(element) = element_of(a, options) else { return }
+  let start = a.component.node(options).start
+  let before: Vec<u32> = []
+  for id in a.component.siblings(a.component.first(a.component.fragment)) {
+    before.push(id)
+    if a.component.node(id).end == start { break }
+  }
+  let found = before.len() > 0 && a.component.node(before[before.len() - 1]).end == start
+  let codes = if found { template_ignores(mut a, before, .Some(start)) } else { [] }
+  let previous = add_ignores(mut a, codes)
+  for id in a.component.siblings(element.attributes) {
+    let node = a.component.node(id)
+    let .Attribute(attribute) = node.data else { continue }
+    let name = a.component.slice(attribute.name)
+    if name.eq("accessors") { a.warn(.None, runes.diagnostics.warnings.options_deprecated_accessors(node.start, node.end)) }
+    if name.eq("customElement") && !a.options.custom_element {
+      a.warn(.None, runes.diagnostics.warnings.options_missing_custom_element(node.start, node.end))
+    }
+    if name.eq("immutable") { a.warn(.None, runes.diagnostics.warnings.options_deprecated_immutable(node.start, node.end)) }
+  }
+  restore_ignores(mut a, previous)
+}
+
+/// Finds the nodes that JavaScript comments belong to, if a comment turns warnings off.
+priv fn attach_ignores(mut a: Analysis) {
+  let used = std.slice.any(a.component.js.comments) { comment =>
+    let text = a.component.js.slice(comment.span)
+    std.bytes.find(text, 0, text.len(), b"svelte-ignore") < text.len()
+  }
+  if !used { return }
+  for i in 1..a.scopes.parents.len() {
+    let id = i.to_u32()
+    if a.scopes.parents[i] is .Template(_) || a.js(id).kind == .Program { a.component.js.attach_comments(id, mut a.ignores.comments) }
+  }
+}
+
+priv fn walk_script(mut a: Analysis, script: u32, section: Section, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let .Js(program) = program(a, script) else { return }
+  a.seen_props = false
+  let codes = script_ignores(mut a, script)
+  let previous = add_ignores(mut a, codes)
+  visit_js(mut a, program, State { section, scope, depth: a.scopes.depth(scope) })?
+  restore_ignores(mut a, previous)
+}
+
+/// Warns about variables that are assigned to and used in the template, but aren't state.
+priv fn warn_about_updates(mut a: Analysis) {
+  for scope in [a.scopes.module, a.scopes.instance] {
+    for name in a.scopes.scopes[scope.to_u64()].declarations.keys() {
+      let i = (a.scopes.scopes[scope.to_u64()].declarations.lookup(name) ?? 0).to_u64()
+      if a.scopes.bindings[i].kind != .Normal || !a.scopes.bindings[i].reassigned { continue }
+      let used = false
+      for reference in a.scopes.bindings[i].references { if is_read_by_template(a, reference) { used = true } }
+      if !used { continue }
+      let node = a.scopes.bindings[i].node
+      let span = a.js(node).span
+      a.warn(.Js(node), runes.diagnostics.warnings.non_reactive_update(span.start, span.end, a.name(name)))
+    }
+  }
+}
+
+/// Whether the template uses an identifier outside of functions. `bind:this` only counts in blocks,
+/// where the element can change.
+priv fn is_read_by_template(a: Analysis, id: u32) -> bool {
+  let in_function = false
+  let in_block = false
+  let in_this = false
+  let node = a.parent(.Js(id))
+  let root = Ref.None
+  while !(node is .None) {
+    if kind_of(a, node).is_function() { in_function = true }
+    if node is .Template(t) {
+      match a.data(t) {
+        .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } => in_block = true
+        .Directive(directive) if directive.kind == .Bind && a.component.slice(directive.name).eq("this") => in_this = true
+        _ => {}
+      }
+    }
+    root = node
+    node = a.parent(node)
+  }
+  if root != .Template(a.component.fragment) { return false }
+  if in_this { in_block } else { !in_function }
+}
+
+/// `<script context="module">` is now `<script module>`.
+priv fn warn_about_context(mut a: Analysis) {
+  let .Script(script) = a.data(a.component.module) else { return }
+  for id in a.component.siblings(script.attributes) {
+    let node = a.component.node(id)
+    if !(node.data is .Attribute(attribute) && a.component.slice(attribute.name).eq("context")) { continue }
+    a.warn(.Js(script.program), runes.diagnostics.warnings.script_context_deprecated(node.start, node.end))
+    return
+  }
+}
+
+priv fn check_module_exports(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let .Js(program) = program(a, a.component.module) else { return }
+  for id in a.component.js.list(a.js(program).a).to_vec() {
+    let statement = a.js(id)
+    if statement.kind != .ExportNamed || statement.c != NONE || statement.b == NONE { continue }
+    for specifier in a.component.js.list(statement.b).to_vec() {
+      let local = a.js(a.js(specifier).a)
+      if local.kind != .Identifier { continue }
+      let binding = a.scopes.get(a.scopes.module, local.a)
+      if binding != NONE {
+        // Then the style has to stay even if the component itself is not used.
+        if local_snippet(a, binding) != NONE { a.css_has_global = true }
+        continue
+      }
+      let span = a.js(specifier).span
+      let is_snippet = a.snippets.any({ snippet => a.data(snippet) is .SnippetBlock(block) && a.js(block.name).a == local.a })
+      if is_snippet { fail runes.diagnostics.errors.snippet_invalid_export(span.start, span.end) }
+      fail runes.diagnostics.errors.export_undefined(span.start, span.end, a.name(local.a))
+    }
+  }
+}
+
+priv fn slot_conflict(a: Analysis) -> runes.diagnostics.Diagnostic {
+  for name in a.slot_names.keys_view() {
+    let node = a.component.node(a.slot_names.lookup(name) ?? NONE)
+    return runes.diagnostics.errors.slot_snippet_conflict(node.start, node.end)
+  }
+  let source = a.component.js.source[..]
+  let at = std.bytes.find(source, 0, source.len(), b"$$slot").to_u32()
+  runes.diagnostics.errors.slot_snippet_conflict(at, at)
+}
+
+/// Finds out which elements the style is for.
+priv fn analyze_style(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let .Some(css) = a.component.css else { return }
+  let style = runes.css.analyze(css, a.component.js.source)?
+  let scoped = runes.prune.prune(a.component, css, mut style, a.renderers)?
+  let warnings = runes.css.warn_unused(css, a.component.js.source, style)
+  for id in a.elements {
+    if !scoped.get(id.to_u64()) { continue }
+    let data = a.element_data.lookup(id) ?? ElementData {}
+    a.element_data.insert(id, ElementData { scoped: true, ..data })
+  }
+  if style.has_global { a.css_has_global = true }
+  a.style = .Some(style)
+  let codes: Vec<str> = []
+  if a.data(a.component.style) is .Style(element) && a.data(element.comment) is .Comment(span) {
+    let text = a.component.slice(span).to_vec()
+    read_ignores(mut a, a.component.node(element.comment).start, text, mut codes)
+  }
+  if !codes.any({ code => code == "css_unused_selector" }) { a.warnings.append_move(move warnings) }
+}
+
+/// Adds the attributes that the class of the style and the directives need.
+priv fn finish_elements(mut a: Analysis) {
+  for id in a.elements.clone() {
+    let data = a.element_data.lookup(id) ?? ElementData {}
+    if data.scoped && a.is_custom_element(id) { mark_dynamic(mut a, .Template(id)) }
+    let .Some(element) = element_of(a, id) else { continue }
+    let has_class = false
+    let has_style = false
+    let needs_class = data.scoped
+    let needs_style = false
+    let has_spread = false
+    for item in a.component.siblings(element.attributes) {
+      match a.data(item) {
+        .SpreadAttribute { .. } => {
+          has_spread = true
+          break
+        }
+        .Attribute(attribute) => {
+          let name = runes.css.lower(a.component.slice(attribute.name))
+          if name[..].eq("class") { has_class = true }
+          if name[..].eq("style") { has_style = true }
+        }
+        .Directive(directive) => if directive.kind == .Class { needs_class = true }
+        .StyleDirective(_) => needs_style = true
+        _ => {}
+      }
+    }
+    // The spread adds the class by itself.
+    if has_spread { continue }
+    if needs_class && !has_class { a.component.add_empty_attribute(id, "class") }
+    if needs_style && !has_style { a.component.add_empty_attribute(id, "style") }
+  }
+}

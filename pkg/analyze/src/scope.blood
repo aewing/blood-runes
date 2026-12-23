@@ -195,7 +195,7 @@ pub fn Analysis.create_scopes(mut a: Analysis, root: Ref, parent: u32, instance:
   let w = Walk { uses: [], updates: [], implicit: [], instance, nested: parent != NONE }
   if !(root is .None) {
     a.scopes.of_node.insert(root, scope)
-    visit(mut a, mut w, root, .None, scope)?
+    scan(mut a, mut w, root, .None, scope)?
   }
   for id in w.implicit {
     if a.scopes.get(scope, a.js(id).a) == NONE { let _ = a.declare(scope, id, .LegacyReactive, .Let, .None)? }
@@ -225,25 +225,25 @@ priv fn open_at(mut a: Analysis, node: Ref, parent: u32, porous: bool) -> u32 {
   scope
 }
 
-priv fn visit(mut a: Analysis, mut w: Walk, node: Ref, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
+priv fn scan(mut a: Analysis, mut w: Walk, node: Ref, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
   match node {
     .None => {}
     .Js(id) => {
       set_parent(mut a, id, parent)
-      visit_js(mut a, mut w, id, parent, scope)?
+      scan_js(mut a, mut w, id, parent, scope)?
     }
-    .Template(id) => visit_template(mut a, mut w, id, scope)?
+    .Template(id) => scan_template(mut a, mut w, id, scope)?
   }
 }
 
-priv fn visit_child(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
-  if id != NONE { visit(mut a, mut w, .Js(id), parent, scope)? }
+priv fn scan_child(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  if id != NONE { scan(mut a, mut w, .Js(id), parent, scope)? }
 }
 
-priv fn visit_children(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+priv fn scan_children(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
   let children: Vec<u32> = []
   a.component.js.children(id, mut children)
-  for child in children { visit(mut a, mut w, .Js(child), .Js(id), scope)? }
+  for child in children { scan(mut a, mut w, .Js(child), .Js(id), scope)? }
 }
 
 priv fn declare_pattern(mut a: Analysis, scope: u32, pattern: u32, kind: BindingKind, declaration: DeclarationKind)
@@ -251,7 +251,7 @@ priv fn declare_pattern(mut a: Analysis, scope: u32, pattern: u32, kind: Binding
   for id in a.component.js.identifiers(pattern) { let _ = a.declare(scope, id, kind, declaration, .None)? }
 }
 
-priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
+priv fn scan_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
   let node = a.js(id)
   match node.kind {
     .Identifier => {
@@ -266,7 +266,7 @@ priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32)
     }
     .Labeled => {
       let top = parent is .Js(outer) && a.js(outer).kind == .Program
-      if !w.instance || !top || !a.text(a.js(node.a).a).eq("$") { return visit_children(mut a, mut w, id, scope)? }
+      if !w.instance || !top || !a.text(a.js(node.a).a).eq("$") { return scan_children(mut a, mut w, id, scope)? }
       let inner = open_at(mut a, .Js(id), scope, false)
       let body = a.js(node.b)
       if body.kind == .ExpressionStatement && a.js(body.a).kind == .Assign {
@@ -274,15 +274,15 @@ priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32)
           if !a.text(a.js(name).a).starts_with("$") { w.implicit.push(name) }
         }
       }
-      visit_children(mut a, mut w, id, inner)?
+      scan_children(mut a, mut w, id, inner)?
     }
     .Assign => {
       w.updates.push(Update { scope, target: node.a, value: .Js(node.b) })
-      visit_children(mut a, mut w, id, scope)?
+      scan_children(mut a, mut w, id, scope)?
     }
     .Update => {
       w.updates.push(Update { scope, target: node.a, value: .Js(node.a) })
-      visit_children(mut a, mut w, id, scope)?
+      scan_children(mut a, mut w, id, scope)?
     }
     .Import => {
       for specifier in a.component.js.list(node.a).to_vec() {
@@ -300,7 +300,7 @@ priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32)
       for parameter in a.component.js.list(node.b).to_vec() {
         declare_pattern(mut a, inner, parameter, .Normal, if a.js(parameter).kind == .Rest { .RestParam } else { .Param })?
       }
-      visit_children(mut a, mut w, id, inner)?
+      scan_children(mut a, mut w, id, inner)?
     }
     .For | .ForIn | .ForOf | .Switch => {
       if node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT) && w.nested && a.scopes.depth(scope) == 1
@@ -308,20 +308,20 @@ priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32)
         w.updates.push(Update { scope, target: node.a, value: .None })
       }
       let inner = open_at(mut a, .Js(id), scope, true)
-      visit_children(mut a, mut w, id, inner)?
+      scan_children(mut a, mut w, id, inner)?
     }
     .Block => {
       let body = parent is .Js(outer) && a.js(outer).kind.is_function()
       let inner = open_at(mut a, .Js(id), scope, !body)
-      visit_children(mut a, mut w, id, inner)?
+      scan_children(mut a, mut w, id, inner)?
     }
     .StaticBlock => {
       let inner = open_at(mut a, .Js(id), scope, false)
-      visit_children(mut a, mut w, id, inner)?
+      scan_children(mut a, mut w, id, inner)?
     }
     .ClassDeclaration => {
       if node.a != NONE { let _ = a.declare(scope, node.a, .Normal, .Let, .Js(id))? }
-      visit_children(mut a, mut w, id, scope)?
+      scan_children(mut a, mut w, id, scope)?
     }
     .VariableDeclaration => {
       let constant = parent is .Template(outer) && a.data(outer) is .ConstTag { .. }
@@ -345,68 +345,68 @@ priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32)
         }
         a.scopes.declarators.insert(.Js(declarator), bindings)
       }
-      visit_children(mut a, mut w, id, scope)?
+      scan_children(mut a, mut w, id, scope)?
     }
     .CatchClause => {
-      if node.a == NONE { return visit_children(mut a, mut w, id, scope)? }
+      if node.a == NONE { return scan_children(mut a, mut w, id, scope)? }
       let inner = open_at(mut a, .Js(id), scope, true)
       declare_pattern(mut a, inner, node.a, .Normal, .Let)?
-      visit_children(mut a, mut w, id, inner)?
+      scan_children(mut a, mut w, id, inner)?
     }
-    _ => visit_children(mut a, mut w, id, scope)?
+    _ => scan_children(mut a, mut w, id, scope)?
   }
 }
 
-priv fn visit_siblings(mut a: Analysis, mut w: Walk, first: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
-  for id in a.component.siblings(first) { visit_template(mut a, mut w, id, scope)? }
+priv fn scan_siblings(mut a: Analysis, mut w: Walk, first: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  for id in a.component.siblings(first) { scan_template(mut a, mut w, id, scope)? }
 }
 
-priv fn visit_value(mut a: Analysis, mut w: Walk, value: runes.template.Value, scope: u32) fails { runes.diagnostics.Diagnostic } {
+priv fn scan_value(mut a: Analysis, mut w: Walk, value: runes.template.Value, scope: u32) fails { runes.diagnostics.Diagnostic } {
   match value {
-    .Expression(first) | .Parts(first) => visit_siblings(mut a, mut w, first, scope)?
+    .Expression(first) | .Parts(first) => scan_siblings(mut a, mut w, first, scope)?
     .True => {}
   }
 }
 
-priv fn visit_template(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+priv fn scan_template(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
   let here = Ref.Template(id)
   if id == NONE { return }
   match a.data(id) {
     .None | .Text(_) | .Comment(_) | .Script(_) | .Style(_) => {}
     .Fragment(fragment) => {
       let inner = open_at(mut a, here, scope, fragment.transparent)
-      visit_siblings(mut a, mut w, fragment.first, inner)?
+      scan_siblings(mut a, mut w, fragment.first, inner)?
     }
     .ExpressionTag { expression } | .HtmlTag { expression } | .RenderTag { expression } | .SpreadAttribute { expression }
-      | .AttachTag { expression } => visit_child(mut a, mut w, expression, here, scope)?
-    .ConstTag { declaration } | .DeclarationTag { declaration } => visit_child(mut a, mut w, declaration, here, scope)?
+      | .AttachTag { expression } => scan_child(mut a, mut w, expression, here, scope)?
+    .ConstTag { declaration } | .DeclarationTag { declaration } => scan_child(mut a, mut w, declaration, here, scope)?
     .DebugTag { names } => {
-      for name in a.component.list(names).to_vec() { visit_child(mut a, mut w, name, here, scope)? }
+      for name in a.component.list(names).to_vec() { scan_child(mut a, mut w, name, here, scope)? }
     }
     .IfBlock(block) => {
-      visit_child(mut a, mut w, block.condition, here, scope)?
-      visit_template(mut a, mut w, block.consequent, scope)?
-      visit_template(mut a, mut w, block.alternate, scope)?
+      scan_child(mut a, mut w, block.condition, here, scope)?
+      scan_template(mut a, mut w, block.consequent, scope)?
+      scan_template(mut a, mut w, block.alternate, scope)?
     }
     .KeyBlock { expression, fragment } => {
-      visit_child(mut a, mut w, expression, here, scope)?
-      visit_template(mut a, mut w, fragment, scope)?
+      scan_child(mut a, mut w, expression, here, scope)?
+      scan_template(mut a, mut w, fragment, scope)?
     }
-    .EachBlock(block) => visit_each(mut a, mut w, id, block, scope)?
+    .EachBlock(block) => scan_each(mut a, mut w, id, block, scope)?
     .AwaitBlock(block) => {
-      visit_child(mut a, mut w, block.expression, here, scope)?
-      visit_template(mut a, mut w, block.pending, scope)?
-      visit_result(mut a, mut w, block.fulfilled, block.value, here, scope)?
-      visit_result(mut a, mut w, block.rejected, block.error, here, scope)?
+      scan_child(mut a, mut w, block.expression, here, scope)?
+      scan_template(mut a, mut w, block.pending, scope)?
+      scan_result(mut a, mut w, block.fulfilled, block.value, here, scope)?
+      scan_result(mut a, mut w, block.rejected, block.error, here, scope)?
     }
     .SnippetBlock(block) => {
       let _ = a.declare(scope, block.name, .Normal, .Function, here)?
       let inner = open_at(mut a, here, scope, false)
       let parameters = a.component.js.list(block.parameters).to_vec()
       for parameter in parameters { declare_pattern(mut a, inner, parameter, .Snippet, .Let)? }
-      visit_child(mut a, mut w, block.name, here, inner)?
-      for parameter in parameters { visit_child(mut a, mut w, parameter, here, inner)? }
-      visit_template(mut a, mut w, block.body, inner)?
+      scan_child(mut a, mut w, block.name, here, inner)?
+      for parameter in parameters { scan_child(mut a, mut w, parameter, here, inner)? }
+      scan_template(mut a, mut w, block.body, inner)?
       // The parameters and what the body declares end up in the same function.
       let body = a.scopes.at(.Template(block.body)).to_u64()
       for name in a.scopes.scopes[body].declarations.keys_view() {
@@ -416,31 +416,31 @@ priv fn visit_template(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails 
         fail runes.diagnostics.errors.declaration_duplicate(span.start, span.end, a.name(name))
       }
     }
-    .Element(element) => visit_element(mut a, mut w, id, element, scope)?
-    .Attribute(attribute) => visit_value(mut a, mut w, attribute.value, scope)?
+    .Element(element) => scan_element(mut a, mut w, id, element, scope)?
+    .Attribute(attribute) => scan_value(mut a, mut w, attribute.value, scope)?
     .StyleDirective(directive) => {
       if directive.value is .True {
         let name = a.component.slice(directive.name).to_vec()
         let node = make_identifier(mut a, name, runes.js.Span.nowhere(), here)
         a.reference(scope, node)
       }
-      visit_value(mut a, mut w, directive.value, scope)?
+      scan_value(mut a, mut w, directive.value, scope)?
     }
     .Directive(directive) => match directive.kind {
       .Animate | .In | .Out | .Transition | .Use => {
         let name = a.component.slice(directive.name).to_vec()
         let node = make_identifier(mut a, first_name(name), runes.js.Span.nowhere(), here)
         a.reference(scope, node)
-        visit_child(mut a, mut w, directive.expression, here, scope)?
+        scan_child(mut a, mut w, directive.expression, here, scope)?
       }
-      .Let => visit_let(mut a, id, directive, scope)?
+      .Let => scan_let(mut a, id, directive, scope)?
       .Bind => {
         if directive.expression != NONE && a.js(directive.expression).kind != .Sequence {
           w.updates.push(Update { scope, target: directive.expression, value: .Js(directive.expression) })
         }
-        visit_child(mut a, mut w, directive.expression, here, scope)?
+        scan_child(mut a, mut w, directive.expression, here, scope)?
       }
-      .Class | .On => visit_child(mut a, mut w, directive.expression, here, scope)?
+      .Class | .On => scan_child(mut a, mut w, directive.expression, here, scope)?
     }
   }
 }
@@ -452,7 +452,7 @@ priv fn first_name(name: [u8]) -> Vec<u8> {
   name[..end].to_vec()
 }
 
-priv fn visit_let(mut a: Analysis, id: u32, directive: runes.template.Directive, scope: u32) fails { runes.diagnostics.Diagnostic } {
+priv fn scan_let(mut a: Analysis, id: u32, directive: runes.template.Directive, scope: u32) fails { runes.diagnostics.Diagnostic } {
   let here = Ref.Template(id)
   let names: Vec<u32> = []
   if directive.expression == NONE {
@@ -487,25 +487,25 @@ priv fn add_destructured(tree: runes.js.Tree, id: u32, mut out: Vec<u32>) {
 }
 
 /// A `then` or `catch` part. Its pattern has a scope of its own, for the function that takes it apart.
-priv fn visit_result(mut a: Analysis, mut w: Walk, fragment: u32, pattern: u32, block: Ref, scope: u32)
+priv fn scan_result(mut a: Analysis, mut w: Walk, fragment: u32, pattern: u32, block: Ref, scope: u32)
   fails { runes.diagnostics.Diagnostic } {
   if fragment == NONE { return }
-  visit_template(mut a, mut w, fragment, scope)?
+  scan_template(mut a, mut w, fragment, scope)?
   if pattern == NONE { return }
   let body = a.scopes.at(.Template(fragment))
   let value = open_at(mut a, .Js(pattern), scope, false)
-  visit(mut a, mut w, .Js(pattern), block, value)?
+  scan(mut a, mut w, .Js(pattern), block, value)?
   for id in a.component.js.identifiers(pattern) {
     let _ = a.declare(body, id, .Template, .Const, .None)?
     let _ = a.declare(value, id, .Normal, .Const, .None)?
   }
 }
 
-priv fn visit_each(mut a: Analysis, mut w: Walk, id: u32, block: runes.template.EachBlock, outer: u32)
+priv fn scan_each(mut a: Analysis, mut w: Walk, id: u32, block: runes.template.EachBlock, outer: u32)
   fails { runes.diagnostics.Diagnostic } {
   let here = Ref.Template(id)
-  visit_child(mut a, mut w, block.expression, here, outer)?
-  visit_template(mut a, mut w, block.fallback, outer)?
+  scan_child(mut a, mut w, block.expression, here, outer)?
+  scan_template(mut a, mut w, block.fallback, outer)?
   let scope = open_at(mut a, here, outer, false)
   if block.pattern != NONE {
     let rest: Vec<u32> = []
@@ -514,15 +514,15 @@ priv fn visit_each(mut a: Analysis, mut w: Walk, id: u32, block: runes.template.
       let binding = a.declare(scope, name, .Each, .Const, .None)?
       a.scopes.bindings[binding.to_u64()].inside_rest = rest.contains(name)
     }
-    visit_child(mut a, mut w, block.pattern, here, scope)?
+    scan_child(mut a, mut w, block.pattern, here, scope)?
   }
   if block.index is .Some(span) {
     let name = a.component.slice(span).to_vec()
     let node = make_identifier(mut a, name, runes.js.Span.nowhere(), here)
     let _ = a.declare(scope, node, if is_keyed(a, block) { .Template } else { .Static }, .Const, here)?
   }
-  visit_child(mut a, mut w, block.key, here, scope)?
-  visit_siblings(mut a, mut w, a.component.first(block.body), scope)?
+  scan_child(mut a, mut w, block.key, here, scope)?
+  scan_siblings(mut a, mut w, a.component.first(block.body), scope)?
   let index = a.unique("$$$$index")
   a.scopes.each_index.insert(id, index)
 }
@@ -543,17 +543,17 @@ priv fn add_rest_names(tree: runes.js.Tree, id: u32, inside: bool, mut out: Vec<
   for child in children { add_rest_names(tree, child, inside || kind == .Rest, mut out) }
 }
 
-priv fn visit_element(mut a: Analysis, mut w: Walk, id: u32, element: runes.template.Element, scope: u32)
+priv fn scan_element(mut a: Analysis, mut w: Walk, id: u32, element: runes.template.Element, scope: u32)
   fails { runes.diagnostics.Diagnostic } {
   let here = Ref.Template(id)
-  if element.kind.is_component() { return visit_component(mut a, mut w, id, element, scope)? }
+  if element.kind.is_component() { return scan_component(mut a, mut w, id, element, scope)? }
   let inner = if element.kind is .Regular | .SvelteElement | .SvelteFragment | .Slot { open_at(mut a, here, scope, false) } else { scope }
-  visit_siblings(mut a, mut w, element.attributes, inner)?
-  visit_template(mut a, mut w, element.fragment, inner)?
-  if element.this is .Expression(expression) { visit_child(mut a, mut w, expression, here, inner)? }
+  scan_siblings(mut a, mut w, element.attributes, inner)?
+  scan_template(mut a, mut w, element.fragment, inner)?
+  if element.this is .Expression(expression) { scan_child(mut a, mut w, expression, here, inner)? }
 }
 
-priv fn visit_component(mut a: Analysis, mut w: Walk, id: u32, element: runes.template.Element, scope: u32)
+priv fn scan_component(mut a: Analysis, mut w: Walk, id: u32, element: runes.template.Element, scope: u32)
   fails { runes.diagnostics.Diagnostic } {
   let here = Ref.Template(id)
   if element.kind == .Component {
@@ -565,14 +565,14 @@ priv fn visit_component(mut a: Analysis, mut w: Walk, id: u32, element: runes.te
   let default_slot = a.intern("default")
   let default_scope = a.scopes.open(scope, false)
   a.scopes.of_slot.insert((id, default_slot), default_scope)
-  if element.this is .Expression(expression) { visit_child(mut a, mut w, expression, here, scope)? }
+  if element.this is .Expression(expression) { scan_child(mut a, mut w, expression, here, scope)? }
 
   // With a `slot` attribute, `let:` is about the component itself and not about its children.
   let own_slot = slot_name(mut a, id) ?? NONE
   let inner = if own_slot != NONE { scope } else { default_scope }
   for attribute in a.component.siblings(element.attributes) {
     let is_let = a.data(attribute) is .Directive(directive) && directive.kind == .Let
-    visit_template(mut a, mut w, attribute, if is_let { inner } else { scope })?
+    scan_template(mut a, mut w, attribute, if is_let { inner } else { scope })?
   }
   for child in a.component.siblings(a.component.first(element.fragment)) {
     let child_scope = inner
@@ -580,7 +580,7 @@ priv fn visit_component(mut a: Analysis, mut w: Walk, id: u32, element: runes.te
       child_scope = a.scopes.open(scope, false)
       a.scopes.of_slot.insert((id, slot), child_scope)
     }
-    visit_template(mut a, mut w, child, child_scope)?
+    scan_template(mut a, mut w, child, child_scope)?
   }
 }
 

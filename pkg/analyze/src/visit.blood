@@ -1,0 +1,566 @@
+namespace runes.analyze
+
+// The main walk. Each function follows the visitor of the same name in Svelte's 2-analyze/visitors,
+// because the order of the steps decides which error or warning comes first.
+
+/// The part of the component that the walk is in.
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Section {
+  /// A `.svelte.js` module.
+  File
+  Module
+  Instance
+  Template
+}
+
+/// What the nodes around the current one decide. Ids of lists are 0 for none.
+@derive(Copy)
+priv struct State {
+  section: Section
+  scope: u32
+  /// The function depth of the scope the walk started in, and more inside functions and `$derived`.
+  depth: u32
+  /// The metadata that expressions add to.
+  expression: u32 = 0
+  /// The class whose fields `this` has.
+  class: u32 = 0
+  /// The element around, unless a component or snippet is in between.
+  parent_element: u32 = 0
+  /// The function depth of the declaration tag around.
+  tag_depth: Option<u32> = .None
+  in_declaration_tag: bool = false
+  /// The set of slots that have content, in `filled_slots`.
+  slots: u32 = 0
+  /// The promises of the current fragment, in `promise_lists`.
+  promises: u32 = 0
+}
+
+/// The parent of a node as its visitor sees it. The parts of `{@const}` and `{@render}` tags are
+/// visited without the declaration and the call in between.
+priv fn outer(a: Analysis, node: Ref) -> Ref {
+  let parent = a.parent(node)
+  let .Js(id) = parent else { return parent }
+  let above = a.parent(parent)
+  let kind = a.js(id).kind
+  if kind == .Declarator {
+    let tag = a.parent(above)
+    if tag is .Template(t) && a.data(t) is .ConstTag { .. } { return tag }
+  }
+  if kind == .Call {
+    if above is .Js(chain) && a.js(chain).kind == .Chain { above = a.parent(above) }
+    if above is .Template(t) && a.data(t) is .RenderTag { .. } { return above }
+  }
+  parent
+}
+
+/// The kind of a JavaScript node, or `None` for one of the template.
+priv fn kind_of(a: Analysis, node: Ref) -> runes.js.NodeKind {
+  match node {
+    .Js(id) => a.js(id).kind
+    _ => .None
+  }
+}
+
+/// The fragments around a node can't be plain HTML.
+priv fn mark_dynamic(mut a: Analysis, node: Ref) {
+  let id = a.parent(node)
+  loop {
+    match id {
+      .None => return
+      .Js(_) => {}
+      .Template(t) => if a.data(t) is .Fragment(_) && !a.dynamic.insert(t) { return }
+    }
+    id = a.parent(id)
+  }
+}
+
+priv fn visit_js(mut a: Analysis, id: u32, state: State) fails { runes.diagnostics.Diagnostic } {
+  if id == NONE { return }
+  let here = Ref.Js(id)
+  let ignores = js_ignores(mut a, id)
+  let previous = add_ignores(mut a, ignores)
+  remember_ignores(mut a, here)
+  let s = state
+  let scope = a.scopes.at(here)
+  if scope != NONE { s.scope = scope }
+  match a.js(id).kind {
+    .Identifier => visit_identifier(mut a, id, s)?
+    .Member | .Index => visit_member(mut a, id, s)?
+    .Call => visit_call(mut a, id, s)?
+    .New => visit_new(mut a, id, s)?
+    .FunctionDeclaration | .FunctionExpression | .Arrow => visit_function(mut a, id, s)?
+    .Assign | .Update => {
+      validate_assignment(mut a, here, a.js(id).a, s)?
+      if s.expression != NONE { a.expressions[s.expression.to_u64()].has_assignment = true }
+      visit_js_children(mut a, id, s)?
+    }
+    .Await => visit_await(mut a, id, s)?
+    .ForOf => {
+      let node = a.js(id)
+      if !node.has(runes.js.FLAG_AWAIT) { visit_js_children(mut a, id, s)? } else {
+        if s.section == .Instance && s.depth == 1 && a.js(node.a).kind != .VariableDeclaration {
+          for target in a.component.js.targets(node.a) { validate_assignment(mut a, here, target, s)? }
+        }
+        visit_await(mut a, id, s)?
+      }
+    }
+    .Spread => {
+      if s.expression != NONE {
+        a.expressions[s.expression.to_u64()].has_call = true
+        a.expressions[s.expression.to_u64()].has_state = true
+      }
+      visit_js_children(mut a, id, s)?
+    }
+    .TaggedTemplate => {
+      if s.expression != NONE && !is_pure(a, a.js(id).a, s.scope) {
+        a.expressions[s.expression.to_u64()].has_call = true
+        a.expressions[s.expression.to_u64()].has_state = true
+      }
+      visit_js_children(mut a, id, s)?
+    }
+    .String | .TemplateElement => {
+      let node = a.js(id)
+      if !node.has(runes.js.FLAG_UNCOOKED) && has_direction_character(a.text(node.a)) {
+        a.warn(here, runes.diagnostics.warnings.bidirectional_control_characters(node.span.start, node.span.end))
+      }
+    }
+    .Declarator => visit_declarator(mut a, id, s)?
+    .Import => check_import(a, id)?
+    .ExportNamed => visit_export(mut a, id, s)?
+    .ExportSpecifier => visit_export_specifier(mut a, id, s)?
+    .ExportDefault => {
+      let node = a.js(id)
+      if s.section != .File { fail runes.diagnostics.errors.module_illegal_default_export(node.span.start, node.span.end) }
+      if a.js(node.a).kind == .Identifier { validate_export(a, id, s.scope, a.js(node.a).a)? }
+      visit_js_children(mut a, id, s)?
+    }
+    .Labeled => {
+      let node = a.js(id)
+      if a.text(a.js(node.a).a).eq("$$") && s.section == .Instance && kind_of(a, a.parent(here)) == .Program {
+        fail runes.diagnostics.errors.legacy_reactive_statement_invalid(node.span.start, node.span.end)
+      }
+      visit_js_children(mut a, id, s)?
+    }
+    .ClassBody => visit_class_body(mut a, id, s)?
+    .ClassDeclaration => {
+      let node = a.js(id)
+      if node.a != NONE { validate_name(a, a.scopes.get(s.scope, a.js(node.a).a), 0)? }
+      if a.scopes.depth(s.scope) > (if s.section == .Module { 0 } else { 1 }) {
+        a.warn(here, runes.diagnostics.warnings.perf_avoid_nested_class(node.span.start, node.span.end))
+      }
+      visit_js_children(mut a, id, s)?
+    }
+    .Field => {
+      let node = a.js(id)
+      if node.b != NONE && state_field(a, s.class, id) is .Some(field) && field.node != id && node.span.start < a.js(field.node).span.start {
+        fail runes.diagnostics.errors.state_field_invalid_assignment(node.span.start, node.span.end)
+      }
+      visit_js_children(mut a, id, s)?
+    }
+    _ => visit_js_children(mut a, id, s)?
+  }
+  restore_ignores(mut a, previous)
+}
+
+priv fn visit_js_children(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { visit_js(mut a, child, s)? }
+}
+
+/// Whether text has characters that change its direction, which can hide what code does.
+priv fn has_direction_character(text: [u8]) -> bool {
+  let i = 0u64
+  while i + 2 < text.len() {
+    if is_direction_character(text, i) { return true }
+    i += 1
+  }
+  false
+}
+
+/// U+202A to U+202E and U+2066 to U+2069.
+priv fn is_direction_character(text: [u8], i: u64) -> bool {
+  if i + 2 >= text.len() || text[i] != 0xe2 { return false }
+  text[i + 1] == 0x80 && text[i + 2] >= 0xaa && text[i + 2] <= 0xae || text[i + 1] == 0x81 && text[i + 2] >= 0xa6 && text[i + 2] <= 0xa9
+}
+
+priv fn visit_function(mut a: Analysis, id: u32, state: State) fails { runes.diagnostics.Diagnostic } {
+  let s = state
+  let node = a.js(id)
+  if node.kind == .FunctionDeclaration && node.a != NONE { validate_name(a, a.scopes.get(s.scope, a.js(node.a).a), 0)? }
+  if s.expression != NONE {
+    let names = a.scopes.scopes[s.scope.to_u64()].references.keys()
+    for name in names {
+      let binding = a.scopes.get(s.scope, name)
+      if binding != NONE && a.scopes.bindings[binding.to_u64()].scope != s.scope {
+        add_once(mut a.expressions[s.expression.to_u64()].references, binding)
+      }
+    }
+  }
+  s.depth = std.num.max(a.scopes.depth(s.scope), s.depth) + 1
+  s.expression = NONE
+  visit_js_children(mut a, id, s)?
+}
+
+priv fn visit_await(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let suspends = s.section == .Instance && s.depth == 1
+  if s.expression != NONE {
+    a.expressions[s.expression.to_u64()].has_await = true
+    suspends = true
+  }
+  if suspends && !a.options.experimental_async {
+    let span = a.js(id).span
+    fail runes.diagnostics.errors.experimental_async(span.start, span.end)
+  }
+  visit_js_children(mut a, id, s)?
+}
+
+priv fn visit_member(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let object = a.js(node.a)
+  let property = a.js(node.b)
+  if object.kind == .Identifier && property.kind == .Identifier && a.text(property.a).starts_with("$$$$") {
+    let binding = a.scopes.get(s.scope, object.a)
+    if binding != NONE && a.scopes.bindings[binding.to_u64()].kind == .RestProp {
+      fail runes.diagnostics.errors.props_illegal_name(property.span.start, property.span.end)
+    }
+  }
+  // Reading a private field through a function would break the `?.` chain.
+  if property.kind == .PrivateName && s.class != NONE && is_optional_chain(a, id) {
+    let _ = a.classes[s.class.to_u64()].private.modify(property.a) { mut field =>
+      if field.getter is .None { field.getter = .Some(0) }
+    }
+  }
+  if s.expression != NONE {
+    a.expressions[s.expression.to_u64()].has_member = true
+    if !is_pure(a, id, s.scope) { a.expressions[s.expression.to_u64()].has_state = true }
+  }
+  if !is_safe(a, id, s.scope) { a.needs_context = true }
+  visit_js_children(mut a, id, s)?
+}
+
+/// Whether a chain that ends here can stop early because of a `?.` in it.
+priv fn is_optional_chain(a: Analysis, node: u32) -> bool {
+  let id = node
+  while a.js(id).kind is .Member | .Index | .Call {
+    if a.js(id).has(runes.js.FLAG_OPTIONAL) { return true }
+    id = a.js(id).a
+  }
+  false
+}
+
+priv fn visit_new(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let callee = a.js(node.a)
+  if callee.kind == .ClassExpression && a.scopes.depth(s.scope) > 0 {
+    a.warn(.Js(id), runes.diagnostics.warnings.perf_avoid_inline_class(node.span.start, node.span.end))
+  }
+  if callee.kind == .Identifier && has_target_option(a, node.b) {
+    let binding = a.scopes.get(s.scope, callee.a)
+    if binding != NONE && a.scopes.bindings[binding.to_u64()].initial is .Js(initial) && a.js(initial).kind == .Import {
+      let import = a.js(initial)
+      let local = a.scopes.bindings[binding.to_u64()].node
+      let is_default = std.slice.any(a.component.js.list(import.a), { item => a.js(item).kind == .ImportDefault && a.js(item).a == local })
+      if is_default && a.text(a.js(import.b).a).ends_with(".svelte") {
+        a.warn(.Js(id), runes.diagnostics.warnings.legacy_component_creation(node.span.start, node.span.end))
+      }
+    }
+  }
+  a.needs_context = true
+  visit_js_children(mut a, id, s)?
+}
+
+/// Whether the arguments are one object with a `target`.
+priv fn has_target_option(a: Analysis, arguments: u32) -> bool {
+  let list = a.component.js.list(arguments)
+  if list.len() != 1 || a.js(list[0]).kind != .Object { return false }
+  std.slice.any(a.component.js.list(a.js(list[0]).a)) { property =>
+    let node = a.js(property)
+    node.kind == .Property && a.js(node.a).kind == .Identifier && a.text(a.js(node.a).a).eq("target")
+  }
+}
+
+priv fn visit_identifier(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let here = Ref.Js(id)
+  let node = a.js(id)
+  let parent = outer(a, here)
+  if parent is .Js(p) && !a.component.js.is_reference(id, p) { return }
+  mark_dynamic(mut a, here)
+  if a.text(node.a).eq("arguments") && !is_inside_function(a, here) {
+    fail runes.diagnostics.errors.invalid_arguments_usage(node.span.start, node.span.end)
+  }
+  // `$$slots` is there with runes too.
+  if a.text(node.a).eq("$$$$slots") { a.uses_slots = true }
+  check_rune_name(mut a, id, s)?
+  let binding = a.scopes.get(s.scope, node.a)
+  if binding == NONE { return }
+  let b = binding.to_u64()
+  let kind = a.scopes.bindings[b].kind
+  if s.expression != NONE {
+    let e = s.expression.to_u64()
+    add_once(mut a.expressions[e].dependencies, binding)
+    add_once(mut a.expressions[e].references, binding)
+    if !a.expressions[e].has_state && kind != .Static && (kind is .Prop | .BindableProp | .RestProp || !is_function_binding(a, binding))
+      && !a.evaluate(s.scope, id).is_known { a.expressions[e].has_state = true }
+  }
+  if reads_once(a, id, binding, s) && !(parent is .Js(p) && (a.js(p).kind == .Update || a.js(p).kind == .Assign && a.js(p).a == id)) {
+    let suggestion = if is_declared_directly(a, here) { "`$$derived(...)`" } else { "closure" }
+    a.warn(here, runes.diagnostics.warnings.state_referenced_locally(node.span.start, node.span.end, a.name(node.a), suggestion))
+  }
+  if a.scopes.bindings[b].declared_by_statement && a.options.experimental_async && is_hidden_from_snippet(a, here, a.scopes.bindings[b].scope) {
+    fail runes.diagnostics.errors.const_tag_invalid_reference(node.span.start, node.span.end, a.name(node.a))
+  }
+}
+
+priv fn is_inside_function(a: Analysis, node: Ref) -> bool {
+  let id = a.parent(node)
+  while !(id is .None) {
+    if kind_of(a, id) is .FunctionDeclaration | .FunctionExpression { return true }
+    id = a.parent(id)
+  }
+  false
+}
+
+/// Whether a binding is a function that never changes.
+priv fn is_function_binding(a: Analysis, binding: u32) -> bool {
+  let found = a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  !found.updated() && found.initial is .Js(initial) && a.js(initial).kind is .Arrow | .FunctionExpression | .FunctionDeclaration
+}
+
+/// Fails if an identifier is part of a rune that is not called, or that does not exist.
+priv fn check_rune_name(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let atom = a.js(id).a
+  let name = a.name(atom)
+  if !is_rune_name(name) || a.scopes.get(s.scope, atom) != NONE { return }
+  let store = a.scopes.get(s.scope, a.intern(name[1..]))
+  if store != NONE && a.scopes.bindings[store.to_u64()].kind == .StoreSub { return }
+  let current = id
+  let parent = outer(a, .Js(id))
+  loop {
+    let .Js(p) = parent else { break }
+    let member = a.js(p)
+    if member.kind == .Index { fail runes.diagnostics.errors.rune_invalid_computed_property(member.span.start, member.span.end) }
+    if member.kind != .Member { break }
+    name.push(".")
+    name.push(a.name(a.js(member.b).a))
+    current = p
+    parent = outer(a, .Js(p))
+    if is_rune_name(name) { continue }
+    let span = a.span(parent)
+    match name {
+      "$$effect.active" => fail runes.diagnostics.errors.rune_renamed(span.start, span.end, name, "$$effect.tracking")
+      "$$state.frozen" => fail runes.diagnostics.errors.rune_renamed(span.start, span.end, name, "$$state.raw")
+      "$$state.is" => fail runes.diagnostics.errors.rune_removed(span.start, span.end, name)
+      _ => fail runes.diagnostics.errors.rune_invalid_name(span.start, span.end, name)
+    }
+  }
+  if parent is .Js(p) && a.js(p).kind == .Call && a.js(p).a == current { return }
+  let span = a.js(current).span
+  fail runes.diagnostics.errors.rune_missing_parentheses(span.start, span.end)
+}
+
+/// Whether a variable is read outside of a function, so that later values are missed.
+priv fn reads_once(a: Analysis, id: u32, binding: u32, s: State) -> bool {
+  let found = a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  if found.node == id { return false }
+  // A declaration tag runs once, when its fragment is created.
+  let depth = a.scopes.depth(found.scope)
+  let in_tag = s.tag_depth is .Some(tag) && s.depth == tag && depth <= tag
+  if s.depth != depth && !in_tag { return false }
+  match found.kind {
+    .RawState | .Derived | .Prop | .RestProp => true
+    // Without another value it is probably an object that stays the same.
+    .State => found.reassigned || is_plain_state(a, found.initial, s.scope)
+    .Each => in_tag && !is_own_key(a, .Js(id), found.scope)
+    .Template => in_tag && found.initial is .Template(t) && a.data(t) is .EachBlock(_)
+    .Snippet => in_tag
+    _ => false
+  }
+}
+
+/// Whether this is the call of a rune with a value that needs no proxy.
+priv fn is_plain_state(a: Analysis, initial: Ref, scope: u32) -> bool {
+  let .Js(id) = initial else { return false }
+  let call = a.js(id)
+  if call.kind != .Call { return false }
+  let arguments = a.component.js.list(call.b)
+  arguments.len() == 1 && a.js(arguments[0]).kind != .Spread && !a.should_proxy(scope, arguments[0])
+}
+
+/// Whether an `{#each}` block with a scope uses its whole item as the key.
+priv fn is_own_key(a: Analysis, node: Ref, scope: u32) -> bool {
+  let id = a.parent(node)
+  while !(id is .None) {
+    if id is .Template(t) && a.data(t) is .EachBlock(block) && a.scopes.at(id) == scope {
+      if block.key == NONE || block.pattern == NONE { return false }
+      let key = a.js(block.key)
+      let pattern = a.js(block.pattern)
+      return key.kind == .Identifier && pattern.kind == .Identifier && key.a == pattern.a
+    }
+    id = a.parent(id)
+  }
+  false
+}
+
+/// Whether a node is in the value of a declaration, with no function in between.
+priv fn is_declared_directly(a: Analysis, node: Ref) -> bool {
+  let inner = node
+  loop {
+    let parent = outer(a, inner)
+    let .Js(p) = parent else {
+      if parent is .None { return false }
+      inner = parent
+      continue
+    }
+    let around = a.js(p)
+    if around.kind.is_function() { return false }
+    if around.kind == .Declarator && inner is .Js(i) && around.b == i { return true }
+    inner = parent
+  }
+}
+
+/// Whether a `{@const}` or declaration tag of a component's content is used in a snippet beside it,
+/// which is not where it is.
+priv fn is_hidden_from_snippet(a: Analysis, node: Ref, scope: u32) -> bool {
+  let snippet: Option<u32> = .None
+  let id = a.parent(node)
+  loop {
+    if id is .None { return false }
+    let above = a.parent(id)
+    if id is .Template(t) {
+      let data = a.data(t)
+      if data is .SnippetBlock(block) { snippet = .Some(a.js(block.name).a) }
+      if data is .Fragment(_) && snippet is .Some(name) && above is .Template(owner) && a.data(owner) is .Element(element) {
+        if element.kind.is_component() {
+          let slot = a.scopes.of_slot.keys_view()
+          for key in slot { if key.0 == owner && a.text(key.1).eq("default") { return a.scopes.of_slot.lookup(key) == .Some(scope) } }
+          return false
+        }
+        if element.kind == .SvelteBoundary && (a.text(name).eq("failed") || a.text(name).eq("pending")) { return a.scopes.at(id) == scope }
+      }
+    }
+    id = above
+  }
+}
+
+priv fn check_import(a: Analysis, id: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let source = a.text(a.js(node.b).a)
+  if source.starts_with("svelte/internal") {
+    fail runes.diagnostics.errors.import_svelte_internal_forbidden(node.span.start, node.span.end)
+  }
+  if !source.eq("svelte") { return }
+  for item in a.component.js.list(node.a) {
+    let specifier = a.js(item)
+    if specifier.kind != .ImportSpecifier || a.js(specifier.a).kind != .Identifier { continue }
+    let name = a.name(a.js(specifier.a).a)
+    if name == "beforeUpdate" || name == "afterUpdate" {
+      fail runes.diagnostics.errors.runes_mode_invalid_import(specifier.span.start, specifier.span.end, name)
+    }
+  }
+}
+
+/// The name in an import or export, which can also be a string.
+priv fn is_named(a: Analysis, id: u32, name: str) -> bool { a.text(a.js(id).a).eq(name) }
+
+priv fn visit_export(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  // First the children, so that the kinds of the bindings are known.
+  visit_js_children(mut a, id, s)?
+  let node = a.js(id)
+  if s.section != .File {
+    for item in a.component.js.list(node.b) {
+      if is_named(a, a.js(item).b, "default") { fail runes.diagnostics.errors.module_illegal_default_export(node.span.start, node.span.end) }
+    }
+  }
+  if node.a == NONE { return }
+  let declaration = a.js(node.a)
+  if declaration.kind == .VariableDeclaration {
+    for declarator in a.component.js.list(declaration.a) {
+      for name in a.component.js.identifiers(a.js(declarator).a) { validate_export(a, id, s.scope, a.js(name).a)? }
+    }
+    if s.section == .Instance && declaration.op == .Let {
+      fail runes.diagnostics.errors.legacy_export_invalid(node.span.start, node.span.end)
+    }
+  }
+  if s.section != .Instance { return }
+  if declaration.kind is .FunctionDeclaration | .ClassDeclaration {
+    a.exports.push(Export { name: a.js(declaration.a).a, alias: .None })
+  } else if declaration.kind == .VariableDeclaration && declaration.op == .Const {
+    for declarator in a.component.js.list(declaration.a).to_vec() {
+      for name in a.component.js.identifiers(a.js(declarator).a) { a.exports.push(Export { name: a.js(name).a, alias: .None }) }
+    }
+  }
+}
+
+priv fn visit_export_specifier(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let local = a.js(node.a).a
+  if s.section != .Instance { return validate_export(a, id, s.scope, local)? }
+  a.exports.push(Export { name: local, alias: .Some(a.js(node.b).a) })
+  let binding = a.scopes.get(s.scope, local)
+  if binding != NONE { a.scopes.bindings[binding.to_u64()].reassigned = true }
+}
+
+/// Fails for exports whose value changes, which others would not see.
+priv fn validate_export(a: Analysis, node: u32, scope: u32, name: u32) fails { runes.diagnostics.Diagnostic } {
+  let binding = a.scopes.bindings.get_view(a.scopes.get(scope, name).to_u64()) ?? return
+  let span = a.js(node).span
+  if binding.kind == .Derived { fail runes.diagnostics.errors.derived_invalid_export(span.start, span.end) }
+  if binding.kind is .State | .RawState && binding.reassigned { fail runes.diagnostics.errors.state_invalid_export(span.start, span.end) }
+}
+
+/// Whether using a value can't run code that needs the component's context.
+priv fn is_safe(a: Analysis, node: u32, scope: u32) -> bool {
+  let id = node
+  while a.js(id).kind is .Member | .Index { id = a.js(id).a }
+  if a.js(id).kind != .Identifier { return false }
+  is_safe_name(a, a.text(a.js(id).a), scope)
+}
+
+priv fn is_safe_name(a: Analysis, name: [u8], scope: u32) -> bool {
+  let binding = a.scopes.bindings.get_view(find_binding(a, scope, name).to_u64()) ?? return true
+  if binding.kind == .StoreSub { return is_safe_name(a, name[1..], scope) }
+  binding.scope == NONE || binding.declaration != .Import && !(binding.kind is .Prop | .BindableProp | .RestProp)
+}
+
+/// The binding of a name that may not be known yet.
+priv fn find_binding(a: Analysis, scope: u32, name: [u8]) -> u32 {
+  let atom = a.component.js.atoms.find(name) ?? return NONE
+  a.scopes.get(scope, atom)
+}
+
+/// Whether an expression gives the same value each time and changes nothing.
+priv fn is_pure(a: Analysis, id: u32, scope: u32) -> bool {
+  let node = a.js(id)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => return true
+    .Call => {
+      if !is_pure(a, node.a, scope) { return false }
+      for argument in a.component.js.list(node.b) {
+        if !is_pure(a, if a.js(argument).kind == .Spread { a.js(argument).a } else { argument }, scope) { return false }
+      }
+      return true
+    }
+    .Identifier | .Member | .Index => {}
+    _ => return false
+  }
+  if a.rune_named(scope, id) is .EffectTracking | .StateDeep { return false }
+  let left = id
+  while a.js(left).kind is .Member | .Index { left = a.js(left).a }
+  // Globals are taken to be safe.
+  if a.js(left).kind == .Identifier { return a.scopes.get(scope, a.js(left).a) == NONE }
+  is_pure(a, left, scope)
+}
+
+/// Whether there is an `await` in an expression, outside of the functions in it.
+priv fn has_await(a: Analysis, id: u32) -> bool {
+  if id == NONE { return false }
+  let node = a.js(id)
+  if node.kind == .Await || node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT) { return true }
+  if node.kind.is_function() { return false }
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { if has_await(a, child) { return true } }
+  false
+}

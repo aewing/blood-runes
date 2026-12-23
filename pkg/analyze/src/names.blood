@@ -79,6 +79,8 @@ pub fn Rune.text(rune: Rune) -> str {
   }
 }
 
+pub fn is_rune_name(name: str) -> bool { Rune.parse(name) != .None }
+
 pub fn Rune.creates_state(rune: Rune) -> bool { rune.is_state() || rune.is_derived() }
 
 pub fn Rune.is_state(rune: Rune) -> bool { rune is .State | .StateRaw | .StateDeep }

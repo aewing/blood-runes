@@ -1,0 +1,378 @@
+namespace runes.analyze
+
+// Which names of the instance script have to wait for a promise. After the first `await` at the top
+// of the script, each statement is a step of its own, and what it writes is only ready then.
+
+/// Bindings in the order in which they were found.
+priv struct Found {
+  list: Vec<u32>
+  known: std.IdSet
+}
+
+priv fn Found.new() -> Found { Found { list: [], known: std.IdSet.new() } }
+
+priv fn Found.add(mut f: Found, binding: u32) { if f.known.insert(binding) { f.list.push(binding) } }
+
+/// The bindings that a piece of code reads and writes. Values that were looked into are not looked
+/// into again.
+priv struct Trace {
+  reads: Found
+  writes: Found
+  reads_seen: Map<Ref, bool>
+  writes_seen: Map<Ref, bool>
+}
+
+priv fn Trace.new() -> Trace { Trace { reads: Found.new(), writes: Found.new(), reads_seen: Map.new(), writes_seen: Map.new() } }
+
+/// The scope that starts at a node of the instance script.
+priv fn instance_scope(a: Analysis, node: Ref, outer: u32) -> u32 {
+  let scope = a.scopes.at(node)
+  if scope >= a.scopes.instance && scope < a.scopes.template { scope } else { outer }
+}
+
+/// Whether evaluating an expression gives something that can't be changed.
+priv fn is_primitive(a: Analysis, id: u32) -> bool {
+  let node = a.js(id)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Unary | .Binary | .Template | .Update => true
+    .Await => is_primitive(a, node.a)
+    .Conditional => is_primitive(a, node.b) && is_primitive(a, node.c)
+    .Logical => is_primitive(a, node.a) && is_primitive(a, node.b)
+    .Sequence => {
+      let parts = a.component.js.list(node.a)
+      is_primitive(a, parts[parts.len() - 1])
+    }
+    _ => false
+  }
+}
+
+priv fn is_primitive_const(a: Analysis, binding: u32) -> bool {
+  let i = binding.to_u64()
+  a.scopes.bindings[i].declaration == .Const && a.scopes.bindings[i].initial is .Js(value) && is_primitive(a, value)
+}
+
+/// Adds everything that a value can lead to, through the values of the names in it.
+priv fn touch(a: Analysis, value: Ref, scope: u32, mut found: Found, mut seen: Map<Ref, bool>) {
+  if seen.contains(value) { return }
+  seen.insert(value, true)
+  touch_node(a, value, .None, scope, mut found, mut seen)
+}
+
+priv fn touch_node(a: Analysis, node: Ref, parent: Ref, outer: u32, mut found: Found, mut seen: Map<Ref, bool>) {
+  let scope = instance_scope(a, node, outer)
+  if kind_of(a, node) == .Import { return }
+  if kind_of(a, node) != .Identifier {
+    for child in children_of(a, node) { touch_node(a, child, node, scope, mut found, mut seen) }
+    return
+  }
+  let .Js(id) = node else { return }
+  if parent is .Js(p) && !a.component.js.is_reference(id, p) { return }
+  let binding = a.scopes.get(scope, a.js(id).a)
+  if binding == NONE { return }
+  found.add(binding)
+  let i = binding.to_u64()
+  if a.scopes.depth(a.scopes.bindings[i].scope) <= a.scopes.depth(a.scopes.instance) && is_primitive_const(a, binding) { return }
+  for j in 0..a.scopes.bindings[i].touches.len() {
+    let next = a.scopes.bindings[i].touches[j]
+    touch(a, next.value, next.scope, mut found, mut seen)
+  }
+}
+
+/// The children of a node, of whichever tree they are.
+priv fn children_of(a: Analysis, node: Ref) -> Vec<Ref> {
+  let out: Vec<Ref> = []
+  let .Template(id) = node else {
+    if node is .Js(parent) {
+      let children: Vec<u32> = []
+      a.component.js.children(parent, mut children)
+      for child in children { out.push(.Js(child)) }
+    }
+    return out
+  }
+  match a.data(id) {
+    .None | .Text(_) | .Comment(_) | .Style(_) => {}
+    .Script(script) => add_js(mut out, script.program)
+    .Fragment(fragment) => add_siblings(a, mut out, fragment.first)
+    .ExpressionTag { expression } | .HtmlTag { expression } | .RenderTag { expression } | .AttachTag { expression } | .SpreadAttribute { expression }
+      => add_js(mut out, expression)
+    .ConstTag { declaration } | .DeclarationTag { declaration } => add_js(mut out, declaration)
+    .DebugTag { names } => for name in a.component.list(names) { add_js(mut out, name) }
+    .IfBlock(block) => {
+      add_js(mut out, block.condition)
+      add_template(mut out, block.consequent)
+      add_template(mut out, block.alternate)
+    }
+    .EachBlock(block) => {
+      add_js(mut out, block.expression)
+      add_template(mut out, block.body)
+      add_js(mut out, block.pattern)
+      add_js(mut out, block.key)
+      add_template(mut out, block.fallback)
+    }
+    .AwaitBlock(block) => {
+      add_js(mut out, block.expression)
+      add_js(mut out, block.value)
+      add_js(mut out, block.error)
+      add_template(mut out, block.pending)
+      add_template(mut out, block.fulfilled)
+      add_template(mut out, block.rejected)
+    }
+    .KeyBlock { expression, fragment } => {
+      add_js(mut out, expression)
+      add_template(mut out, fragment)
+    }
+    .SnippetBlock(block) => {
+      add_js(mut out, block.name)
+      for parameter in a.component.js.list(block.parameters) { add_js(mut out, parameter) }
+      add_template(mut out, block.body)
+    }
+    .Element(element) => {
+      add_siblings(a, mut out, element.attributes)
+      add_template(mut out, element.fragment)
+      if element.this is .Expression(expression) { add_js(mut out, expression) }
+    }
+    .Attribute(attribute) => add_value(a, mut out, attribute.value)
+    .StyleDirective(directive) => add_value(a, mut out, directive.value)
+    .Directive(directive) => add_js(mut out, directive.expression)
+  }
+  out
+}
+
+priv fn add_js(mut out: Vec<Ref>, id: u32) { if id != NONE { out.push(.Js(id)) } }
+
+priv fn add_template(mut out: Vec<Ref>, id: u32) { if id != NONE { out.push(.Template(id)) } }
+
+priv fn add_siblings(a: Analysis, mut out: Vec<Ref>, first: u32) { for id in a.component.siblings(first) { out.push(.Template(id)) } }
+
+priv fn add_value(a: Analysis, mut out: Vec<Ref>, value: runes.template.Value) { for id in value_parts(a, value) { out.push(.Template(id)) } }
+
+/// Adds the names that an assignment changes.
+priv fn trace_update(a: Analysis, target: u32, scope: u32, mut t: Trace) {
+  for part in a.component.js.targets(target) {
+    let name = a.component.js.object(part)
+    if name == NONE { return }
+    let binding = a.scopes.get(scope, a.js(name).a)
+    if binding == NONE { return }
+    t.writes.add(binding)
+  }
+}
+
+/// Finds what a statement reads and writes when it runs. Functions only count when they are called.
+priv fn trace(mut a: Analysis, id: u32, parent: u32, outer: u32, mut t: Trace) {
+  let node = a.js(id)
+  let scope = instance_scope(a, .Js(id), outer)
+  match node.kind {
+    .Assign | .Update => return trace_update(a, node.a, scope, mut t)
+    .Call => {
+      // An effect only runs once everything is there.
+      if a.rune(scope, id) == .Effect { return }
+      return touch(a, .Js(id), scope, mut t.writes, mut t.writes_seen)
+    }
+    .Return => {
+      // A function that is returned might be called right away.
+      if node.a != NONE { touch(a, .Js(node.a), scope, mut t.reads, mut t.reads_seen) }
+      return
+    }
+    .Identifier => {
+      if a.component.js.is_reference(id, parent) {
+        let binding = a.scopes.get(scope, node.a)
+        if binding != NONE { t.reads.add(binding) }
+      }
+      return
+    }
+    .Arrow | .FunctionDeclaration | .FunctionExpression => return
+    .ForOf if node.has(runes.js.FLAG_AWAIT) => {
+      let left = a.js(node.a)
+      if left.kind != .VariableDeclaration {
+        trace_update(a, node.a, scope, mut t)
+      } else if left.op == .Var && a.scopes.depth(scope) == 1 {
+        // `var` is visible outside of the step, unlike `let` and `const`.
+        let pattern = a.js(a.component.js.list(left.a)[0]).a
+        for name in a.component.js.identifiers(pattern) { a.body.declarations.push(name) }
+        trace_update(a, pattern, scope, mut t)
+      }
+    }
+    _ => {}
+  }
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { trace(mut a, child, id, scope, mut t) }
+}
+
+/// Splits the instance script into steps, and finds the step that each name has to wait for.
+priv fn find_blockers(mut a: Analysis) {
+  let .Js(program) = program(a, a.component.instance) else { return }
+  let list = a.intern("$$$$promises")
+  let instance = a.scopes.instance
+  let group: Vec<u32> = []
+  let awaited = false
+  // Functions and deriveds can read what is declared after them, so they come last.
+  let deferred: Vec<u32> = []
+  for statement in a.component.js.list(a.js(program).a).to_vec() {
+    let id = statement
+    let kind = a.js(id).kind
+    if kind == .Import {
+      a.body.hoisted.push(id)
+      continue
+    }
+    if kind is .ExportDefault | .ExportAll { continue }
+    if kind == .ExportNamed {
+      id = a.js(id).a
+      if id == NONE { continue }
+    }
+    match a.js(id).kind {
+      .FunctionDeclaration => {
+        a.body.sync.push(id)
+        deferred.push(id)
+      }
+      .VariableDeclaration => {
+        let declarators = a.component.js.list(a.js(id).a).to_vec()
+        for declarator in declarators {
+          let value = a.js(declarator).b
+          let rune = a.rune(instance, value)
+          if rune == .PropsId { continue }
+          let waits = has_await(a, declarator)
+          if waits { awaited = true }
+          let is_function = a.js(value).kind is .Arrow | .FunctionExpression
+          if is_function || !waits && rune.is_derived() { deferred.push(declarator) }
+          if is_function || !awaited {
+            a.body.sync.push(if declarators.len() == 1 { id } else { declarator })
+          } else {
+            add_step(mut a, list, mut group, declarator, waits)
+          }
+        }
+      }
+      _ => {
+        let waits = has_await(a, id)
+        if waits { awaited = true }
+        if awaited { add_step(mut a, list, mut group, id, waits) } else { a.body.sync.push(id) }
+      }
+    }
+  }
+  if !awaited { return }
+  end_group(mut a, mut group)
+  find_indirect_blockers(mut a, deferred)
+}
+
+/// Statements without an `await` share a step.
+priv fn end_group(mut a: Analysis, mut group: Vec<u32>) {
+  if group.is_empty() { return }
+  a.body.async_steps.push(AsyncStep { nodes: group.clone(), has_await: false })
+  group.clear()
+}
+
+priv fn add_step(mut a: Analysis, list: u32, mut group: Vec<u32>, id: u32, waits: bool) {
+  let t = Trace.new()
+  let instance = a.scopes.instance
+  trace(mut a, id, NONE, instance, mut t)
+  if waits { end_group(mut a, mut group) }
+  a.blockers.push(Blocker { list, index: a.body.async_steps.len().to_u32() })
+  let blocker = (a.blockers.len() - 1).to_u32()
+  // Passing a primitive constant to a function can't change it.
+  for binding in t.writes.list { if !is_primitive_const(a, binding) { a.scopes.bindings[binding.to_u64()].blocker = blocker } }
+  let node = a.js(id)
+  let names: Vec<u32> = match node.kind {
+    .Declarator => a.component.js.identifiers(node.a)
+    .ClassDeclaration => [node.a]
+    _ => []
+  }
+  for name in names {
+    a.body.declarations.push(name)
+    let binding = a.scopes.get(instance, a.js(name).a)
+    a.scopes.bindings[binding.to_u64()].blocker = blocker
+  }
+  if waits { a.body.async_steps.push(AsyncStep { nodes: [id], has_await: true }) } else { group.push(id) }
+}
+
+/// Bindings that wait for whatever other bindings wait for. The ids after those of the bindings are
+/// for declarations with several names, which share what they wait for.
+priv struct Waiting {
+  first_shared: u32
+  /// The blockers of the shared ones.
+  shared: Vec<u32>
+  dependents: Map<u32, Vec<u32>>
+  /// Those that can still get a later blocker.
+  changing: std.IdSet
+  pending: Vec<u32>
+  is_pending: std.IdSet
+}
+
+priv fn blocker_of(a: Analysis, w: Waiting, id: u32) -> u32 {
+  if id < w.first_shared { a.scopes.bindings[id.to_u64()].blocker } else { w.shared[(id - w.first_shared).to_u64()] }
+}
+
+/// Makes `id` wait for a blocker, if it is later than its own.
+priv fn wait_for(mut a: Analysis, mut w: Waiting, id: u32, blocker: u32) {
+  let own = blocker_of(a, w, id)
+  if blocker == NONE || own != NONE && a.blockers[own.to_u64()].index >= a.blockers[blocker.to_u64()].index { return }
+  if id < w.first_shared { a.scopes.bindings[id.to_u64()].blocker = blocker } else { w.shared[(id - w.first_shared).to_u64()] = blocker }
+  if w.is_pending.insert(id) { w.pending.push(id) }
+}
+
+priv fn add_dependency(mut a: Analysis, mut w: Waiting, id: u32, dependency: u32) {
+  if id == dependency { return }
+  let blocker = blocker_of(a, w, dependency)
+  if !w.changing.contains(dependency) { return wait_for(mut a, mut w, id, blocker) }
+  w.dependents.push_entry(dependency, id)
+  if blocker != NONE && w.is_pending.insert(dependency) { w.pending.push(dependency) }
+}
+
+priv fn find_indirect_blockers(mut a: Analysis, deferred: [u32]) {
+  let instance = a.scopes.instance
+  let w = Waiting {
+    first_shared: a.scopes.bindings.len().to_u32(),
+    shared: [],
+    dependents: Map.new(),
+    changing: std.IdSet.new(),
+    pending: [],
+    is_pending: std.IdSet.new(),
+  }
+  for id in deferred {
+    for name in a.component.js.identifiers(a.js(id).a) { let _ = w.changing.insert(a.scopes.get(instance, a.js(name).a)) }
+  }
+  let stores: Vec<u32> = []
+  for name in a.scopes.scopes[instance.to_u64()].declarations.keys() {
+    let binding = a.scopes.get(instance, name)
+    if a.scopes.bindings[binding.to_u64()].kind != .StoreSub { continue }
+    let _ = w.changing.insert(binding)
+    stores.push(binding)
+  }
+  for binding in stores {
+    let store = find_binding(a, instance, a.text(a.scopes.bindings[binding.to_u64()].name)[1..])
+    if store != NONE { add_dependency(mut a, mut w, binding, store) }
+  }
+  for id in deferred {
+    let node = a.js(id)
+    let value = if node.kind == .Declarator { node.b } else { id }
+    let function = a.js(value)
+    let t = Trace.new()
+    if !function.kind.is_function() {
+      trace(mut a, id, NONE, instance, mut t)
+    } else {
+      let scope = a.scopes.at(.Js(value))
+      if a.js(function.c).kind == .Block {
+        trace(mut a, function.c, NONE, scope, mut t)
+      } else {
+        touch(a, .Js(function.c), scope, mut t.reads, mut t.reads_seen)
+      }
+    }
+    let shared = w.first_shared + w.shared.len().to_u32()
+    w.shared.push(NONE)
+    let _ = w.changing.insert(shared)
+    for binding in t.reads.list { add_dependency(mut a, mut w, shared, binding) }
+    for binding in t.writes.list { if !t.reads.known.contains(binding) { add_dependency(mut a, mut w, shared, binding) } }
+    for name in a.component.js.identifiers(node.a) {
+      let binding = a.scopes.get(instance, a.js(name).a)
+      add_dependency(mut a, mut w, binding, shared)
+    }
+  }
+  // Each step only gives a later blocker, so this ends even when they depend on each other.
+  let i = 0u64
+  while i < w.pending.len() {
+    let id = w.pending[i]
+    i += 1
+    let _ = w.is_pending.remove(id)
+    let blocker = blocker_of(a, w, id)
+    for dependent in w.dependents.get_cloned(id) ?? [] { wait_for(mut a, mut w, dependent, blocker) }
+  }
+}

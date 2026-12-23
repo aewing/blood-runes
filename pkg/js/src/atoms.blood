@@ -213,6 +213,19 @@ pub fn Atoms.text(atoms: Atoms, atom: u32) -> [u8] {
   atoms.bytes[atoms.starts[index].to_u64()..atoms.starts[index + 1].to_u64()]
 }
 
+/// The atom of a text that has one already.
+pub fn Atoms.find(atoms: Atoms, text: [u8]) -> Option<u32> {
+  let hash = hash_atom(text)
+  let mask = atoms.table.len() - 1
+  let slot = hash.to_u64() & mask
+  while atoms.table[slot] != VACANT {
+    let atom = atoms.table[slot]
+    if atoms.hashes[atom.to_u64()] == hash && atoms.text(atom).eq(text) { return .Some(atom) }
+    slot = (slot + 1) & mask
+  }
+  .None
+}
+
 pub fn Atoms.intern(mut atoms: Atoms, text: [u8]) -> u32 {
   let hash = hash_atom(text)
   let mask = atoms.table.len() - 1

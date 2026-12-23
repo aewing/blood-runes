@@ -1,0 +1,122 @@
+namespace runes.analyze
+
+// Finds the name that was probably meant, with the same steps as the `fuzzyset.js` package, so that
+// the suggestions are the same.
+
+/// The name that is most like `name`, if any is close enough.
+pub fn fuzzy_match(name: [u8], names: [str]) -> Option<str> {
+  let wanted = lower(name)
+  // Of names that are the same but for case, the first one counts.
+  let known: Vec<Vec<u32>> = []
+  let written: Vec<str> = []
+  for i in 0..names.len() {
+    let item = lower(names[i])
+    if std.slice.any(known, { other => other == item }) { continue }
+    if item == wanted { return .Some(names[i].clone()) }
+    known.push(item)
+    written.push(names[i].clone())
+  }
+  for size in [3u64, 2] {
+    let scores: Vec<(f64, u64)> = []
+    let ours = grams(wanted, size)
+    for i in 0..known.len() {
+      let theirs = grams(known[i], size)
+      let score = dot(ours, theirs)
+      if score > 0.0 { scores.push((score / (norm(ours) * norm(theirs)), i)) }
+    }
+    if scores.is_empty() { continue }
+    sort_descending(mut scores)
+    scores.truncate(50)
+    for i in 0..scores.len() {
+      let candidate = scores[i].1
+      scores[i] = (1.0 - distance(known[candidate], wanted).to_f64() / std.num.max(known[candidate].len(), wanted.len()).to_f64(), candidate)
+    }
+    sort_descending(mut scores)
+    return if scores[0].0 > 0.7 { .Some(written[scores[0].1].clone()) } else { .None }
+  }
+  .None
+}
+
+/// The UTF-16 units of a name in lower case, because their number is what counts as its length.
+priv fn lower(text: [u8]) -> Vec<u32> {
+  let bytes = std.bytes.of_str(std.text.lower(std.text.from_utf8_lossy(text)))
+  let out: Vec<u32> = []
+  let i = 0u64
+  while i < bytes.len() {
+    let scalar = runes.js.decode(bytes, i)
+    if scalar.value > 0xffff {
+      out.push(0xd7c0 + (scalar.value >> 10))
+      out.push(0xdc00 + (scalar.value & 0x3ff))
+    } else {
+      out.push(scalar.value)
+    }
+    i += scalar.width
+  }
+  out
+}
+
+/// Sorts by the first value. Equal ones keep their order.
+priv fn sort_descending(mut scores: Vec<(f64, u64)>) {
+  for i in 1..scores.len() {
+    let item = scores[i]
+    let at = i
+    while at > 0 && scores[at - 1].0 < item.0 {
+      scores[at] = scores[at - 1]
+      at -= 1
+    }
+    scores[at] = item
+  }
+}
+
+priv fn is_plain(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte == ',' || byte == ' ' }
+
+/// The pieces of `size` characters in a name, with how often each is there.
+priv fn grams(name: [u32], size: u64) -> Map<Vec<u32>, u64> {
+  let text: Vec<u32> = ['-']
+  // Only the first run of other characters is left out.
+  let skipped = 0u64
+  for unit in name {
+    let plain = unit < 0x80 && is_plain(unit.to_u8())
+    if !plain && skipped < 2 {
+      skipped = 1
+      continue
+    }
+    if skipped == 1 { skipped = 2 }
+    text.push(unit)
+  }
+  text.push('-')
+  let counts: Map<Vec<u32>, u64> = Map.new()
+  let i = 0u64
+  while i + size <= text.len() {
+    let gram = text[i..i + size].to_vec()
+    let count = counts.lookup(gram) ?? 0
+    counts.insert(gram, count + 1)
+    i += 1
+  }
+  counts
+}
+
+priv fn dot(a: Map<Vec<u32>, u64>, b: Map<Vec<u32>, u64>) -> f64 {
+  let sum = 0u64
+  let keys = a.keys_view()
+  for i in 0..keys.len() { sum += (a.lookup(keys[i]) ?? 0) * (b.lookup(keys[i]) ?? 0) }
+  sum.to_f64()
+}
+
+priv fn norm(a: Map<Vec<u32>, u64>) -> f64 { std.f64.sqrt(dot(a, a)) }
+
+/// How many characters have to be added, removed or changed to get from one text to the other.
+priv fn distance(a: [u32], b: [u32]) -> u64 {
+  let row: Vec<u64> = []
+  for i in 0..a.len() + 1 { row.push(i) }
+  for i in 1..b.len() + 1 {
+    let corner = row[0]
+    row[0] = i
+    for j in 1..a.len() + 1 {
+      let value = if a[j - 1] == b[i - 1] { corner } else { std.num.min(std.num.min(row[j], row[j - 1]), corner) + 1 }
+      corner = row[j]
+      row[j] = value
+    }
+  }
+  row[a.len()]
+}

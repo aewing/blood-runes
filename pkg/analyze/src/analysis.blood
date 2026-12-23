@@ -1,13 +1,116 @@
 namespace runes.analyze
 
-/// Everything known about a component after this phase. The output phases read it.
+/// Everything known about a component after this phase. The output phases read it. Ids of nodes are
+/// in the template unless it says otherwise, and index 0 of each list stands for none.
 pub struct Analysis {
   pub component: runes.template.Component
+  pub options: Options
   pub scopes: Scopes
+  pub warnings: Vec<runes.diagnostics.Diagnostic> = []
+  /// The name of the component in the output.
+  pub component_name: u32 = 0
+  /// The name that the file gives it.
+  pub file_name: str = ""
+  pub expressions: Vec<Expression>
+  /// The metadata of each node with an expression.
+  pub expression_of: Map<u32, u32>
+  /// The metadata of the arguments of a `{@render}` tag.
+  pub arguments_of: Map<u32, Vec<u32>>
+  /// The metadata of the parameters of a snippet.
+  pub parameters_of: Map<u32, u32>
+  pub blockers: Vec<Blocker>
+  /// The name of the list of promises that a `{@const}` or declaration tag adds to.
+  pub promises_of: Map<u32, u32>
+  /// Fragments that can't be plain HTML.
+  pub dynamic: std.IdSet
+  /// Components and `{@render}` tags that can change what they render.
+  pub dynamic_renderers: std.IdSet
+  pub elements: Vec<u32> = []
+  pub element_data: Map<u32, ElementData>
+  /// `{:else if}` blocks that become branches of the `{#if}` around them.
+  pub flattened: Map<u32, Vec<u32>>
+  pub snippets: Vec<u32> = []
+  /// Snippets that can be declared outside of the component.
+  pub hoisted_snippets: std.IdSet
+  /// The snippets that each component and `{@render}` tag can render.
+  pub renderers: Vec<runes.prune.Renderer> = []
+  /// Attributes with a `class` value that `clsx` has to turn into text.
+  pub needs_clsx: std.IdSet
+  /// Event attributes that Svelte listens for on the root.
+  pub delegated: std.IdSet
+  /// The binding of each `bind:` directive.
+  pub bound: Map<u32, u32>
+  pub binding_groups: Vec<BindingGroup> = []
+  pub group_of: Map<u32, GroupUse>
+  /// `{#each}` blocks whose items decide the group of a `bind:group`.
+  pub group_blocks: std.IdSet
+  pub classes: Vec<Class>
+  /// The fields of each class, by its body in the JavaScript tree.
+  pub class_of: Map<u32, u32>
+  /// Calls of `$derived` with an `await`, in the JavaScript tree.
+  pub async_deriveds: std.IdSet
+  pub exports: Vec<Export> = []
+  pub slot_names: Map<u32, u32>
+  pub body: InstanceBody
+  /// The identifier declared with `$props.id()`, in the JavaScript tree.
+  pub props_id: u32 = 0
+  /// What `$inspect.trace` prints in the function with a scope, or `NONE` for its name.
+  pub traced: Map<u32, u32>
+  pub uses_slots: bool = false
+  pub uses_component_bindings: bool = false
+  pub uses_render_tags: bool = false
+  pub uses_event_attributes: bool = false
+  pub needs_context: bool = false
+  pub needs_props: bool = false
+  pub custom_element: bool = false
+  pub inject_styles: bool = false
+  /// The class that scopes the style also has to stay when only a snippet is used.
+  pub css_has_global: bool = false
+  pub style: Option<runes.css.Analysis> = .None
+  /// The first `on:` directive.
+  priv event_directive: u32 = 0
+  priv ignores: Ignores
+  /// The private names of the classes around the current node.
+  priv private_names: std.IdSet
+  priv seen_props: bool = false
+  /// The slots that the current component has content for.
+  priv filled_slots: Vec<Vec<u32>>
+  /// The names of the promises of each visited fragment, with how many it has.
+  priv promise_lists: Vec<(u32, u32)>
 }
 
-pub fn Analysis.new(move component: runes.template.Component) -> Analysis {
-  Analysis { component, scopes: Scopes.new() }
+pub fn Analysis.new(move component: runes.template.Component, move options: Options) -> Analysis {
+  Analysis {
+    component,
+    options,
+    scopes: Scopes.new(),
+    expressions: [Expression {}],
+    expression_of: Map.new(),
+    arguments_of: Map.new(),
+    parameters_of: Map.new(),
+    blockers: [Blocker { list: 0, index: 0 }],
+    promises_of: Map.new(),
+    dynamic: std.IdSet.new(),
+    dynamic_renderers: std.IdSet.new(),
+    element_data: Map.new(),
+    flattened: Map.new(),
+    hoisted_snippets: std.IdSet.new(),
+    needs_clsx: std.IdSet.new(),
+    delegated: std.IdSet.new(),
+    bound: Map.new(),
+    group_of: Map.new(),
+    group_blocks: std.IdSet.new(),
+    classes: [Class { public: Map.new(), private: Map.new() }],
+    class_of: Map.new(),
+    async_deriveds: std.IdSet.new(),
+    slot_names: Map.new(),
+    body: InstanceBody {},
+    traced: Map.new(),
+    ignores: no_ignores(),
+    private_names: std.IdSet.new(),
+    filled_slots: [[]],
+    promise_lists: [(0, 0)],
+  }
 }
 
 pub fn Analysis.js(a: Analysis, id: u32) -> runes.js.Node { a.component.js.node(id) }

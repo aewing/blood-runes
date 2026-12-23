@@ -1,0 +1,215 @@
+namespace runes.analyze
+
+// `bind:` directives.
+
+/// What is known about a binding with a name.
+pub fn bindable(name: [u8]) -> Option<u64> { std.slice.find_index(BINDABLE) { item => name.eq(item.name) } }
+
+priv fn visit_bind(mut a: Analysis, id: u32, directive: runes.template.Directive, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  let here = Ref.Template(id)
+  let name = std.text.from_utf8_lossy(a.component.slice(directive.name))
+  if element_of(a, node.parent) is .Some(element) && element.kind is .Regular | .SvelteElement | .SvelteWindow | .SvelteDocument | .SvelteBody {
+    if name != "this" { check_renderer(a, id, "bind:")? }
+    check_target(a, id, name, element)?
+  }
+  let expression = a.js(directive.expression)
+  if expression.kind == .Sequence { return visit_accessors(mut a, id, directive, name, s)? }
+
+  validate_assignment(mut a, here, directive.expression, s)?
+  let left = a.component.js.object(directive.expression)
+  if left == NONE { fail runes.diagnostics.errors.bind_invalid_expression(node.start, node.end) }
+  let binding = a.scopes.get(s.scope, a.js(left).a)
+  // `bind:this` also works with plain variables.
+  if expression.kind == .Identifier && name != "this" && !can_be_bound(a, binding) {
+    fail runes.diagnostics.errors.bind_invalid_value(expression.span.start, expression.span.end)
+  }
+  if name != "group" { a.bound.insert(id, binding) } else {
+    if binding != NONE && a.scopes.bindings[binding.to_u64()].kind == .Snippet {
+      fail runes.diagnostics.errors.bind_group_invalid_snippet_parameter(node.start, node.end)
+    }
+    add_to_group(mut a, id, directive.expression, s)
+  }
+  if binding != NONE && a.scopes.bindings[binding.to_u64()].kind == .Each && a.scopes.bindings[binding.to_u64()].inside_rest {
+    let declared = a.scopes.bindings[binding.to_u64()].node
+    let span = a.js(declared).span
+    a.warn(.Js(declared), runes.diagnostics.warnings.bind_invalid_each_rest(span.start, span.end, a.name(a.js(declared).a)))
+  }
+  visit_directive_expression(mut a, id, directive.expression, s)?
+}
+
+priv fn can_be_bound(a: Analysis, binding: u32) -> bool {
+  if binding == NONE { return false }
+  let found = a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  found.updated() || found.kind is .State | .RawState | .Prop | .BindableProp | .Each | .StoreSub
+}
+
+priv fn join_words(words: Vec<str>, separator: str) -> str {
+  let out = ""
+  for i in 0..words.len() {
+    if i > 0 { out.push(separator) }
+    out.push(words[i])
+  }
+  out
+}
+
+/// Fails if an element does not have what is bound.
+priv fn check_target(a: Analysis, id: u32, name: str, element: runes.template.Element) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  let parent = std.text.from_utf8_lossy(a.component.slice(element.name))
+  let known = bindable(name) ?? {
+    let names: Vec<str> = []
+    for i in 0..BINDABLE.len() { names.push(BINDABLE[i].name.clone()) }
+    let explanation: Option<str> = .None
+    if fuzzy_match(name, names) is .Some(match_) {
+      let i = bindable(match_) ?? 0
+      if BINDABLE[i].only_on.is_empty() || in_words(BINDABLE[i].only_on, parent) { explanation = .Some("Did you mean '$match_'?") }
+    }
+    fail runes.diagnostics.errors.bind_invalid_name(node.start, node.end, name, explanation)
+  }
+  if BINDABLE[known].only_on.len() > 0 && !in_words(BINDABLE[known].only_on, parent) {
+    let list = ""
+    for word in BINDABLE[known].only_on.split(" ") { list.push("${if list.is_empty() { "" } else { ", " }}`<$word>`") }
+    fail runes.diagnostics.errors.bind_invalid_target(node.start, node.end, name, list)
+  }
+  if in_words(BINDABLE[known].not_on, parent) {
+    let names: Vec<str> = []
+    for i in 0..BINDABLE.len() {
+      if BINDABLE[i].only_on.is_empty() && !in_words(BINDABLE[i].not_on, parent) || in_words(BINDABLE[i].only_on, parent) {
+        names.push(BINDABLE[i].name.clone())
+      }
+    }
+    names.sort()
+    let list = join_words(names, ", ")
+    fail runes.diagnostics.errors.bind_invalid_name(node.start, node.end, name, .Some("Possible bindings for <$parent> are $list"))
+  }
+  if parent == "input" && name != "this" {
+    let kind = find_attribute(a, element, "type")
+    let text: Option<u32> = .None
+    let without_value = false
+    if kind != NONE && a.data(kind) is .Attribute(attribute) {
+      text = text_value(a, attribute.value)
+      without_value = attribute.value is .True
+    }
+    if kind != NONE && text is .None {
+      if name != "value" || without_value {
+        let own = a.component.node(kind)
+        fail runes.diagnostics.errors.attribute_invalid_type(own.start, own.end)
+      }
+    } else {
+      let value = if text is .Some(part) { std.text.from_utf8_lossy(a.component.data(part)) } else { "" }
+      if name == "checked" && value != "checkbox" {
+        let hint = if value == "radio" { " — for `<input type=\"radio\">`, use `bind:group`" } else { "" }
+        fail runes.diagnostics.errors.bind_invalid_target(node.start, node.end, name, "`<input type=\"checkbox\">`$hint")
+      }
+      if name == "files" && value != "file" {
+        fail runes.diagnostics.errors.bind_invalid_target(node.start, node.end, name, "`<input type=\"file\">`")
+      }
+    }
+  }
+  if parent == "select" && name != "this" {
+    for item in a.component.siblings(element.attributes) {
+      let .Attribute(attribute) = a.data(item) else { continue }
+      if !a.component.slice(attribute.name).eq("multiple") || attribute.value is .True || text_value(a, attribute.value) is .Some(_) { continue }
+      let own = a.component.node(item)
+      fail runes.diagnostics.errors.attribute_invalid_multiple(own.start, own.end)
+    }
+  }
+  if name == "offsetWidth" && is_svg(parent) {
+    fail runes.diagnostics.errors.bind_invalid_target(
+      node.start, node.end, name, "non-`<svg>` elements. Use `bind:clientWidth` for `<svg>` instead",
+    )
+  }
+  if name == "textContent" || name == "innerHTML" || name == "innerText" {
+    let editable = find_attribute(a, element, "contenteditable")
+    if editable == NONE { fail runes.diagnostics.errors.attribute_contenteditable_missing(node.start, node.end) }
+    if a.data(editable) is .Attribute(attribute) && !(attribute.value is .True) && text_value(a, attribute.value) is .None {
+      let own = a.component.node(editable)
+      fail runes.diagnostics.errors.attribute_contenteditable_dynamic(own.start, own.end)
+    }
+  }
+}
+
+/// `bind:value={get, set}`.
+priv fn visit_accessors(mut a: Analysis, id: u32, directive: runes.template.Directive, name: str, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  if name == "group" { fail runes.diagnostics.errors.bind_group_invalid_expression(node.start, node.end) }
+  let expression = a.js(directive.expression)
+  let i = expression.span.start - 1
+  while a.component.js.source[i.to_u64()] != '{' {
+    let in_comment = std.slice.any(a.component.js.comments) { comment => comment.span.start <= i && i < comment.span.end }
+    if a.component.js.source[i.to_u64()] == '(' && !in_comment {
+      fail runes.diagnostics.errors.bind_invalid_parens(node.start, node.end, name)
+    }
+    i -= 1
+  }
+  let parts = a.component.js.list(expression.a).to_vec()
+  if parts.len() != 2 { fail runes.diagnostics.errors.bind_invalid_expression(node.start, node.end) }
+  mark_dynamic(mut a, .Template(id))
+  let inner = collecting(mut a, id, s)
+  for part in parts {
+    // What is in the functions counts, so they are skipped.
+    visit_js(mut a, if a.js(part).kind == .Arrow { a.js(part).c } else { part }, inner)?
+  }
+  check_no_await(a, id, inner.expression)?
+}
+
+/// Finds the inputs that a `bind:group` belongs with. They have the same expression, and the same
+/// variables in it.
+priv fn add_to_group(mut a: Analysis, id: u32, expression: u32, s: State) {
+  let words: Vec<str> = []
+  let names: Vec<u32> = []
+  add_key_path(a, expression, NONE, mut words, mut names)
+  let key = join_words(words, ".")
+  // The index of each block that the expression depends on becomes part of the group.
+  let blocks: Vec<u32> = []
+  let wanted = names.clone()
+  let parent = a.component.node(id).parent
+  while parent != NONE {
+    if a.data(parent) is .EachBlock(block) {
+      let scope = a.scopes.at(.Template(parent)).to_u64()
+      let before = wanted.len()
+      wanted.retain { name => !a.scopes.scopes[scope].declarations.contains(a.js(name).a) }
+      if wanted.len() < before {
+        let _ = a.group_blocks.insert(parent)
+        blocks.push(parent)
+        let ignored: Vec<str> = []
+        add_key_path(a, block.expression, NONE, mut ignored, mut wanted)
+      }
+    }
+    parent = a.component.node(parent).parent
+  }
+  let bindings: Vec<u32> = []
+  for name in names { bindings.push(a.scopes.get(s.scope, a.js(name).a)) }
+  let group = NONE
+  for i in 0..a.binding_groups.len() {
+    if a.binding_groups[i].key == key && a.binding_groups[i].bindings == bindings { group = a.binding_groups[i].name }
+  }
+  if group == NONE {
+    group = a.unique("binding_group")
+    a.binding_groups.push(BindingGroup { key, bindings, name: group })
+  }
+  a.group_of.insert(id, GroupUse { name: group, blocks })
+}
+
+/// Adds the names and values in an expression to `words`, and its variables to `names`.
+priv fn add_key_path(a: Analysis, id: u32, parent: u32, mut words: Vec<str>, mut names: Vec<u32>) {
+  let node = a.js(id)
+  let outer = a.js(parent)
+  let is_index = outer.kind == .Index && outer.b == id
+  if node.kind == .Identifier {
+    if !(outer.kind == .Member && outer.b == id) { names.push(id) }
+    words.push(if is_index { "[${a.name(node.a)}]" } else { a.name(node.a) })
+    return
+  }
+  if is_literal(node.kind) {
+    let text = std.text.from_utf8_lossy(a.literal(id).to_text())
+    if node.kind == .String { text = "\"$text\"" }
+    words.push(if is_index { "[$text]" } else { text })
+    return
+  }
+  if node.kind == .This { words.push("this") }
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { add_key_path(a, child, id, mut words, mut names) }
+}

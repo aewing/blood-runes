@@ -20,6 +20,12 @@ blood guide language            # also: std, ownership, effects, packages
 node tests/printer.mjs SVELTE DIR...    # our parser and printer against acorn and esrap
 node tests/template.mjs SVELTE DIR...   # the template parser, add --outline to skip what is inside scripts
 node tests/css-parse.mjs SVELTE         # the CSS parser
+node tests/css-output.mjs SVELTE        # scoped CSS, source maps and unused selectors
+node tests/css-prune.mjs SVELTE         # which selectors match an element
+node tests/values.mjs SVELTE            # constant values of random expressions
+node tests/analysis.mjs SVELTE DIR... --phase analysis --javascript   # everything the analysis finds out
+node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
+node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```
 
 `tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the built command in `out/runes` instead. A new phase needs one `match` arm in `pkg/cli/src/main.blood` and one comparison script in `tests/`.
@@ -65,6 +71,12 @@ Already found, and easy to miss:
 - Closures can't be stored or returned, and a closure parameter can't name its own failures. Use an `enum` and a `match` instead.
 - In strings `$x` and `${e}` insert values, and `$$` is a dollar sign.
 - `'x'` is a byte. Compare a byte slice to text with `slice.eq("text")`.
+- `b"…"` has no such escape: write one `$` there.
+- `namespace` and `test` are keywords. `catch` names the fields of the error.
+- A trailing closure in a condition goes inside the parentheses of the call: `if list.any({ x => x > 0 }) {`.
+- A recursive function can't be called from inside a closure. `blood check` lets it pass and the build does not, so use a loop.
+- `blood check PACKAGE` can miss errors in functions that nothing reaches yet. `--all-errors` shows them.
+- `push_byte` on a `str` takes ASCII only.
 - `///` must sit directly on a definition. Use `//` for a note at the top of a file.
 - A function whose last line is a call returns that call's value. Write `let _ = f()` to drop it.
 

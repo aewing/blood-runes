@@ -1,0 +1,192 @@
+namespace runes.analyze
+
+// `svelte-ignore` comments, and the warnings that are left.
+
+/// Warnings of the running app that a comment in the source can turn off.
+priv const RUNTIME_CODES: [str; 8] = [
+  "await_waterfall", "await_reactivity_loss", "state_snapshot_uncloneable", "binding_property_non_reactive",
+  "hydration_attribute_changed", "hydration_html_changed", "ownership_invalid_binding", "ownership_invalid_mutation",
+]
+
+/// The set of a node that has not been visited.
+priv const UNSEEN: u32 = 0xffff_ffff
+
+/// What is ignored at each point of the walk. A set of codes includes those of the sets around it,
+/// and set 0 is empty.
+priv struct Ignores {
+  sets: Vec<Vec<str>>
+  /// The set in force.
+  current: u32 = 0
+  /// The sets of the visited nodes.
+  js: Vec<u32> = []
+  template: Vec<u32> = []
+  comments: runes.js.Attached
+}
+
+priv fn no_ignores() -> Ignores { Ignores { sets: [[]], comments: runes.js.Attached.new() } }
+
+priv fn is_known_code(code: str) -> bool {
+  std.slice.any(runes.diagnostics.warnings.CODES) { known => known == code } || std.slice.any(RUNTIME_CODES) { known => known == code }
+}
+
+/// What a code from an older version is called now.
+priv fn current_code(code: str) -> str {
+  match code {
+    "non-top-level-reactive-declaration" => "reactive_declaration_invalid_placement"
+    "module-script-reactive-declaration" => "reactive_declaration_module_script"
+    "empty-block" => "block_empty"
+    "avoid-is" => "attribute_avoid_is"
+    "invalid-html-attribute" => "attribute_invalid_property_name"
+    "a11y-structure" => "a11y_figcaption_parent"
+    "illegal-attribute-character" => "attribute_illegal_colon"
+    "invalid-rest-eachblock-binding" => "bind_invalid_each_rest"
+    "unused-export-let" => "export_let_unused"
+    _ => code.replace("-", "_")
+  }
+}
+
+priv fn is_code_character(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$' || byte == '-' }
+
+/// Adds the codes in the text of a comment to `out`. `offset` is where the text starts.
+priv fn read_ignores(mut a: Analysis, offset: u32, text: [u8], mut out: Vec<str>) {
+  let i = skip_space(text, 0)
+  if !text[i..].starts_with("svelte-ignore") { return }
+  i += 13
+  let after = skip_space(text, i)
+  if after == i { return }
+  // One white space ends the word, and the rest is skipped below.
+  while i < text.len() {
+    if !is_code_character(text[i]) {
+      i += 1
+      continue
+    }
+    let start = i
+    while i < text.len() && is_code_character(text[i]) { i += 1 }
+    let code = std.text.from_utf8_lossy(text[start..i])
+    if is_known_code(code) {
+      out.push(code)
+    } else {
+      let from = offset + start.to_u32()
+      let to = offset + i.to_u32()
+      let replacement = current_code(code)
+      a.warn(.None, if is_known_code(replacement) {
+        runes.diagnostics.warnings.legacy_code(from, to, code, replacement)
+      } else {
+        let codes: Vec<str> = []
+        for known in runes.diagnostics.warnings.CODES { codes.push(known.clone()) }
+        for known in RUNTIME_CODES { codes.push(known.clone()) }
+        runes.diagnostics.warnings.unknown_code(from, to, code, fuzzy_match(code, codes))
+      })
+    }
+    // What comes after the last comma is an explanation.
+    if i == text.len() || text[i] != ',' { return }
+  }
+}
+
+priv fn skip_space(text: [u8], from: u64) -> u64 {
+  let i = from
+  while i < text.len() {
+    let scalar = runes.js.decode(text, i)
+    if !runes.template.is_white_space(scalar.value) { break }
+    i += scalar.width
+  }
+  i
+}
+
+/// The codes in the comments right before a template node. `before` are the nodes in front of it. At
+/// the top a gap means that a script, a style or the options were there, and `start` is then the
+/// start of the node.
+priv fn template_ignores(mut a: Analysis, before: [u32], start: Option<u32>) -> Vec<str> {
+  let out: Vec<str> = []
+  let next = start
+  for i in 0..before.len() {
+    let id = before[before.len() - 1 - i]
+    let node = a.component.node(id)
+    if next is .Some(position) {
+      if node.end != position { break }
+      next = .Some(node.start)
+    }
+    match node.data {
+      .Comment(span) => {
+        let text = a.component.slice(span).to_vec()
+        read_ignores(mut a, span.start, text, mut out)
+      }
+      .Text(_) => {}
+      _ => break
+    }
+  }
+  out
+}
+
+/// The codes in the comments that belong to a JavaScript node.
+priv fn js_ignores(mut a: Analysis, id: u32) -> Vec<str> {
+  let out: Vec<str> = []
+  let comments = a.ignores.comments.leading.get_cloned(id) ?? return out
+  for i in comments {
+    let comment = a.component.js.comments[i.to_u64()]
+    let text = a.component.js.comment_text(comment)
+    read_ignores(mut a, comment.span.start + 2, text, mut out)
+  }
+  out
+}
+
+/// The codes in the comments right before a script, which are for all of it.
+priv fn script_ignores(mut a: Analysis, script: u32) -> Vec<str> {
+  let out: Vec<str> = []
+  let .Script(data) = a.data(script) else { return out }
+  for id in a.component.list(data.comments).to_vec() {
+    let .Comment(span) = a.data(id) else { continue }
+    let text = a.component.slice(span).to_vec()
+    read_ignores(mut a, span.start, text, mut out)
+  }
+  out
+}
+
+/// Turns off more warnings. Returns what `restore_ignores` needs to undo it.
+priv fn add_ignores(mut a: Analysis, codes: [str]) -> u32 {
+  let previous = a.ignores.current
+  if codes.is_empty() { return previous }
+  let set = a.ignores.sets[previous.to_u64()].clone()
+  for i in 0..codes.len() { set.push(codes[i].clone()) }
+  a.ignores.sets.push(set)
+  a.ignores.current = (a.ignores.sets.len() - 1).to_u32()
+  previous
+}
+
+priv fn restore_ignores(mut a: Analysis, previous: u32) { a.ignores.current = previous }
+
+/// Notes what is ignored at a node, for warnings that come later.
+priv fn remember_ignores(mut a: Analysis, node: Ref) {
+  let current = a.ignores.current
+  match node {
+    .None => {}
+    .Js(id) => remember(mut a.ignores.js, id, current)
+    .Template(id) => remember(mut a.ignores.template, id, current)
+  }
+}
+
+priv fn remember(mut sets: Vec<u32>, id: u32, set: u32) {
+  while sets.len() <= id.to_u64() { sets.push(UNSEEN) }
+  sets[id.to_u64()] = set
+}
+
+/// The set of ignored codes at a node, or the one in force if it has not been visited.
+priv fn ignores_at(a: Analysis, node: Ref) -> u32 {
+  let set = match node {
+    .None => UNSEEN
+    .Js(id) => if id.to_u64() < a.ignores.js.len() { a.ignores.js[id.to_u64()] } else { UNSEEN }
+    .Template(id) => if id.to_u64() < a.ignores.template.len() { a.ignores.template[id.to_u64()] } else { UNSEEN }
+  }
+  if set == UNSEEN { a.ignores.current } else { set }
+}
+
+/// Whether a warning is turned off at a node.
+pub fn Analysis.is_ignored(a: Analysis, node: Ref, code: str) -> bool {
+  let set = a.ignores.sets.get_view(ignores_at(a, node).to_u64()) ?? return false
+  std.slice.any(set) { ignored => ignored == code }
+}
+
+/// Adds a warning about a node, unless a comment turns it off.
+pub fn Analysis.warn(mut a: Analysis, node: Ref, move warning: runes.diagnostics.Diagnostic) {
+  if !a.is_ignored(node, warning.code) { a.warnings.push(warning) }
+}

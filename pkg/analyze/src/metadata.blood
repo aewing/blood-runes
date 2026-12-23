@@ -1,0 +1,161 @@
+namespace runes.analyze
+
+// What the walk finds out about each node.
+
+/// What an expression of the template needs when its values change.
+pub struct Expression {
+  /// It reads state, or might do so through a member or a call.
+  pub has_state: bool = false
+  pub has_call: bool = false
+  pub has_await: bool = false
+  pub has_member: bool = false
+  pub has_assignment: bool = false
+  /// The bindings it reads outside of functions.
+  pub dependencies: Vec<u32> = []
+  /// All the bindings it mentions.
+  pub references: Vec<u32> = []
+  /// The promises it waits for, once something has asked. Later changes to the bindings don't count.
+  pub blockers: Option<Vec<u32>> = .None
+}
+
+/// A field of a class that is made with a rune.
+pub struct StateField {
+  /// The field, or the assignment in the constructor.
+  pub node: u32
+  pub rune: Rune
+  /// Its values become deeply reactive.
+  pub proxy: bool
+  /// The name of the private field that holds it, without the `#`.
+  pub key: u32
+  /// The call of the rune.
+  pub value: u32
+  /// The name of a getter for `?.` chains that read it. It is 0 until the class is done.
+  pub getter: Option<u32> = .None
+}
+
+/// What a public field goes by. A computed one is only known by its node.
+@derive(Copy, Eq, Hash)
+pub enum FieldName {
+  Name(u32)
+  Computed(u32)
+}
+
+pub struct Class {
+  pub public: Map<FieldName, StateField>
+  pub private: Map<u32, StateField>
+  /// A field without a value has a computed name.
+  pub has_computed_declaration: bool = false
+}
+
+@derive(Copy)
+pub struct Export {
+  pub name: u32
+  pub alias: Option<u32>
+}
+
+/// Inputs that share a `bind:group` have the same key and the same bindings.
+pub struct BindingGroup {
+  pub key: str
+  pub bindings: Vec<u32>
+  pub name: u32
+}
+
+pub struct GroupUse {
+  pub name: u32
+  /// The `{#each}` blocks whose items decide which group it is, from the inside out.
+  pub blocks: Vec<u32>
+}
+
+@derive(Copy)
+pub struct ElementData {
+  pub svg: bool = false
+  pub mathml: bool = false
+  pub has_spread: bool = false
+  /// The `{expression}` that is all an `<option>` has, and which gives it its value.
+  pub value_node: u32 = 0
+  /// A selector of the component's style can match it.
+  pub scoped: bool = false
+}
+
+/// The statements of the instance script, in the order in which they run.
+pub struct InstanceBody {
+  pub hoisted: Vec<u32> = []
+  /// Statements before the first `await`. A declarator stands for a declaration of its own.
+  pub sync: Vec<u32> = []
+  pub async_steps: Vec<AsyncStep> = []
+  /// The identifiers to declare up front, because a later step gives them their value.
+  pub declarations: Vec<u32> = []
+}
+
+/// Statements and declarators that wait for the step before them.
+pub struct AsyncStep {
+  pub nodes: Vec<u32>
+  pub has_await: bool
+}
+
+/// The compiler options that matter here. Those in `<svelte:options>` go before them.
+pub struct Options {
+  pub filename: Option<str> = .None
+  pub root_dir: Option<str> = .None
+  pub name: Option<str> = .None
+  pub dev: bool = false
+  /// The output is for the server.
+  pub server: bool = false
+  pub custom_element: bool = false
+  pub inject_css: bool = false
+  pub element_namespace: str = "html"
+  pub experimental_async: bool = false
+  pub custom_renderer: runes.template.CustomRenderer = .Default
+}
+
+/// The metadata of a template node. Each has one, and some have more.
+priv fn metadata_of(mut a: Analysis, node: u32) -> u32 {
+  if a.expression_of.lookup(node) is .Some(id) { return id }
+  let id = new_metadata(mut a)
+  a.expression_of.insert(node, id)
+  id
+}
+
+priv fn new_metadata(mut a: Analysis) -> u32 {
+  a.expressions.push(Expression {})
+  (a.expressions.len() - 1).to_u32()
+}
+
+priv fn add_once(mut list: Vec<u32>, item: u32) {
+  if !list.contains(item) { list.push(item) }
+}
+
+/// Adds what is known about one expression to another.
+priv fn merge_metadata(mut a: Analysis, into: u32, from: u32) {
+  let i = into.to_u64()
+  let j = from.to_u64()
+  if a.expressions[j].has_state { a.expressions[i].has_state = true }
+  if a.expressions[j].has_call { a.expressions[i].has_call = true }
+  if a.expressions[j].has_await { a.expressions[i].has_await = true }
+  if a.expressions[j].has_member { a.expressions[i].has_member = true }
+  if a.expressions[j].has_assignment { a.expressions[i].has_assignment = true }
+  a.expressions[i].blockers = .None
+  for binding in a.expressions[j].references.clone() { add_once(mut a.expressions[i].references, binding) }
+  for binding in a.expressions[j].dependencies.clone() { add_once(mut a.expressions[i].dependencies, binding) }
+}
+
+/// The promises that an expression waits for, as ids in `blockers`.
+pub fn Analysis.blockers_of(mut a: Analysis, expression: u32) -> Vec<u32> {
+  let i = expression.to_u64()
+  if a.expressions[i].blockers is .Some(found) { return found.clone() }
+  let out: Vec<u32> = []
+  for binding in a.expressions[i].references.clone() {
+    let blocker = a.scopes.bindings[binding.to_u64()].blocker
+    if blocker != NONE { add_once(mut out, blocker) }
+  }
+  a.expressions[i].blockers = .Some(out.clone())
+  out
+}
+
+/// Whether an expression waits for something that another does not.
+priv fn waits_for_more(mut a: Analysis, expression: u32, other: u32) -> bool {
+  let own = a.blockers_of(expression)
+  if own.is_empty() { return false }
+  let known = a.blockers_of(other)
+  own.any({ blocker => !known.contains(blocker) })
+}

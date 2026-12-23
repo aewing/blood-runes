@@ -41,6 +41,19 @@ jobs:
             run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --outline --known 246
           - name: scopes
             run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes --javascript --known 22
+          # The differences left are messages of the JavaScript parser.
+          - name: analysis
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis --javascript --known 22
+          - name: analysis in dev mode
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev --javascript --known 22
+          - name: analysis with a custom renderer
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer --javascript --known 22
+          - name: analysis of custom elements
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element --javascript --known 22
+          - name: analysis of modules
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module
+          - name: accessibility
+            run: node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis --known 6
           - name: values
             run: node tests/values.mjs "$SVELTE"
           - name: printer

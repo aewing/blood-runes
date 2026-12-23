@@ -11,7 +11,7 @@ priv struct Dump {
 
 /// The scopes of the scripts and the template, before anything is known about runes.
 priv fn scopes(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
-  let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?)
+  let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?, runes.analyze.Options {})
   a.find_scopes()?
   dump_scopes(a)
 }
@@ -19,8 +19,11 @@ priv fn scopes(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
 priv fn dump_scopes(a: runes.analyze.Analysis) -> str {
   let d = Dump { out: "", offsets: runes.js.utf16_offsets(a.component.js.source), labels: Map.new() }
   d.labels.insert(a.scopes.module, "module")
-  d.labels.insert(a.scopes.instance, "instance")
-  d.labels.insert(a.scopes.template, "template")
+  // A module has no other scripts.
+  if a.scopes.instance != 0 {
+    d.labels.insert(a.scopes.instance, "instance")
+    d.labels.insert(a.scopes.template, "template")
+  }
   for node in a.scopes.of_node.keys_view() {
     let scope = a.scopes.at(node)
     if !d.labels.contains(scope) { d.labels.insert(scope, label(a, d, node)) }
@@ -48,6 +51,10 @@ priv fn dump_scope(a: runes.analyze.Analysis, mut d: Dump, id: u32) {
     if binding.mutated { d.out.push(" mutated") }
     if binding.reassigned { d.out.push(" reassigned") }
     if binding.inside_rest { d.out.push(" rest") }
+    if binding.alias is .Some(alias) { d.out.push(" alias ${a.name(alias)}") }
+    if binding.deep { d.out.push(" deep") }
+    if binding.excluded is .Some(names) { for i in 0..names.len() { d.out.push(" without ${a.name(names[i])}") } }
+    if binding.blocker != 0 { d.out.push(" waits ${blocker(a, binding.blocker)}") }
     if binding.declared_by_statement { d.out.push(" statement") }
     d.out.push(" used")
     for reference in binding.references { d.out.push(" ${position(a, d, .Js(reference))}") }
@@ -84,7 +91,7 @@ priv fn label(a: runes.analyze.Analysis, d: Dump, node: runes.analyze.Ref) -> st
 
 /// What is known about the value of each `{expression}` at the top of a component.
 priv fn values(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
-  let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?)
+  let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?, runes.analyze.Options {})
   a.find_scopes()?
   let out = ""
   for id in a.component.siblings(a.component.first(a.component.fragment)) {
@@ -109,4 +116,138 @@ priv fn values(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
     out.push("\n")
   }
   out
+}
+
+/// Everything that the analysis finds out about a component or module.
+priv fn analysis(source: [u8], move options: runes.analyze.Options, is_module: bool) -> str fails { runes.diagnostics.Diagnostic } {
+  let a = if is_module { runes.analyze.analyze_module(source, move options)? } else {
+    runes.analyze.analyze(runes.template.parse(source, runes.template.ParseOptions {})?, move options)?
+  }
+  let d = Dump { out: dump_scopes(a), offsets: runes.js.utf16_offsets(a.component.js.source), labels: Map.new() }
+  d.out.push(if is_module { "component" } else { "component ${a.name(a.component_name)}" })
+  if a.uses_slots { d.out.push(" slots") }
+  if a.uses_component_bindings { d.out.push(" component-bindings") }
+  if a.uses_render_tags { d.out.push(" render-tags") }
+  if a.uses_event_attributes { d.out.push(" event-attributes") }
+  if a.needs_context { d.out.push(" context") }
+  if a.needs_props { d.out.push(" props") }
+  if a.custom_element { d.out.push(" custom-element") }
+  if a.inject_styles { d.out.push(" inject") }
+  if a.css_has_global { d.out.push(" global") }
+  if a.props_id != 0 { d.out.push(" id ${position(a, d, .Js(a.props_id))}") }
+  d.out.push("\n")
+  for i in 1..a.component.nodes.len() { dump_node(mut a, mut d, i.to_u32()) }
+  dump_script(a, mut d)
+  for warning in a.warnings {
+    d.out.push("warning ${warning.code} ${if warning.start == runes.js.NOWHERE { "-" } else { "${d.offsets[warning.start.to_u64()]}:${d.offsets[warning.end.to_u64()]}" }} ${warning.message.replace("\n", " ")}\n")
+  }
+  d.out
+}
+
+priv fn blocker(a: runes.analyze.Analysis, id: u32) -> str {
+  let found = a.blockers[id.to_u64()]
+  "${a.name(found.list)}[${found.index}]"
+}
+
+priv fn binding_name(a: runes.analyze.Analysis, d: Dump, id: u32) -> str {
+  if id == 0 { return "-" }
+  let node = a.scopes.bindings[id.to_u64()].node
+  "${a.name(a.js(node).a)}@${position(a, d, .Js(node))}"
+}
+
+priv fn dump_expression(mut a: runes.analyze.Analysis, mut d: Dump, title: str, id: u32) {
+  let i = id.to_u64()
+  let line = ""
+  if a.expressions[i].has_state { line.push(" state") }
+  if a.expressions[i].has_call { line.push(" call") }
+  if a.expressions[i].has_await { line.push(" await") }
+  if a.expressions[i].has_member { line.push(" member") }
+  if a.expressions[i].has_assignment { line.push(" assignment") }
+  for binding in a.expressions[i].dependencies { line.push(" reads ${binding_name(a, d, binding)}") }
+  for binding in a.expressions[i].references { line.push(" mentions ${binding_name(a, d, binding)}") }
+  for found in a.blockers_of(id) { line.push(" waits ${blocker(a, found)}") }
+  if line.len() > 0 { d.out.push("$title$line\n") }
+}
+
+priv fn dump_node(mut a: runes.analyze.Analysis, mut d: Dump, id: u32) {
+  let at = label(a, d, .Template(id))
+  if a.expression_of.lookup(id) is .Some(expression) { dump_expression(mut a, mut d, "node $at", expression) }
+  let arguments = a.arguments_of.get_cloned(id) ?? []
+  for i in 0..arguments.len() { dump_expression(mut a, mut d, "argument $i of $at", arguments[i]) }
+  if a.parameters_of.lookup(id) is .Some(expression) { dump_expression(mut a, mut d, "parameters of $at", expression) }
+  if a.promises_of.lookup(id) is .Some(name) { d.out.push("promises $at ${a.name(name)}\n") }
+  if a.dynamic.contains(id) { d.out.push("dynamic $at\n") }
+  if a.dynamic_renderers.contains(id) { d.out.push("dynamic renderer $at\n") }
+  if a.hoisted_snippets.contains(id) { d.out.push("hoisted $at\n") }
+  if a.needs_clsx.contains(id) { d.out.push("clsx $at\n") }
+  if a.delegated.contains(id) { d.out.push("delegated $at\n") }
+  if a.group_blocks.contains(id) { d.out.push("group block $at\n") }
+  if a.bound.lookup(id) is .Some(binding) { d.out.push("bound $at ${binding_name(a, d, binding)}\n") }
+  if a.group_of.get_cloned(id) is .Some(group) {
+    d.out.push("group $at ${a.name(group.name)}")
+    for block in group.blocks { d.out.push(" ${position(a, d, .Template(block))}") }
+    d.out.push("\n")
+  }
+  if a.flattened.get_cloned(id) is .Some(branches) {
+    d.out.push("branches $at")
+    for branch in branches { d.out.push(" ${position(a, d, .Template(branch))}") }
+    d.out.push("\n")
+  }
+  let .Some(data) = a.element_data.lookup(id) else { return }
+  d.out.push("element $at")
+  if data.svg { d.out.push(" svg") }
+  if data.mathml { d.out.push(" mathml") }
+  if data.has_spread { d.out.push(" spread") }
+  if data.scoped { d.out.push(" scoped") }
+  if data.value_node != 0 { d.out.push(" value ${position(a, d, .Template(data.value_node))}") }
+  if a.data(id) is .Element(element) {
+    for item in a.component.siblings(element.attributes) {
+      if a.component.node(item).start == runes.js.NOWHERE && a.data(item) is .Attribute(attribute) {
+        d.out.push(" with ${std.text.from_utf8_lossy(a.component.slice(attribute.name))}")
+      }
+    }
+  }
+  d.out.push("\n")
+}
+
+/// What there is to know about the scripts.
+priv fn dump_script(a: runes.analyze.Analysis, mut d: Dump) {
+  for body in a.class_of.keys_view() {
+    d.out.push("class ${position(a, d, .Js(body))}")
+    let i = (a.class_of.lookup(body) ?? 0).to_u64()
+    if a.classes[i].has_computed_declaration { d.out.push(" computed") }
+    d.out.push("\n")
+    for name in a.classes[i].public.keys() {
+      let title = match name {
+        .Name(atom) => a.name(atom)
+        .Computed(node) => position(a, d, .Js(node))
+      }
+      if a.classes[i].public.get_view(name) is .Some(field) { dump_field(a, mut d, title, field) }
+    }
+    for name in a.classes[i].private.keys() {
+      if a.classes[i].private.get_view(name) is .Some(field) { dump_field(a, mut d, "#${a.name(name)}", field) }
+    }
+  }
+  for i in 1..a.component.js.nodes.len() {
+    if a.async_deriveds.contains(i.to_u32()) { d.out.push("async derived ${position(a, d, .Js(i.to_u32()))}\n") }
+  }
+  for found in a.exports { d.out.push("export ${a.name(found.name)} ${if found.alias is .Some(alias) { a.name(alias) } else { "-" }}\n") }
+  for name in a.slot_names.keys_view() { d.out.push("slot ${a.name(name)} ${position(a, d, .Template(a.slot_names.lookup(name) ?? 0))}\n") }
+  dump_nodes(a, mut d, "hoisted statements", a.body.hoisted)
+  dump_nodes(a, mut d, "sync", a.body.sync)
+  dump_nodes(a, mut d, "declarations", a.body.declarations)
+  for i in 0..a.body.async_steps.len() {
+    dump_nodes(a, mut d, "step $i${if a.body.async_steps[i].has_await { " await" } else { "" }}", a.body.async_steps[i].nodes)
+  }
+}
+
+priv fn dump_field(a: runes.analyze.Analysis, mut d: Dump, title: str, field: runes.analyze.StateField) {
+  d.out.push("  $title ${field.rune.text()} ${position(a, d, .Js(field.node))} #${a.name(field.key)} ${position(a, d, .Js(field.value))}${if field.proxy { " proxy" } else { "" }}\n")
+}
+
+priv fn dump_nodes(a: runes.analyze.Analysis, mut d: Dump, title: str, nodes: [u32]) {
+  if nodes.is_empty() { return }
+  d.out.push(title)
+  for id in nodes { d.out.push(" ${position(a, d, .Js(id))}") }
+  d.out.push("\n")
 }

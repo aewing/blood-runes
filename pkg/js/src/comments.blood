@@ -1,0 +1,90 @@
+namespace runes.js
+
+// Which node each comment belongs to, by the rules of Svelte's parser.
+
+/// For each node, the comments right before and after it, as indexes into `Tree.comments`.
+pub struct Attached {
+  pub leading: Map<u32, Vec<u32>>
+  pub trailing: Map<u32, Vec<u32>>
+}
+
+pub fn Attached.new() -> Attached { Attached { leading: Map.new(), trailing: Map.new() } }
+
+/// Divides the comments in front of `root` and inside it among its nodes. `root` is a program or
+/// an expression of the template.
+pub fn Tree.attach_comments(tree: Tree, root: u32, mut out: Attached) {
+  let span = tree.node(root).span
+  if tree.comments.is_empty() || span.start == NOWHERE { return }
+  let first = std.slice.partition_point(tree.comments) { comment => comment.span.start < span.start }
+  let limit = span.start
+  while first > 0 {
+    let before = tree.comments[first - 1].span
+    if before.end > limit { break }
+    let between = tree.source[before.end.to_u64()..limit.to_u64()]
+    if !std.slice.all(between, { byte => byte == '(' || std.text.is_ascii_space(byte) }) { break }
+    limit = before.start
+    first -= 1
+  }
+  let end = std.slice.partition_point(tree.comments) { comment => comment.span.start < span.end }
+  if first == end { return }
+  let next = first
+  attach(tree, root, NONE, end, mut next, mut out)
+  for i in next..end { out.trailing.push_entry(root, i.to_u32()) }
+}
+
+priv fn attach(tree: Tree, id: u32, parent: u32, end: u64, mut next: u64, mut out: Attached) {
+  let span = tree.node(id).span
+  while next < end && tree.comments[next].span.start < span.start {
+    out.leading.push_entry(id, next.to_u32())
+    next += 1
+  }
+  if next == end { return }
+  let children: Vec<u32> = []
+  tree.children(id, mut children)
+  for child in children { attach(tree, child, id, end, mut next, mut out) }
+  if next == end || parent != NONE && tree.node(parent).span.end == span.end { return }
+  if parent != NONE && is_last_item(tree, id, parent) {
+    while next < end && tree.comments[next].span.start < tree.node(parent).span.end {
+      out.trailing.push_entry(id, next.to_u32())
+      next += 1
+    }
+    return
+  }
+  let start = tree.comments[next].span.start
+  if span.end > start { return }
+  let between = tree.source[span.end.to_u64()..start.to_u64()]
+  if std.slice.all(between, { byte => byte == ',' || byte == ')' || byte == ' ' || byte == '\t' }) {
+    out.trailing.insert(id, [next.to_u32()])
+    next += 1
+  }
+}
+
+/// Whether a node is the last statement, element or property of its parent.
+priv fn is_last_item(tree: Tree, id: u32, parent: u32) -> bool {
+  let node = tree.node(parent)
+  if !(node.kind is .Program | .Block | .Array | .Object) { return false }
+  let items = tree.list(node.a)
+  items.len() > 0 && items[items.len() - 1] == id
+}
+
+/// The text of a comment. The lines of a block lose the indentation that its first line has.
+pub fn Tree.comment_text(tree: Tree, comment: Comment) -> Vec<u8> {
+  let start = comment.span.start.to_u64()
+  let end = if comment.block { comment.span.end.to_u64() - 2 } else { comment.span.end.to_u64() }
+  let text = tree.source[start + 2..end]
+  if !comment.block || comment.verbatim || std.bytes.find_byte_opt(text, '\n') is .None { return text.to_vec() }
+  let line = start
+  while line > 0 && tree.source[line - 1] != '\n' { line -= 1 }
+  let stop = line
+  while tree.source[stop] == ' ' || tree.source[stop] == '\t' { stop += 1 }
+  let indentation = tree.source[line..stop]
+  let out: Vec<u8> = []
+  let i = 0u64
+  while i < text.len() {
+    if (i == 0 || text[i - 1] == '\n') && text[i..].starts_with(indentation) { i += indentation.len() }
+    if i == text.len() { break }
+    out.push(text[i])
+    i += 1
+  }
+  out
+}

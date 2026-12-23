@@ -1,0 +1,696 @@
+namespace runes.analyze
+
+// Visitors for elements and components.
+
+pub fn is_svg(name: [u8]) -> bool { std.slice.any(SVG_ELEMENTS) { known => name.eq(known) } }
+
+pub fn is_mathml(name: [u8]) -> bool { std.slice.any(MATHML_ELEMENTS) { known => name.eq(known) } }
+
+/// Whether an element is a custom element, by its name or an `is` attribute.
+pub fn Analysis.is_custom_element(a: Analysis, id: u32) -> bool {
+  let .Some(element) = element_of(a, id) else { return false }
+  element.kind == .Regular && (has_dash(a.component.slice(element.name)) || find_attribute(a, element, "is") != NONE)
+}
+
+priv fn visit_attributes(mut a: Analysis, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  for id in a.component.siblings(element.attributes) { visit_node(mut a, id, s)? }
+}
+
+/// Visits the attributes and then the children.
+priv fn visit_inside(mut a: Analysis, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  visit_attributes(mut a, element, s)?
+  visit_fragment(mut a, element.fragment, s)?
+}
+
+priv fn visit_element(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  let here = Ref.Template(id)
+  match element.kind {
+    .Regular => visit_regular(mut a, id, element, s)?
+    .SvelteElement => visit_dynamic_element(mut a, id, element, s)?
+    .Component => {
+      let name = a.component.slice(element.name)
+      let dot = std.bytes.find_byte_opt(name, '.')
+      let binding = find_binding(a, s.scope, if dot is .Some(end) { name[..end] } else { name })
+      let metadata = metadata_of(mut a, id).to_u64()
+      if binding != NONE {
+        if dot is .Some(_) || a.scopes.bindings[binding.to_u64()].kind != .Normal {
+          let _ = a.dynamic_renderers.insert(id)
+          a.expressions[metadata].has_state = true
+        }
+        add_once(mut a.expressions[metadata].dependencies, binding)
+        add_once(mut a.expressions[metadata].references, binding)
+      }
+      visit_component(mut a, id, element, s)?
+    }
+    .SvelteComponent => {
+      a.warn(here, runes.diagnostics.warnings.svelte_component_deprecated(node.start, node.end))
+      if element.this is .Expression(expression) {
+        let inner = collecting(mut a, id, s)
+        visit_js(mut a, expression, inner)?
+      }
+      visit_component(mut a, id, element, s)?
+    }
+    .SvelteSelf => {
+      check_self_placement(a, id)?
+      let name = "Self"
+      let basename = "Self.svelte"
+      if a.options.filename is .Some(filename) {
+        name = a.name(a.component_name)
+        basename = file_name(filename)
+      }
+      a.warn(here, runes.diagnostics.warnings.svelte_self_deprecated(node.start, node.end, name, basename))
+      visit_component(mut a, id, element, s)?
+    }
+    .SvelteFragment => {
+      if !(element_kind(a, container(a, id)) is .Some(.Component | .SvelteComponent)) {
+        fail runes.diagnostics.errors.svelte_fragment_invalid_placement(node.start, node.end)
+      }
+      for item in a.component.siblings(element.attributes) {
+        let own = a.component.node(item)
+        if own.data is .Attribute(attribute) {
+          if a.component.slice(attribute.name).eq("slot") { validate_slot(mut a, id, item, attribute, s)? }
+        } else if !is_let(a, item) {
+          fail runes.diagnostics.errors.svelte_fragment_invalid_attribute(own.start, own.end)
+        }
+      }
+      a.warn(here, runes.diagnostics.warnings.svelte_fragment_deprecated(node.start, node.end))
+      visit_inside(mut a, element, State { parent_element: NONE, ..s })?
+    }
+    .Slot => visit_slot(mut a, id, element, s)?
+    .SvelteBody | .SvelteDocument | .SvelteWindow => visit_global(mut a, id, element, s)?
+    .SvelteHead => {
+      check_renderer(a, id, "<svelte:head>")?
+      if element.attributes != NONE {
+        let own = a.component.node(element.attributes)
+        fail runes.diagnostics.errors.svelte_head_illegal_attribute(own.start, own.end)
+      }
+      mark_dynamic(mut a, here)
+      visit_inside(mut a, element, s)?
+    }
+    .SvelteBoundary => {
+      for item in a.component.siblings(element.attributes) {
+        let own = a.component.node(item)
+        let known = own.data is .Attribute(attribute)
+          && in_words("onerror failed pending", a.component.slice(attribute.name))
+        if !known { fail runes.diagnostics.errors.svelte_boundary_invalid_attribute(own.start, own.end) }
+        if own.data is .Attribute(attribute) && value_expression(a, attribute.value) == NONE {
+          fail runes.diagnostics.errors.svelte_boundary_invalid_attribute_value(own.start, own.end)
+        }
+      }
+      mark_dynamic(mut a, here)
+      visit_inside(mut a, element, s)?
+    }
+    .Title => {
+      if element.attributes != NONE {
+        let own = a.component.node(element.attributes)
+        fail runes.diagnostics.errors.title_illegal_attribute(own.start, own.end)
+      }
+      for child in a.component.siblings(a.component.first(element.fragment)) {
+        let own = a.component.node(child)
+        if !(own.data is .Text(_) | .ExpressionTag { .. }) { fail runes.diagnostics.errors.title_invalid_content(own.start, own.end) }
+      }
+      visit_inside(mut a, element, s)?
+    }
+    .SvelteOptions => {}
+  }
+}
+
+/// The part of a path after the last slash.
+priv fn file_name(bytes: [u8]) -> str {
+  let start = 0u64
+  for i in 0..bytes.len() { if bytes[i] == '/' || bytes[i] == '\\' { start = i + 1 } }
+  std.text.from_utf8_lossy(bytes[start..])
+}
+
+/// `<svelte:self>` has to be able to stop.
+priv fn check_self_placement(a: Analysis, id: u32) fails { runes.diagnostics.Diagnostic } {
+  let parent = a.component.node(id).parent
+  while parent != NONE {
+    let data = a.data(parent)
+    if data is .IfBlock(_) | .EachBlock(_) | .SnippetBlock(_) || element_kind(a, parent) is .Some(.Component) { return }
+    parent = a.component.node(parent).parent
+  }
+  let node = a.component.node(id)
+  fail runes.diagnostics.errors.svelte_self_invalid_placement(node.start, node.end)
+}
+
+/// `<svelte:window>`, `<svelte:document>` and `<svelte:body>`.
+priv fn visit_global(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  let name = std.text.from_utf8_lossy(a.component.slice(element.name))
+  check_renderer(a, id, "<$name>")?
+  let children = a.component.siblings(a.component.first(element.fragment))
+  if children.len() > 0 {
+    let start = a.component.node(children[0]).start
+    let end = a.component.node(children[children.len() - 1]).end
+    fail runes.diagnostics.errors.svelte_meta_invalid_content(start, end, name)
+  }
+  for item in a.component.siblings(element.attributes) {
+    let node = a.component.node(item)
+    match node.data {
+      .Attribute(attribute) if is_event(a, attribute) => check_event_name(mut a, item, attribute, s)
+      .Attribute(_) | .SpreadAttribute { .. } => {
+        if element.kind == .SvelteBody { fail runes.diagnostics.errors.svelte_body_illegal_attribute(node.start, node.end) }
+        fail runes.diagnostics.errors.illegal_element_attribute(node.start, node.end, name)
+      }
+      _ => {}
+    }
+  }
+  visit_inside(mut a, element, s)?
+}
+
+/// `{onclick}` without a variable of that name silently takes the one of the window.
+priv fn check_event_name(mut a: Analysis, id: u32, attribute: runes.template.Attribute, s: State) {
+  let value = a.js(value_expression(a, attribute.value))
+  if value.kind != .Identifier || !a.text(value.a).eq(a.component.slice(attribute.name)) || a.scopes.get(s.scope, value.a) != NONE { return }
+  let node = a.component.node(id)
+  a.warn(.Template(id), runes.diagnostics.warnings.attribute_global_event_reference(node.start, node.end, a.name(value.a)))
+}
+
+priv fn visit_slot(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  if !a.custom_element { a.warn(.Template(id), runes.diagnostics.warnings.slot_element_deprecated(node.start, node.end)) }
+  mark_dynamic(mut a, .Template(id))
+  let name = a.intern("default")
+  for item in a.component.siblings(element.attributes) {
+    let own = a.component.node(item)
+    let .Attribute(attribute) = own.data else {
+      if own.data is .SpreadAttribute { .. } || is_let(a, item) { continue }
+      fail runes.diagnostics.errors.slot_element_invalid_attribute(own.start, own.end)
+    }
+    let key = a.component.slice(attribute.name)
+    if key.eq("name") {
+      let .Some(text) = text_value(a, attribute.value) else {
+        fail runes.diagnostics.errors.slot_element_invalid_name(own.start, own.end)
+      }
+      let value = a.component.data(text).to_vec()
+      if value[..].eq("default") { fail runes.diagnostics.errors.slot_element_invalid_name_default(own.start, own.end) }
+      name = a.intern(value)
+    } else if key.eq("slot") && a.custom_element && is_component(a, container(a, id)) && text_value(a, attribute.value) is .Some(_) {
+      warn_slot_attribute(mut a, id, item)
+    }
+  }
+  a.slot_names.insert(name, id)
+  visit_inside(mut a, element, s)?
+}
+
+priv fn warn_slot_attribute(mut a: Analysis, id: u32, attribute: u32) {
+  let .Some(element) = element_of(a, id) else { return }
+  if element.kind == .SvelteFragment || a.component.siblings(element.attributes).any({ item => is_let(a, item) }) { return }
+  let node = a.component.node(attribute)
+  a.warn(.Template(attribute), runes.diagnostics.warnings.slot_attribute_deprecated(node.start, node.end))
+}
+
+/// Checks a `slot` attribute of an element or component.
+priv fn validate_slot(mut a: Analysis, id: u32, item: u32, attribute: runes.template.Attribute, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(item)
+  let parent = container(a, id)
+  let text = text_value(a, attribute.value)
+  if parent != NONE && a.data(parent) is .SnippetBlock(_) {
+    if text is .None { fail runes.diagnostics.errors.slot_attribute_invalid(node.start, node.end) }
+    return
+  }
+  let owner = a.component.node(id).parent
+  while owner != NONE && !is_component(a, owner) && !(element_kind(a, owner) is .Some(.SvelteElement)) && !a.is_custom_element(owner) {
+    owner = a.component.node(owner).parent
+  }
+  if owner == NONE || is_component(a, owner) && owner != parent {
+    if !is_component(a, id) { fail runes.diagnostics.errors.slot_attribute_invalid_placement(node.start, node.end) }
+    return
+  }
+  if !is_component(a, owner) { return }
+  let .Some(part) = text else { fail runes.diagnostics.errors.slot_attribute_invalid(node.start, node.end) }
+  let .Some(component) = element_of(a, owner) else { return }
+  let value = a.component.data(part).to_vec()
+  let name = a.intern(value)
+  if a.filled_slots[s.slots.to_u64()].contains(name) {
+    let shown = std.text.from_utf8_lossy(a.component.slice(component.name))
+    fail runes.diagnostics.errors.slot_attribute_duplicate(node.start, node.end, a.name(name), shown)
+  }
+  warn_slot_attribute(mut a, id, item)
+  a.filled_slots[s.slots.to_u64()].push(name)
+  if !value[..].eq("default") { return }
+  for child in a.component.siblings(a.component.first(component.fragment)) {
+    let own = a.component.node(child)
+    if own.data is .Comment(_) || own.data is .Text(_) && is_html_only_space(a.component.data(child)) { continue }
+    if element_of(a, child) is .Some(other) && other.kind is .Regular | .SvelteFragment && find_attribute(a, other, "slot") != NONE { continue }
+    fail runes.diagnostics.errors.slot_default_duplicate(own.start, own.end)
+  }
+}
+
+/// Whether text is nothing but white space, and at least one character.
+priv fn is_html_only_space(text: [u8]) -> bool { text.len() > 0 && is_html_blank(text) }
+
+/// Checks how the value of an attribute is written.
+priv fn validate_attribute(mut a: Analysis, id: u32, attribute: runes.template.Attribute) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  let .Parts(first) = attribute.value else { return }
+  let parts = a.component.siblings(first)
+  if parts.len() == 1 {
+    if a.data(first) is .ExpressionTag { .. } && (is_component(a, node.parent) || a.is_custom_element(node.parent)) {
+      a.warn(.Template(id), runes.diagnostics.warnings.attribute_quoted(node.start, node.end))
+    }
+    return
+  }
+  if parts.len() > 1 && a.component.node(parts[parts.len() - 1]).end == node.end {
+    fail runes.diagnostics.errors.attribute_unquoted_sequence(node.start, node.end)
+  }
+}
+
+/// `onclick={a, b}` needs parentheses.
+priv fn check_sequence(a: Analysis, expression: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(expression)
+  if node.kind != .Sequence { return }
+  let i = node.span.start.to_u64()
+  while i > 1 {
+    i -= 1
+    if a.component.js.source[i] == '(' { return }
+    if a.component.js.source[i] == '{' { fail runes.diagnostics.errors.attribute_invalid_sequence_expression(node.span.start, node.span.end) }
+  }
+}
+
+priv fn warn_attribute_name(mut a: Analysis, id: u32, name: [u8]) {
+  if std.bytes.find_byte_opt(name, ':') is .None || name.starts_with("xmlns:") || name.starts_with("xlink:") || name.starts_with("xml:") { return }
+  let node = a.component.node(id)
+  a.warn(.Template(id), runes.diagnostics.warnings.attribute_illegal_colon(node.start, node.end))
+}
+
+/// The modifiers of `on:` as they are listed in messages.
+priv const EVENT_MODIFIERS: str = "preventDefault stopPropagation stopImmediatePropagation capture once passive nonpassive self trusted"
+
+/// Checks the attributes of a plain or dynamic element.
+priv fn validate_element(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  let has_animate = false
+  let has_class = false
+  let intro = NONE
+  let outro = NONE
+  for item in a.component.siblings(element.attributes) {
+    let node = a.component.node(item)
+    match node.data {
+      .Attribute(attribute) => validate_plain_attribute(mut a, id, item, attribute, s)?
+      .Directive(directive) => match directive.kind {
+        .Animate => {
+          check_animation(a, id, item)?
+          if has_animate { fail runes.diagnostics.errors.animation_duplicate(node.start, node.end) }
+          has_animate = true
+        }
+        .In | .Out | .Transition => {
+          let is_intro = directive.kind != .Out
+          let is_outro = directive.kind != .In
+          let existing = if is_intro && intro != NONE { intro } else if is_outro { outro } else { NONE }
+          if existing != NONE && a.data(existing) is .Directive(other) {
+            let first = transition_name(other.kind)
+            if other.kind == directive.kind { fail runes.diagnostics.errors.transition_duplicate(node.start, node.end, first) }
+            fail runes.diagnostics.errors.transition_conflict(node.start, node.end, first, transition_name(directive.kind))
+          }
+          if is_intro { intro = item }
+          if is_outro { outro = item }
+        }
+        .Class => {
+          if !has_class { a.warn(.Template(item), runes.diagnostics.warnings.class_directive_deprecated(node.start, node.end)) }
+          has_class = true
+        }
+        .On => check_event_modifiers(a, item, directive)?
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+}
+
+priv fn check_event_modifiers(a: Analysis, id: u32, directive: runes.template.Directive) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  let passive = false
+  let conflict = ""
+  let modifiers = modifiers_of(a, directive.modifiers)
+  for i in 0..modifiers.len() {
+    let modifier = modifiers[i].clone()
+    if !in_words(EVENT_MODIFIERS, modifier) {
+      let list = EVENT_MODIFIERS.replace(" ", ", ").replace(", trusted", " or trusted")
+      fail runes.diagnostics.errors.event_handler_invalid_modifier(node.start, node.end, list)
+    }
+    if modifier == "passive" { passive = true }
+    if modifier == "nonpassive" || modifier == "preventDefault" { conflict = modifier.clone() }
+    if passive && conflict.len() > 0 {
+      fail runes.diagnostics.errors.event_handler_invalid_modifier_combination(node.start, node.end, "passive", conflict)
+    }
+  }
+}
+
+/// `animate:` is only for the one element in an `{#each}` block with a key.
+priv fn check_animation(a: Analysis, element: u32, id: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(id)
+  let parent = if in_fragment(a, element) { container(a, element) } else { NONE }
+  let .EachBlock(block) = a.data(parent) else { fail runes.diagnostics.errors.animation_invalid_placement(node.start, node.end) }
+  if block.key == NONE { fail runes.diagnostics.errors.animation_missing_key(node.start, node.end) }
+  let count = 0u64
+  for child in a.component.siblings(a.component.first(block.body)) {
+    match a.data(child) {
+      .Comment(_) | .ConstTag { .. } | .DeclarationTag { .. } => {}
+      .Text(_) => if !is_blank(a.component.data(child)) { count += 1 }
+      _ => count += 1
+    }
+  }
+  if count > 1 { fail runes.diagnostics.errors.animation_invalid_placement(node.start, node.end) }
+}
+
+/// Characters that an attribute name can't have.
+priv fn is_illegal_name(name: [u8]) -> bool {
+  let first = name[0]
+  if std.text.is_ascii_digit(first) || first == '-' || first == '.' { return true }
+  std.slice.any(name) { byte => std.bytes.find_byte_opt(b"^$@%&#?!|()[]{}*+~;", byte) is .Some(_) }
+}
+
+priv fn validate_plain_attribute(mut a: Analysis, id: u32, item: u32, attribute: runes.template.Attribute, s: State)
+  fails { runes.diagnostics.Diagnostic } {
+  let node = a.component.node(item)
+  let here = Ref.Template(item)
+  let name = a.component.slice(attribute.name).to_vec()
+  let expression = value_expression(a, attribute.value)
+  validate_attribute(mut a, item, attribute)?
+  if expression != NONE { check_sequence(a, expression)? }
+  if name.len() > 0 && is_illegal_name(name) {
+    fail runes.diagnostics.errors.attribute_invalid_name(node.start, node.end, std.text.from_utf8_lossy(name))
+  }
+  if name[..].starts_with("on") && name.len() > 2 {
+    if expression == NONE { fail runes.diagnostics.errors.attribute_invalid_event_handler(node.start, node.end) }
+    check_event_name(mut a, item, attribute, s)
+  }
+  if name[..].eq("slot") { validate_slot(mut a, id, item, attribute, s)? }
+  if !has_custom_renderer(a) {
+    if name[..].eq("is") { a.warn(here, runes.diagnostics.warnings.attribute_avoid_is(node.start, node.end)) }
+    if name[..].eq("className") { a.warn(here, runes.diagnostics.warnings.attribute_invalid_property_name(node.start, node.end, "className", "class")) }
+    if name[..].eq("htmlFor") { a.warn(here, runes.diagnostics.warnings.attribute_invalid_property_name(node.start, node.end, "htmlFor", "for")) }
+  }
+  warn_attribute_name(mut a, item, name)
+}
+
+priv fn visit_dynamic_element(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  validate_element(mut a, id, element, s)?
+  if !has_custom_renderer(a) { check_accessibility(mut a, id, element, s) }
+  a.elements.push(id)
+  let data = ElementData {}
+  let xmlns = NONE
+  for item in a.component.siblings(element.attributes) {
+    if xmlns == NONE && a.data(item) is .Attribute(attribute) && a.component.slice(attribute.name).eq("xmlns") {
+      xmlns = text_value(a, attribute.value) ?? NONE
+    }
+  }
+  if xmlns != NONE {
+    data.svg = a.component.data(xmlns).eq("http://www.w3.org/2000/svg")
+    data.mathml = a.component.data(xmlns).eq("http://www.w3.org/1998/Math/MathML")
+  } else {
+    let (svg, mathml) = outer_namespace(a, id)
+    data.svg = svg
+    data.mathml = mathml
+  }
+  a.element_data.insert(id, data)
+  mark_dynamic(mut a, .Template(id))
+  if element.this is .Expression(expression) {
+    let inner = collecting(mut a, id, s)
+    visit_js(mut a, expression, inner)?
+  }
+  visit_attributes(mut a, element, s)?
+  visit_fragment(mut a, element.fragment, State { parent_element: NONE, ..s })?
+}
+
+/// Whether the nodes around an element are SVG or MathML.
+priv fn outer_namespace(a: Analysis, id: u32) -> (bool, bool) {
+  let component = a.component.options.element_namespace ?? a.options.element_namespace
+  let parent = a.component.node(id).parent
+  while parent != NONE {
+    if a.data(parent) is .SnippetBlock(_) { break }
+    if element_of(a, parent) is .Some(element) {
+      if element.kind is .Component | .SvelteComponent | .SvelteFragment { break }
+      if element.kind is .Regular | .SvelteElement {
+        if element.kind == .Regular && a.component.slice(element.name).eq("foreignObject") { return (false, false) }
+        let data = a.element_data.lookup(parent) ?? ElementData {}
+        return (data.svg, data.mathml)
+      }
+    }
+    parent = a.component.node(parent).parent
+  }
+  (component == "svg", component == "mathml")
+}
+
+priv fn visit_regular(mut a: Analysis, id: u32, element: runes.template.Element, state: State) fails { runes.diagnostics.Diagnostic } {
+  let s = state
+  let name = a.component.slice(element.name).to_vec()
+  validate_element(mut a, id, element, s)?
+  if !has_custom_renderer(a) { check_accessibility(mut a, id, element, s) }
+  a.elements.push(id)
+  let current = element
+  if name[..].eq("textarea") && !has_custom_renderer(a) { current = move_text_into_value(mut a, id, element)? }
+  let data = ElementData {}
+  let first = a.component.first(current.fragment)
+  if name[..].eq("option") && first != NONE && a.component.node(first).next == NONE && a.data(first) is .ExpressionTag { expression } {
+    if !(a.rune(s.scope, expression) is .Inspect | .InspectWith) && find_attribute(a, current, "value") == NONE { data.value_node = first }
+  }
+  if !has_custom_renderer(a) && (name[..].eq("selectedcontent") || has_rich_content(a, current.fragment, name)) {
+    let _ = a.dynamic.insert(current.fragment)
+    mark_dynamic(mut a, .Template(id))
+  }
+  let node = a.component.node(id)
+  let shown = std.text.from_utf8_lossy(name)
+  let binding = find_binding(a, s.scope, name)
+  if binding != NONE && a.scopes.bindings[binding.to_u64()].declaration == .Import && a.scopes.bindings[binding.to_u64()].references.is_empty() {
+    a.warn(.Template(id), runes.diagnostics.warnings.component_name_lowercase(node.start, node.end, shown))
+  }
+  for item in a.component.siblings(current.attributes) { if a.data(item) is .SpreadAttribute { .. } { data.has_spread = true } }
+  data.svg = is_svg(name)
+  if !data.svg && (name[..].eq("a") || name[..].eq("title")) {
+    let parent = node.parent
+    while parent != NONE && !is_regular(a, parent) { parent = a.component.node(parent).parent }
+    if parent != NONE { data.svg = (a.element_data.lookup(parent) ?? ElementData {}).svg }
+  }
+  data.mathml = is_mathml(name)
+  a.element_data.insert(id, data)
+  // Custom elements get their attributes as properties.
+  if current.attributes != NONE && a.is_custom_element(id) { mark_dynamic(mut a, .Template(id)) }
+  if s.parent_element != NONE && !has_custom_renderer(a) { check_placement(mut a, id, name, s.parent_element)? }
+  let local = local_name(name)
+  if a.component.js.source[node.end.to_u64() - 2] == '/' && !runes.template.is_void(local) && !is_svg(local) && !is_mathml(local)
+    && !has_custom_renderer(a) {
+    a.warn(.Template(id), runes.diagnostics.warnings.element_invalid_self_closing_tag(node.start, node.end, shown))
+  }
+  visit_inside(mut a, current, State { parent_element: id, ..s })?
+
+  // An `<a>` at the top is SVG if there is something of SVG in it.
+  if !name[..].eq("a") || s.parent_element != NONE { return }
+  for child in a.component.siblings(a.component.first(current.fragment)) {
+    if !is_regular(a, child) || !(a.element_data.lookup(child) ?? ElementData {}).svg { continue }
+    if element_of(a, child) is .Some(other) && !a.component.slice(other.name).eq("svg") {
+      a.element_data.insert(id, ElementData { svg: true, ..data })
+      return
+    }
+  }
+}
+
+/// `<textarea>{value}</textarea>` gets a `value` attribute instead of the content.
+priv fn move_text_into_value(mut a: Analysis, id: u32, element: runes.template.Element) -> runes.template.Element
+  fails { runes.diagnostics.Diagnostic } {
+  let first = a.component.first(element.fragment)
+  if first == NONE { return element }
+  if find_attribute(a, element, "value") != NONE {
+    let node = a.component.node(id)
+    fail runes.diagnostics.errors.textarea_invalid_content(node.start, node.end)
+  }
+  let is_text = a.data(first) is .Text(_)
+  if is_text && a.component.node(first).next == NONE { return element }
+  // The browser would leave out a line break at the start of the content, but not of the property.
+  if is_text { a.component.skip_first_line_break(first) }
+  let value = a.component.add_attribute(id, "value", .Parts(first))
+  for part in a.component.siblings(first) { a.component.nodes[part.to_u64()].parent = value }
+  let .Fragment(fragment) = a.data(element.fragment) else { return element }
+  a.component.nodes[element.fragment.to_u64()].data = .Fragment(runes.template.Fragment { first: NONE, last: NONE, ..fragment })
+  element_of(a, id) ?? element
+}
+
+/// Whether a `<select>`, `<optgroup>` or `<option>` has more in it than browsers used to allow.
+priv fn has_rich_content(a: Analysis, fragment: u32, name: [u8]) -> bool {
+  let is_select = name.eq("select")
+  let is_group = name.eq("optgroup")
+  if !is_select && !is_group && !name.eq("option") { return false }
+  let found: Vec<u32> = []
+  add_content(a, fragment, mut found)
+  found.any({ id =>
+    match a.data(id) {
+      .Text(_) => is_select || is_group
+      .Element(element) if element.kind == .Regular => {
+        let child = a.component.slice(element.name)
+        !(is_select && (child.eq("option") || child.eq("optgroup")) || is_group && child.eq("option"))
+      }
+      _ => true
+    }
+  })
+}
+
+/// Adds what a fragment renders, looking into its blocks.
+priv fn add_content(a: Analysis, fragment: u32, mut out: Vec<u32>) {
+  if fragment == NONE { return }
+  for id in a.component.siblings(a.component.first(fragment)) {
+    match a.data(id) {
+      .SnippetBlock(_) | .DebugTag { .. } | .ConstTag { .. } | .DeclarationTag { .. } | .Comment(_) | .ExpressionTag { .. } => {}
+      .Text(_) => if !is_blank(a.component.data(id)) { out.push(id) }
+      .IfBlock(block) => {
+        add_content(a, block.consequent, mut out)
+        add_content(a, block.alternate, mut out)
+      }
+      .EachBlock(block) => {
+        add_content(a, block.body, mut out)
+        add_content(a, block.fallback, mut out)
+      }
+      .KeyBlock { fragment, .. } => add_content(a, fragment, mut out)
+      .AwaitBlock(block) => {
+        add_content(a, block.pending, mut out)
+        add_content(a, block.fulfilled, mut out)
+        add_content(a, block.rejected, mut out)
+      }
+      .Element(element) if element.kind == .SvelteBoundary => add_content(a, element.fragment, mut out)
+      _ => out.push(id)
+    }
+  }
+}
+
+/// A name without its namespaces, as `rect` for `svg:rect`.
+priv fn local_name(name: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let kept = 0u64
+  for byte in name {
+    if byte != ':' {
+      out.push(byte)
+      continue
+    }
+    while out.len() > kept && (std.text.is_ascii_alpha(out[out.len() - 1]) || out[out.len() - 1] == '-') { out.truncate(out.len() - 1) }
+    kept = out.len()
+  }
+  out
+}
+
+/// Checks that the browser leaves an element where it is.
+priv fn check_placement(mut a: Analysis, id: u32, name: [u8], parent_element: u32) fails { runes.diagnostics.Diagnostic } {
+  let .Some(closest) = element_of(a, parent_element) else { return }
+  let parent_name = a.component.slice(closest.name).to_vec()
+  let past_parent = false
+  // Each block has its own template, so there it works in the browser.
+  let only_warn = false
+  let ancestors: Vec<Vec<u8>> = [parent_name.clone()]
+  let ancestor = a.component.node(id).parent
+  while ancestor != NONE {
+    if a.data(ancestor) is .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } { only_warn = true }
+    let kind = element_kind(a, ancestor)
+    if kind is .Some(.Regular) {
+      let .Some(element) = element_of(a, ancestor) else { return }
+      let own = a.component.slice(element.name).to_vec()
+      let problem: Option<str> = .None
+      if past_parent {
+        ancestors.push(own)
+        problem = descendant_problem(name, ancestors)
+      } else if own[..].eq(parent_name) {
+        problem = child_problem(name, parent_name)
+        past_parent = true
+      }
+      if problem is .Some(message) {
+        let node = a.component.node(id)
+        if !only_warn { fail runes.diagnostics.errors.node_invalid_placement(node.start, node.end, message) }
+        a.warn(.Template(id), runes.diagnostics.warnings.node_invalid_placement_ssr(node.start, node.end, message))
+      }
+    } else if past_parent && (kind is .Some(.Component | .SvelteComponent | .SvelteElement | .SvelteSelf) || a.data(ancestor) is .SnippetBlock(_)) {
+      return
+    }
+    ancestor = a.component.node(ancestor).parent
+  }
+}
+
+priv fn visit_component(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
+  let attributes = a.component.siblings(element.attributes)
+  let children = a.component.siblings(a.component.first(element.fragment))
+  find_snippets(mut a, id, attributes, children, s)
+  mark_dynamic(mut a, .Template(id))
+  for item in attributes {
+    let node = a.component.node(item)
+    match node.data {
+      .Attribute(attribute) => {
+        validate_attribute(mut a, item, attribute)?
+        let expression = value_expression(a, attribute.value)
+        if expression != NONE { check_sequence(a, expression)? }
+        let name = a.component.slice(attribute.name).to_vec()
+        warn_attribute_name(mut a, item, name)
+        if name[..].eq("slot") { validate_slot(mut a, id, item, attribute, s)? }
+      }
+      .Directive(directive) => match directive.kind {
+        .Let => {}
+        .On => {
+          let modifiers = modifiers_of(a, directive.modifiers)
+          if modifiers.len() > 1 || modifiers.len() == 1 && modifiers[0] != "once" {
+            fail runes.diagnostics.errors.event_handler_invalid_component_modifier(node.start, node.end)
+          }
+        }
+        .Bind => if !a.component.slice(directive.name).eq("this") { a.uses_component_bindings = true }
+        _ => fail runes.diagnostics.errors.component_invalid_directive(node.start, node.end)
+      }
+      .StyleDirective(_) => fail runes.diagnostics.errors.component_invalid_directive(node.start, node.end)
+      .AttachTag { expression } => check_sequence(a, expression)?
+      _ => {}
+    }
+  }
+  // With a `slot` attribute, `let:` is for the other attributes and not only for the content.
+  let default_slot = a.intern("default")
+  let inner = s
+  if slot_name(mut a, id) is .None { inner.scope = a.scopes.of_slot.lookup((id, default_slot)) ?? s.scope }
+  for item in attributes { visit_node(mut a, item, if is_let(a, item) { inner } else { s })? }
+
+  let slots: Map<u32, Vec<u32>> = Map.new()
+  slots.insert(default_slot, [])
+  let comments: Vec<u32> = []
+  for child in children {
+    if a.data(child) is .Comment(_) {
+      comments.push(child)
+      continue
+    }
+    if a.data(child) is .Text(_) && is_html_only_space(a.component.data(child)) {
+      slots.push_entry(default_slot, child)
+      continue
+    }
+    // Comments go with the node after them.
+    let slot = slot_name(mut a, child) ?? default_slot
+    for comment in comments { slots.push_entry(slot, comment) }
+    slots.push_entry(slot, child)
+    comments = []
+  }
+  a.filled_slots.push([])
+  let filled = (a.filled_slots.len() - 1).to_u32()
+  for slot in slots.keys() {
+    let nodes = slots.get_cloned(slot) ?? continue
+    let scope = a.scopes.of_slot.lookup((id, slot)) ?? s.scope
+    visit_nodes(mut a, nodes, State { scope, parent_element: NONE, slots: filled, ..s })?
+  }
+}
+
+/// Notes which snippets a component can render.
+priv fn find_snippets(mut a: Analysis, id: u32, attributes: [u32], children: [u32], s: State) {
+  let resolved = true
+  let snippets: Vec<u32> = []
+  for item in attributes {
+    match a.data(item) {
+      .SpreadAttribute { .. } => resolved = false
+      .Directive(directive) => if directive.kind == .Bind { resolved = false }
+      .Attribute(attribute) => {
+        let expression = value_expression(a, attribute.value)
+        if expression == NONE { continue }
+        let node = a.js(expression)
+        if node.kind == .Identifier {
+          let binding = a.scopes.get(s.scope, node.a)
+          if !is_resolved_snippet(a, binding) { resolved = false }
+          let snippet = local_snippet(a, binding)
+          if snippet != NONE { add_once(mut snippets, snippet) }
+        } else if !is_literal(node.kind) {
+          resolved = false
+        }
+      }
+      _ => {}
+    }
+  }
+  for child in children { if a.data(child) is .SnippetBlock(_) { add_once(mut snippets, child) } }
+  a.renderers.push(runes.prune.Renderer { node: id, snippets: if resolved { .Some(snippets) } else { .None } })
+}

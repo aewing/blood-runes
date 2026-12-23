@@ -1,0 +1,509 @@
+namespace runes.analyze
+
+// Declarations and calls of runes, assignments and classes.
+
+/// The names a pattern declares, each with whether it takes what the others leave.
+priv fn declared_names(a: Analysis, pattern: u32) -> Vec<(u32, bool)> {
+  let out: Vec<(u32, bool)> = []
+  add_declared_names(a, pattern, false, mut out)
+  out
+}
+
+priv fn add_declared_names(a: Analysis, id: u32, rest: bool, mut out: Vec<(u32, bool)>) {
+  let node = a.js(id)
+  match node.kind {
+    .Identifier => out.push((id, rest))
+    .ObjectPattern | .ArrayPattern => {
+      for item in a.component.js.list(node.a) { if item != NONE { add_declared_names(a, item, false, mut out) } }
+    }
+    .Property => add_declared_names(a, node.b, false, mut out)
+    .Rest => add_declared_names(a, node.a, true, mut out)
+    .AssignPattern => add_declared_names(a, node.a, false, mut out)
+    _ => {}
+  }
+}
+
+priv fn visit_declarator(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let pattern = a.js(node.a)
+  if s.section == .Instance && s.scope == a.scopes.instance {
+    for name in a.component.js.identifiers(node.a) {
+      let binding = a.scopes.get(a.scopes.module, a.js(name).a)
+      if binding != NONE && a.scopes.bindings[binding.to_u64()].declaration == .Import {
+        fail runes.diagnostics.errors.declaration_duplicate_module_import(pattern.span.start, pattern.span.end)
+      }
+    }
+  }
+  let rune = a.rune(s.scope, node.b)
+  if rune.is_derived() && pattern.kind != .Identifier && has_await(a, node.a) {
+    fail runes.diagnostics.errors.derived_invalid_await(pattern.span.start, pattern.span.end)
+  }
+  let names = declared_names(a, node.a)
+  for name in names { validate_name(a, a.scopes.get(s.scope, a.js(name.0).a), 0)? }
+  if rune.creates_state() || rune == .Props {
+    for name in names {
+      let i = a.scopes.get(s.scope, a.js(name.0).a).to_u64()
+      a.scopes.bindings[i].kind = match rune {
+        .State | .StateDeep => .State
+        .StateRaw => .RawState
+        .Props => if name.1 { .RestProp } else { .Prop }
+        _ => .Derived
+      }
+      if rune == .DerivedDeep { a.scopes.bindings[i].deep = true }
+      if rune == .Props && name.1 && pattern.kind == .ObjectPattern { a.scopes.bindings[i].excluded = .Some(property_names(mut a, pattern.a)) }
+    }
+  }
+  if rune != .Props { return visit_js_children(mut a, id, s)? }
+  declare_props(mut a, id, s)?
+  // Defaults may read other props.
+  visit_js(mut a, node.a, State { depth: s.depth + 1, ..s })?
+  visit_js(mut a, node.b, s)?
+}
+
+/// The keys in an object pattern.
+priv fn property_names(mut a: Analysis, list: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in a.component.js.list(list).to_vec() {
+    if a.js(id).kind == .Property { out.push(key_name(mut a, a.js(id).a)) }
+  }
+  out
+}
+
+/// The name of a property that is not computed.
+priv fn key_name(mut a: Analysis, id: u32) -> u32 {
+  let key = a.js(id)
+  if key.kind is .Identifier | .String { return key.a }
+  let text = a.literal(id).to_text()
+  a.intern(text)
+}
+
+priv fn declare_props(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let pattern = a.js(node.a)
+  if !(pattern.kind is .ObjectPattern | .Identifier) {
+    fail runes.diagnostics.errors.props_invalid_identifier(node.span.start, node.span.end)
+  }
+  let properties: Vec<u32> = if pattern.kind == .ObjectPattern { a.component.js.list(pattern.a).to_vec() } else { [] }
+  let listed = a.component.options.custom_element is .Some(element) && element.props is .Some(_)
+  if a.custom_element && !listed {
+    let rest = if pattern.kind == .Identifier { node.a } else { properties.find({ item => a.js(item).kind == .Rest }) ?? NONE }
+    if rest != NONE {
+      let span = a.js(rest).span
+      a.warn(.Js(rest), runes.diagnostics.warnings.custom_element_props_identifier(span.start, span.end))
+    }
+  }
+  a.needs_props = true
+  if pattern.kind == .Identifier {
+    let i = a.scopes.get(s.scope, pattern.a).to_u64()
+    a.scopes.bindings[i].initial = .None
+    a.scopes.bindings[i].kind = .RestProp
+    return
+  }
+  for item in properties {
+    let property = a.js(item)
+    if property.kind != .Property { continue }
+    let key = a.js(property.a)
+    if property.has(runes.js.FLAG_COMPUTED) { fail runes.diagnostics.errors.props_invalid_pattern(property.span.start, property.span.end) }
+    if key.kind == .Identifier && a.text(key.a).starts_with("$$$$") {
+      fail runes.diagnostics.errors.props_illegal_name(property.span.start, property.span.end)
+    }
+    let value = a.js(property.b)
+    let default_value = NONE
+    if value.kind == .AssignPattern {
+      default_value = value.b
+      value = a.js(value.a)
+    }
+    if value.kind != .Identifier { fail runes.diagnostics.errors.props_invalid_pattern(property.span.start, property.span.end) }
+    let i = a.scopes.get(s.scope, value.a).to_u64()
+    a.scopes.bindings[i].alias = .Some(key_name(mut a, property.a))
+    let call = a.js(default_value)
+    if default_value != NONE && call.kind == .Call && a.js(call.a).kind == .Identifier && a.text(a.js(call.a).a).eq("$$bindable") {
+      let arguments = a.component.js.list(call.b)
+      default_value = if arguments.is_empty() { NONE } else { arguments[0] }
+      a.scopes.bindings[i].kind = .BindableProp
+    }
+    a.scopes.bindings[i].initial = if default_value == NONE { .None } else { .Js(default_value) }
+  }
+}
+
+priv fn visit_call(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  let rune = a.rune(s.scope, id)
+  let arguments = a.component.js.list(node.b).to_vec()
+  if rune != .None {
+    if rune != .Inspect && arguments.any({ argument => a.js(argument).kind == .Spread }) {
+      fail runes.diagnostics.errors.rune_invalid_spread(node.span.start, node.span.end, rune.text())
+    }
+    check_argument_count(rune, node.span, arguments.len())?
+    check_rune_call(mut a, id, rune, arguments, s)?
+  } else if !is_safe(a, node.a, s.scope) {
+    a.needs_context = true
+  }
+  if rune is .Derived | .DerivedDeep {
+    let expression = new_metadata(mut a)
+    visit_js_children(mut a, id, State { depth: s.depth + 1, expression, ..s })?
+    if a.expressions[expression.to_u64()].has_await { let _ = a.async_deriveds.insert(id) }
+    if s.in_declaration_tag && s.expression != NONE { merge_metadata(mut a, s.expression, expression) }
+  } else {
+    visit_js_children(mut a, id, State { depth: if rune == .Inspect { s.depth + 1 } else { s.depth }, ..s })?
+  }
+  if s.expression != NONE {
+    let e = s.expression.to_u64()
+    if !is_pure(a, node.a, s.scope) || a.expressions[e].dependencies.len() > 0 {
+      a.expressions[e].has_call = true
+      a.expressions[e].has_state = true
+    }
+  }
+}
+
+/// How many arguments a rune takes. Some of them are checked after their place is.
+priv fn check_argument_count(rune: Rune, span: runes.js.Span, count: u64) fails { runes.diagnostics.Diagnostic } {
+  let expected = match rune {
+    .Bindable if count > 1 => "zero or one arguments"
+    .InspectTrace if count > 1 => "zero or one arguments"
+    .Inspect if count < 1 => "one or more arguments"
+    .EffectRoot | .InspectWith | .StateEager | .StateSnapshot if count != 1 => "exactly one argument"
+    .Host | .EffectTracking if count > 0 => fail runes.diagnostics.errors.rune_invalid_arguments(span.start, span.end, rune.text())
+    _ => return
+  }
+  fail runes.diagnostics.errors.rune_invalid_arguments_length(span.start, span.end, rune.text(), expected)
+}
+
+/// Checks where a rune is called.
+priv fn check_rune_call(mut a: Analysis, id: u32, rune: Rune, arguments: [u32], s: State) fails { runes.diagnostics.Diagnostic } {
+  let span = a.js(id).span
+  let parent = outer(a, .Js(id))
+  let above = outer(a, parent)
+  match rune {
+    .Bindable => {
+      let pattern = outer(a, above)
+      let declarator = outer(a, pattern)
+      let valid = kind_of(a, parent) == .AssignPattern && kind_of(a, pattern) == .ObjectPattern && declarator is .Js(d)
+        && a.js(d).kind == .Declarator && a.rune(s.scope, a.js(d).b) == .Props
+      if !valid { fail runes.diagnostics.errors.bindable_invalid_location(span.start, span.end) }
+      // The bound prop can be out of date.
+      a.needs_context = true
+    }
+    .Host => {
+      if s.section is .File | .Module || !a.custom_element { fail runes.diagnostics.errors.host_invalid_placement(span.start, span.end) }
+    }
+    .Props => {
+      if a.seen_props { fail runes.diagnostics.errors.props_duplicate(span.start, span.end, rune.text()) }
+      a.seen_props = true
+      if kind_of(a, parent) != .Declarator || s.section != .Instance || s.scope != a.scopes.instance {
+        fail runes.diagnostics.errors.props_invalid_placement(span.start, span.end)
+      }
+      if arguments.len() > 0 { fail runes.diagnostics.errors.rune_invalid_arguments(span.start, span.end, rune.text()) }
+    }
+    .PropsId => {
+      if a.props_id != NONE { fail runes.diagnostics.errors.props_duplicate(span.start, span.end, rune.text()) }
+      let name = if parent is .Js(p) && a.js(p).kind == .Declarator { a.js(p).a } else { NONE }
+      if name == NONE || a.js(name).kind != .Identifier || s.section != .Instance || s.scope != a.scopes.instance
+        || kind_of(a, above) != .VariableDeclaration {
+        fail runes.diagnostics.errors.props_id_invalid_placement(span.start, span.end)
+      }
+      if arguments.len() > 0 { fail runes.diagnostics.errors.rune_invalid_arguments(span.start, span.end, rune.text()) }
+      a.props_id = name
+    }
+    .State | .StateRaw | .StateDeep | .Derived | .DerivedDeep | .DerivedBy => {
+      let valid = rune == .StateDeep || kind_of(a, parent) == .Declarator || is_field_value(a, id, parent) || is_constructor_assignment(a, parent)
+      if !valid { fail runes.diagnostics.errors.state_invalid_placement(span.start, span.end, rune.text()) }
+      if rune.is_derived() && arguments.len() != 1 {
+        fail runes.diagnostics.errors.rune_invalid_arguments_length(span.start, span.end, rune.text(), "exactly one argument")
+      }
+      if arguments.len() > 1 {
+        fail runes.diagnostics.errors.rune_invalid_arguments_length(span.start, span.end, rune.text(), "zero or one arguments")
+      }
+    }
+    .Effect | .EffectPre => {
+      if kind_of(a, parent) != .ExpressionStatement { fail runes.diagnostics.errors.effect_invalid_placement(span.start, span.end) }
+      if arguments.len() != 1 {
+        fail runes.diagnostics.errors.rune_invalid_arguments_length(span.start, span.end, rune.text(), "exactly one argument")
+      }
+      a.needs_context = true
+    }
+    .EffectPending => if s.expression != NONE { a.expressions[s.expression.to_u64()].has_state = true }
+    .Inspect | .InspectWith => {
+      let is_callee = rune == .Inspect && parent is .Js(member) && a.js(member).kind is .Member | .Index && above is .Js(call)
+        && a.js(call).kind == .Call && a.js(call).a == member && a.rune(s.scope, call) == .InspectWith
+      let is_tag = parent is .Template(tag) && a.data(tag) is .ExpressionTag { .. } && above is .Template(f) && a.data(f) is .Fragment(_)
+      if !is_callee && !is_tag && kind_of(a, parent) != .ExpressionStatement {
+        fail runes.diagnostics.errors.inspect_invalid_placement(span.start, span.end)
+      }
+    }
+    .InspectTrace => check_trace(mut a, id, arguments, s)?
+    _ => {}
+  }
+}
+
+priv fn is_field_value(a: Analysis, id: u32, parent: Ref) -> bool {
+  let .Js(field) = parent else { return false }
+  a.js(field).kind == .Field && !a.js(field).has(runes.js.FLAG_STATIC) && a.js(field).b == id
+}
+
+/// `this.name = …` right in a constructor.
+priv fn is_constructor_assignment(a: Analysis, node: Ref) -> bool {
+  let .Js(id) = node else { return false }
+  if !is_field_assignment(a, id) { return false }
+  let method = a.parent(a.parent(a.parent(a.parent(node))))
+  method is .Js(m) && a.js(m).kind == .Method && a.js(m).op == .Constructor
+}
+
+/// `this.name = …`, `this.#name = …` or `this['name'] = …`.
+priv fn is_field_assignment(a: Analysis, id: u32) -> bool {
+  let node = a.js(id)
+  if node.kind != .Assign || node.op != .None || !(a.js(node.a).kind is .Member | .Index) { return false }
+  let target = a.js(node.a)
+  a.js(target.a).kind == .This && (target.kind == .Member || is_literal(a.js(target.b).kind))
+}
+
+priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
+
+priv fn check_trace(mut a: Analysis, id: u32, arguments: [u32], s: State) fails { runes.diagnostics.Diagnostic } {
+  let span = a.js(id).span
+  let statement = outer(a, .Js(id))
+  let block = outer(a, statement)
+  let function = outer(a, block)
+  let is_first = kind_of(a, statement) == .ExpressionStatement && kind_of(a, block) == .Block && kind_of(a, function).is_function()
+    && block is .Js(b) && statement is .Js(first) && a.component.js.list(a.js(b).a)[0] == first
+  if !is_first { fail runes.diagnostics.errors.inspect_trace_invalid_placement(span.start, span.end) }
+  if function is .Js(f) && a.js(f).has(runes.js.FLAG_GENERATOR) {
+    fail runes.diagnostics.errors.inspect_trace_generator(span.start, span.end)
+  }
+  if a.options.dev { a.traced.insert(s.scope, if arguments.is_empty() { NONE } else { arguments[0] }) }
+}
+
+/// Fails for assignments to something that can't change. `node` is the assignment or `bind:`.
+priv fn validate_assignment(mut a: Analysis, node: Ref, target: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  validate_not_constant(a, node, target, s.scope)?
+  let span = a.span(node)
+  let argument = a.js(target)
+  if argument.kind == .Identifier {
+    let binding = a.scopes.bindings.get_view(a.scopes.get(s.scope, argument.a).to_u64()) ?? return
+    if binding.scope == NONE { return }
+    if a.props_id != NONE && binding.node == a.props_id {
+      fail runes.diagnostics.errors.constant_assignment(span.start, span.end, "$$props.id()")
+    }
+    if binding.kind == .Each { fail runes.diagnostics.errors.each_item_invalid_assignment(span.start, span.end) }
+    if binding.kind == .Snippet { fail runes.diagnostics.errors.snippet_parameter_assignment(span.start, span.end) }
+  }
+  if !(argument.kind is .Member | .Index) || a.js(argument.a).kind != .This { return }
+  let declared = if state_field(a, s.class, target) is .Some(field) { field.node } else { return }
+  if a.js(declared).kind != .Assign || node == .Js(declared) { return }
+  let function = a.parent(node)
+  while !(function is .None) && !kind_of(a, function).is_function() { function = a.parent(function) }
+  let method = a.parent(function)
+  if method is .Js(m) && a.js(m).kind == .Method && a.js(m).op == .Constructor && span.start < a.js(declared).span.start {
+    fail runes.diagnostics.errors.state_field_invalid_assignment(span.start, span.end)
+  }
+}
+
+priv fn validate_not_constant(a: Analysis, node: Ref, target: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let argument = a.js(target)
+  match argument.kind {
+    .ArrayPattern => {
+      for item in a.component.js.list(argument.a) { if item != NONE { validate_not_constant(a, node, item, scope)? } }
+    }
+    .ObjectPattern => {
+      for item in a.component.js.list(argument.a) { if a.js(item).kind == .Property { validate_not_constant(a, node, a.js(item).b, scope)? } }
+    }
+    .Identifier => {
+      let binding = a.scopes.bindings.get_view(a.scopes.get(scope, argument.a).to_u64()) ?? return
+      if binding.scope == NONE || binding.declaration != .Import && (binding.declaration != .Const || binding.kind == .Each) { return }
+      let thing = if binding.declaration == .Import { "import" } else { "constant" }
+      let span = a.span(node)
+      if node is .Template(_) { fail runes.diagnostics.errors.constant_binding(span.start, span.end, thing) }
+      fail runes.diagnostics.errors.constant_assignment(span.start, span.end, thing)
+    }
+    _ => {}
+  }
+}
+
+// Classes
+
+/// The kinds of members that can share a name.
+@repr(u8)
+@derive(Copy, Eq)
+priv enum MemberKind {
+  /// A field without a value.
+  Declared
+  Assigned
+  Get
+  Set
+  /// Both a getter and a setter.
+  Accessor
+  Method
+}
+
+priv struct ClassNames {
+  /// The private names that are taken, with the member that declares each one.
+  taken: Map<u32, u32>
+  fields: Map<u32, MemberKind>
+  statics: Map<u32, MemberKind>
+  /// For fields whose own name can't be used.
+  next: u32 = 0
+}
+
+/// The field made with a rune that a member expression reads, or that a field declares.
+priv fn state_field(a: Analysis, class: u32, id: u32) -> Option<StateField> {
+  if class == NONE { return .None }
+  let i = class.to_u64()
+  let node = a.js(id)
+  if node.kind == .Field && node.has(runes.js.FLAG_STATIC) { return .None }
+  let key_id = if node.kind == .Field { node.a } else { node.b }
+  let key = a.js(key_id)
+  if key.kind == .PrivateName { return a.classes[i].private.get_cloned(key.a) }
+  let computed = if node.kind == .Field { node.has(runes.js.FLAG_COMPUTED) } else { node.kind == .Index }
+  if node.kind == .Field && computed && a.classes[i].public.get_cloned(.Computed(id)) is .Some(field) { return .Some(field) }
+  if computed && !is_literal(key.kind) { return .None }
+  let name = known_name(a, key_id) ?? return .None
+  a.classes[i].public.get_cloned(.Name(name))
+}
+
+/// The atom of a key, if it is a name or literal that has one.
+priv fn known_name(a: Analysis, key: u32) -> Option<u32> {
+  let node = a.js(key)
+  if node.kind is .Identifier | .String { return .Some(node.a) }
+  if !is_literal(node.kind) { return .None }
+  a.component.js.atoms.find(a.literal(key).to_text())
+}
+
+priv fn visit_class_body(mut a: Analysis, id: u32, state: State) fails { runes.diagnostics.Diagnostic } {
+  let s = state
+  let members = a.component.js.list(a.js(id).a).to_vec()
+  let names = ClassNames { taken: Map.new(), fields: Map.new(), statics: Map.new() }
+  let introduced: Vec<u32> = []
+  for member in members {
+    let node = a.js(member)
+    if node.kind == .StaticBlock || a.js(node.a).kind != .PrivateName { continue }
+    let name = a.js(node.a).a
+    names.taken.insert(name, member)
+    if a.private_names.insert(name) { introduced.push(name) }
+  }
+  a.classes.push(Class { public: Map.new(), private: Map.new() })
+  s.class = (a.classes.len() - 1).to_u32()
+  a.class_of.insert(id, s.class)
+
+  let constructor = NONE
+  for member in members {
+    let node = a.js(member)
+    if node.kind == .StaticBlock { continue }
+    let is_static = node.has(runes.js.FLAG_STATIC)
+    let computed = node.has(runes.js.FLAG_COMPUTED)
+    if node.kind == .Field {
+      if is_static { continue }
+      if computed && node.b == NONE { a.classes[s.class.to_u64()].has_computed_declaration = true }
+      add_state_field(mut a, mut names, s.class, member, node.a, node.b, state.scope)?
+    } else if node.op == .Constructor {
+      constructor = member
+      continue
+    }
+    if computed || a.js(node.a).kind == .PrivateName { continue }
+    let name = key_name(mut a, node.a)
+    let kind: MemberKind = if node.kind == .Field { if node.b == NONE { .Declared } else { .Assigned } } else {
+      match node.op {
+        .Get => .Get
+        .Set => .Set
+        _ => .Method
+      }
+    }
+    let previous = if is_static { names.statics.lookup(name) } else { names.fields.lookup(name) }
+    let result = match previous {
+      .None => kind
+      .Some(.Get | .Set | .Accessor) if kind == .Method => kind
+      .Some(.Get) if kind == .Set => MemberKind.Accessor
+      .Some(.Set) if kind == .Get => MemberKind.Accessor
+      _ => fail runes.diagnostics.errors.duplicate_class_field(node.span.start, node.span.end, a.name(name))
+    }
+    if is_static { names.statics.insert(name, result) } else { names.fields.insert(name, result) }
+  }
+  if constructor != NONE {
+    let function = a.js(constructor).b
+    let scope = a.scopes.at(.Js(function))
+    for statement in a.component.js.list(a.js(a.js(function).c).a).to_vec() {
+      if a.js(statement).kind != .ExpressionStatement { continue }
+      let assignment = a.js(statement).a
+      if !is_field_assignment(a, assignment) { continue }
+      let node = a.js(assignment)
+      add_state_field(mut a, mut names, s.class, assignment, a.js(node.a).b, node.b, scope)?
+    }
+  }
+
+  visit_js_children(mut a, id, s)?
+  name_getters(mut a, mut names, s.class)
+  for name in introduced { let _ = a.private_names.remove(name) }
+}
+
+/// Records a field if its value is made with a rune. `node` is the field or the assignment.
+priv fn add_state_field(mut a: Analysis, mut names: ClassNames, class: u32, node: u32, key: u32, value: u32, scope: u32)
+  fails { runes.diagnostics.Diagnostic } {
+  let rune = a.rune(scope, value)
+  if !rune.creates_state() { return }
+  let i = class.to_u64()
+  let proxy = rune is .State | .StateDeep | .DerivedDeep
+  let span = a.js(node).span
+  let assigned = a.js(node).kind == .Assign
+  if a.js(key).kind == .PrivateName {
+    let name = a.js(key).a
+    if a.classes[i].private.contains(name) {
+      fail runes.diagnostics.errors.state_field_duplicate(span.start, span.end, "#${a.name(name)}")
+    }
+    if assigned && names.taken.lookup(name) is .Some(member) && member != NONE && (a.js(member).kind == .Method || a.js(member).b != NONE) {
+      fail runes.diagnostics.errors.duplicate_class_field(span.start, span.end, "#${a.name(name)}")
+    }
+    a.classes[i].private.insert(name, StateField { node, rune, proxy, key: name, value })
+    return
+  }
+  let computed = !assigned && a.js(node).has(runes.js.FLAG_COMPUTED)
+  let public = FieldName.Computed(node)
+  let private_name = ""
+  if !computed {
+    if a.js(key).kind != .Identifier && !is_literal(a.js(key).kind) { return }
+    let name = key_name(mut a, key)
+    if a.classes[i].public.contains(.Name(name)) {
+      fail runes.diagnostics.errors.state_field_duplicate(span.start, span.end, a.name(name))
+    }
+    if assigned && names.fields.lookup(name) is .Some(kind) && kind != .Declared {
+      fail runes.diagnostics.errors.duplicate_class_field(span.start, span.end, a.name(name))
+    }
+    public = .Name(name)
+    let text = a.name(name)
+    if text.len() > 0 && text != "constructor" { private_name = std.text.from_utf8_lossy(clean_field_name(text)) }
+  }
+  if private_name.is_empty() {
+    private_name = "_${names.next}"
+    names.next += 1
+  }
+  let atom = free_private_name(mut a, mut names, private_name)
+  a.classes[i].public.insert(public, StateField { node, rune, proxy, key: atom, value })
+}
+
+/// Replaces what can't be in a private name, or at its start.
+priv fn clean_field_name(name: [u8]) -> Vec<u8> {
+  let out = clean_name(name)
+  if out.len() > 0 && std.text.is_ascii_digit(out[0]) { out[0] = '_' }
+  out
+}
+
+/// Puts `_` in front of a name until no member has it.
+priv fn free_private_name(mut a: Analysis, mut names: ClassNames, move name: str) -> u32 {
+  let atom = a.intern(name)
+  while a.private_names.contains(atom) || names.taken.contains(atom) {
+    name = "_$name"
+    atom = a.intern(name)
+  }
+  names.taken.insert(atom, NONE)
+  atom
+}
+
+/// Names the getters that `?.` chains need.
+priv fn name_getters(mut a: Analysis, mut names: ClassNames, class: u32) {
+  let i = class.to_u64()
+  for field in a.classes[i].private.keys() {
+    let key = NONE
+    if a.classes[i].private.get_view(field) is .Some(found) && found.getter is .Some(_) { key = found.key }
+    if key == NONE { continue }
+    let getter = free_private_name(mut a, mut names, "_${a.name(key)}")
+    let _ = a.classes[i].private.modify(field) { mut found => found.getter = .Some(getter) }
+  }
+}

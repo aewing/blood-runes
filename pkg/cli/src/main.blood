@@ -57,6 +57,26 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
+      "analysis" | "analysis-dev" | "analysis-renderer" | "analysis-element" => {
+        let options = runes.analyze.Options {
+          filename: .Some(path.clone()),
+          dev: phase == "analysis-dev",
+          custom_element: phase == "analysis-element",
+          custom_renderer: if phase == "analysis-renderer" { .Module("renderer") } else { .Default },
+          experimental_async: true,
+        }
+        let result = try { "${index}\n${analysis(source, move options, false)?}" } catch {
+          runes.diagnostics.Diagnostic { code, message, start, end } => "error $code $start $end $message\n"
+        }
+        std.sys.write_text("$out/$index", result)?
+      }
+      "module" => {
+        let options = runes.analyze.Options { filename: .Some(path.clone()), experimental_async: true }
+        let result = try { "${index}\n${analysis(source, move options, true)?}" } catch {
+          runes.diagnostics.Diagnostic { code, message, start, end } => "error $code $start $end $message\n"
+        }
+        std.sys.write_text("$out/$index", result)?
+      }
       "css-parse" | "css-output" | "css-prune" => std.sys.Fs.write("$out/$index", run_css(phase, source)?)?
       _ => std.sys.Stdio.eprintln("runes: unknown phase $phase")
     }

@@ -1,0 +1,89 @@
+namespace runes.analyze
+
+// Elements that browsers move or close when they are in the wrong place. Rendering such a component
+// on the server gives other nodes than in the browser.
+
+/// The rules for what is inside an element.
+priv struct Rules {
+  /// Not allowed as a child.
+  direct: str = ""
+  /// Not allowed at any depth.
+  descendant: str = ""
+  /// An element in between that allows them again.
+  reset_by: str = ""
+  /// Nothing else is allowed as a child.
+  only: str = ""
+}
+
+priv fn rules_of(name: [u8]) -> Option<Rules> {
+  .Some(match std.text.from_utf8_lossy(name) {
+    "li" => Rules { direct: "li" }
+    "dt" | "dd" => Rules { descendant: "dt dd", reset_by: "dl" }
+    "p" => Rules {
+      descendant: "address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul",
+    }
+    "rt" | "rp" => Rules { descendant: "rt rp" }
+    "optgroup" => Rules { descendant: "optgroup" }
+    "option" => Rules { descendant: "option optgroup" }
+    "form" | "a" | "button" => Rules { descendant: std.text.from_utf8_lossy(name) }
+    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Rules { descendant: "h1 h2 h3 h4 h5 h6" }
+    "td" | "th" => Rules { direct: "td th tr" }
+    "tr" => Rules { only: "th td style script template" }
+    "tbody" | "thead" | "tfoot" => Rules { only: "tr style script template" }
+    "colgroup" => Rules { only: "col template" }
+    "table" => Rules { only: "caption colgroup tbody thead tfoot style script template" }
+    "head" => Rules { only: "base basefont bgsound link meta title noscript noframes style script template" }
+    "html" => Rules { only: "head body frameset" }
+    "frameset" => Rules { only: "frame" }
+    _ => return .None
+  })
+}
+
+/// Whether `name` is one of the words in `list`.
+priv fn in_words(list: str, name: [u8]) -> bool {
+  for word in list.split(" ") { if word.len() > 0 && name.eq(word) { return true } }
+  false
+}
+
+/// Custom elements can be anything.
+priv fn has_dash(name: [u8]) -> bool { std.bytes.find_byte_opt(name, '-') is .Some(_) }
+
+/// What is wrong with an element somewhere inside the last of `ancestors`, which go from the inside out.
+priv fn descendant_problem(name: [u8], ancestors: [Vec<u8>]) -> Option<str> {
+  let last = ancestors.len() - 1
+  let ancestor = ancestors[last][..]
+  if has_dash(name) { return .None }
+  let rules = rules_of(ancestor) ?? return .None
+  if rules.reset_by.len() > 0 {
+    for i in 0..last {
+      let between = ancestors[last - 1 - i][..]
+      if has_dash(between) || in_words(rules.reset_by, between) { return .None }
+    }
+  }
+  if !in_words(rules.descendant, name) { return .None }
+  .Some("`<${std.text.from_utf8_lossy(name)}>` cannot be a descendant of `<${std.text.from_utf8_lossy(ancestor)}>`")
+}
+
+/// What is wrong with an element, or with `#text`, right inside another.
+priv fn child_problem(name: [u8], parent: [u8]) -> Option<str> {
+  if has_dash(name) || has_dash(parent) || parent.eq("template") { return .None }
+  let child = "`<${std.text.from_utf8_lossy(name)}>`"
+  let outer = "`<${std.text.from_utf8_lossy(parent)}>`"
+  if rules_of(parent) is .Some(rules) {
+    if in_words(rules.direct, name) { return .Some("$child cannot be a direct child of $outer") }
+    if in_words(rules.descendant, name) { return .Some("$child cannot be a child of $outer") }
+    if rules.only.len() > 0 {
+      if in_words(rules.only, name) { return .None }
+      let list = ""
+      for word in rules.only.split(" ") { list.push("${if list.is_empty() { "" } else { ", " }}`<$word>`") }
+      return .Some("$child cannot be a child of $outer. $outer only allows these children: $list")
+    }
+  }
+  match std.text.from_utf8_lossy(name) {
+    "body" | "caption" | "col" | "colgroup" | "frameset" | "frame" | "head" | "html" => .Some("$child cannot be a child of $outer")
+    "thead" | "tbody" | "tfoot" => .Some("$child must be the child of a `<table>`, not a $outer")
+    "td" | "th" => .Some("$child must be the child of a `<tr>`, not a $outer")
+    "tr" => .Some("$child must be the child of a `<thead>`, `<tbody>`, or `<tfoot>`, not a $outer")
+    _ => .None
+  }
+}

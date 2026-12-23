@@ -1,5 +1,7 @@
-// Compares our analysis of components with Svelte's, or the first error of both.
-// usage: node tests/analysis.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... --phase scopes [--show N] [--sample N] [--known N] [--javascript]
+// Compares our analysis of components with Svelte's, or the first error of both. The phases after
+// `analysis` turn on an option: `dev`, `experimental.customRenderer` or `customElement`.
+// `module` compares JavaScript files, as for `.svelte.js`.
+// usage: node tests/analysis.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase scopes|analysis|analysis-dev|analysis-renderer|analysis-element|module] [--show N] [--sample N] [--known N] [--javascript]
 // Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file, and
 // --javascript leaves out files with TypeScript.
 import fs from 'node:fs';
@@ -23,7 +25,10 @@ const [svelte, ...inputs] = args;
 const load = (file) => import(pathToFileURL(path.join(path.resolve(svelte), 'src/compiler', file)));
 const { parse } = await load('phases/1-parse/index.js');
 const { remove_typescript_nodes } = await load('phases/1-parse/remove_typescript_nodes.js');
+const { svelte_options_customrenderer_disabled } = await load('errors.js');
 const { create_scopes, ScopeRoot } = await load('phases/scope.js');
+const { analyze_component, analyze_module } = await load('phases/2-analyze/index.js');
+const { validate_component_options, validate_module_options } = await load('validate-options.js');
 const state = await load('state.js');
 
 let files = [];
@@ -31,7 +36,7 @@ const add = (file) => {
 	if (file.startsWith('@')) return fs.readFileSync(file.slice(1), 'utf8').split('\n').filter(Boolean).forEach(add);
 	if (!fs.statSync(file).isDirectory()) return files.push(path.resolve(file));
 	for (const entry of fs.readdirSync(file, { withFileTypes: true, recursive: true })) {
-		if (entry.isFile() && entry.name.endsWith('.svelte')) files.push(path.resolve(entry.parentPath, entry.name));
+		if (entry.isFile() && entry.name.endsWith(phase === 'module' ? '.js' : '.svelte')) files.push(path.resolve(entry.parentPath, entry.name));
 	}
 };
 inputs.forEach(add);
@@ -49,7 +54,7 @@ function label(node) {
 const squash = (name) => name.replace(/[ _]/g, '');
 
 function dump({ module, instance, template }) {
-	const labels = new Map([[module.scope, 'module'], [instance.scope, 'instance'], [template.scope, 'template']]);
+	const labels = new Map([[template.scope, 'template'], [instance.scope, 'instance'], [module.scope, 'module']].filter(([scope]) => scope));
 	const lines = [];
 	for (const { scopes } of [module, instance, template]) {
 		for (const [node, scope] of scopes) if (!labels.has(scope)) labels.set(scope, label(node));
@@ -64,6 +69,10 @@ function dump({ module, instance, template }) {
 			if (binding.mutated) line += ' mutated';
 			if (binding.reassigned) line += ' reassigned';
 			if (binding.metadata?.inside_rest) line += ' rest';
+			if (binding.prop_alias && phase !== 'scopes') line += ` alias ${binding.prop_alias}`;
+			if (binding.metadata?.deep) line += ' deep';
+			for (const name of binding.metadata?.exclude_props ?? []) line += ` without ${name}`;
+			if (binding.blocker) line += ` waits ${blocker(binding.blocker)}`;
 			if (binding.metadata?.is_template_declaration) line += ' statement';
 			line += ' used' + binding.references.map(({ node }) => ` ${position(node)}`).join('');
 			line += ' from' + binding.touches.filter(({ value }) => value.start !== undefined).map(({ value, scope }) => ` ${position(value)} in ${labels.get(scope)},`).join('');
@@ -78,28 +87,36 @@ function dump({ module, instance, template }) {
 	return lines;
 }
 
+function parse_component(source) {
+	const root = parse(source);
+	if (!root.metadata.ts) return root;
+	return {
+		...root,
+		fragment: root.fragment && remove_typescript_nodes(root.fragment),
+		instance: root.instance && remove_typescript_nodes(root.instance),
+		module: root.module && remove_typescript_nodes(root.module)
+	};
+}
+
+function find_components(ast) {
+	const found = new Set();
+	const visit = (node) => {
+		if (Array.isArray(node)) return node.forEach(visit);
+		if (!node || typeof node !== 'object') return;
+		if (node.metadata?.scopes) found.add(node);
+		for (const key in node) if (key !== 'metadata') visit(node[key]);
+	};
+	visit(ast);
+	return found;
+}
+
 function find_scopes(source) {
-	let root = parse(source);
-	if (root.metadata.ts) {
-		root = {
-			...root,
-			fragment: root.fragment && remove_typescript_nodes(root.fragment),
-			instance: root.instance && remove_typescript_nodes(root.instance),
-			module: root.module && remove_typescript_nodes(root.module)
-		};
-	}
+	const root = parse_component(source);
 	const scope_root = new ScopeRoot();
 	const scopes_of = (ast, reactive, parent) => {
 		const result = create_scopes(ast ?? { type: 'Program', sourceType: 'module', start: -1, end: -1, body: [] }, scope_root, reactive, parent);
 		// Where the scopes for slots are.
-		result.scopes.components = new Set();
-		const visit = (node) => {
-			if (Array.isArray(node)) return node.forEach(visit);
-			if (!node || typeof node !== 'object') return;
-			if (node.metadata?.scopes) result.scopes.components.add(node);
-			for (const key in node) if (key !== 'metadata') visit(node[key]);
-		};
-		if (ast?.type === 'Fragment') visit(ast);
+		result.scopes.components = find_components(ast?.type === 'Fragment' && ast);
 		return result;
 	};
 	const module = scopes_of(root.module?.content, false, null);
@@ -108,12 +125,131 @@ function find_scopes(source) {
 	return { module, instance, template };
 }
 
-function expected(source) {
+const blocker = (node) => `${node.object.name}[${node.property.value}]`;
+const name_of = (binding) => (binding ? `${binding.node.name}@${position(binding.node)}` : '-');
+
+// The same lines as in pkg/cli/src/analysis.blood.
+function dump_analysis(root, a) {
+	for (const { scopes } of [a.module, a.instance, a.template]) scopes.components = new Set();
+	a.template.scopes.components = find_components(root.fragment);
+	const lines = dump(a);
+	const flags = {
+		slots: a.uses_slots,
+		'component-bindings': a.uses_component_bindings,
+		'render-tags': a.uses_render_tags,
+		'event-attributes': a.uses_event_attributes,
+		context: a.needs_context,
+		props: a.needs_props,
+		'custom-element': a.custom_element,
+		inject: a.inject_styles,
+		global: a.css.has_global,
+		[`id ${position(a.props_id)}`]: a.props_id
+	};
+	lines.push([`component ${a.name}`.trim(), ...Object.keys(flags).filter((name) => flags[name])].join(' '));
+	const expression = (title, e) => {
+		let line = '';
+		if (e.has_state) line += ' state';
+		if (e.has_call) line += ' call';
+		if (e.has_await) line += ' await';
+		if (e.has_member_expression) line += ' member';
+		if (e.has_assignment) line += ' assignment';
+		for (const binding of e.dependencies) line += ` reads ${name_of(binding)}`;
+		for (const binding of e.references) line += ` mentions ${name_of(binding)}`;
+		for (const found of e.blockers().elements) line += ` waits ${blocker(found)}`;
+		if (line) lines.push(title + line);
+	};
+	const seen = new Set();
+	const visit = (node) => {
+		if (Array.isArray(node)) return node.forEach(visit);
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		for (const key in node) if (key !== 'metadata') visit(node[key]);
+		const m = node.metadata;
+		if (!m || !node.type) return;
+		const at = label(node);
+		if (m.expression) expression(`node ${at}`, m.expression);
+		m.arguments?.forEach((argument, i) => expression(`argument ${i} of ${at}`, argument));
+		if (m.parameters) expression(`parameters of ${at}`, m.parameters);
+		if (m.promises_id) lines.push(`promises ${at} ${m.promises_id.name}`);
+		if (m.dynamic) lines.push(`${node.type === 'Fragment' ? 'dynamic' : 'dynamic renderer'} ${at}`);
+		if (m.can_hoist) lines.push(`hoisted ${at}`);
+		if (m.needs_clsx) lines.push(`clsx ${at}`);
+		if (m.delegated) lines.push(`delegated ${at}`);
+		if (m.contains_group_binding) lines.push(`group block ${at}`);
+		if (node.type === 'BindDirective' && m.binding !== undefined) lines.push(`bound ${at} ${name_of(m.binding)}`);
+		if (m.binding_group_name) lines.push([`group ${at} ${m.binding_group_name.name}`, ...m.parent_each_blocks.map(position)].join(' '));
+		if (m.flattened) lines.push([`branches ${at}`, ...m.flattened.map(position)].join(' '));
+		if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
+		let line = `element ${at}`;
+		if (m.svg) line += ' svg';
+		if (m.mathml) line += ' mathml';
+		if (m.has_spread) line += ' spread';
+		if (m.scoped) line += ' scoped';
+		if (m.synthetic_value_node) line += ` value ${position(m.synthetic_value_node)}`;
+		for (const attribute of node.attributes) if (attribute.start === -1) line += ` with ${attribute.name}`;
+		lines.push(line);
+	};
+	visit(root.fragment);
+
+	for (const [body, fields] of a.classes) {
+		const block = [`class ${position(body)}${fields.has_computed_declaration ? ' computed' : ''}`];
+		const add = (name, field) => block.push(`  ${name} ${field.type} ${position(field.node)} #${field.key.name} ${position(field.value)}${field.proxy ? ' proxy' : ''}`);
+		for (const [name, field] of fields.public) add(typeof name === 'string' ? name : position(name), field);
+		for (const [name, field] of fields.private) add(`#${name}`, field);
+		lines.push(block.join('\n'));
+	}
+	for (const node of a.async_deriveds) lines.push(`async derived ${position(node)}`);
+	for (const { name, alias } of a.exports) lines.push(`export ${name} ${alias ?? '-'}`);
+	for (const [name, node] of a.slot_names) lines.push(`slot ${name} ${position(node)}`);
+	const nodes = (title, list) => {
+		if (list.length) lines.push([title, ...list.map((node) => position(node.start === undefined ? node.declarations[0] : node))].join(' '));
+	};
+	nodes('hoisted statements', a.instance_body.hoisted);
+	nodes('sync', a.instance_body.sync);
+	nodes('declarations', a.instance_body.declarations);
+	a.instance_body.async.forEach((step, i) => nodes(`step ${i}${step.has_await ? ' await' : ''}`, step.nodes));
+	for (const { code, position, message } of state.warnings) {
+		lines.push(`warning ${code} ${position?.join(':') ?? '-'} ${message.replaceAll('\n', ' ')}`);
+	}
+	return lines;
+}
+
+function analyze(source, filename) {
+	if (phase === 'module') {
+		const nothing = { scopes: new Map(), ast: null };
+		const a = analyze_module(source, validate_module_options({ filename, experimental: { async: true } }, ''));
+		return dump_analysis(
+			{ fragment: null },
+			{ exports: [], slot_names: new Map(), css: {}, instance_body: { hoisted: [], sync: [], declarations: [], async: [] }, ...a, name: '', instance: nothing, template: nothing }
+		);
+	}
+	const customRenderer = phase === 'analysis-renderer' ? 'renderer' : undefined;
+	const options = validate_component_options(
+		{ filename, runes: true, dev: phase === 'analysis-dev', customElement: phase === 'analysis-element', experimental: { async: true, customRenderer } },
+		''
+	);
+	const root = parse_component(source);
+	const { customElement, customRenderer: renderer, ...own } = root.options ?? {};
+	if (renderer !== undefined) {
+		if (!customRenderer) svelte_options_customrenderer_disabled(root.options.attributes.find(({ name }) => name === 'customRenderer'));
+		options.experimental.customRenderer = () => renderer;
+	}
+	const analysis = analyze_component(root, source, {
+		...options,
+		...own,
+		runes: () => true,
+		customElementOptions: customElement,
+		css: 'css' in own ? () => own.css ?? 'external' : options.css
+	});
+	return dump_analysis(root, analysis);
+}
+
+function expected(source, file) {
 	const view = source.replace(/^\ufeff/, '');
-	state.reset({ warning: () => false, filename: undefined });
+	state.reset({ warning: () => phase !== 'scopes', filename: file });
 	state.set_source(view);
 	try {
-		return dump(find_scopes(view));
+		return phase === 'scopes' ? dump(find_scopes(view)) : analyze(view, file);
 	} catch (error) {
 		if (!error.code) return { crash: `${error.stack}` };
 		return [`error ${error.code} ${error.position?.join(' ')} ${error.message}`];
@@ -126,7 +262,7 @@ const out = path.join(root, `out/analysis-${process.pid}`);
 const running = runPhase(phase, files, out);
 const theirs = [];
 for (const file of files) {
-	theirs.push(expected(fs.readFileSync(file, 'utf8')));
+	theirs.push(expected(fs.readFileSync(file, 'utf8'), file));
 	// Lets the workers' output through.
 	if (theirs.length % 50 === 0) await new Promise(setImmediate);
 }
