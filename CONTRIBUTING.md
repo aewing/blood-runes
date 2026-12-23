@@ -39,6 +39,7 @@ node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, par
 node tests/runtime.mjs SVELTE [OTHER]...        # the runtime has every function that our output calls
 node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
 node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
+node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub
 node tests/app.mjs                      # a whole SvelteKit app with each compiler. `npm ci --prefix tests/app --ignore-scripts` first
 (cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
 node tests/blood-damage.mjs --seed 1    # broken components with Blood

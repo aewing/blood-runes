@@ -1,15 +1,19 @@
 // Downloads the published packages of libraries.txt and keeps only their `.svelte`, `.svelte.js` and
 // `.svelte.ts` files, for the scripts that compare folders. Nothing is installed, and no code of theirs runs.
 // usage: node tests/libraries.mjs DIR
+//        node tests/libraries.mjs DIR --all               the packages of packages.txt, some thousands of them.
+//            Then DIR/components.txt lists each different component once, for `api.mjs @DIR/components.txt`.
+//            Of a folder with more than 150 it has about 25, because those are icons that hardly differ
 //        node tests/libraries.mjs --pin NAME@VERSION...    prints lines for libraries.txt
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
-const [out, ...names] = process.argv.slice(2);
+const all = process.argv.includes('--all');
+const [out, ...names] = process.argv.slice(2).filter((name) => name !== '--all');
 if (!out) throw new Error('usage: node tests/libraries.mjs DIR');
-const list = fs.readFileSync(new URL('libraries.txt', import.meta.url), 'utf8').split('\n').filter((line) => line && line[0] !== '#');
+const list = fs.readFileSync(new URL(all ? 'packages.txt' : 'libraries.txt', import.meta.url), 'utf8').split('\n').filter((line) => line && line[0] !== '#');
 const work = [...(out === '--pin' ? names : list)];
 let files = 0;
 
@@ -56,7 +60,7 @@ await Promise.all(
 				console.log(`${id} ${actual}`);
 				continue;
 			}
-			if (actual !== expected) throw new Error(`${id} is not the package that libraries.txt means`);
+			if (!all && actual !== expected) throw new Error(`${id} is not the package that libraries.txt means`);
 			const folder = path.resolve(out, name);
 			for (const [file, body] of unpack(gunzipSync(archive))) {
 				if (!/\.svelte(\.[jt]s)?$/.test(file)) continue;
@@ -70,3 +74,21 @@ await Promise.all(
 	})
 );
 if (out !== '--pin') console.log(`${files} files of ${list.length} packages`);
+
+if (all) {
+	const seen = new Set();
+	const folders = new Map();
+	for (const name of fs.readdirSync(out, { recursive: true }).sort()) {
+		const file = path.resolve(out, name);
+		if (!name.endsWith('.svelte') || !fs.statSync(file).isFile()) continue;
+		const hash = createHash('sha1').update(fs.readFileSync(file)).digest('hex');
+		if (seen.has(hash)) continue;
+		seen.add(hash);
+		const folder = path.dirname(file);
+		if (!folders.has(folder)) folders.set(folder, []);
+		folders.get(folder).push(file);
+	}
+	const chosen = [...folders.values()].flatMap((found) => (found.length > 150 ? found.filter((_, i) => i % Math.ceil(found.length / 25) === 0) : found));
+	fs.writeFileSync(path.join(out, 'components.txt'), chosen.join('\n'));
+	console.log(`${seen.size} different components, ${chosen.length} of them in components.txt`);
+}

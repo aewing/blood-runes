@@ -38,13 +38,20 @@ Only for the test: a fixed `version.name`, and made-up lists of contributors and
 
 ## Published components
 
-133,184 different components from 3,225 npm packages, each compiled once: for the client or the server, for development with hot reload or production, with and without `async`.
+191,944 components from 3,225 npm packages, each compiled once: for the client or the server, for development with hot reload or production, with and without `async`.
 
 | | Components |
 |---|---:|
-| Compile, with the same code, styles, source maps and warnings | 133,051 |
-| of those, in legacy mode | 35,394 |
-| Don't compile, with the same error | 133 |
+| Compile, with the same code, styles, source maps and warnings | 191,802 |
+| of those, in legacy mode | 91,062 |
+| Don't compile, with the same error | 142 |
 | Different | 0 |
 
-Large folders of icons were sampled. Without legacy mode, about a quarter did not compile.
+Anyone can repeat it. The packages and their versions are in `tests/packages.txt`:
+
+```bash
+node tests/libraries.mjs out/npm --all
+node tests/api.mjs SVELTE @out/npm/components.txt --builds
+```
+
+The packages have 716,259 files. Of those, 681,206 are different components, most of them icons, so the script takes about 25 from each folder with more than 150. An earlier count of 133,000 left out more look-alikes, with a script that was not in the repository. Use this one instead.
