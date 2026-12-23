@@ -432,10 +432,12 @@ priv fn parse_paren_item(mut p: Parser, id: u32) -> u32 fails { Bail } {
 /// Turns `x: T` from parentheses into the parameter `x` with that type.
 priv fn type_cast_to_parameter(mut p: Parser, id: u32) -> u32 {
   let cast = node_at(p, id)
-  set_annotation(mut p, cast.a, cast.b)
+  if node_at(p, cast.a).kind is .AsExpression | .SatisfiesExpression | .TypeAssertion {
+    p.nodes[cast.a.to_u64()].b = cast.b
+  } else {
+    set_annotation(mut p, cast.a, cast.b)
+  }
   p.nodes[cast.a.to_u64()].span.end = node_at(p, cast.b).span.end
-  // The cast itself is no longer part of the tree.
-  p.nodes[id.to_u64()].kind = .None
   cast.a
 }
 

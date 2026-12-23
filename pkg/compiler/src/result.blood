@@ -31,7 +31,7 @@ pub struct Place {
   pub start: runes.js.Location
   pub end: runes.js.Location
   /// The lines around it, with a `^` under its end.
-  pub frame: str
+  pub frame: Vec<u8>
 }
 
 /// The file name in errors and warnings.
@@ -106,7 +106,7 @@ priv fn problem(source: [u8], positions: runes.js.Positions, found: runes.diagno
   let place: Option<Place> = if found.start == runes.diagnostics.NOWHERE { .None } else {
     let start = positions.location(found.start)
     let end = positions.location(found.end)
-    .Some(Place { start, end, frame: std.text.from_utf8_lossy(frame(source, start.line.to_u64() - 1, end.column.to_u64())) })
+    .Some(Place { start, end, frame: frame(source, start.line.to_u64() - 1, end.column.to_u64()) })
   }
   Problem { code: found.code.clone(), message: found.message.clone(), file: file.clone(), place }
 }
@@ -127,14 +127,21 @@ priv fn write_problem(mut w: std.json.Writer, found: Problem) {
         w.field_u64("character", at.character.to_u64())
       }
     }
-    w.field_str("frame", place.frame)
+    w.key("frame")
+    runes.js.write_text(mut w, place.frame)
   }
   w.end_object()
 }
 
 /// The lines around a problem, with a `^` under it.
 priv fn frame(source: [u8], line: u64, column: u64) -> Vec<u8> {
-  let lines = std.text.from_utf8_lossy(source).split("\n")
+  let lines: Vec<(u64, u64)> = []
+  let at = 0u64
+  while at <= source.len() {
+    let end = std.bytes.find(source, at, source.len(), "\n")
+    lines.push((at, end))
+    at = end + 1
+  }
   let first = if line > 2 { line - 2 } else { 0 }
   let last = std.num.min(line + 3, lines.len())
   let digits = "${last + 1}".len()
@@ -145,7 +152,7 @@ priv fn frame(source: [u8], line: u64, column: u64) -> Vec<u8> {
     for _ in number.len()..digits { out.push(' ') }
     out.push_bytes(number)
     out.push_bytes(": ")
-    let text = std.bytes.of_str(lines[i])
+    let text = source[lines[i].0..lines[i].1]
     let tabs = 0u64
     while tabs < text.len() && text[tabs] == '\t' { tabs += 1 }
     for _ in 0..tabs { out.push_bytes("  ") }

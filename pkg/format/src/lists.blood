@@ -1,0 +1,180 @@
+namespace runes.format
+
+// Lists of nodes, which go on one line or on several.
+
+/// A part of a list, with the place for the layout before it.
+@derive(Copy)
+priv struct Item {
+  slot: u64
+  part: runes.print.Part
+  /// Whether the node by itself spans lines.
+  multiline: bool = false
+}
+
+pub fn Page.sequence(mut p: Page, t: Tree, nodes: [u32], until: At, pad: bool) fails { Stop } { p.sequence_with(t, nodes, until, pad, ",", true)? }
+
+/// Prints nodes on one line, or one to a line when they are long or any of them spans lines.
+pub fn Page.sequence_with(mut p: Page, t: Tree, nodes: [u32], until: At, pad: bool, separator: str, last_newline: bool) fails { Stop } {
+  let items: Vec<Item> = []
+  let start = p.reserve()
+  let multiline = false
+  let length = 0u64
+  let end = At { line: NOWHERE, column: 0 }
+  for i in 0..nodes.len() {
+    let id = nodes[i]
+    let last = i + 1 == nodes.len()
+    let slot = p.reserve()
+    let outer = p.open()
+    if id != NONE { p.visit(t, id)? }
+    let own = p.w.part.multiline
+    if !last || id == NONE { p.write(separator) }
+    end = t.to(id)
+    p.trailing_comments(t, end, if last { until } else { t.from(nodes[i + 1]) })
+    let part = p.close(outer)
+    length += part.length + (if i > 0 { 1 } else { 0 })
+    if part.multiline { multiline = true }
+    items.push(Item { slot, part, multiline: own })
+  }
+  if length > 60 { multiline = true }
+  if multiline { p.fill(start, runes.print.INDENT | runes.print.NEWLINE) } else if pad && length > 0 { p.fill(start, runes.print.BLANK) }
+  for i in 0..nodes.len() {
+    let item = items[i]
+    if i > 0 {
+      let flags = 0u8
+      if items[i - 1].multiline && item.multiline && !(holds_collection(t, nodes[i - 1]) && holds_collection(t, nodes[i])) {
+        flags = runes.print.MARGIN
+      }
+      if nodes[i] != NONE { flags |= if multiline { runes.print.NEWLINE } else { runes.print.BLANK } }
+      p.fill(item.slot, flags)
+    }
+    p.append(item.part)
+  }
+  let _ = p.comments_until(t, end, until, false, false)
+  if multiline {
+    p.layout(runes.print.DEDENT)
+    if last_newline { p.newline() }
+  } else if pad && length > 0 { p.write(" ") }
+}
+
+priv fn holds_collection(t: Tree, id: u32) -> bool {
+  if id == NONE || t.kind(id) != .Property { return false }
+  let value = t.maybe(id, .Value)
+  if value != NONE && t.kind(value) == .AssignmentPattern { value = t.maybe(value, .Left) }
+  value != NONE && t.kind(value) is .ObjectExpression | .ArrayExpression
+}
+
+/// Prints statements or class members, with blank lines around those that span lines or change kind.
+pub fn Page.body(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let node = t.node(id)
+  p.enter_comments(t, node.from)
+  let nodes = t.list(id, .Body)?
+  let previous = NONE
+  let previous_multiline = false
+  for i in 0..nodes.len() {
+    let child = nodes[i]
+    if t.kind(child) == .EmptyStatement { continue }
+    let slot = p.reserve()
+    let outer = p.open()
+    p.visit(t, child)?
+    let part = p.close(outer)
+    if previous != NONE {
+      let apart = part.multiline || previous_multiline || !t.type_name(child).eq(t.type_name(previous))
+      p.fill(slot, if apart { runes.print.MARGIN | runes.print.NEWLINE } else { runes.print.NEWLINE })
+    }
+    p.append(part)
+    let next = if i + 1 < nodes.len() && t.to(nodes[i + 1]).exists() { t.to(nodes[i + 1]) } else { node.to }
+    p.trailing_comments(t, t.to(child), next)
+    previous = child
+    previous_multiline = part.multiline
+  }
+  if !node.from.exists() { return }
+  if p.w.part.length > 0 { p.newline() }
+  let end = if nodes.is_empty() { t.to(NONE) } else { t.to(nodes[nodes.len() - 1]) }
+  let _ = p.comments_until(t, end, node.to, false, false)
+}
+
+/// Declarations without the semicolon after them. `visited` is set where the declarators count as
+/// nodes of their own.
+pub fn Page.declarations(mut p: Page, t: Tree, id: u32, no_in: bool, visited: bool) fails { Stop } {
+  if p.w.part.has_newline { p.w.part.multiline = true }
+  let nodes = t.list(id, .Declarations)?
+  let outer = p.open()
+  if visited {
+    p.write(t.spelled(id, .Kind))
+  } else if t.has(id, .Declare) {
+    p.keyword(t, id, "declare")
+    p.write(" ")
+    p.write_field(t, id, .Kind)
+  } else if t.from(id).exists() {
+    p.keyword(t, id, t.text(id, .Kind)?)
+  } else {
+    p.write_field(t, id, .Kind)
+  }
+  p.write(" ")
+  let start = p.reserve()
+  let joins: Vec<u64> = []
+  for i in 0..nodes.len() {
+    if i > 0 {
+      p.write(",")
+      joins.push(p.reserve())
+    }
+    if visited { p.visit(t, nodes[i])? } else { p.declarator(t, nodes[i], no_in)? }
+  }
+  let part = p.close(outer)
+  let several = nodes.len() > 1
+  let multiline = part.multiline || several && part.length + nodes.len() - 1 > 50
+  p.w.part.length += part.length
+  if multiline { p.w.part.multiline = true }
+  for slot in joins { p.fill_inside(slot, if multiline { runes.print.NEWLINE } else { runes.print.BLANK }) }
+  if multiline && several {
+    p.fill_inside(start, runes.print.INDENT)
+    p.layout(runes.print.DEDENT)
+  }
+}
+
+pub fn Page.declarator(mut p: Page, t: Tree, id: u32, no_in: bool) fails { Stop } {
+  let name = t.child(id, .Id)?
+  p.bind(t, name)
+  // The `!` stands between the name and its type, which the name prints.
+  p.visit_copy(t, name, if t.has(id, .Definite) { .Definite } else { .Same })?
+  let value = t.maybe(id, .Init)
+  if value == NONE { return }
+  p.write(" = ")
+  p.visit_wrapped(t, value, no_in && contains_in(t, value))?
+}
+
+/// Prints arguments on one line unless one before the last spans lines.
+pub fn Page.arguments(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let nodes = t.list(id, .Arguments)?
+  p.write("(")
+  let start = p.reserve()
+  let joins: Vec<u64> = []
+  let outer = p.open()
+  let last = NONE
+  for i in 0..nodes.len() {
+    if i + 1 == nodes.len() {
+      last = nodes[i]
+      // With a comment above the last argument, every one gets a line.
+      if p.has_comment_above(t, t.from(last)) { p.w.part.multiline = true }
+      break
+    }
+    p.visit(t, nodes[i])?
+    p.write(",")
+    p.trailing_comments(t, t.to(nodes[i]), t.from(nodes[i + 1]))
+    joins.push(p.reserve())
+    if p.w.part.has_newline { p.w.part.multiline = true }
+  }
+  let leading = p.close(outer)
+  outer = p.open()
+  if last != NONE {
+    p.visit(t, last)?
+    p.trailing_comments(t, t.to(last), t.to(id))
+  }
+  let final = p.close(outer)
+  p.w.part.length += leading.length + final.length
+  if leading.multiline || final.multiline { p.w.part.multiline = true }
+  if leading.multiline { p.fill_inside(start, runes.print.INDENT | runes.print.NEWLINE) }
+  for slot in joins { p.fill_inside(slot, if leading.multiline { runes.print.NEWLINE } else { runes.print.BLANK }) }
+  if leading.multiline { p.layout(runes.print.DEDENT | runes.print.NEWLINE) }
+  p.write(")")
+}

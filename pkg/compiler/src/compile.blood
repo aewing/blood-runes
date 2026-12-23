@@ -30,7 +30,8 @@ pub fn compile(text: [u8], move request: Request) -> Step {
   if request.ask_css_hash && analysis.component.css is .Some(css) {
     let w = std.json.Writer.new()
     w.object { mut w => w.field_object("needsHash") { mut w =>
-      w.field_str("css", std.text.from_utf8_lossy(source[css.content_start.to_u64()..css.content_end.to_u64()]))
+      w.key("css")
+      runes.js.write_text(mut w, source[css.content_start.to_u64()..css.content_end.to_u64()])
       w.field_str("filename", shown_file(request, true) ?? UNKNOWN_FILENAME)
       w.field_str("name", analysis.file_name)
     } }

@@ -122,6 +122,7 @@ pub struct Tree {
 | `runes.analyze` | Bindings, runes, validation, accessibility, warnings and errors |
 | `runes.transform` | Client and server transforms |
 | `runes.print` | `esrap`-compatible printer, source maps |
+| `runes.format` | The public `print`: whole trees of `parse`, or of a user, back into source |
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
 | `runes.wasm` | WebAssembly exports |

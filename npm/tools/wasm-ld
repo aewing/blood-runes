@@ -3,10 +3,11 @@
 # bitcode. Looks on the PATH, then at the copies that ship inside Rust toolchains.
 set -eu
 
-# The default stack of 64 KB is too small for deeply nested components.
-set -- "$@" -z stack-size=8388608
-
 major() { sed -n 's/.*\(LLD\|clang version\) \([0-9]*\)\..*/\2/p' | head -n 1; }
+
+# Code can be nested deeply, and the default is 64 KB. With this much, the stack of the JavaScript
+# engine runs out first.
+set -- "$@" -z stack-size=16777216
 
 want=$("${BLOOD_CC:-clang}" --version | major)
 

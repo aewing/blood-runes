@@ -14,7 +14,7 @@ let blood;
 
 /**
  * @param {string} name
- * @param {(string | number)[]} args
+ * @param {(string | number | Uint8Array)[]} args
  * @param {(question: any) => string} [answer]
  * @param {(warning: CompileWarning) => void} [warn]
  */

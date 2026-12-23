@@ -3,5 +3,5 @@ Package {
     name: "runes.sourcemap"
     src: "src"
     caps: []
-    deps: []
+    deps: [Dep { name: "runes.js", source: .Path { path: "../js" } }]
 }

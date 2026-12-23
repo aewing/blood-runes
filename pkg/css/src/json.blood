@@ -63,31 +63,7 @@ priv fn write_span(input: Input, mut w: std.json.Writer, start: u32, end: u32) {
 
 priv fn write_text(mut w: std.json.Writer, key: str, text: [u8]) {
   w.key(key)
-  try { w.str(text.to_str()?) } catch { std.Malformed { .. } => write_broken_text(mut w, text) }
-}
-
-/// Writes text that has half a surrogate pair from an escape, which only a JSON escape can express.
-@cold
-priv fn write_broken_text(mut w: std.json.Writer, text: [u8]) {
-  let json = std.bytes.Bytes.new()
-  json.push_byte('"')
-  let from: u64 = 0
-  for i in 0..text.len() {
-    if text[i] != 0xed || text[i + 1] < 0xa0 { continue }
-    push_unquoted(mut json, text[from..i])
-    json.push_str("\\u")
-    json.push_hex(0xd000 | (text[i + 1] & 0x3f).to_u64() << 6 | (text[i + 2] & 0x3f).to_u64(), 4, .Lower)
-    from = i + 3
-  }
-  push_unquoted(mut json, text[from..])
-  json.push_byte('"')
-  w.raw(std.text.from_utf8_lossy(json)) ?? w.null()
-}
-
-priv fn push_unquoted(mut json: std.bytes.Bytes, text: [u8]) {
-  let quoted = std.bytes.Bytes.new()
-  std.json.push_str(mut quoted, std.text.from_utf8_lossy(text))
-  json.push_bytes(quoted.view_of()[1..quoted.len() - 1])
+  runes.js.write_text(mut w, text)
 }
 
 priv fn write_name(input: Input, mut w: std.json.Writer, key: str, id: u32) {

@@ -140,7 +140,9 @@ priv fn is_animation(property: [u8]) -> bool {
 priv fn render_declaration(c: Context, mut s: State, node: Node) {
   let source = c.sheet.source
   let property = c.sheet.tree.text(source, node.a)
-  let start = node.start.to_u64() + property.len() + 1
+  let end = node.start.to_u64() + property.len()
+  // past the colon, or whatever stands there instead of one
+  let start = end + runes.js.decode(source, end).width
   if is_animation(property) {
     render_animation(c, mut s, source, start)
   } else if c.minify {

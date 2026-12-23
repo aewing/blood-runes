@@ -1,0 +1,409 @@
+namespace runes.format
+
+/// Prints a node that only TypeScript has. Gives false for other nodes.
+pub fn Page.print_type(mut p: Page, t: Tree, id: u32) -> bool fails { Stop } {
+  if keyword_of(t.kind(id)) is .Some(text) {
+    p.write_at(t, id, text)
+    return true
+  }
+  match t.kind(id) {
+    .TsArrayType => {
+      p.visit_field(t, id, .ElementType)?
+      p.write("[]")
+    }
+    .TsTypeAnnotation => {
+      p.write(": ")
+      p.visit_field(t, id, .TypeAnnotation)?
+    }
+    .TsTypeLiteral => {
+      p.write("{ ")
+      p.sequence_with(t, t.list(id, .Members)?, t.to(id), false, ";", true)?
+      p.write(" }")
+    }
+    .TsPropertySignature => {
+      p.word_if(t, id, .Readonly, "readonly ")
+      p.key(t, id)?
+      p.word_if(t, id, .Optional, "?")
+      p.visit_maybe(t, id, .TypeAnnotation)?
+    }
+    .TsTypeReference => {
+      p.visit_field(t, id, .TypeName)?
+      p.visit_maybe(t, id, .TypeArguments)?
+    }
+    .TsTypeOperator => {
+      p.write(t.spelled(id, .Operator))
+      p.write(" ")
+      p.visit_maybe(t, id, .TypeAnnotation)?
+    }
+    .TsTemplateLiteralType => p.template_text(t, id, t.list(id, .Types)?)?
+    .TsjsDocNullableType => {
+      let postfix = t.has(id, .Postfix)
+      if !postfix { p.write("?") }
+      p.visit_field(t, id, .TypeAnnotation)?
+      if postfix { p.write("?") }
+    }
+    .TsParameterProperty => {
+      // Parsers have the decorators here or on the parameter, but they come before the modifiers.
+      let parameter = t.child(id, .Parameter)?
+      let inside = !t.maybe_list(parameter, .Decorators).is_empty()
+      p.decorators_of(t, id, if inside { parameter } else { id })?
+      p.accessibility(t, id)?
+      p.word_if(t, id, .Override, "override ")
+      p.word_if(t, id, .Readonly, "readonly ")
+      let outer = p.bare
+      if inside { p.bare = parameter }
+      p.visit(t, parameter)?
+      p.bare = outer
+    }
+    .TsExportAssignment => {
+      p.write("export = ")
+      p.visit_field(t, id, .Expression)?
+      p.write(";")
+    }
+    .TsNamespaceExportDeclaration => {
+      p.keyword(t, id, "export")
+      p.write(" as namespace ")
+      p.visit_field(t, id, .Id)?
+      p.write(";")
+    }
+    .TsExpressionWithTypeArguments => {
+      p.visit_field(t, id, .Expression)?
+      p.visit_maybe(t, id, if t.maybe(id, .TypeArguments) != NONE { .TypeArguments } else { .TypeParameters })?
+    }
+    .TsClassImplements | .TsInterfaceHeritage => {
+      p.visit_maybe(t, id, .Expression)?
+      p.visit_maybe(t, id, .TypeArguments)?
+    }
+    .TsTypeAssertion => {
+      p.write("<")
+      p.visit_field(t, id, .TypeAnnotation)?
+      p.write(">")
+      let expression = t.child(id, .Expression)?
+      p.visit_wrapped(t, expression, level(t.kind(expression)) < LEVEL_LITERAL)?
+    }
+    .TsTypeParameterInstantiation | .TsTypeParameterDeclaration => {
+      p.write("<")
+      p.visit_all(t, t.list(id, .Params)?)?
+      p.write(">")
+    }
+    .TsTypeParameter => {
+      p.word_if(t, id, .Const, "const ")
+      p.word_if(t, id, .In, "in ")
+      p.word_if(t, id, .Out, "out ")
+      if t.maybe(id, .Name) != NONE { p.visit_field(t, id, .Name)? } else { p.write_field_at(t, id, .Name, id) }
+      if t.maybe(id, .Constraint) != NONE { p.write(" extends ") }
+      p.visit_maybe(t, id, .Constraint)?
+      if t.maybe(id, .Default) != NONE { p.write(" = ") }
+      p.visit_maybe(t, id, .Default)?
+    }
+    .TsTypePredicate => {
+      p.word_if(t, id, .Asserts, "asserts ")
+      p.visit_maybe(t, id, .ParameterName)?
+      let annotation = t.maybe(id, .TypeAnnotation)
+      if annotation != NONE {
+        p.write(" is ")
+        p.visit_field(t, annotation, .TypeAnnotation)?
+      }
+    }
+    .TsTypeQuery => {
+      p.write("typeof ")
+      p.visit_field(t, id, .ExprName)?
+      p.visit_maybe(t, id, .TypeArguments)?
+    }
+    .TsFunctionType | .TsConstructorType => {
+      if t.kind(id) == .TsConstructorType {
+        p.word_if(t, id, .Abstract, "abstract ")
+        p.write("new ")
+      }
+      p.signature(t, id)?
+      p.write(" => ")
+      let first = t.maybe(id, .TypeAnnotation)
+      let holds = first != NONE && t.maybe(first, .TypeAnnotation) != NONE
+      p.visit_field(t, if holds { first } else { t.child(id, .ReturnType)? }, .TypeAnnotation)?
+    }
+    .TsConstructSignatureDeclaration | .TsCallSignatureDeclaration => {
+      if t.kind(id) == .TsConstructSignatureDeclaration { p.write("new") }
+      p.signature(t, id)?
+      p.visit_maybe(t, id, result_field(t, id))?
+    }
+    .TsMethodSignature => {
+      p.accessor_kind(t, id)
+      p.key(t, id)?
+      p.word_if(t, id, .Optional, "?")
+      p.signature(t, id)?
+      p.visit_maybe(t, id, result_field(t, id))?
+    }
+    .TsIndexSignature => {
+      p.word_if(t, id, .Readonly, "readonly ")
+      p.write("[")
+      let nodes = t.list(id, .Parameters)?
+      p.bind_all(t, nodes)
+      p.sequence(t, nodes, t.from(t.maybe(id, .TypeAnnotation)), false)?
+      p.write("]")
+      p.visit_field(t, id, .TypeAnnotation)?
+    }
+    .TsMappedType => p.mapped_type(t, id)?
+    .TsTupleType => {
+      p.write("[")
+      p.sequence(t, t.list(id, .ElementTypes)?, t.to(id), false)?
+      p.write("]")
+    }
+    .TsNamedTupleMember => {
+      p.visit_field(t, id, .Label)?
+      p.word_if(t, id, .Optional, "?")
+      p.write(": ")
+      p.visit_field(t, id, .ElementType)?
+    }
+    // Without a line break at the end, a `=>` that follows stays on the line.
+    .TsUnionType => p.sequence_with(t, t.list(id, .Types)?, t.to(id), false, " |", false)?
+    .TsIntersectionType => p.sequence_with(t, t.list(id, .Types)?, t.to(id), false, " &", false)?
+    .TsInferType => {
+      p.write("infer ")
+      p.visit_field(t, id, .TypeParameter)?
+    }
+    .TsLiteralType => p.visit_field(t, id, .Literal)?
+    .TsConditionalType => {
+      p.visit_field(t, id, .CheckType)?
+      p.write(" extends ")
+      p.visit_field(t, id, .ExtendsType)?
+      p.write(" ? ")
+      p.visit_field(t, id, .TrueType)?
+      p.write(" : ")
+      p.visit_field(t, id, .FalseType)?
+    }
+    .TsIndexedAccessType => {
+      p.visit_field(t, id, .ObjectType)?
+      p.write("[")
+      p.visit_field(t, id, .IndexType)?
+      p.write("]")
+    }
+    .TsImportType => {
+      p.keyword(t, id, "import")
+      p.write("(")
+      p.visit_field(t, id, if t.maybe(id, .Source) != NONE { .Source } else { .Argument })?
+      if t.maybe(id, .Options) != NONE { p.write(", ") }
+      p.visit_maybe(t, id, .Options)?
+      p.write(")")
+      if t.maybe(id, .Qualifier) != NONE { p.write(".") }
+      p.visit_maybe(t, id, .Qualifier)?
+      p.visit_maybe(t, id, .TypeArguments)?
+    }
+    .TsOptionalType => {
+      p.visit_field(t, id, .TypeAnnotation)?
+      p.write("?")
+    }
+    .TsRestType => {
+      p.write("...")
+      p.visit_field(t, id, .TypeAnnotation)?
+    }
+    .TsParenthesizedType => p.visit_wrapped(t, t.child(id, .TypeAnnotation)?, true)?
+    .TsAsExpression | .TsSatisfiesExpression => {
+      let expression = t.maybe(id, .Expression)
+      if expression != NONE { p.visit_wrapped(t, expression, level(t.kind(expression)) < LEVEL_CAST)? }
+      p.write(if t.kind(id) == .TsAsExpression { " as " } else { " satisfies " })
+      p.visit_field(t, id, .TypeAnnotation)?
+    }
+    .TsNonNullExpression => {
+      let expression = t.child(id, .Expression)?
+      p.visit_wrapped(t, expression, target_wraps(t, expression))?
+      p.write("!")
+    }
+    .TsInstantiationExpression => {
+      let expression = t.child(id, .Expression)?
+      let kind = t.kind(expression)
+      p.visit_wrapped(t, expression, kind is .ChainExpression | .TsTypeAssertion || level(kind) < LEVEL_LITERAL)?
+      p.visit_field(t, id, .TypeArguments)?
+    }
+    .TsQualifiedName => {
+      p.visit_field(t, id, .Left)?
+      p.write(".")
+      p.visit_field(t, id, .Right)?
+    }
+    _ => return p.print_type_declaration(t, id)?
+  }
+  true
+}
+
+priv fn Page.print_type_declaration(mut p: Page, t: Tree, id: u32) -> bool fails { Stop } {
+  match t.kind(id) {
+    .TsDeclareFunction => {
+      p.word_if(t, id, .Declare, "declare ")
+      p.word_if(t, id, .Async, "async ")
+      p.write("function")
+      p.word_if(t, id, .Generator, "*")
+      let name = t.maybe(id, .Id)
+      if name != NONE {
+        p.write(" ")
+        p.bind(t, name)
+        p.visit(t, name)?
+      }
+      p.visit_maybe(t, id, .TypeParameters)?
+      let nodes = t.list(id, .Params)?
+      p.bind_all(t, nodes)
+      p.write("(")
+      let result = t.from(t.maybe(id, .ReturnType))
+      p.sequence(t, nodes, if result.exists() { result } else { t.to(id) }, false)?
+      p.write(")")
+      p.visit_maybe(t, id, .ReturnType)?
+      p.write(";")
+    }
+    .TsEnumMember => {
+      p.visit_field(t, id, .Id)?
+      if t.maybe(id, .Initializer) != NONE { p.write(" = ") }
+      p.visit_maybe(t, id, .Initializer)?
+    }
+    .TsEnumDeclaration => {
+      p.word_if(t, id, .Declare, "declare ")
+      p.word_if(t, id, .Const, "const ")
+      p.write("enum ")
+      p.visit_field(t, id, .Id)?
+      p.write(" {")
+      p.layout(runes.print.INDENT | runes.print.NEWLINE)
+      let holder = if t.get(id, .Members) is .Missing | .Null { t.child(id, .Body)? } else { id }
+      p.sequence(t, t.list(holder, .Members)?, t.to(id), false)?
+      p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      p.write("}")
+    }
+    .TsExternalModuleReference => {
+      p.write("require(")
+      p.visit_field(t, id, .Expression)?
+      p.write(");")
+    }
+    .TsImportEqualsDeclaration => {
+      p.keyword(t, id, "import")
+      p.write(" ")
+      if t.is_text(id, .ImportKind, "type") { p.write("type ") }
+      p.visit_field(t, id, .Id)?
+      p.write(" = ")
+      p.visit_field(t, id, .ModuleReference)?
+    }
+    .TsModuleBlock => {
+      p.write(" {")
+      p.layout(runes.print.INDENT | runes.print.NEWLINE)
+      p.body(t, id)?
+      p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      p.write("}")
+    }
+    .TsModuleDeclaration => {
+      p.word_if(t, id, .Declare, "declare ")
+      let name = t.child(id, .Id)?
+      if t.has(id, .Global) {
+        p.write_at(t, name, "global")
+      } else {
+        if t.get(id, .Kind) is .Missing | .Null {
+          p.write(if t.kind(name) == .Literal { "module" } else { "namespace" })
+        } else {
+          p.write(t.text(id, .Kind)?)
+        }
+        p.write(" ")
+        p.visit(t, name)?
+      }
+      // `A.B.C` is a declaration in a declaration in a declaration.
+      let body = t.maybe(id, .Body)
+      while body != NONE && t.kind(body) == .TsModuleDeclaration {
+        p.write(".")
+        p.visit_field(t, body, .Id)?
+        body = t.maybe(body, .Body)
+      }
+      if body != NONE { p.visit(t, body)? }
+    }
+    .TsInterfaceBody => p.sequence_with(t, t.list(id, .Body)?, t.to(id), true, ";", true)?
+    .TsInterfaceDeclaration => {
+      p.word_if(t, id, .Declare, "declare ")
+      p.write("interface ")
+      p.visit_field(t, id, .Id)?
+      p.visit_maybe(t, id, .TypeParameters)?
+      let body = t.child(id, .Body)?
+      let parents = t.maybe_list(id, .Extends)
+      if !parents.is_empty() {
+        p.write(" extends ")
+        p.sequence(t, parents, t.from(body), false)?
+      }
+      p.write(" {")
+      p.visit(t, body)?
+      p.write("}")
+    }
+    .TsTypeAliasDeclaration => {
+      p.word_if(t, id, .Declare, "declare ")
+      p.write("type ")
+      p.visit_field(t, id, .Id)?
+      p.visit_maybe(t, id, .TypeParameters)?
+      p.write(" = ")
+      p.visit_field(t, id, .TypeAnnotation)?
+      p.write(";")
+    }
+    _ => return false
+  }
+  true
+}
+
+priv fn keyword_of(kind: Kind) -> Option<str> {
+  match kind {
+    .TsAnyKeyword => .Some("any")
+    .TsBigIntKeyword => .Some("bigint")
+    .TsBooleanKeyword => .Some("boolean")
+    .TsIntrinsicKeyword => .Some("intrinsic")
+    .TsNeverKeyword => .Some("never")
+    .TsNullKeyword => .Some("null")
+    .TsNumberKeyword => .Some("number")
+    .TsObjectKeyword => .Some("object")
+    .TsStringKeyword => .Some("string")
+    .TsSymbolKeyword => .Some("symbol")
+    .TsThisType => .Some("this")
+    .TsUndefinedKeyword => .Some("undefined")
+    .TsUnknownKeyword => .Some("unknown")
+    .TsVoidKeyword => .Some("void")
+    _ => .None
+  }
+}
+
+/// Prints nodes with commas, on one line however long that gets.
+pub fn Page.visit_all(mut p: Page, t: Tree, nodes: [u32]) fails { Stop } {
+  for i in 0..nodes.len() {
+    if i > 0 { p.write(", ") }
+    p.visit(t, nodes[i])?
+  }
+}
+
+/// Parsers differ in the names of what a signature has.
+priv fn result_field(t: Tree, id: u32) -> Field { if t.maybe(id, .TypeAnnotation) != NONE { .TypeAnnotation } else { .ReturnType } }
+
+/// Prints type parameters and parameters.
+priv fn Page.signature(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.visit_maybe(t, id, .TypeParameters)?
+  let nodes = t.list(id, if t.get(id, .Parameters) is .Missing | .Null { .Params } else { .Parameters })?
+  p.bind_all(t, nodes)
+  p.write("(")
+  let result = t.from(t.maybe(id, result_field(t, id)))
+  p.sequence(t, nodes, if result.exists() { result } else { t.to(id) }, false)?
+  p.write(")")
+}
+
+priv fn Page.mapped_type(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.write("{")
+  if t.has(id, .Readonly) {
+    if t.is_text(id, .Readonly, "-") || t.is_text(id, .Readonly, "+") { p.write(t.text(id, .Readonly)?) }
+    p.write("readonly ")
+  }
+  p.write("[")
+  // Older trees have the key and what it goes over in a type parameter.
+  let parameter = t.maybe(id, .TypeParameter)
+  let (holder, field) = if t.get(id, .Key) is .Missing | .Null && parameter != NONE { (parameter, Field.Name) } else { (id, Field.Key) }
+  if t.maybe(holder, field) != NONE { p.visit_field(t, holder, field)? } else { p.write_field_at(t, holder, field, id) }
+  let constraint = t.maybe(id, .Constraint)
+  if constraint == NONE && parameter != NONE { constraint = t.maybe(parameter, .Constraint) }
+  if constraint != NONE {
+    p.write(" in ")
+    p.visit(t, constraint)?
+  }
+  if t.maybe(id, .NameType) != NONE { p.write(" as ") }
+  p.visit_maybe(t, id, .NameType)?
+  p.write("]")
+  if t.has(id, .Optional) {
+    if t.is_text(id, .Optional, "-") || t.is_text(id, .Optional, "+") { p.write(t.text(id, .Optional)?) }
+    p.write("?")
+  }
+  if t.maybe(id, .TypeAnnotation) != NONE { p.write(": ") }
+  p.visit_maybe(t, id, .TypeAnnotation)?
+  p.write("}")
+}

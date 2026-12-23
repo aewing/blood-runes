@@ -53,6 +53,7 @@ test "the expression of an each block gives back its `as`" {
 test "types are erased or kept" {
   let source = "f<T>(x as T, y!)"
   let s = Session.new(source, true)
+  s.look_for_types()
   let call = s.expression(0)?.node
   assert s.saw_typescript()
   for id in s.list(s.node(call).b) { assert s.node(id).kind == .Identifier }

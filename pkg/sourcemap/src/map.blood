@@ -19,7 +19,7 @@ pub fn SourceMap.to_json(map: SourceMap) -> str {
     w.field_u64("version", 3)
     if map.file is .Some(file) { w.field_str("file", file) }
     w.field_array("sources") { mut w => for source in map.sources { w.str(source) } }
-    w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(map.content)) }
+    w.field_array("sourcesContent") { mut w => runes.js.write_text(mut w, map.content) }
     write_names(mut w, map.names)
     w.field_str("mappings", std.text.from_utf8_lossy(map.mappings))
     if map.ignore_list is .Some(list) { w.field_array("ignoreList") { mut w => for item in list { w.u64(item) } } }

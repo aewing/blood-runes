@@ -43,7 +43,10 @@ pub fn Component.json(c: Component, options: JsonOptions) -> Vec<u8> {
   std.bytes.Bytes.into_vec(move w.finish_bytes())
 }
 
-priv fn write_text(mut w: std.json.Writer, name: str, text: [u8]) { w.field_str(name, std.text.from_utf8_lossy(text)) }
+priv fn write_text(mut w: std.json.Writer, name: str, text: [u8]) {
+  w.key(name)
+  runes.js.write_text(mut w, text)
+}
 
 priv fn write_child(input: Input, mut w: std.json.Writer, name: str, id: u32) {
   w.key(name)
@@ -349,7 +352,7 @@ priv fn write_modifiers(input: Input, mut w: std.json.Writer, modifiers: u32) {
   w.begin_array()
   let bounds = input.c.list(modifiers)
   for i in 0..bounds.len() / 2 {
-    w.str(std.text.from_utf8_lossy(input.c.slice(runes.js.Span { start: bounds[i * 2], end: bounds[i * 2 + 1] })))
+    runes.js.write_text(mut w, input.c.slice(runes.js.Span { start: bounds[i * 2], end: bounds[i * 2 + 1] }))
   }
   w.end_array()
 }
@@ -370,7 +373,10 @@ priv fn write_tag(input: Input, mut w: std.json.Writer, name: str, id: u32) {
   if !input.outline {
     w.field_str("type", "Literal")
     write_text(mut w, "value", input.c.data(id))
-    w.field_str("raw", "'${std.text.from_utf8_lossy(input.c.slice(node.span()))}'")
+    let raw = b"'".to_vec()
+    raw.push_bytes(input.c.slice(node.span()))
+    raw.push('\'')
+    write_text(mut w, "raw", raw)
   }
   write_span(input, mut w, node.start, node.end)
   w.end_object()

@@ -1,0 +1,165 @@
+namespace runes.format
+
+/// What the user's functions for comments gave, as words and texts like those of a tree: for each
+/// visit the count of comments, and for each comment whether it is a line and its text.
+priv fn read_added(words: [u8], texts: [u8]) -> Vec<Vec<Added>> {
+  let at = 0u64
+  let spans = read_spans(words, mut at, texts)
+  let out: Vec<Vec<Added>> = []
+  for _ in 0..word(words, mut at) {
+    let added: Vec<Added> = []
+    for _ in 0..word(words, mut at) {
+      let line = word(words, mut at) == 1
+      let (from, to) = spans[word(words, mut at).to_u64()]
+      added.push(Added { line, text: texts[from.to_u64()..to.to_u64()].to_vec() })
+    }
+    out.push(added)
+  }
+  out
+}
+
+/// Prints the first node of a tree, whose texts are `texts`. Gives JSON with the `code` and
+/// `mappings`, or why it `stopped`. With `ask`, it gives the `visits` where a function of the user can add
+/// comments, and `added` has those for the second time.
+pub fn print(words: [u8], texts: [u8], indent: [u8], ask: bool, added: [u8], added_texts: [u8]) -> Vec<u8> {
+  let t = read(words, texts)
+  let p = new_page()
+  if !added.is_empty() { p.added = read_added(added, added_texts) }
+  let stopped: Option<Stop> = try {
+    p.start(t)?
+    p.missing.clone()
+  } catch { Stop { message, code } => .Some(Stop { message, code }) }
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    if ask { w.field_array("visits") { mut w => for visit in p.visits { write_visit(mut w, t, visit) } } }
+    if stopped is .Some(stop) {
+      w.field_object("stopped") { mut w =>
+        w.field_str("message", stop.message)
+        if stop.code != "" { w.field_str("code", stop.code) }
+      }
+    } else if !ask {
+      let printed = runes.print.render(p.w, .None, indent)
+      w.key("code")
+      runes.js.write_text(mut w, printed.code)
+      w.field_str("mappings", std.text.from_utf8_lossy(printed.mappings))
+    }
+  }
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+/// Writes four numbers: the node, below 0 where it is left, how to copy it, and the part of its `raw`
+/// that the copy has, in UTF-16 units.
+priv fn write_visit(mut w: std.json.Writer, t: Tree, visit: Visit) {
+  let node = visit.node.to_i64()
+  w.i64(if visit.leaves { -node } else { node })
+  let from = 0u64
+  let to = 0u64
+  w.u64(match visit.copy {
+    .Same => 0
+    .Definite => 1
+    .Quoted => 2
+    .Part(first, last) => {
+      if t.get(visit.node, .Raw) is .Text(_) {
+        let raw = t.spelled(visit.node, .Raw)
+        from = runes.print.utf16_length(raw[0..first.to_u64()])
+        to = runes.print.utf16_length(raw[0..last.to_u64()])
+      }
+      3
+    }
+  })
+  w.u64(from)
+  w.u64(to)
+}
+
+priv const FIRST: u32 = 1
+
+priv fn Page.start(mut p: Page, t: Tree) fails { Stop } {
+  let kind = t.kind(FIRST)
+  if kind == .Root {
+    p.comments = comments_outside_types(t)?
+    let options = t.maybe(FIRST, .Options)
+    if options != NONE && t.has(options, .PreserveWhitespace) { p.preserve = 1 }
+    let style = t.maybe(FIRST, .Css)
+    if style != NONE { p.style_comments = t.maybe_list(style, .Comments).to_vec() }
+  } else if kind == .StyleSheet {
+    p.style_comments = t.maybe_list(FIRST, .Comments).to_vec()
+  }
+  p.visit(t, FIRST)?
+}
+
+/// The comments of a component but for those in the type parameters of snippets, which are printed as
+/// they were written.
+priv fn comments_outside_types(t: Tree) -> Vec<u32> fails { Stop } {
+  let comments = t.maybe_list(FIRST, .Comments).to_vec()
+  if comments.is_empty() { return comments }
+  let printed = std.BitSet.new()
+  find_type_comments(t, comments, t.child(FIRST, .Fragment)?, mut printed)?
+  let out: Vec<u32> = []
+  for comment in comments { if !printed.get(comment.to_u64()) { out.push(comment) } }
+  out
+}
+
+priv fn find_type_comments(t: Tree, comments: Vec<u32>, id: u32, mut printed: std.BitSet) fails { Stop } {
+  if t.type_name(id).is_empty() { return }
+  if t.kind(id) == .SnippetBlock {
+    find_type_comments(t, comments, t.child(id, .Body)?, mut printed)?
+    return match_type_comments(t, comments, id, mut printed)?
+  }
+  for i in 0..t.field_count(id) {
+    match t.field_at(id, i) {
+      .Node(child) => find_type_comments(t, comments, child, mut printed)?
+      .List(first, count) => {
+        for j in 0..count {
+          let child = t.item(first + j)
+          if child != NONE { find_type_comments(t, comments, child, mut printed)? }
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
+priv fn match_type_comments(t: Tree, comments: Vec<u32>, id: u32, mut printed: std.BitSet) fails { Stop } {
+  let start = t.node(t.child(id, .Expression)?).end
+  if start == NOWHERE || !t.has(id, .TypeParams) { return }
+  let types = t.text(id, .TypeParams)?
+  if !holds(types, "//") && !holds(types, "/*") { return }
+  let parameters = t.list(id, .Parameters)?
+  let limit = t.node(id).end
+  if !parameters.is_empty() && t.node(parameters[0]).start != NOWHERE { limit = t.node(parameters[0]).start }
+  let i = 0u64
+  while i < comments.len() && !is_less(start, t.node(comments[i]).start) { i += 1 }
+  if i == comments.len() || is_at_least(t.node(comments[i]).end, limit) { return }
+
+  // Only a parser can tell comments from strings and regular expressions here.
+  let source = b"<".to_vec()
+  source.push_bytes(types)
+  source.push_bytes(">")
+  let length = runes.print.utf16_length(source).to_i32()
+  source.push_bytes("() => {}")
+  let session = runes.js.Session.with_types(source, true, .Keep)
+  try { let _ = session.program(0, source.len().to_u32())? } catch {
+    runes.js.Error { message, .. } => fail Stop { message, code: "js_parse_error" }
+  }
+  let tree = (move session).finish()
+  if tree.comments.is_empty() { return }
+  // White space can stand between the name and `<`, so the first comments of both are aligned.
+  let offset = t.node(comments[i]).start - units_before(source, tree.comments[0].span.start)
+  if is_at_least(offset + length, limit) { return }
+  for local in tree.comments {
+    if i == comments.len() { return }
+    let comment = comments[i]
+    i += 1
+    let node = t.node(comment)
+    if node.start != offset + units_before(source, local.span.start) || node.end != offset + units_before(source, local.span.end) { return }
+    let text = tree.comment_text(local)
+    // The parser takes the indentation out of comments with several lines.
+    if comment_text(t, comment).eq(text) || local.block && spans_lines(text) { let _ = printed.set(comment.to_u64()) }
+  }
+}
+
+priv fn holds(text: [u8], part: str) -> bool { std.bytes.find(text, 0, text.len(), part) < text.len() }
+
+priv fn units_before(text: [u8], at: u32) -> i32 { runes.print.utf16_length(text[0..at.to_u64()]).to_i32() }
+
+priv fn is_at_least(a: i32, b: i32) -> bool { a != NOWHERE && b != NOWHERE && a >= b }

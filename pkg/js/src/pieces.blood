@@ -32,16 +32,22 @@ priv fn finish_piece(mut p: Parser, root: u32, start: u32, first: u64) fails { B
   if p.preserve_parens { remove_parentheses(mut p, first) }
 }
 
-/// Deals with the types in the nodes from `first` on. Those from `end` on are no longer part of the piece.
-priv fn finish_types(mut p: Parser, root: u32, first: u64, end: u32) {
+/// Deals with the types in the nodes from `first` on.
+priv fn finish_types(mut p: Parser, root: u32, first: u64) {
   if !p.typescript { return }
-  for i in first..p.nodes.len() {
-    let node = p.nodes[i]
-    if node.span.start >= end { continue }
-    if node.kind == .TypeCast { p.saw_type_cast = true }
-    if node.kind.is_typescript() { p.saw_typescript = true }
-  }
+  if p.look_for_types { look_for_types(mut p, root) }
   if p.types == .Erase { erase_types(mut p, root, first) }
+}
+
+/// Notes which types there are in a piece. Not every node made for it is still in its tree.
+priv fn look_for_types(mut p: Parser, root: u32) {
+  let left: Vec<u32> = [root]
+  while left.try_pop() is .Some(id) {
+    let kind = node_at(p, id).kind
+    if kind == .TypeCast { p.saw_type_cast = true }
+    if kind.is_typescript() { p.saw_typescript = true }
+    add_children(p.nodes, p.extra, p.facts, id, mut left)
+  }
 }
 
 /// Fails if nodes are too deep inside each other. `descend` only counts the nesting of the parser,

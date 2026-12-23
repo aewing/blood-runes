@@ -1,0 +1,11 @@
+/// Turns the public tree of a component back into source, like Svelte's `print`.
+Package {
+    name: "runes.format"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.print", source: .Path { path: "../print" } }
+        Dep { name: "runes.template", source: .Path { path: "../template" } }
+    ]
+}

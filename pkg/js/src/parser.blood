@@ -136,6 +136,7 @@ priv struct Parser {
   missing_exports: Vec<NameUse> = []
   facts: Map<u32, Fact>
   moved: Map<u32, u32>
+  casts: Map<u32, Span>
   /// The parameter names seen so far, to find one that is there twice.
   clashes: Vec<u32> = []
   decorators: Vec<u32> = []
@@ -144,6 +145,8 @@ priv struct Parser {
   import_base: u64 = 0
   attached: Attached
   unsupported: Vec<Unsupported> = []
+  /// Whether to find out which types there are, which only matters for a message.
+  look_for_types: bool = false
   saw_typescript: bool = false
   saw_type_cast: bool = false
 }
@@ -154,11 +157,11 @@ pub fn parse_bytes(source: [u8], options: Options) -> Output {
   let p = new_parser(source, options)
   start_at(mut p, 0)
   let root = try { parse_file(mut p)? } catch { Bail {} => NONE }
-  let Parser { source, length, nodes, extra, numbers, atoms, comments, error, facts, moved, attached, unsupported, typescript, .. } = move p
+  let Parser { source, length, nodes, extra, numbers, atoms, comments, error, facts, moved, casts, attached, unsupported, typescript, .. } = move p
   source.truncate(length)
   let errors: Vec<Error> = []
   if move error is .Some(e) { errors.push(move e) }
-  Output { tree: Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, attached, unsupported, typescript, root }, errors }
+  Output { tree: Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, casts, attached, unsupported, typescript, root }, errors }
 }
 
 priv fn parse_file(mut p: Parser) -> u32 fails { Bail } {
@@ -166,7 +169,7 @@ priv fn parse_file(mut p: Parser) -> u32 fails { Bail } {
   read_next(mut p)?
   let root = parse_top_level(mut p, 0)?
   finish_piece(mut p, root, 0, 0)?
-  finish_types(mut p, root, 0, NOWHERE)
+  finish_types(mut p, root, 0)
   root
 }
 
@@ -188,6 +191,7 @@ priv fn new_parser(source: [u8], options: Options) -> Parser {
     exports: Set.new(),
     facts: Map.new(),
     moved: Map.new(),
+    casts: Map.new(),
     attached: Attached.new(),
   }
   p.nodes.push(Node { kind: .None, span: Span { start: 0, end: 0 } })

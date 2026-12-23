@@ -57,6 +57,40 @@ pub fn is_line_terminator(value: u32) -> bool {
   value == 0x0a || value == 0x0d || value == 0x2028 || value == 0x2029
 }
 
+/// What `\s` matches in a regular expression. `std.text.is_whitespace` differs in U+0085 and U+FEFF.
+pub fn is_white_space(value: u32) -> bool { is_space(value) || is_line_terminator(value) }
+
+/// The width in bytes of the white space character at `at`, or 0 when there is something else or nothing.
+pub fn white_space_at(text: [u8], at: u64) -> u64 {
+  if at >= text.len() { return 0 }
+  let byte = text[at]
+  if byte < 0x80 { return if byte == ' ' || byte >= '\t' && byte <= '\r' { 1 } else { 0 } }
+  let scalar = decode(text, at)
+  if is_white_space(scalar.value) { scalar.width } else { 0 }
+}
+
+/// The first place from `from` on without white space.
+pub fn after_white_space(text: [u8], from: u64) -> u64 {
+  let at = from
+  loop {
+    let width = white_space_at(text, at)
+    if width == 0 { break at }
+    at += width
+  }
+}
+
+/// Moves `end` back over white space, but not past `from`.
+pub fn before_white_space(text: [u8], from: u64, end: u64) -> u64 {
+  let at = end
+  while at > from {
+    let start = at - 1
+    while start > from && text[start] & 0xc0 == 0x80 { start -= 1 }
+    if white_space_at(text, start) == 0 { break }
+    at = start
+  }
+  at
+}
+
 priv fn hex_value(byte: u8) -> u32 {
   if is_digit(byte) { return (byte - '0').to_u32() }
   let lower = byte | 0x20

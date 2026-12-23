@@ -1,0 +1,52 @@
+namespace runes.format
+
+test "names are escaped for CSS" {
+  for (name, expected) in [
+    ("a-b_1", "a-b_1"), ("1a", "\\31 a"), ("-1", "\\2d 1"), ("--x", "--x"), ("a b", "a\\20 b"), ("a\\.b", "a\\.b"), ("a\\", "a\\5c "),
+    ("\\a", "\\5c a"), ("é", "é"),
+  ] {
+    assert std.text.from_utf8_lossy(escape_name(std.bytes.of_str(name))) == expected
+  }
+}
+
+test "values in selectors get quotes that they don't have" {
+  for (value, expected) in [("a", "\"a\""), ("a\"b", "'a\"b'"), ("a'b", "\"a'b\""), ("a'\"b", "\"a'\\\"b\""), ("a\\\"b", "\"a\\\"b\"")] {
+    assert std.text.from_utf8_lossy(quote_value(std.bytes.of_str(value))) == expected
+  }
+}
+
+test "types become kinds only when they are written right" {
+  assert kind_named(b"TSTypeAnnotation") == .TsTypeAnnotation
+  assert kind_named(b"TSJSDocNullableType") == .TsjsDocNullableType
+  assert kind_named(b"Atrule") == .Atrule
+  for name in ["TsTypeAnnotation", "identifier", "Id_entifier", "JSXText", "Unknown", ""] {
+    assert kind_named(std.bytes.of_str(name)) == .Unknown
+  }
+}
+
+test "fields have the names of JavaScript" {
+  let names = std.text.from_utf8_lossy(field_names())
+  assert names.starts_with("[\"abstract\",")
+  assert names.contains("\"typeAnnotation\"")
+}
+
+priv fn pack(words: [i64]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for value in words {
+    let bits = if value < 0 { value + 0x1_0000_0000 } else { value }
+    for shift in 0u32..4 { out.push((bits.to_u64() >> (shift * 8) & 0xff).to_u8()) }
+  }
+  out
+}
+
+test "prints a tree from its words" {
+  let expression = Field.Expression.tag().to_i64()
+  let name = Field.Name.tag().to_i64()
+  let none = NOWHERE.to_i64()
+  // An expression tag with a name in it, which starts on line 1 at column 2.
+  let words = pack([3, 13, 10, 3, 2, 0, 0, 5, 0, 1, expression, 6, 2, 1, 2, 5, 1, 1, 2, 1, 5, 1, name, 3, 2])
+  let printed = print(words, "ExpressionTag\nIdentifier\nn🩸", "\t", false, "", "")
+  assert std.text.from_utf8_lossy(printed) == "{\"code\":\"{n🩸}\",\"mappings\":\"CAAE,GAAG\"}"
+  let unknown = print(pack([1, 7, 1, 0, none, none, 0, 0]), b"Unknown", "\t", false, "", "")
+  assert std.text.from_utf8_lossy(unknown) == "{\"stopped\":{\"message\":\"Not implemented: Unknown\"}}"
+}

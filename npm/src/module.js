@@ -20,9 +20,9 @@ export class BloodModule {
 	}
 
 	/**
-	 * Runs an export that takes texts and numbers and gives a handle to JSON, which it returns.
+	 * Runs an export that takes texts, bytes and numbers and gives a handle to JSON, which it returns.
 	 * @param {string} name
-	 * @param {(string | number)[]} args
+	 * @param {(string | number | Uint8Array)[]} args
 	 * @param {(question: any) => string} [answer] what to answer when the compiler asks something
 	 */
 	call(name, args, answer) {
@@ -71,8 +71,8 @@ export class BloodModule {
 	#pass(wasm, name, args) {
 		const texts = [];
 		const passed = args.flatMap((value) => {
-			if (typeof value !== 'string') return [value];
-			const bytes = encode(value);
+			const bytes = typeof value === 'string' ? encode(value) : value;
+			if (!(bytes instanceof Uint8Array)) return [value];
 			const at = this.#allocate(wasm, bytes.length);
 			new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
 			texts.push([at, bytes.length]);

@@ -167,13 +167,39 @@ priv fn check_no_await(a: Analysis, id: u32, expression: u32) fails { runes.diag
 /// Blocks and tags have no white space after the `{`.
 priv fn check_opening(a: Analysis, id: u32, expected: u8) fails { runes.diagnostics.Diagnostic } {
   let start = a.component.node(id).start
-  if a.component.js.source[start.to_u64() + 1] == expected { return }
+  let source = a.component.js.source.view_of()
+  if source[start.to_u64() + 1] == expected { return }
   let character = match expected {
     '#' => "#"
     ':' => ":"
     _ => "@"
   }
-  fail runes.diagnostics.errors.block_unexpected_character(start, start + 5, character)
+  fail runes.diagnostics.errors.block_unexpected_character(start, after_units(source, start, 5), character)
+}
+
+/// The place after `count` UTF-16 units, which is how Svelte counts.
+priv fn after_units(source: [u8], from: u32, count: u32) -> u32 {
+  let at = from.to_u64()
+  let left = count
+  while at < source.len() && left > 0 {
+    let width = runes.js.decode(source, at).width
+    left -= std.num.min(left, if width == 4 { 2 } else { 1 })
+    at += width
+  }
+  at.to_u32()
+}
+
+/// The place before `count` UTF-16 units.
+priv fn before_units(source: [u8], from: u32, count: u32) -> u32 {
+  let at = from.to_u64()
+  let left = count
+  while at > 0 && left > 0 {
+    let end = at
+    at -= 1
+    while at > 0 && source[at] & 0xc0 == 0x80 { at -= 1 }
+    left -= std.num.min(left, if end - at == 4 { 2 } else { 1 })
+  }
+  at.to_u32()
 }
 
 /// Warns about a block with only white space. One with nothing is probably still being written.
@@ -411,7 +437,7 @@ priv fn visit_await_block(mut a: Analysis, id: u32, block: runes.template.AwaitB
 /// Fails for white space between the `{` and the `:then` or `:catch` in front of a pattern.
 priv fn check_branch(a: Analysis, pattern: u32, word: str) fails { runes.diagnostics.Diagnostic } {
   let start = a.js(pattern).span.start
-  let from = start - std.num.min(start, 10)
+  let from = before_units(a.component.js.source, start, 10)
   let text = a.component.js.source[from.to_u64()..start.to_u64()]
   let end = without_space(text)
   if end == text.len() || !text[..end].ends_with(word) { return }

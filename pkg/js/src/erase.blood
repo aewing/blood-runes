@@ -35,6 +35,7 @@ priv fn erase_node(mut p: Parser, id: u32) {
   let index = id.to_u64()
   match node.kind {
     .AsExpression | .SatisfiesExpression | .NonNull | .TypeAssertion | .Instantiation | .ParameterProperty => {
+      p.casts.insert(id, node.span)
       unwrap_node(mut p, id, node.a)
       forget_comments(mut p, id)
       join_comments(mut p.attached.leading, id, node.a, NONE)

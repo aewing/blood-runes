@@ -8,6 +8,8 @@ pub struct ParseOptions {
   pub loose: bool = false
   /// Keep TypeScript's type nodes, for the public `parse`.
   pub keep_types: bool = false
+  /// Fill in `Component.saw_typescript` and `saw_type_cast`.
+  look_for_types: bool = false
 }
 
 /// An element that a later tag closed for it, such as `<p>` before `<div>`.
@@ -74,7 +76,7 @@ priv fn first_line(text: [u8]) -> str {
 /// Whether a component that is not marked as TypeScript parses as such, and uses types.
 priv fn is_typescript(source: [u8], options: ParseOptions) -> bool {
   let early: Vec<runes.diagnostics.Diagnostic> = []
-  let c = try { parse_as(source, ParseOptions { keep_types: options.keep_types }, true, mut early)? } catch {
+  let c = try { parse_as(source, ParseOptions { keep_types: options.keep_types, look_for_types: true }, true, mut early)? } catch {
     runes.diagnostics.Diagnostic { .. } => { return false }
   }
   c.saw_typescript && !c.saw_type_cast
@@ -95,6 +97,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut earl
     auto_closed: AutoClosed { name: nowhere, reason: nowhere },
     root: NONE,
   }
+  if options.look_for_types { p.js.look_for_types() }
   p.root = new_fragment(mut p, false)
   p.fragments.push(p.root)
   try { parse_all(mut p)? } catch {

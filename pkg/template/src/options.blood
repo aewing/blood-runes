@@ -107,6 +107,7 @@ priv fn invalid_value(node: Node, list: str) -> runes.diagnostics.Diagnostic {
 
 priv fn literal_value(c: Component, id: u32) -> StaticValue {
   let node = c.js.node(id)
+  if c.js.cast_around(id) is .Some(_) { return .Unknown }
   match node.kind {
     .String => .Text(std.text.from_utf8_lossy(c.js.text(node.a)))
     .Boolean => .Boolean(node.has(runes.js.FLAG_TRUE))
@@ -160,6 +161,7 @@ priv fn read_custom_element(c: Component, node: Node, value: Value) -> Option<Cu
     return .Some(element)
   }
   let object = c.js.node(expression)
+  if c.js.cast_around(expression) is .Some(_) { fail invalid }
   if object.kind == .Null { return .None }
   if object.kind != .Object { fail invalid }
   let shadow = NONE
@@ -202,7 +204,7 @@ priv fn read_custom_element(c: Component, node: Node, value: Value) -> Option<Cu
     element.props = .Some(list)
   }
   if shadow != NONE {
-    element.shadow = if c.js.node(shadow).kind == .Object {
+    element.shadow = if c.js.node(shadow).kind == .Object && c.js.cast_around(shadow) is .None {
       Shadow.Options(shadow)
     } else {
       match literal_value(c, shadow) {
@@ -223,13 +225,13 @@ priv fn is_plain_property(c: Component, property: runes.js.Node) -> bool {
 
 priv fn read_props(c: Component, id: u32) -> Option<Vec<CustomElementProp>> {
   let object = c.js.node(id)
-  if object.kind != .Object { return .None }
+  if object.kind != .Object || c.js.cast_around(id) is .Some(_) { return .None }
   let props: Vec<CustomElementProp> = []
   for id in c.js.list(object.a) {
     let property = c.js.node(id)
     if !is_plain_property(c, property) { return .None }
     let settings = c.js.node(property.b)
-    if settings.kind != .Object { return .None }
+    if settings.kind != .Object || c.js.cast_around(property.b) is .Some(_) { return .None }
     let prop = CustomElementProp { name: std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)), settings: property.b }
     for id in c.js.list(settings.a) {
       let setting = c.js.node(id)

@@ -10,7 +10,7 @@ pub fn print(tree: runes.js.Tree) -> Printed {
     }
   }
   visit(tree, mut w, tree.root)
-  render(w, runes.js.Positions.new(tree.source))
+  render(w, .Some(runes.js.Positions.new(tree.source)), "\t")
 }
 
 priv fn visit(tree: runes.js.Tree, mut w: Printer, id: u32) {
@@ -401,7 +401,7 @@ pub fn quote(text: [u8]) -> Vec<u8> {
 }
 
 priv fn print_literal(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
-  if node.span.start != NOWHERE {
+  if node.span.start != NOWHERE && !(node.kind == .String && node.has(runes.js.FLAG_REWORDED)) {
     write(mut w, tree.slice(node.span))
     return
   }
@@ -850,6 +850,26 @@ priv fn print_node(tree: runes.js.Tree, mut w: Printer, id: u32, node: runes.js.
       mark(mut w, node.span.end, -property.len().to_i32())
       write(mut w, property)
     }
-    _ => write(mut w, "/* not JavaScript */")
+    // Only acorn-typescript accepts type parameters without a function, as in `f(<T>)`. They get into the
+    // output of Svelte too, which is broken then.
+    .TypeParameters => {
+      write(mut w, "<")
+      let parameters = tree.list(node.a)
+      for i in 0..parameters.len() {
+        if i > 0 { write(mut w, ", ") }
+        visit(tree, mut w, parameters[i])
+      }
+      write(mut w, ">")
+    }
+    .TypeParameter => {
+      let name = tree.text(node.a)
+      let after = std.bytes.find(tree.source, node.span.start.to_u64(), node.span.end.to_u64(), name) + name.len()
+      write(mut w, tree.source[node.span.start.to_u64()..after - name.len()])
+      mark(mut w, node.span.start, 0)
+      write(mut w, name)
+      mark(mut w, node.span.end, 0)
+      write(mut w, tree.source[after..node.span.end.to_u64()])
+    }
+    _ => write(mut w, tree.slice(node.span))
   }
 }

@@ -295,6 +295,8 @@ pub const FLAG_ASSERTS: u16 = 512
 
 /// A type member called `new`, for which acorn-typescript sets no `computed`.
 pub const FLAG_KEYWORD_NAME: u16 = 512
+/// On a string that the compiler made: the source at its place is something else, such as `bind:a-b`.
+pub const FLAG_REWORDED: u16 = 1024
 
 /// `c` of a member or call that can't have a `?.`, for which acorn-typescript sets no `optional`.
 priv const NEVER_OPTIONAL: u32 = 1
@@ -490,6 +492,8 @@ pub struct Tree {
   pub facts: Map<u32, Fact>
   /// The ends that nodes had before Svelte changed them, which their `loc` keeps.
   priv moved: Map<u32, u32>
+  /// Where the casts were that `Types.Erase` took off around nodes.
+  priv casts: Map<u32, Span>
   /// Which nodes the comments belong to.
   pub attached: Attached
   /// One for each piece that has any. Empty in a tree that keeps types.
@@ -504,6 +508,10 @@ pub fn Tree.node(tree: Tree, id: u32) -> Node { tree.nodes[id.to_u64()] }
 
 /// What TypeScript adds to a node.
 pub fn Tree.fact(tree: Tree, id: u32) -> Fact { if tree.node(id).has(FLAG_FACTS) { tree.facts.lookup(id) ?? Fact {} } else { Fact {} } }
+
+/// Where the outermost cast such as `x as T`, `x!` or `x<T>` is that was taken off around a node. Svelte
+/// makes some of its checks before it takes types out, so a call in a cast is no call there.
+pub fn Tree.cast_around(tree: Tree, id: u32) -> Option<Span> { tree.casts.lookup(id) }
 
 pub fn Tree.list(tree: Tree, id: u32) -> [u32] { list_of(tree.extra, id) }
 

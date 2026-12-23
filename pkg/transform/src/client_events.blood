@@ -146,7 +146,8 @@ pub fn Context.client_on(mut c: Context, id: u32, directive: runes.template.Dire
 /// `let:x` becomes `const x = $.derived(() => $$slotProps.x)`.
 pub fn Context.client_let(mut c: Context, id: u32, directive: runes.template.Directive, s: State) {
   let name = c.slice(directive.name).to_vec()
-  let value = c.member_or_index(c.id("$$$$slotProps"), c.a.intern(name))
+  // Like Svelte, also when the name is no identifier.
+  let value = c.member_of(c.id("$$$$slotProps"), c.id(name))
   if directive.expression == NONE || c.kind(directive.expression) == .Identifier {
     let own = if directive.expression == NONE { c.a.intern(name) } else { c.name_of(directive.expression) }
     c.set_transform(s.transform, own, .Get)

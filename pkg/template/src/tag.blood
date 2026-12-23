@@ -361,10 +361,11 @@ priv fn parse_special(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
     } else {
       let expression = read_expression(mut p, '{')?
       let node = p.js.node(expression)
-      if node.kind == .Sequence { names = p.js.list(node.a).to_vec() } else { names.push(expression) }
+      if node.kind == .Sequence && p.js.cast_around(expression) is .None { names = p.js.list(node.a).to_vec() } else { names.push(expression) }
       for name in names {
-        let part = p.js.node(name)
-        if part.kind != .Identifier { fail runes.diagnostics.errors.debug_tag_invalid_arguments(part.span.start, part.span.start) }
+        let cast = p.js.cast_around(name)
+        let start = (cast ?? p.js.node(name).span).start
+        if p.js.node(name).kind != .Identifier || cast is .Some(_) { fail runes.diagnostics.errors.debug_tag_invalid_arguments(start, start) }
       }
       close_brace(mut p)?
     }
@@ -378,8 +379,12 @@ priv fn parse_special(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
     require_white_space(mut p)?
     let expression = read_expression(mut p, '{')?
     let node = p.js.node(expression)
-    let call = if node.kind == .Chain { p.js.node(node.a).kind } else { node.kind }
-    if call != .Call { fail runes.diagnostics.errors.render_tag_invalid_expression(node.span.start, node.span.end) }
+    let call = if node.kind == .Chain { node.a } else { expression }
+    let cast = p.js.cast_around(expression)
+    if p.js.node(call).kind != .Call || cast is .Some(_) || p.js.cast_around(call) is .Some(_) {
+      let span = cast ?? node.span
+      fail runes.diagnostics.errors.render_tag_invalid_expression(span.start, span.end)
+    }
     close_brace(mut p)?
     let end = at(p)
     let _ = append(mut p, Node { start, end, data: .RenderTag { expression } })

@@ -21,36 +21,27 @@ priv fn find_lines(source: Vec<u8>) -> Vec<u32> {
   lines
 }
 
-/// A type comment that turns the parentheses after it into a cast: `* @type {` at a line's start.
+/// A type comment turns the parentheses after it into a cast.
 priv fn is_type_comment(tree: runes.js.Tree, comment: runes.js.Comment) -> bool {
   if !comment.block { return false }
   let text = tree.slice(comment.span)
-  if text.len() < 5 || text[2] != '*' { return false }
-  let i = 2u64
-  let start = true
-  while i < text.len() {
-    let byte = text[i]
-    if byte == '\n' {
-      start = true
-    } else if start && byte == '*' {
-      start = false
-      let at = skip_blank(text, i + 1)
-      if text[at..].starts_with("@type") {
-        let brace = skip_blank(text, at + 5)
-        if brace < text.len() && text[brace] == '{' { return true }
-      }
-    } else if byte != ' ' && byte != '\t' && byte != '\r' {
-      start = false
-    }
-    i += 1
-  }
-  false
+  is_type_text(text[2..text.len() - 2])
 }
 
-priv fn skip_blank(text: [u8], from: u64) -> u64 {
-  let i = from
-  while i < text.len() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n') { i += 1 }
-  i
+/// Whether the text of a block comment has `* @type {` at the start of a line.
+pub fn is_type_text(text: [u8]) -> bool {
+  if !text.starts_with("*") { return false }
+  let line = 0u64
+  loop {
+    // `\s*\*\s*@type\s*{`, where the white space before the star can span lines too
+    let at = runes.js.after_white_space(text, line)
+    if text[at..].starts_with("*") {
+      at = runes.js.after_white_space(text, at + 1)
+      if text[at..].starts_with("@type") && text[runes.js.after_white_space(text, at + 5)..].starts_with("{") { return true }
+    }
+    line = std.bytes.find(text, line, text.len(), "\n") + 1
+    if line >= text.len() { return false }
+  }
 }
 
 /// Writes a comment, without the indentation its first line had in the source.

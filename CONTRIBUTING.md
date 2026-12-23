@@ -26,8 +26,9 @@ node tests/css-prune.mjs SVELTE         # which selectors match an element
 node tests/values.mjs SVELTE            # constant values of random expressions
 node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out
 node tests/output.mjs SVELTE DIR... --phase client       # one set of options, natively, with a diff of what differs
-tools/build-wasm.sh                     # the npm package's compiler, which the next three need
+tools/build-wasm.sh                     # the npm package's compiler, which the next four need
 node tests/api.mjs SVELTE DIR... --seed 1       # whole results with random options: the quickest full check, a few seconds
+node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, parts of them and changed ones
 node --test npm/test/*.test.js          # the npm package
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above

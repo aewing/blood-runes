@@ -1,6 +1,7 @@
 export { compile, compileModule, parse, parseCss } from './compiler.js';
 export { InternalError } from './module.js';
 export { preprocess } from './preprocess.js';
+export { print } from './print.js';
 
 /** The version of Svelte whose runtime the output needs. */
 export const VERSION = '5.63.0';

@@ -128,6 +128,6 @@ priv fn report(a: Arguments, item: Job, result: runes.compiler.Compiled) -> Repo
 /// Like `src/App.svelte:3:5: error: message`, with a link and the lines around it.
 priv fn described(kind: str, item: Job, found: runes.compiler.Problem) -> str {
   let place = if found.place is .Some(place) { ":${place.start.line}:${place.start.column + 1}" } else { "" }
-  let frame = if found.place is .Some(place) { "\n${place.frame}\n" } else { "" }
+  let frame = if found.place is .Some(place) { "\n${std.text.from_utf8_lossy(place.frame)}\n" } else { "" }
   "${item.path}$place: $kind: ${found.message}$frame"
 }
