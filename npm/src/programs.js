@@ -50,7 +50,7 @@ export async function find_toolchain({ blood: wanted }) {
 	const env = process.env;
 	const own = join(homedir(), '.blood/bin/blood');
 	const blood = wanted ?? find(['blood'], env) ?? (existsSync(own) ? own : undefined);
-	const help = 'https://aewing.github.io/blood-runes/docs/blood-components/#what-you-need says how to install it';
+	const help = 'https://runes.vibes.dev/docs/blood-components/#what-you-need says how to install it';
 	if (!blood) throw new ToolchainError(`Components with \`<script lang="blood">\` need Blood ${BLOOD_VERSION}, and there is no \`blood\` on the PATH or in ~/.blood. ${help}`);
 	const version = await run(blood, ['-V']);
 	const found = /blood (\S+)/.exec(version.output)?.[1];
