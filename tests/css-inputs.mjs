@@ -12,6 +12,8 @@ export async function load(svelte) {
 		get,
 		...(await get('index.js')),
 		Parser: (await get('phases/1-parse/index.js')).Parser,
+		// the tree with the metadata that the analysis needs
+		parse_component: (await get('phases/1-parse/index.js')).parse,
 		read_style: (await get('phases/1-parse/read/style.js')).default,
 		state: await get('state.js')
 	};
@@ -96,8 +98,7 @@ const BUNDLE = 200;
 // Runs a phase of our command line on the inputs and returns the parsed JSON for each. `head(input)`
 // gives the words that describe an input. Bundles, because writing a file for each input is slow.
 export async function run(phase, inputs, head) {
-	const out = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'out', phase);
-	fs.rmSync(`${out}-jobs`, { recursive: true, force: true });
+	const out = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), `out/${phase}-${process.pid}`);
 	fs.mkdirSync(`${out}-jobs`, { recursive: true });
 	const files = [];
 	for (let i = 0; i < inputs.length; i += BUNDLE) {
@@ -108,6 +109,7 @@ export async function run(phase, inputs, head) {
 	await runPhase(phase, files, out);
 	const lines = files.flatMap((_, i) => fs.readFileSync(path.join(out, `${i}`), 'utf8').trimEnd().split('\n'));
 	if (lines.length !== inputs.length) throw new Error(`${lines.length} results for ${inputs.length} inputs`);
+	for (const dir of [out, `${out}-jobs`]) fs.rmSync(dir, { recursive: true, force: true });
 	return lines.map((line, i) => {
 		const result = JSON.parse(line);
 		// errors come with byte positions

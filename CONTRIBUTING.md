@@ -4,8 +4,9 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 ## Setup
 
-- Blood 0.0.19 on the PATH: `export PATH="$HOME/.blood/bin:$PATH"`.
-- A checkout of Svelte at tag `svelte@5.63.0` with its dependencies installed. The comparison scripts take the path of its `packages/svelte` folder as their first argument.
+`tools/setup.sh DIR` installs Blood 0.0.19 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
+
+`DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
 ## Commands
 
@@ -16,7 +17,9 @@ blood lint                      # before finishing
 blood show SYMBOL --sig         # look up a definition, in our code or std
 blood map --sig std.text        # signatures of a namespace
 blood guide language            # also: std, ownership, effects, packages
-node tests/printer.mjs SVELTE DIR...   # our parser and printer against acorn and esrap
+node tests/printer.mjs SVELTE DIR...    # our parser and printer against acorn and esrap
+node tests/template.mjs SVELTE DIR...   # the template parser, add --outline to skip what is inside scripts
+node tests/css-parse.mjs SVELTE         # the CSS parser
 ```
 
 `tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the built command in `out/runes` instead. A new phase needs one `match` arm in `pkg/cli/src/main.blood` and one comparison script in `tests/`.
@@ -64,6 +67,10 @@ Already found, and easy to miss:
 - `'x'` is a byte. Compare a byte slice to text with `slice.eq("text")`.
 - `///` must sit directly on a definition. Use `//` for a note at the top of a file.
 - A function whose last line is a call returns that call's value. Write `let _ = f()` to drop it.
+
+## Checks on GitHub
+
+Every push runs the type checks, the tests and the full comparisons in [check.yml](.github/workflows/check.yml). Use it for the heavy runs, and keep to small targeted ones locally. Its `--known` numbers are the differences left for now. Lower them when a change fixes some, and never raise them.
 
 ## Memory
 

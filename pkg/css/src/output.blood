@@ -10,7 +10,8 @@ pub struct Output {
 priv const UNKNOWN_FILENAME: str = "(unknown)"
 
 /// The class that Svelte's default `cssHash` gives a component. `css` is the content of its
-/// `<style>`. `filename` is relative to the root folder, and `(unknown)` if there is none.
+/// `<style>`. `filename` is relative to the root folder with `/` between its parts, and `(unknown)`
+/// if there is none.
 pub fn class_name(css: [u8], filename: str) -> str {
   "svelte-${if filename == UNKNOWN_FILENAME { hash(css) } else { hash(filename) }}"
 }

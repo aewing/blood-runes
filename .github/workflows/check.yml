@@ -1,0 +1,54 @@
+# Type checks, tests, and the full comparisons with the official compiler.
+name: check
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check runes.cli
+      - run: blood test runes.js
+      - run: blood test runes.wasm
+
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # --known is how many differences are left for now. More than that fails, and it only goes down.
+          - name: template
+            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --outline --known 246
+          - name: printer
+            run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
+          - name: css
+            run: node tests/css-parse.mjs "$SVELTE"
+    name: compare ${{ matrix.name }}
+    env:
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: ${{ matrix.run }}

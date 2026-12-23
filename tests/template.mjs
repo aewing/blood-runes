@@ -1,5 +1,5 @@
 // Compares our component parser with Svelte's: the tree, the first error, and parse warnings.
-// usage: node tests/template.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--outline] [--show N] [--damage N]
+// usage: node tests/template.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--outline] [--show N] [--damage N] [--seed N] [--known N]
 // --damage makes N broken copies of the inputs and compares those, half of them in loose mode.
 // --outline leaves out what is inside scripts, expressions and styles.
 import fs from 'node:fs';
@@ -17,6 +17,8 @@ const outline = option('--outline');
 const show = option('--show', 5);
 const damage = option('--damage', 0);
 const seed = option('--seed', 1);
+// The number of differences that are left for now.
+const known = option('--known', 0);
 const [svelte, ...inputs] = args;
 const load = (file) => import(pathToFileURL(path.join(path.resolve(svelte), 'src/compiler', file)));
 const { parse } = await load('phases/1-parse/index.js');
@@ -148,4 +150,4 @@ files.forEach((file, index) => {
 });
 fs.rmSync(out, { recursive: true, force: true });
 console.log(`\n${files.length} files`, count);
-process.exitCode = count.different + count['different error'] + count['only we fail'] + count['only Svelte fails'] + count['no result'] + count['we crash'] ? 1 : 0;
+process.exitCode = count.different + count['different error'] + count['only we fail'] + count['only Svelte fails'] + count['no result'] + count['we crash'] > known ? 1 : 0;
