@@ -1,0 +1,215 @@
+namespace runes.transform
+
+// Legacy mode, for the browser. What Svelte does inside of functions that both modes share is in ours
+// too, behind `is_legacy`.
+
+/// Whether the component has the syntax of Svelte 4 and no runes.
+pub fn Context.is_legacy(c: Context) -> bool { c.a.legacy.active }
+
+/// A name that reads like the declaration of a binding, and that has its place in the source map.
+pub fn Context.name_from(mut c: Context, binding: u32) -> u32 {
+  let declared = c.a.scopes.bindings[binding.to_u64()].node
+  let node = c.js(declared)
+  // The name in `let:name` has none in Svelte.
+  if c.a.parent(.Js(declared)) is .Template(id) && c.data(id) is .Directive(directive) && directive.expression == NONE { node.span = runes.js.Span.nowhere() }
+  c.add(node)
+}
+
+/// Visits an expression of the template. In legacy mode everything it mentions is read first, because
+/// an object can change without a trace that the runtime could see in the expression itself.
+pub fn Context.visit_expression(mut c: Context, id: u32, meta: u32, s: State) -> u32 {
+  let value = c.visit(id, s)
+  if !c.is_legacy() || c.a.legacy.maybe_runes { return value }
+  let i = meta.to_u64()
+  if !c.a.expressions[i].has_call && !c.a.expressions[i].has_member && !c.a.expressions[i].has_assignment { return value }
+  let parts: Vec<u32> = []
+  for binding in c.a.expressions[i].references.clone() {
+    let kind = c.binding_kind(binding)
+    let is_import = c.a.scopes.bindings[binding.to_u64()].declaration == .Import
+    if kind == .Normal && !is_import { continue }
+    let name = c.name_from(binding)
+    let is_deep = is_import || kind is .BindableProp | .Template || c.is_all_props(name)
+    let getter = c.getter(name, s)
+    parts.push(if is_deep { c.call("$$.deep_read_state", [getter]) } else { getter })
+  }
+  parts.push(c.call("$$.untrack", [c.thunk(value)]))
+  c.sequence(parts)
+}
+
+/// Whether a name is `$$props` or `$$restProps`.
+pub fn Context.is_all_props(c: Context, name: u32) -> bool { c.is_named(name, "$$$$props") || c.is_named(name, "$$$$restProps") }
+
+/// Sets how the names that only legacy mode has are read.
+pub fn Context.add_legacy_transforms(mut c: Context, s: State) {
+  c.set_transform(s.transform, c.a.intern("$$$$props"), .AllProps)
+  let instance = c.js(c.program_of(c.a.component.instance)).span
+  for (name, binding) in c.a.scopes.scopes[s.scope.to_u64()].declarations.entries() {
+    let i = binding.to_u64()
+    if c.a.scopes.bindings[i].declaration != .Import || !c.a.scopes.bindings[i].mutated { continue }
+    let .Js(from) = c.a.scopes.bindings[i].initial else { continue }
+    let import = c.js(from).span
+    // Like Svelte, this leaves out an import that follows `<script>` without any white space.
+    if import.start <= instance.start || import.end >= instance.end { continue }
+    let reader = b"$$_import_".to_vec()
+    reader.push_bytes(c.text(name))
+    let id = c.a.intern(reader)
+    c.set_transform(s.transform, name, .Import { reader: id })
+    c.reactive_imports.push(c.var_(c.name(id), c.call("$$.reactive_import", [c.thunk(c.name(name))])))
+  }
+}
+
+/// Keeps a `$:` statement for later, when all of them go to the end of the script in their order. Any
+/// other label stays.
+pub fn Context.client_label(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if !c.is_legacy() || !c.is_named(node.a, "$$") || !c.is_top_level(id) { return c.visit_children(id, s) }
+  let index = 0u64
+  while index < c.a.legacy.statements.len() && c.a.legacy.statements[index].node != id { index += 1 }
+  // It means nothing in the module script.
+  if index == c.a.legacy.statements.len() { return id }
+  let body = c.visit(node.b, s)
+  // The new block has no place in the source map.
+  body = c.block(if c.kind(body) == .Block { c.items(c.js(body).a) } else { [body].to_vec() })
+  // What it depends on is what can be seen in the source, as in Svelte 4, and not what it reads.
+  let reads: Vec<u32> = []
+  for binding in c.a.legacy.statements[index].dependencies.clone() {
+    let kind = c.binding_kind(binding)
+    if kind == .Normal && c.a.scopes.bindings[binding.to_u64()].declaration != .Import { continue }
+    let name = c.name(c.a.scopes.bindings[binding.to_u64()].name)
+    // A parent with runes can give an object that changes without the prop changing.
+    let is_deep = kind == .BindableProp || c.is_all_props(name)
+    let getter = c.getter(name, s)
+    reads.push(if is_deep { c.call("$$.deep_read_state", [getter]) } else { getter })
+  }
+  let dependencies = c.thunk(if reads.is_empty() { c.block([]) } else { c.sequence(reads) })
+  c.reactive_statements.insert(id, c.stmt(c.call("$$.legacy_pre_effect", [dependencies, c.thunk(body)])))
+  c.empty()
+}
+
+/// Whether a statement is right in one of the scripts.
+pub fn Context.is_top_level(c: Context, id: u32) -> bool { c.a.parent(.Js(id)) is .Js(parent) && c.kind(parent) == .Program }
+
+/// `break $` ends a `$:` statement, which is a function in the output.
+pub fn Context.client_break(mut c: Context, id: u32) -> u32 {
+  let label = c.js(id).a
+  if !c.is_legacy() || label == NONE || !c.is_named(label, "$$") { return id }
+  let in_statement = c.path.any({ step => step is .Js(outer) && c.a.legacy.statements.any({ statement => statement.node == outer }) })
+  if in_statement { c.return_(NONE) } else { id }
+}
+
+/// The `$:` statements in the order in which they run.
+pub fn Context.ordered_statements(c: Context) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for i in 0..c.a.legacy.statements.len() { if c.reactive_statements.lookup(c.a.legacy.statements[i].node) is .Some(statement) { out.push(statement) } }
+  out
+}
+
+pub fn Context.mutable_source(mut c: Context, value: u32) -> u32 { c.call("$$.mutable_source", [value, c.true_if(c.a.legacy.immutable)]) }
+
+/// The variables that `$:` statements declare by assigning to them.
+pub fn Context.implicit_declarations(mut c: Context) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for (name, binding) in c.a.scopes.scopes[c.instance.scope.to_u64()].declarations.entries() {
+    if c.binding_kind(binding) == .LegacyReactive { out.push(c.const_(c.name(name), c.mutable_source(NONE))) }
+  }
+  out
+}
+
+pub fn Context.client_legacy_declaration(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let out: Vec<u32> = []
+  for declarator in c.items(node.a) {
+    let d = c.js(declarator)
+    let has_state = false
+    let has_props = false
+    for binding in c.a.scopes.declarators.get_cloned(.Js(declarator)) ?? [] {
+      if c.binding_kind(binding) == .State { has_state = true }
+      if c.binding_kind(binding) == .BindableProp { has_props = true }
+    }
+    if !has_state && !has_props {
+      out.push(c.visit(declarator, s))
+      continue
+    }
+    if c.kind(d.a) == .Identifier {
+      let value = c.visit(d.b, s)
+      out.push(c.declarator(d.a, c.legacy_signal(d.a, value, s)))
+      continue
+    }
+    // The names at the ends of the pattern are the props, whatever is around them.
+    let temporary = c.name(c.a.generate(s.scope, "tmp"))
+    let parts = c.extract_paths(d.a, temporary)
+    out.push(c.declarator(temporary, c.visit(d.b, s)))
+    for (array, value) in parts.inserts {
+      let name = c.a.generate(s.scope, "$$$$array")
+      c.a.component.js.nodes[array.to_u64()].a = name
+      c.set_transform(s.transform, name, .Get)
+      out.push(c.declarator(array, c.call("$$.derived", [c.visit(c.thunk(value), s)])))
+    }
+    for path in parts.paths {
+      let value = c.visit(path.expression, s)
+      out.push(c.declarator(path.node, c.legacy_signal(path.node, value, s)))
+    }
+  }
+  if out.is_empty() { return c.empty() }
+  c.with_a(id, c.list(out))
+}
+
+/// The signal for a variable that is a prop or state, or its plain value.
+pub fn Context.legacy_signal(mut c: Context, identifier: u32, value: u32, s: State) -> u32 {
+  let name = c.name_of(identifier)
+  let binding = c.binding(s.scope, name)
+  if binding == NONE { return value }
+  match c.binding_kind(binding) {
+    .BindableProp => c.prop_source(binding, c.string_of(c.a.scopes.bindings[binding.to_u64()].alias ?? name), value)
+    .State => c.tagged(c.mutable_source(value), c.string_of(name))
+    _ => value
+  }
+}
+
+/// `$.invalidate_inner_signals(() => …)`, which tells everything that a list is made from that an item has
+/// changed. `NONE` if there is nothing to tell.
+pub fn Context.invalidate_list(mut c: Context, id: u32, collection: u32, s: State) -> u32 {
+  let parts: Vec<u32> = []
+  let bindings: Vec<u32> = []
+  if collection != NONE { parts.push(c.visit(c.name(collection), s)) } else { bindings = c.a.legacy.list_sources.get_cloned(id) ?? [] }
+  for i in 0..c.path.len() {
+    let .Template(outer) = c.path[i] else { continue }
+    if outer == id { continue }
+    for binding in c.a.legacy.list_sources.get_cloned(outer) ?? [] { if !bindings.contains(binding) { bindings.push(binding) } }
+  }
+  for binding in bindings { parts.push(c.visit(c.name_from(binding), s)) }
+  if parts.is_empty() { return NONE }
+  c.call("$$.invalidate_inner_signals", [c.thunk(c.sequence(parts))])
+}
+
+/// Adds the variables that a `<select>` shows to a change of the one it is bound to.
+pub fn Context.invalidate_indirect(mut c: Context, binding: u32, mutation: u32, s: State) -> u32 {
+  let others = c.a.legacy.indirect.get_cloned(binding) ?? []
+  if others.is_empty() { return mutation }
+  let reads: Vec<u32> = []
+  for other in others { reads.push(c.stmt(c.getter(c.name_from(other), s))) }
+  c.sequence([mutation, c.call("$$.invalidate_inner_signals", [c.arrow([], c.block(reads), false)])])
+}
+
+/// `const $$sanitized_props = …` and `const $$restProps = …`, if the component uses them.
+pub fn Context.all_props(mut c: Context) -> Vec<u32> {
+  let out: Vec<u32> = []
+  if !c.a.legacy.uses_props && !c.a.legacy.uses_rest_props { return out }
+  let is_server = c.a.options.server
+  let props = c.id("$$$$props")
+  let sanitized = if is_server { c.call("$$.sanitize_props", [props]) } else {
+    let hidden: Vec<u32> = [c.string("children"), c.string("$$$$slots"), c.string("$$$$events"), c.string("$$$$legacy")]
+    if c.a.custom_element { hidden.push(c.string("$$$$host")) }
+    c.call("$$.legacy_rest_props", [props, c.array(hidden)])
+  }
+  out.push(c.const_(c.id("$$$$sanitized_props"), sanitized))
+  if !c.a.legacy.uses_rest_props { return out }
+  let named: Vec<u32> = []
+  for i in 0..c.a.exports.len() { named.push(c.string_of(c.a.exports[i].alias ?? c.a.exports[i].name)) }
+  for (name, binding) in c.a.scopes.scopes[c.a.scopes.instance.to_u64()].declarations.entries() {
+    if c.binding_kind(binding) == .BindableProp { named.push(c.string_of(c.a.scopes.bindings[binding.to_u64()].alias ?? name)) }
+  }
+  let rest = c.call(if is_server { "$$.rest_props" } else { "$$.legacy_rest_props" }, [c.id("$$$$sanitized_props"), c.array(named)])
+  out.push(c.const_(c.id("$$$$restProps"), rest))
+  out
+}

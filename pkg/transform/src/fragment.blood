@@ -77,6 +77,15 @@ pub fn Context.replace_space(mut c: Context, id: u32, at_start: bool, with_: [u8
   if new_data != data || new_raw != raw { c.a.component.set_text(id, new_raw, new_data) }
 }
 
+/// In legacy mode, `{@const}` tags go first and in the order in which they need each other.
+pub fn Context.with_sorted_constants(c: Context, fragment: u32, nodes: [u32]) -> Vec<u32> {
+  let sorted = c.a.legacy.sorted_constants.get_cloned(fragment) ?? return nodes.to_vec()
+  let out: Vec<u32> = []
+  for id in sorted { if std.slice.any(nodes, { node => node == id }) { out.push(id) } }
+  for id in nodes { if !sorted.contains(id) { out.push(id) } }
+  out
+}
+
 /// Takes out the declarations, and the white space that does not matter:
 ///
 /// - at the start and the end it goes
@@ -88,7 +97,7 @@ pub fn Context.clean_nodes(mut c: Context, parent: u32, fragment: u32, nodes: [u
   let out = Cleaned {}
   let regular: Vec<u32> = []
   let inspections: Vec<u32> = []
-  for id in nodes {
+  for id in c.with_sorted_constants(fragment, nodes) {
     if c.is_inspection(id, s.scope) {
       if c.dev() { inspections.push(id) }
       continue

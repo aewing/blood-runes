@@ -32,6 +32,8 @@ pub struct Legacy {
   pub list_sources: Map<u32, Vec<u32>> = Map.new()
   /// For the variable of a `<select bind:value>`, the others that are used in the element.
   pub indirect: Map<u32, Vec<u32>> = Map.new()
+  /// The `{@const}` tags of each fragment in the order in which they need each other.
+  pub sorted_constants: Map<u32, Vec<u32>> = Map.new()
   /// The first node of the script that needs this mode, and the first change to an `{#each}` item.
   priv first_syntax: u32 = 0
   priv item_assignment: Ref = .None
@@ -509,4 +511,71 @@ priv fn add_in_order(a: Analysis, index: u64, mut order: Vec<u64>) {
     for earlier in assigning(a, a.scopes.bindings[binding.to_u64()].name) { add_in_order(a, earlier, mut order) }
   }
   if !order.contains(index) { order.push(index) }
+}
+
+/// Finds the order of the `{@const}` tags in each fragment. In this mode they can come in any. Svelte does
+/// this in the transform, so nothing fails if there is no output.
+pub fn Analysis.sort_constants(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  if !a.legacy.active { return }
+  for i in 1..a.component.nodes.len() {
+    let fragment = i.to_u32()
+    if !(a.data(fragment) is .Fragment(_)) { continue }
+    // What each name needs, in the order of the names.
+    let needs: Map<u32, Vec<u32>> = Map.new()
+    let tags: Map<u32, u32> = Map.new()
+    for tag in a.component.siblings(a.component.first(fragment)) {
+      let .ConstTag { declaration } = a.data(tag) else { continue }
+      let declarator = a.component.js.list(a.js(declaration).a)[0]
+      let used: Vec<u32> = []
+      add_used(a, a.js(declarator).b, NONE, scope_around(a, .Js(declarator)), mut used)
+      for binding in a.scopes.declarators.get_cloned(.Js(declarator)) ?? [] {
+        needs.insert(binding, used.clone())
+        tags.insert(binding, tag)
+      }
+    }
+    if tags.is_empty() { continue }
+    let visited = std.IdSet.new()
+    let cycle: Vec<u32> = []
+    for binding in needs.keys() {
+      let path: Vec<u32> = []
+      if !visited.contains(binding) { find_cycle(needs, binding, mut visited, mut path, mut cycle) }
+    }
+    if !cycle.is_empty() {
+      let names: Vec<str> = []
+      for binding in cycle { names.push(a.name(a.scopes.bindings[binding.to_u64()].name)) }
+      let node = a.component.node(tags.lookup(cycle[0]) ?? NONE)
+      fail runes.diagnostics.errors.const_tag_cycle(node.start, node.end, join_words(names, " → "))
+    }
+    let sorted: Vec<u32> = []
+    for binding in needs.keys() { add_constant(needs, tags, binding, mut sorted) }
+    a.legacy.sorted_constants.insert(fragment, sorted)
+  }
+}
+
+priv fn add_constant(needs: Map<u32, Vec<u32>>, tags: Map<u32, u32>, binding: u32, mut sorted: Vec<u32>) {
+  let tag = tags.lookup(binding) ?? return
+  if sorted.contains(tag) { return }
+  for other in needs.get_cloned(binding) ?? [] { add_constant(needs, tags, other, mut sorted) }
+  sorted.push(tag)
+}
+
+/// The bindings that an expression mentions, each once.
+priv fn add_used(a: Analysis, id: u32, parent: u32, around: u32, mut out: Vec<u32>) {
+  if id == NONE { return }
+  let own = a.scopes.at(.Js(id))
+  let scope = if own != NONE { own } else { around }
+  if a.js(id).kind == .Identifier && (parent == NONE || a.component.js.is_reference(id, parent)) {
+    let binding = a.scopes.get(scope, a.js(id).a)
+    if binding != NONE { add_once(mut out, binding) }
+  }
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { add_used(a, child, id, scope, mut out) }
+}
+
+/// The scope that a node is in.
+priv fn scope_around(a: Analysis, node: Ref) -> u32 {
+  // What a declarator declares is in the same scope.
+  let bindings = a.scopes.declarators.get_cloned(node) ?? []
+  if bindings.is_empty() { a.scopes.template } else { a.scopes.bindings[bindings[0].to_u64()].scope }
 }

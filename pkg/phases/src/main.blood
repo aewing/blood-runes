@@ -97,8 +97,7 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
-      "client" | "client-dev" | "client-sync" | "client-element" | "client-renderer" | "client-options" | "client-module"
-        | "server" | "server-dev" | "server-sync" | "server-element" | "server-renderer" | "server-options" | "server-module" => {
+      _ if phase.starts_with("client") || phase.starts_with("server") => {
         let result = try { compile(source, path, phase)? } catch {
           runes.diagnostics.Diagnostic { code, message, start, end } => runes.print.Printed { code: std.bytes.of_str("error $code $start $end $message\n"), mappings: [] }
           runes.sourcemap.BadMap { message } => runes.print.Printed { code: std.bytes.of_str("error bad_map $message\n"), mappings: [] }
@@ -271,6 +270,8 @@ priv fn compile(source: [u8], path: str, phase: str) -> runes.print.Printed fail
     custom_renderer: if phase.ends_with("-renderer") { .Module("renderer") } else { .Default },
     experimental_async: !phase.ends_with("-sync"),
     inject_css: several,
+    accessors: several,
+    immutable: several,
   }
   let output = runes.transform.Options {
     source: source.to_vec(),

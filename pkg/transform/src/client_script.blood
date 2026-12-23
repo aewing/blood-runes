@@ -9,7 +9,9 @@ pub fn Context.visit_on_client(mut c: Context, id: u32, s: State) -> u32 {
     .Member => c.client_member(id, s)
     .Assign => c.client_assignment(id, s)
     .Update => c.client_update(id, s)
-    .VariableDeclaration => c.client_declaration(id, s)
+    .VariableDeclaration => if c.is_legacy() { c.client_legacy_declaration(id, s) } else { c.client_declaration(id, s) }
+    .Labeled => c.client_label(id, s)
+    .Break => c.client_break(id)
     .ClassBody => c.client_class(id, s)
     .Call => c.client_call(id, s)
     .Block => c.client_block(id, s)
@@ -36,6 +38,7 @@ pub fn Context.visit_on_client(mut c: Context, id: u32, s: State) -> u32 {
 /// Sets how the variables of a script are read, and visits it. For the instance script it returns
 /// the statements, and for a module the program.
 pub fn Context.client_program(mut c: Context, program: u32, s: State) -> Vec<u32> {
+  if c.is_legacy() { c.add_legacy_transforms(s) }
   for (name, binding) in c.a.scopes.scopes[s.scope.to_u64()].declarations.entries() {
     let i = binding.to_u64()
     match c.a.scopes.bindings[i].kind {
@@ -63,7 +66,7 @@ pub fn Context.client_identifier(mut c: Context, id: u32, s: State) -> u32 {
   if c.text(c.js(id).a).eq("$$$$props") { return c.id("$$$$sanitized_props") }
   // Members of a rest prop come straight from the props.
   let binding = c.binding(s.scope, c.js(id).a)
-  if binding != NONE && c.binding_kind(binding) == .RestProp && c.a.scopes.bindings[binding.to_u64()].node != id {
+  if !c.is_legacy() && binding != NONE && c.binding_kind(binding) == .RestProp && c.a.scopes.bindings[binding.to_u64()].node != id {
     let outer = c.js(parent)
     if outer.kind == .Member && !(c.ancestor_js(2).kind is .Assign | .Update) {
       let name = c.js(outer.b).a
@@ -183,20 +186,25 @@ pub fn Context.build_assignment(mut c: Context, op: runes.js.Op, left: u32, righ
   let binding = c.binding(s.scope, name)
   if binding == NONE { return NONE }
   if c.transform_of(s.transform, name) is .Some(entry) {
-    if object == left && entry.transform is .State { .. } | .Store { .. } | .PropSource {
+    if object == left && c.can_assign(entry.transform) {
       return c.reassign(entry.transform, binding, op, left, right, s)
     }
     if c.can_change(entry.transform) {
       let a = c.visit(left, s)
       let mutation = c.assign(op, a, c.visit(right, s))
-      return c.change_variable(entry.transform, object, mutation, s) ?? NONE
+      let changed = c.change_variable(entry.transform, object, mutation, s) ?? return NONE
+      return c.invalidate_indirect(binding, changed, s)
     }
   }
   c.track_assignment(op, left, right, s)
 }
 
-pub fn Context.can_change(c: Context, transform: Transform) -> bool {
+pub fn Context.can_assign(c: Context, transform: Transform) -> bool {
   transform is .State { .. } | .Store { .. } | .PropSource | .EachItem { .. } | .EachPath { .. }
+}
+
+pub fn Context.can_change(c: Context, transform: Transform) -> bool {
+  transform is .State { .. } | .Store { .. } | .PropSource | .EachItem { .. } | .EachPath { .. } | .Import { .. }
 }
 
 /// `x = value`, where setting `x` is a call.
@@ -208,7 +216,7 @@ pub fn Context.reassign(mut c: Context, transform: Transform, binding: u32, op: 
     .Derived => c.a.scopes.bindings[binding.to_u64()].deep
     _ => true
   }
-  if deep && c.a.should_proxy(s.scope, right) && keeps_value(op) {
+  if !c.is_legacy() && deep && c.a.should_proxy(s.scope, right) && keeps_value(op) {
     let element = c.element_at(2)
     if c.directive_at(1) is .Some(directive) && directive.kind == .Bind && element is .Some(e) && e.kind == .Regular {
       // Only groups of checkboxes and selects with several options make new arrays. The element says
@@ -396,16 +404,22 @@ priv const PROP_IS_LAZY: u32 = 16
 
 /// `$.prop($$props, 'name', flags, fallback)`
 pub fn Context.prop_source(mut c: Context, binding: u32, name: u32, initial: u32) -> u32 {
-  let flags = PROP_IS_IMMUTABLE | PROP_IS_RUNES
+  let is_legacy = c.is_legacy()
+  let flags: u32 = 0
+  if c.a.legacy.immutable { flags |= PROP_IS_IMMUTABLE }
+  if !is_legacy { flags |= PROP_IS_RUNES }
   if c.binding_kind(binding) == .BindableProp { flags |= PROP_IS_BINDABLE }
-  if c.accessors() || c.a.scopes.bindings[binding.to_u64()].updated() { flags |= PROP_IS_UPDATED }
+  let i = binding.to_u64()
+  // In an immutable component a change inside of a prop does not count.
+  let is_updated = if is_legacy && c.a.legacy.immutable { c.a.scopes.bindings[i].reassigned } else { c.a.scopes.bindings[i].updated() }
+  if c.accessors() || is_updated { flags |= PROP_IS_UPDATED }
   let argument = initial
   if initial != NONE && !c.is_simple(initial) {
     let node = c.js(initial)
     argument = if node.kind == .Call && c.kind(node.a) == .Identifier && c.items(node.b).is_empty() { node.a } else { c.thunk(initial) }
     flags |= PROP_IS_LAZY
   }
-  c.call("$$.prop", [c.id("$$$$props"), name, c.number(flags), argument])
+  c.call("$$.prop", [c.id("$$$$props"), name, if flags == 0 && argument == NONE { NONE } else { c.number(flags) }, argument])
 }
 
 /// The first argument of a call, or `NONE`.
