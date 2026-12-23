@@ -63,7 +63,7 @@ If you need a newer Svelte before we have caught up, take the `compiler` option 
 
 We built two large ones without Svelte's compiler:
 
-- **[GitButler](https://github.com/gitbutlerapp/gitbutler)**, for desktop and web. All 2,793 files of the two builds are the same as with Svelte's compiler, and the 535 unit tests of the desktop app pass. It first had to move from Svelte 5.54.0 to 5.63.0 and rename one variable, which Svelte's own compiler asks for too. It is still on Vite 6, where our Vite option doesn't exist, so a script put Blood Runes in place of `svelte/compiler`.
+- **[GitButler](https://github.com/gitbutlerapp/gitbutler)**, for desktop and web. All 2,793 files of the two builds are the same as with Svelte's compiler, and the 535 unit tests of the desktop app pass. It first had to move to a newer Svelte 5 and rename one variable, which Svelte's own compiler asks for too. It is still on Vite 6, where our Vite option doesn't exist, so a script put Blood Runes in place of `svelte/compiler`.
 - **[svelte.dev](https://github.com/sveltejs/svelte.dev)**. It builds after an update of `@sveltejs/vite-plugin-svelte`. Two builds of it are never the same, so we ran each of the 263 compiler calls of a build with both compilers instead. All results were the same.
 
 These were tests of ours. Neither project uses Blood Runes, and we know of no app that runs with it in production.
