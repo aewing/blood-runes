@@ -185,7 +185,7 @@ priv fn take_options(mut p: Parser) -> u32 {
 }
 
 /// The language of the first script that names one. A `lang` in a comment does not count.
-priv fn find_language(source: [u8]) -> [u8] {
+pub fn find_language(source: [u8]) -> [u8] {
   let i = 0u64
   while i < source.len() {
     if source[i] == '<' {

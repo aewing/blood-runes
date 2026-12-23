@@ -5,9 +5,9 @@ set -eu
 
 major() { sed -n 's/.*\(LLD\|clang version\) \([0-9]*\)\..*/\2/p' | head -n 1; }
 
-# Code can be nested deeply, and the default is 64 KB. With this much, the stack of the JavaScript
-# engine runs out first.
-set -- "$@" -z stack-size=16777216
+# Code can be nested deeply, and the default is 64 KB. With 16 MB, the stack of the JavaScript engine
+# runs out first. Programs of components need less.
+set -- "$@" -z stack-size="${RUNES_STACK_SIZE:-16777216}"
 
 want=$("${BLOOD_CC:-clang}" --version | major)
 

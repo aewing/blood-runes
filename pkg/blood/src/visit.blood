@@ -1,0 +1,395 @@
+namespace runes.blood
+
+// The walk over the template. Every piece of Blood is replaced by JavaScript, and its code goes into the
+// program.
+
+priv fn visit_fragment(mut l: Lowering, fragment: u32, outer: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  if fragment == runes.template.NONE { return }
+  let locals = outer.clone()
+  let nodes = l.template.siblings(l.template.first(fragment))
+  // Everything in the fragment can use a `{@const}`.
+  for id in nodes { if l.template.node(id).data is .ConstTag { .. } { locals.push(visit_const(mut l, id, locals)?) } }
+  for id in nodes { visit(mut l, id, locals)? }
+}
+
+priv fn visit_const(mut l: Lowering, id: u32, locals: Vec<u32>) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let node = l.template.node(id)
+  let hole = hole_in(l, node.span(), .Const) ?? fail problem(node.start.to_u64(), node.end.to_u64(), "This has to be `{@const name = value}`")
+  let walked = walk_value(l.code, l.script.names, hole.code, names_of(l, locals))
+  check_reading(l.code, l.script, l.a, walked, "the template")?
+  let uses = direct_uses(walked)
+  let colon = find(l.code, hole.pattern.from, hole.pattern.to, [":"])
+  let names = pattern_names(l.code, hole.pattern.from, colon)
+  replace(mut l, node.start, node.end, "")
+  if l.rows is .Some(_) {
+    let piece = Piece {}
+    piece.add("  let ")
+    write_pattern(l, mut piece, hole.pattern)
+    piece.add(" = ")
+    let frame = Frame { mode: .Reading }
+    write_code(mut l, mut piece, hole.code, walked, mut frame)?
+    piece.add("\n")
+    add_to_row(mut l, piece, uses, 0)
+  }
+  add_scope(mut l, .Const { pattern: hole.pattern, value: hole.code }, names, uses, 0)
+}
+
+/// Adds code to the row that writes `count` values.
+priv fn add_to_row(mut l: Lowering, piece: Piece, uses: Uses, count: u32) {
+  let .Some(rows) = std.mem.take(mut l.rows) else { return }
+  rows.text.append(piece)
+  rows.uses.add(uses)
+  rows.count += count
+  l.rows = .Some(rows)
+}
+
+priv fn hole_in(l: Lowering, span: runes.js.Span, kind: HoleKind) -> Option<Hole> {
+  for hole in l.holes.list {
+    if hole.kind != kind { continue }
+    let first = if kind == .Const { hole.pattern.from } else { hole.code.from }
+    let start = l.code.token(first).start
+    if start >= span.start && start < span.end { return .Some(hole) }
+  }
+  .None
+}
+
+/// Replaces an expression by JavaScript for its value.
+priv fn visit_value(mut l: Lowering, expression: u32, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let hole = hole_at(l, expression) ?? return
+  let text = value(mut l, hole, locals)?
+  let span = range_span(l, hole.code)
+  replace(mut l, span.start, span.end, text)
+}
+
+/// Goes through what is shown when something else decides, which is never a part of the row around it.
+priv fn visit_apart(mut l: Lowering, fragment: u32, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let rows = std.mem.take(mut l.rows)
+  visit_fragment(mut l, fragment, locals)?
+  l.rows = move rows
+}
+
+priv fn visit(mut l: Lowering, id: u32, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let node = l.template.node(id)
+  match node.data {
+    .ExpressionTag { expression } | .HtmlTag { expression } => visit_value(mut l, expression, locals)?
+    .KeyBlock { expression, fragment } => {
+      visit_value(mut l, expression, locals)?
+      visit_fragment(mut l, fragment, locals)?
+    }
+    .IfBlock(block) => visit_if(mut l, node, block, locals)?
+    .EachBlock(block) => visit_each(mut l, node, block, locals)?
+    .SnippetBlock(block) => visit_snippet(mut l, node, block, locals)?
+    .RenderTag { expression } => visit_render(mut l, node, expression, locals)?
+    .Element(element) => visit_element(mut l, node, element, locals)?
+    .AwaitBlock(_) => fail unsupported(node.start, node.end, "`{#await}` doesn't work with Blood")
+    _ => {}
+  }
+}
+
+priv fn visit_if(mut l: Lowering, node: runes.template.Node, block: runes.template.IfBlock, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let hole = hole_at(l, block.condition) ?? return
+  let span = range_span(l, hole.code)
+  let (walked, names) = walk_condition(l.code, l.script.names, hole.code, names_of(l, locals))
+  let is_word = hole.code.to == hole.code.from + 1 && walked.mentions.len() == 1
+  if is_word && walked.mentions[0].target is .Foreign(_) | .Outside(_) {
+    // `{#if children}`
+    let text = value(mut l, hole, locals)?
+    replace(mut l, span.start, span.end, text)
+    visit_fragment(mut l, block.consequent, locals)?
+    return visit_fragment(mut l, block.alternate, locals)?
+  }
+  check_reading(l.code, l.script, l.a, walked, "the template")?
+  let uses = direct_uses(walked)
+  let inner = locals.clone()
+  let frame = Frame { mode: .Reading }
+  let condition = Piece {}
+  condition.add("  if ")
+  write_code(mut l, mut condition, hole.code, walked, mut frame)?
+  if !names.is_empty() { inner.push(add_scope(mut l, .Condition(hole.code), names, uses, 0)) }
+  if l.rows is .None {
+    let id = l.value_count
+    l.value_count += 1
+    let piece = Piece {}
+    start_value(mut l, mut piece, id, uses)
+    let open = write_scopes(mut l, mut piece, uses, mut frame, [])?
+    piece.append(condition)
+    piece.add(" { runes_out.byte(runes.bridge.TRUE) } else { runes_out.byte(runes.bridge.FALSE) }\n")
+    for _ in 0..open { piece.add("  } else { runes_out.skip(1) }\n") }
+    piece.add("}\n\n")
+    l.values.append(piece)
+    let text = getter(mut l, "value($id", uses)
+    replace(mut l, span.start, span.end, text)
+    visit_fragment(mut l, block.consequent, inner)?
+    return visit_fragment(mut l, block.alternate, locals)?
+  }
+  // In a row, the code of a branch is only there when it is shown.
+  let (list, first) = row_place(l)
+  replace(mut l, span.start, span.end, "r$$$list[${first + 1}]")
+  let shown = part_of_row(mut l, block.consequent, inner, first + 1)?
+  let other = part_of_row(mut l, block.alternate, locals, first + 1 + shown.count)?
+  condition.add(" {\n  runes_out.byte(runes.bridge.TRUE)\n")
+  condition.append(shown.text)
+  if other.count > 0 { condition.add("  runes_out.skip(${other.count})\n") }
+  condition.add("  } else {\n  runes_out.byte(runes.bridge.FALSE)\n")
+  if shown.count > 0 { condition.add("  runes_out.skip(${shown.count})\n") }
+  condition.append(other.text)
+  condition.add("  }\n")
+  uses.add(shown.uses)
+  uses.add(other.uses)
+  add_to_row(mut l, condition, uses, 1 + shown.count + other.count)
+}
+
+priv struct Part { text: Piece, count: u32, uses: Uses }
+
+priv fn row_place(l: Lowering) -> (u32, u32) { if l.rows is .Some(rows) { (rows.list, rows.count) } else { (0, 0) } }
+
+/// The code for a branch in a row, whose values start after `count` others.
+priv fn part_of_row(mut l: Lowering, fragment: u32, locals: Vec<u32>, count: u32) -> Part fails { runes.diagnostics.Diagnostic } {
+  let .Some(rows) = std.mem.take(mut l.rows) else { return Part { text: Piece {}, count: 0, uses: Uses {} } }
+  l.rows = .Some(Rows { text: Piece {}, count, uses: Uses {}, first_scope: rows.first_scope, list: rows.list })
+  visit_fragment(mut l, fragment, locals)?
+  let .Some(part) = std.mem.take(mut l.rows) else { return Part { text: Piece {}, count: 0, uses: Uses {} } }
+  l.rows = .Some(rows)
+  Part { text: part.text.clone(), count: part.count - count, uses: part.uses.clone() }
+}
+
+priv fn visit_each(mut l: Lowering, node: runes.template.Node, block: runes.template.EachBlock, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let hole = hole_at(l, block.expression) ?? return
+  let walked = walk_value(l.code, l.script.names, hole.code, names_of(l, locals))
+  check_reading(l.code, l.script, l.a, walked, "the template")?
+  let uses = direct_uses(walked)
+  let list = l.lists.len().to_u32()
+  let roots = 0u64
+  let place = is_place(walked, hole.code)
+  if place {
+    match walked.mentions[0].target {
+      .Root(id) => roots = bit(id)
+      .Scope(id) => roots = l.scopes[id.to_u64()].roots
+      _ => place = false
+    }
+  }
+  let is_range = find(l.code, hole.code.from, hole.code.to, ["..", "..="]) < hole.code.to
+  l.lists.push(List { code: hole.code, pattern: hole.pattern, walk: walked.clone(), is_place: place, is_range })
+  let first_scope = l.scopes.len().to_u32()
+  let inner = locals.clone()
+  let index = ""
+  if !hole.pattern.is_empty() { inner.push(add_scope(mut l, .Item(list), pattern_names(l.code, hole.pattern.from, hole.pattern.to), uses, roots)) }
+  if !hole.index.is_empty() {
+    index = l.code.text(hole.index.from)
+    inner.push(add_scope(mut l, .Index(list), [index.clone()], uses, 0))
+  }
+
+  let outer = std.mem.take(mut l.rows)
+  l.rows = .Some(Rows { text: Piece {}, count: 0, uses: Uses {}, first_scope, list })
+  let key = ""
+  if !hole.key.is_empty() {
+    let walked = walk_value(l.code, l.script.names, hole.key, names_of(l, inner))
+    let _ = value_of(mut l, hole.key, walked)?
+    key = " (r$$$list[1])"
+  }
+  visit_fragment(mut l, block.body, inner)?
+  let .Some(rows) = std.mem.take(mut l.rows) else { return }
+  l.rows = move outer
+
+  let piece = Piece {}
+  let width = if key.is_empty() { "${rows.count}" } else { "${rows.count} | runes.bridge.KEYED" }
+  piece.add("  runes_out.byte(runes.bridge.ROWS)\n  let runes_c$list = runes_out.hold()\n  runes_out.word($width)\n  let runes_n$list = 0u64\n  for ")
+  if hole.pattern.is_empty() { piece.add("_") } else { write_pattern(l, mut piece, hole.pattern) }
+  piece.add(" in (")
+  let frame = Frame { mode: .Reading }
+  write_code(mut l, mut piece, hole.code, walked, mut frame)?
+  piece.add(") {\n")
+  if !index.is_empty() { piece.add("  let $index = runes_n$list\n") }
+  piece.append(rows.text)
+  piece.add("  runes_n$list += 1\n  }\n  runes_out.set_word(runes_c$list, runes_n$list.to_u32())\n")
+  let all = uses.clone()
+  all.add(rows.uses)
+  let outside: Vec<u32> = [id for id in all.scopes if id < first_scope]
+  all.scopes = outside
+
+  // everything up to the end of `items as item, i (item.id)`
+  let head = range_span(l, hole.code)
+  let end = head.end
+  if !hole.pattern.is_empty() { end = range_span(l, hole.pattern).end }
+  if !hole.index.is_empty() { end = range_span(l, hole.index).end }
+  if !hole.key.is_empty() { end = l.code.token(after_lines(l.code, hole.key.to, l.code.tokens.len().to_u32())).end }
+  if l.rows is .Some(_) {
+    let (parent, count) = row_place(l)
+    replace(mut l, head.start, end, "r$$$parent[${count + 1}] as r$$$list$key")
+    let other = part_of_row(mut l, block.fallback, locals, count + 1)?
+    if other.count > 0 || !other.text.text.is_empty() {
+      piece.add("  if runes_n$list == 0 {\n")
+      piece.append(other.text)
+      piece.add("  } else { runes_out.skip(${other.count}) }\n")
+    }
+    all.add(other.uses)
+    return add_to_row(mut l, piece, all, 1 + other.count)
+  }
+  let id = l.value_count
+  l.value_count += 1
+  let function = Piece {}
+  start_value(mut l, mut function, id, all)
+  let open = write_scopes(mut l, mut function, all, mut frame, [])?
+  function.append(piece)
+  for _ in 0..open { function.add("  } else { runes_out.byte(runes.bridge.ROWS); runes_out.word(0); runes_out.word(0) }\n") }
+  function.add("}\n\n")
+  l.values.append(function)
+  let text = getter(mut l, "rows($id", all)
+  replace(mut l, head.start, end, "$text as r$$$list$key")
+  visit_fragment(mut l, block.fallback, locals)?
+}
+
+priv fn visit_snippet(mut l: Lowering, node: runes.template.Node, block: runes.template.SnippetBlock, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let hole = hole_at(l, block.name) ?? return visit_apart(mut l, block.body, locals)?
+  let inner = locals.clone()
+  let i = hole.code.from
+  while i < hole.code.to {
+    let next = find(l.code, i, hole.code.to, [","])
+    let parameter = l.code.trim(Range { from: i, to: next })
+    i = next + 1
+    if parameter.is_empty() { continue }
+    let span = range_span(l, parameter)
+    let name = l.code.text(parameter.from)
+    let colon = parameter.from + 1
+    if !l.code.is(colon, parameter.to, ":") || l.code.token(parameter.from).kind != .Word {
+      fail problem(span.start.to_u64(), span.end.to_u64(), "The parameters of a snippet need types in Blood, such as `$name: str`")
+    }
+    if find(l.code, colon, parameter.to, ["="]) < parameter.to { fail unsupported(span.start, span.end, "The parameter of a snippet can't have a default in Blood. Make it an `Option`") }
+    let ty = l.code.trim(Range { from: colon + 1, to: parameter.to })
+    let id = add_scope(mut l, .Parameter(ty), [name], Uses {}, 0)
+    inner.push(id)
+    replace(mut l, span.start, span.end, "p$$$id")
+  }
+  visit_apart(mut l, block.body, inner)?
+}
+
+/// `{@render row(item)}`: the snippet is JavaScript, and what it gets is Blood.
+priv fn visit_render(mut l: Lowering, node: runes.template.Node, expression: u32, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let start = l.template.js.node(expression).span.start
+  let source = l.code.source.view_of()
+  let end = start.to_u64()
+  while end < source.len() && is_word(source[end]) { end += 1 }
+  let name = std.text.from_utf8_lossy(source[start.to_u64()..end])
+  if l.script.names.targets.lookup(name) is .Some(target) {
+    let .Foreign(id) = target else { fail problem(start.to_u64(), end, "`$name` is not a snippet") }
+    let is_called_safely = source[end] == '?'
+    let is_optional = l.script.foreigns[id.to_u64()].is_optional
+    replace(mut l, start, end.to_u32(), if is_optional && !is_called_safely { "b$$f$id?." } else { "b$$f$id" })
+  }
+  for i in 0..l.holes.list.len() {
+    let hole = l.holes.list[i]
+    if hole.kind != .Argument { continue }
+    let place = range_span(l, hole.code)
+    if place.start < node.start || place.start >= node.end { continue }
+    let text = value(mut l, hole, locals)?
+    replace(mut l, place.start, place.end, text)
+  }
+}
+
+priv fn visit_element(mut l: Lowering, node: runes.template.Node, element: runes.template.Element, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let name = std.text.from_utf8_lossy(l.template.slice(element.name))
+  match element.kind {
+    .SvelteComponent => fail unsupported(node.start, element.name.end, "`<svelte:component>` doesn't work with Blood. Use `{#if}` to choose a component")
+    .Slot => fail unsupported(node.start, element.name.end, "`<slot>` doesn't work with Blood. Use a prop of the type `Snippet` and `{@render}`")
+    _ => {}
+  }
+  if element.this is .Expression(id) { visit_value(mut l, id, locals)? }
+  let is_component = element.kind.is_component()
+  for id in l.template.siblings(element.attributes) { visit_attribute(mut l, id, locals, is_component)? }
+  if is_component { visit_apart(mut l, element.fragment, locals)? } else { visit_fragment(mut l, element.fragment, locals)? }
+}
+
+priv fn visit_attribute(mut l: Lowering, id: u32, locals: Vec<u32>, is_component: bool) fails { runes.diagnostics.Diagnostic } {
+  let node = l.template.node(id)
+  match node.data {
+    .Attribute(attribute) => {
+      let name = std.text.from_utf8_lossy(l.template.slice(attribute.name))
+      if attribute.value is .Expression(tag) && l.template.node(tag).data is .ExpressionTag { expression } {
+        let hole = hole_at(l, expression) ?? return
+        let span = range_span(l, hole.code)
+        let is_event = !is_component && name.starts_with("on")
+        let text: Option<str> = if is_event || is_component { handler(mut l, hole, locals, is_event)? } else { .None }
+        if text is .None && is_event {
+          fail problem(span.start.to_u64(), span.end.to_u64(), "The handler of an event has to be the name of a function, or an arrow such as `() => add()`")
+        }
+        let written = text ?? value(mut l, hole, locals)?
+        if attribute.shorthand { replace(mut l, node.start, node.end, "$name={$written}") } else { replace(mut l, span.start, span.end, written) }
+        return
+      }
+      visit_parts(mut l, attribute.value, locals)?
+    }
+    .StyleDirective(directive) => {
+      if directive.value is .True {
+        let hole = hole_of_name(mut l, directive.name)?
+        let text = value(mut l, hole, locals)?
+        return replace(mut l, node.end, node.end, "={$text}")
+      }
+      if directive.value is .Expression(tag) && l.template.node(tag).data is .ExpressionTag { expression } { return visit_value(mut l, expression, locals)? }
+      visit_parts(mut l, directive.value, locals)?
+    }
+    .AttachTag { expression } => {
+      let hole = hole_at(l, expression) ?? return
+      let span = range_span(l, hole.code)
+      let walked = walk_value(l.code, l.script.names, hole.code, names_of(l, locals))
+      let is_name = hole.code.to == hole.code.from + 1 && walked.mentions.len() == 1 && walked.mentions[0].target is .Outside(_)
+      if !is_name { fail unsupported(span.start, span.end, "`{@attach}` needs the name of an imported function: Blood has no elements") }
+      let text = value(mut l, hole, locals)?
+      replace(mut l, span.start, span.end, text)
+    }
+    .Directive(directive) => visit_directive(mut l, node, directive, locals, is_component)?
+    _ => {}
+  }
+}
+
+/// The expressions between texts, as in `class="a {b}"`.
+priv fn visit_parts(mut l: Lowering, parts: runes.template.Value, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
+  let first = match parts {
+    .Expression(id) | .Parts(id) => id
+    .True => return
+  }
+  if first == runes.template.NONE { return }
+  for id in l.template.siblings(first) {
+    if l.template.node(id).data is .ExpressionTag { expression } { visit_value(mut l, expression, locals)? }
+  }
+}
+
+/// The code of `bind:value` and `class:active`, which is the name.
+priv fn hole_of_name(mut l: Lowering, name: runes.js.Span) -> Hole fails { runes.diagnostics.Diagnostic } {
+  let at = name.start.to_u64()
+  Hole { kind: .Value, code: l.code.read(mut at, name.end.to_u64())? }
+}
+
+priv fn visit_directive(mut l: Lowering, node: runes.template.Node, directive: runes.template.Directive, locals: Vec<u32>, is_component: bool) fails { runes.diagnostics.Diagnostic } {
+  let name = std.text.from_utf8_lossy(l.template.slice(directive.name))
+  let is_short = directive.expression == runes.template.NONE || directive.shorthand
+  match directive.kind {
+    .On => fail unsupported(node.start, node.end, "`on:$name` is from Svelte 4. Use `on$name`")
+    .Let => fail unsupported(node.start, node.end, "`let:$name` is from Svelte 4. Use a snippet with parameters")
+    .Bind => {
+      match name {
+        "this" => fail unsupported(node.start, node.end, "Blood can't hold an element, so `bind:this` doesn't work. An imported function can get it with `use:` or `{@attach}`")
+        "group" => fail unsupported(node.start, node.end, "`bind:group` doesn't work with Blood yet. Use `checked` and `onchange`")
+        "files" => fail unsupported(node.start, node.end, "Blood can't hold files, so `bind:files` doesn't work")
+        _ => {}
+      }
+      let hole = if is_short { hole_of_name(mut l, directive.name)? } else { hole_at(l, directive.expression) ?? return }
+      if find(l.code, hole.code.from, hole.code.to, [","]) < hole.code.to { fail unsupported(node.start, node.end, "A pair of functions in `bind:` doesn't work with Blood. Bind a variable, or use the event") }
+      let text = binding(mut l, hole, locals, name, !is_component)?
+      if is_short { return replace(mut l, node.end, node.end, "={$text}") }
+      let span = range_span(l, hole.code)
+      replace(mut l, span.start, span.end, text)
+    }
+    .Class => {
+      if !is_short { return visit_value(mut l, directive.expression, locals)? }
+      let hole = hole_of_name(mut l, directive.name)?
+      let text = value(mut l, hole, locals)?
+      replace(mut l, node.end, node.end, "={$text}")
+    }
+    .Animate | .In | .Out | .Transition | .Use => {
+      let first = if name.contains(".") { name[0..name.find(".") ?? 0].clone() } else { name.clone() }
+      let is_known = l.script.names.targets.lookup(first) is .Some(target) && target is .Outside(_)
+      if !is_known { fail problem(directive.name.start.to_u64(), directive.name.end.to_u64(), "`$name` has to be imported from JavaScript") }
+      if directive.expression != runes.template.NONE { visit_value(mut l, directive.expression, locals)? }
+    }
+  }
+}

@@ -1,0 +1,508 @@
+namespace runes.blood
+
+// The script: which variables, props, functions and types it has.
+
+@derive(Copy, Eq)
+pub enum RootKind {
+  State
+  Prop
+  /// `let` without a rune. Nothing is told when it changes.
+  Variable
+}
+
+/// A variable that lives as long as the component.
+pub struct Root {
+  pub kind: RootKind
+  pub name: str
+  /// What a prop is called outside.
+  pub key: str
+  pub ty: str
+  pub span: runes.js.Span
+  /// The first value, or the default of a prop. Empty for a prop that has to be there.
+  pub value: Range
+  pub is_bindable: bool = false
+}
+
+pub struct Derived {
+  pub name: str
+  pub ty: str
+  pub span: runes.js.Span
+  pub value: Range
+}
+
+pub struct Effect {
+  pub body: Range
+  pub is_pre: bool
+}
+
+pub struct Parameter { pub name: str, pub ty: str }
+
+pub struct Function {
+  pub name: str
+  pub span: runes.js.Span
+  /// The whole definition, with its attributes.
+  pub item: Range
+  /// The bracket in front of the parameters.
+  pub open: u32
+  pub parameters: Vec<Parameter>
+  pub body: Range
+}
+
+/// A function of JavaScript.
+pub struct Outside {
+  pub name: str
+  /// For a callback prop, what the prop is called outside.
+  pub prop: Option<str> = .None
+  /// It can be missing, and a call then does nothing.
+  pub is_optional: bool = false
+  /// The types of the parameters, if they are declared.
+  pub types: Option<Vec<str>> = .None
+}
+
+/// A prop that only JavaScript has: a snippet.
+pub struct Foreign { pub name: str, pub key: str, pub is_optional: bool }
+
+pub struct Field { pub name: str, pub ty: str, pub value: Range }
+
+/// A struct or an enum of the script.
+pub struct Type {
+  pub name: str
+  pub is_generic: bool
+  pub fields: Vec<Field> = []
+  /// Of an enum in which none has fields.
+  pub variants: Vec<str> = []
+  pub is_struct: bool
+  /// The tokens of the types in it.
+  pub parts: Range
+}
+
+pub struct Script {
+  pub roots: Vec<Root> = []
+  pub deriveds: Vec<Derived> = []
+  pub effects: Vec<Effect> = []
+  pub functions: Vec<Function> = []
+  pub outsides: Vec<Outside> = []
+  pub foreigns: Vec<Foreign> = []
+  pub types: Vec<Type> = []
+  /// Definitions that stay as they are, in the order of the script. Functions are among them.
+  pub items: Vec<Range> = []
+  pub imports: Vec<runes.js.Span> = []
+  /// The names that imports give, in the order of `outsides`.
+  pub imported: u32 = 0
+  pub names: Names = Names { targets: Map.new<str, Target>() }
+}
+
+priv fn span_of(code: Code, range: Range) -> runes.js.Span {
+  runes.js.Span { start: code.token(range.from).start, end: code.token(range.to - 1).end }
+}
+
+pub fn read_script(mut code: Code, from: u32, to: u32) -> Script fails { runes.diagnostics.Diagnostic } {
+  let script = Script {}
+  let at = read_imports(code, mut script, from.to_u64(), to.to_u64())?
+  script.imported = script.outsides.len().to_u32()
+  let range = code.read(mut at, to.to_u64())?
+  if at < to.to_u64() { fail problem(at, at + 1, "This bracket closes nothing") }
+  let i = range.from
+  while i < range.to {
+    if code.kind(i, range.to) == .Line || code.is(i, range.to, ";") {
+      i += 1
+      continue
+    }
+    i = read_item(code, mut script, i, range.to)?
+  }
+  check_limits(script)?
+  script.names.targets.insert("console", .Outside(script.outsides.len().to_u32()))
+  script.outsides.push(Outside { name: "console" })
+  script
+}
+
+priv fn define(mut script: Script, name: str, target: Target, span: runes.js.Span) fails { runes.diagnostics.Diagnostic } {
+  if script.names.targets.contains(name) { fail problem(span.start.to_u64(), span.end.to_u64(), "`$name` is already defined") }
+  if name.starts_with("runes_") { fail problem(span.start.to_u64(), span.end.to_u64(), "Names that start with `runes_` are for generated code") }
+  match name {
+    "bool" | "str" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f16" | "f32" | "f64" | "std" | "runes" | "console" => {
+      fail problem(span.start.to_u64(), span.end.to_u64(), "`$name` means something else already. Give this another name")
+    }
+    _ => {}
+  }
+  script.names.targets.insert(name.clone(), target)
+}
+
+/// JavaScript imports, which have to come first. Gives where the rest starts.
+priv fn read_imports(code: Code, mut script: Script, from: u64, to: u64) -> u64 fails { runes.diagnostics.Diagnostic } {
+  let at = from
+  let source = code.source.view_of()[0..to]
+  loop {
+    at = runes.js.after_white_space(source, at)
+    if source[at..].starts_with("//") {
+      at = std.bytes.find(source, at, to, "\n")
+      continue
+    }
+    if !source[at..].starts_with("import") || at + 6 >= to || is_word(source[at + 6]) { return at }
+    let start = at
+    let quote = std.bytes.find_byte2(source, at, to, '\'', '"') - at
+    if at + quote >= to { fail problem(start, start + 6, "This import names no module") }
+    let names = source[at + 6..at + quote]
+    let end = std.bytes.find_byte_opt(source[at + quote + 1..], source[at + quote]) ?? fail problem(start, start + 6, "This import names no module")
+    at = at + quote + 1 + end + 1
+    if at < to && source[at] == ';' { at += 1 }
+    script.imports.push(runes.js.Span { start: start.to_u32(), end: at.to_u32() })
+    read_imported(mut script, names, runes.js.Span { start: start.to_u32(), end: at.to_u32() })?
+  }
+}
+
+/// The names in `a, { b, c as d }` and `* as e`: a name counts unless `as` comes after it.
+priv fn read_imported(mut script: Script, text: [u8], span: runes.js.Span) fails { runes.diagnostics.Diagnostic } {
+  let words: Vec<str> = []
+  let at = 0u64
+  while at < text.len() {
+    let start = at
+    while at < text.len() && (is_word(text[at]) || text[at] == '$') { at += 1 }
+    if at == start { at += 1 } else { words.push(std.text.from_utf8_lossy(text[start..at])) }
+  }
+  for i in 0..words.len() {
+    let name = words[i]
+    if name == "as" || name == "from" && i == words.len() - 1 || i + 1 < words.len() && words[i + 1] == "as" { continue }
+    if name == "type" { fail unsupported(span.start, span.end, "Blood has no use for a TypeScript type. Leave this import out") }
+    define(mut script, name, .Outside(script.outsides.len().to_u32()), span)?
+    script.outsides.push(Outside { name: name.clone() })
+  }
+}
+
+/// The end of a definition: after its block, or at the end of the statement.
+priv fn item_end(code: Code, from: u32, to: u32) -> u32 {
+  let open = find(code, from, to, ["{", ";"])
+  if code.is(open, to, "{") { code.token(open).pair + 1 } else { statement_end(code, from, to, false) }
+}
+
+priv fn read_item(code: Code, mut script: Script, from: u32, to: u32) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let at = from
+  // `@derive(Copy) pub`
+  while at < to {
+    if code.kind(at, to) == .Line || code.is(at, to, "pub") || code.is(at, to, "priv") || code.is(at, to, "linear") {
+      at += 1
+    } else if code.is(at, to, "@") {
+      at += 2
+      while code.is(at, to, ".") { at += 2 }
+      if code.is(at, to, "(") { at = code.token(at).pair + 1 }
+    } else { break }
+  }
+  if at >= to { return to }
+  let token = code.token(at)
+  let word = code.text(at)
+  match word {
+    "let" => return read_variable(code, mut script, at, to)?
+    "$$effect" => return read_effect(code, mut script, at, to)?
+    "fn" => {
+      let end = read_function(code, mut script, from, at, to)?
+      script.items.push(Range { from, to: end })
+      return end
+    }
+    "struct" | "enum" => {
+      let end = item_end(code, at, to)
+      script.types.push(read_type(code, at, end))
+      define(mut script, code.text(at + 1), .Own, span_of(code, Range { from: at + 1, to: at + 2 }))?
+      script.items.push(Range { from, to: end })
+      return end
+    }
+    "const" | "type" | "trait" | "impl" | "test" => {
+      let end = if word == "const" || word == "type" { statement_end(code, at, to, false) } else { item_end(code, at, to) }
+      script.items.push(Range { from, to: end })
+      return end
+    }
+    "import" => fail problem(token.start.to_u64(), token.end.to_u64(), "Imports have to come before the rest of the script")
+    "export" => fail unsupported(token.start, token.end, "A Blood component can't export anything. Use a callback prop, or a prop with `$$bindable()`")
+    "extern" | "service" | "layer" | "bundle" | "namespace" | "provide" => {
+      fail unsupported(token.start, token.end, "`$word` doesn't work in a component. To use something of JavaScript, import a function")
+    }
+    "$$inspect" => fail unsupported(token.start, token.end, "`$$inspect` doesn't work with Blood yet. Use an effect: `$$effect { console.log(value) }`")
+    _ => {}
+  }
+  if token.kind == .Rune { fail unsupported(token.start, token.end, "`$word` doesn't work here in a component with Blood") }
+  fail problem(token.start.to_u64(), token.end.to_u64(), "Only definitions can be here: `let`, `fn`, `struct`, `enum`, `const`, `impl` and `$$effect`. Put statements into a function or an effect")
+}
+
+/// `$effect { … }`
+priv fn read_effect(code: Code, mut script: Script, at: u32, to: u32) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let i = at + 1
+  let is_pre = false
+  if code.is(i, to, ".") {
+    is_pre = code.is(i + 1, to, "pre")
+    if !is_pre { fail unsupported(code.token(at).start, code.token(i + 1).end, "Only `$$effect` and `$$effect.pre` work with Blood") }
+    i += 2
+  }
+  if !code.is(i, to, "{") {
+    let token = code.token(at)
+    fail problem(token.start.to_u64(), token.end.to_u64(), "An effect in Blood is a block without an arrow: `$$effect { … }`")
+  }
+  let close = code.token(i).pair
+  script.effects.push(Effect { body: Range { from: i + 1, to: close }, is_pre })
+  close + 1
+}
+
+priv fn read_function(code: Code, mut script: Script, from: u32, at: u32, to: u32) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let open = find(code, at, to, ["("])
+  let end = item_end(code, open, to)
+  if open >= to || end >= to && !code.is(end - 1, to, "}") || !code.is(end - 1, to, "}") {
+    fail problem(code.token(at).start.to_u64(), code.token(at).end.to_u64(), "This function has no parameters or no body")
+  }
+  let parameters: Vec<Parameter> = []
+  let close = code.token(open).pair
+  let i = open + 1
+  while i < close {
+    let next = find(code, i, close, [","])
+    let colon = find(code, i, next, [":"])
+    if colon < next {
+      let last = find(code, colon, next, ["="])
+      parameters.push(Parameter { name: code.text(colon - 1), ty: text_of(code, code.trim(Range { from: colon + 1, to: last })) })
+    }
+    i = next + 1
+  }
+  let body = Range { from: code.token(end - 1).pair + 1, to: end - 1 }
+  let name_end = if code.is(at + 2, to, ".") { at + 4 } else { at + 2 }
+  let span = span_of(code, Range { from: at + 1, to: name_end })
+  let name = code.text(at + 1)
+  if name_end == at + 4 {
+    // a method: `fn Item.toggle(mut item: Item)`
+    let method = code.text(at + 3)
+    if code.is(open + 1, close, "mut") { script.names.changing.push(method.clone()) } else { script.names.reading.push(method.clone()) }
+    name = "$name.$method"
+  } else {
+    define(mut script, name, .Function(script.functions.len().to_u32()), span)?
+  }
+  script.functions.push(Function { name, span, item: Range { from, to: end }, open, parameters, body })
+  end
+}
+
+priv fn text_of(code: Code, range: Range) -> str { std.text.from_utf8_lossy(code.source_of(range)) }
+
+priv fn read_type(code: Code, at: u32, end: u32) -> Type {
+  let is_struct = code.is(at, end, "struct")
+  let open = find(code, at, end, ["{"])
+  let found = Type { name: code.text(at + 1), is_generic: code.is(at + 2, end, "<"), is_struct, parts: Range { from: open + 1, to: end - 1 } }
+  if open >= end { return found }
+  let i = open + 1
+  let is_plain = true
+  while i < end - 1 {
+    let kind = code.kind(i, end)
+    if kind == .Line || code.is(i, end, ",") || code.is(i, end, "pub") || code.is(i, end, "priv") {
+      i += 1
+      continue
+    }
+    if code.is(i, end, "@") {
+      i += 2
+      if code.is(i, end, "(") { i = code.token(i).pair + 1 }
+      continue
+    }
+    let last = statement_end(code, i, end - 1, true)
+    if is_struct && code.is(i + 1, last, ":") {
+      let equals = find(code, i, last, ["="])
+      found.fields.push(Field {
+        name: code.text(i),
+        ty: text_of(code, code.trim(Range { from: i + 2, to: equals })),
+        value: Range { from: if equals < last { equals + 1 } else { last }, to: last },
+      })
+    } else if !is_struct {
+      if last != i + 1 { is_plain = false }
+      found.variants.push(code.text(i))
+    }
+    i = last
+  }
+  if !is_plain { found.variants.clear() }
+  found
+}
+
+priv fn read_variable(code: Code, mut script: Script, at: u32, to: u32) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let end = statement_end(code, at, to, false)
+  let equals = find(code, at, end, ["="])
+  if code.is(at + 1, end, "{") { return read_props(code, mut script, at, equals, end)? }
+  let name = code.text(at + 1)
+  let span = span_of(code, Range { from: at + 1, to: at + 2 })
+  if code.token(at + 1).kind != .Word { fail problem(span.start.to_u64(), span.end.to_u64(), "A variable of the component needs a plain name") }
+  if equals >= end { fail problem(span.start.to_u64(), span.end.to_u64(), "`$name` needs a first value") }
+  let ty = if code.is(at + 2, end, ":") { text_of(code, code.trim(Range { from: at + 3, to: equals })) } else { "" }
+  let value = code.trim(Range { from: equals + 1, to: end })
+  let kind = RootKind.Variable
+  if code.kind(value.from, end) == .Rune {
+    let written = code.text(value.from)
+    let whole = span_of(code, value)
+    let is_plain = code.is(value.from + 1, end, "(") && code.token(value.from + 1).pair + 1 == value.to
+    if written == "$$state" && code.is(value.from + 1, end, ".") {
+      fail unsupported(whole.start, whole.end, "Only `$$state(…)` works with Blood. State in Blood is never wrapped in a proxy, so there is no need for `$$state.raw`")
+    }
+    if written == "$$derived" && code.is(value.from + 1, end, ".") {
+      fail unsupported(whole.start, whole.end, "`$$derived.by` doesn't work with Blood. `$$derived({ … })` can hold a block")
+    }
+    if written == "$$props" { fail unsupported(whole.start, whole.end, "Take the props apart, with their types: `let { name }: { name: str } = $$props()`") }
+    if !(written == "$$state" || written == "$$derived") || !is_plain { fail unsupported(whole.start, whole.end, "This rune doesn't work here in a component with Blood") }
+    value = code.trim(Range { from: value.from + 2, to: value.to - 1 })
+    if value.is_empty() { fail problem(whole.start.to_u64(), whole.end.to_u64(), "`$name` needs a first value. It can be `.None` if the type is an `Option`") }
+    if written == "$$derived" {
+      if ty.is_empty() { fail problem(span.start.to_u64(), span.end.to_u64(), "`$name` needs a type, such as `let $name: i64 = $$derived(…)`") }
+      define(mut script, name, .Derived(script.deriveds.len().to_u32()), span)?
+      script.deriveds.push(Derived { name, ty, span, value })
+      return end
+    }
+    kind = .State
+  }
+  if ty.is_empty() {
+    ty = plain_type(code, value) ?? fail problem(span.start.to_u64(), span.end.to_u64(), "`$name` needs a type, such as `let $name: i64 = …`")
+  }
+  define(mut script, name, .Root(script.roots.len().to_u32()), span)?
+  script.roots.push(Root { kind, name: name.clone(), key: name.clone(), ty, span, value })
+  end
+}
+
+/// The type of a value that is only a literal.
+priv fn plain_type(code: Code, value: Range) -> Option<str> {
+  let last = code.text(value.to - 1)
+  match code.token(value.from).kind {
+    .Text if code.source_of(value)[0] == '"' => {
+      // a string with values in it is several tokens
+      let i = value.from
+      while i < value.to && (code.token(i).kind is .Text | .Inserted || code.is(i, value.to, "$${")) { i = if code.token(i).pair > i { code.token(i).pair + 1 } else { i + 1 } }
+      if i == value.to { .Some("str") } else { .None }
+    }
+    .Word if value.to == value.from + 1 && (last == "true" || last == "false") => .Some("bool")
+    .Number | .Symbol if value.to == value.from + 1 || value.to == value.from + 2 && code.is(value.from, value.to, "-") => {
+      if code.token(value.to - 1).kind != .Number || last.starts_with("'") { return .None }
+      for suffix in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"] { if last.ends_with(suffix) && !last.starts_with("0x") { return .Some(suffix.clone()) } }
+      .Some(if last.contains(".") { "f64" } else { "i64" })
+    }
+    _ => .None
+  }
+}
+
+/// `let { a, b = 1, c: d, e = $bindable(2) }: { … } = $props()`
+priv fn read_props(code: Code, mut script: Script, at: u32, equals: u32, end: u32) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let close = code.token(at + 1).pair
+  let whole = span_of(code, Range { from: at, to: end })
+  if !code.is(equals + 1, end, "$$props") || !code.is(equals + 2, end, "(") {
+    fail unsupported(whole.start, whole.end, "Only `$$props()` can be taken apart here")
+  }
+  if !code.is(close + 1, equals, ":") {
+    fail problem(whole.start.to_u64(), code.token(close).end.to_u64(), "The props need types, such as `let { name }: { name: str } = $$props()`")
+  }
+  let fields = props_type(code, script, close + 2, equals)?
+  let i = at + 2
+  while i < close {
+    if code.kind(i, close) == .Line || code.is(i, close, ",") {
+      i += 1
+      continue
+    }
+    let last = statement_end(code, i, close, true)
+    let span = span_of(code, Range { from: i, to: last })
+    if code.is(i, last, "...") || code.is(i, last, "..") { fail unsupported(span.start, span.end, "The rest of the props can't be taken in Blood. Name each prop") }
+    let key = code.text(i)
+    let name_at = if code.is(i + 1, last, ":") { i + 2 } else { i }
+    let name = code.text(name_at)
+    let mark = find(code, i, last, ["="])
+    let value = code.trim(Range { from: if mark < last { mark + 1 } else { last }, to: last })
+    let is_bindable = code.is(value.from, last, "$$bindable")
+    if is_bindable { value = code.trim(Range { from: value.from + 2, to: value.to - 1 }) }
+    let field = std.slice.find_index(fields, { field => field.name == key }) ?? fail problem(span.start.to_u64(), span.end.to_u64(), "The type of the props doesn't have `$key`")
+    let ty = fields[field].ty.clone()
+    if value.is_empty() { value = fields[field].value }
+    let bare = without_option(ty)
+    let name_span = span_of(code, Range { from: name_at, to: name_at + 1 })
+    if bare == "Snippet" || bare.starts_with("Snippet<") {
+      define(mut script, name, .Foreign(script.foreigns.len().to_u32()), name_span)?
+      script.foreigns.push(Foreign { name, key, is_optional: bare != ty })
+    } else if bare.contains("->") {
+      if !bare.ends_with("()") { fail unsupported(name_span.start, name_span.end, "A callback runs after the Blood code that calls it, so it can't return a value. Its type has to end with `-> ()`") }
+      if !value.is_empty() { fail unsupported(name_span.start, name_span.end, "A callback can't have a default. With the type `Option<$bare>` it can be left out") }
+      define(mut script, name, .Outside(script.outsides.len().to_u32()), name_span)?
+      script.outsides.push(Outside { name, prop: .Some(key), is_optional: bare != ty, types: .Some(callback_types(bare)) })
+    } else {
+      if is_bindable && !value.is_empty() && javascript_literal(code, value) is .None {
+        let place = span_of(code, value)
+        fail unsupported(place.start, place.end, "The default of a bindable prop has to be a plain number, text, `true` or `false`")
+      }
+      define(mut script, name, .Root(script.roots.len().to_u32()), name_span)?
+      script.roots.push(Root { kind: .Prop, name, key, ty, span: name_span, value, is_bindable })
+    }
+    i = last
+  }
+  end
+}
+
+/// `Option<T>` as `T`.
+priv fn without_option(ty: str) -> str { if ty.starts_with("Option<") && ty.ends_with(">") { ty[7..ty.len() - 1].trim() } else { ty.clone() } }
+
+/// The types in `(i64, Vec<(str, str)>) -> ()`.
+priv fn callback_types(ty: str) -> Vec<str> {
+  let text = ty[0..ty.find("->") ?? 0].trim()
+  let inside: str = if text.starts_with("(") && text.ends_with(")") { text[1..text.len() - 1].trim() } else { text.clone() }
+  let out: Vec<str> = []
+  let bytes: [u8] = inside
+  let from = 0u64
+  let depth = 0i64
+  for i in 0..bytes.len() {
+    match bytes[i] {
+      '(' | '<' | '[' => depth += 1
+      ')' | '>' | ']' => depth -= 1
+      ',' if depth == 0 => {
+        out.push(inside[from..i].trim())
+        from = i + 1
+      }
+      _ => {}
+    }
+  }
+  if !inside[from..].trim().is_empty() { out.push(inside[from..].trim()) }
+  out
+}
+
+/// The fields of `{ a: i64, b: str }` or of a struct of the script.
+priv fn props_type(code: Code, script: Script, from: u32, to: u32) -> Vec<Field> fails { runes.diagnostics.Diagnostic } {
+  if code.is(from, to, "{") {
+    // a struct without a name
+    let fields: Vec<Field> = []
+    let i = from + 1
+    let close = code.token(from).pair
+    while i < close {
+      if code.kind(i, close) == .Line || code.is(i, close, ",") {
+        i += 1
+        continue
+      }
+      let last = statement_end(code, i, close, true)
+      if !code.is(i + 1, last, ":") {
+        let span = span_of(code, Range { from: i, to: last })
+        fail problem(span.start.to_u64(), span.end.to_u64(), "This is not a prop with a type, such as `name: str`")
+      }
+      fields.push(Field { name: code.text(i), ty: text_of(code, Range { from: i + 2, to: last }), value: Range { from: last, to: last } })
+      i = last
+    }
+    return fields
+  }
+  let name = code.text(from)
+  for item in script.types { if item.name == name { return item.fields.clone() } }
+  let span = span_of(code, Range { from, to })
+  fail problem(span.start.to_u64(), span.end.to_u64(), "No struct `$name` comes before this")
+}
+
+/// A literal that is the same in JavaScript.
+pub fn javascript_literal(code: Code, value: Range) -> Option<str> {
+  let ty = plain_type(code, value) ?? return .None
+  let text = text_of(code, value)
+  if ty == "str" {
+    // JavaScript has the same escapes, except for `$$`, and other rules for block strings
+    if value.to != value.from + 1 || text.contains("$$") || text.contains("\n") || text.contains("\\0") || text.contains("\\u{+") { return .None }
+    return .Some(text)
+  }
+  if ty == "bool" { return .Some(text) }
+  // JavaScript has no suffixes
+  let end = text.len()
+  if text.ends_with(ty) { end -= ty.len() }
+  while end > 0 && text.byte(end - 1) == '_' { end -= 1 }
+  let digits: [u8] = text[0..end]
+  let is_long = digits.len() > 15
+  if is_long || digits.len() > 1 && digits[0] == '0' && std.text.is_ascii_digit(digits[1]) { return .None }
+  .Some(text[0..end].clone())
+}
+
+priv fn check_limits(script: Script) fails { runes.diagnostics.Diagnostic } {
+  if script.roots.len() > 64 || script.deriveds.len() > 64 {
+    let root = script.roots[script.roots.len() - 1].span
+    fail unsupported(root.start, root.end, "A component can have at most 64 variables and props, and 64 deriveds. Put some of them into a struct")
+  }
+}

@@ -5,6 +5,7 @@ pub struct Pending {
   priv source: Vec<u8>
   priv request: Request
   priv analysis: runes.analyze.Analysis
+  priv blood: Option<Blood> = .None
   /// What `cssHash` gets, as JSON.
   pub question: Vec<u8>
 }
@@ -17,16 +18,24 @@ pub enum Step {
 /// Compiles a component.
 pub fn compile(text: [u8], move request: Request) -> Step {
   let source = runes.css.without_bom(text)
+  if runes.blood.is_blood(source) { return compile_blood(source, move request) }
+  compile_script(source, move request, .None)
+}
+
+/// Compiles a component whose script is JavaScript, or was made from one with Blood.
+priv fn compile_script(source: [u8], move request: Request, move blood: Option<Blood>) -> Step {
   let early: Vec<runes.diagnostics.Diagnostic> = []
   let analysis = try {
     let component = runes.template.parse_with_early(source, runes.template.ParseOptions {}, mut early)?
     runes.analyze.begin(move component, request.analysis(), mut early)?
   } catch {
     runes.diagnostics.Diagnostic { code, message, start, end } => {
-      return .Done(failure(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, early, .None))
+      return .Done(failure(origin_of(source, blood), request, runes.diagnostics.Diagnostic { code, message, start, end }, early, .None))
     }
   }
-  if analysis.component.options.runes == .Some(false) { return .Done(failure(source, request, no_legacy_mode(analysis), analysis.warnings, .None)) }
+  if analysis.component.options.runes == .Some(false) {
+    return .Done(failure(origin_of(source, blood), request, no_legacy_mode(analysis), analysis.warnings, .None))
+  }
   if request.ask_css_hash && analysis.component.css is .Some(css) {
     let w = std.json.Writer.new()
     w.object { mut w => w.field_object("needsHash") { mut w =>
@@ -35,9 +44,9 @@ pub fn compile(text: [u8], move request: Request) -> Step {
       w.field_str("filename", shown_file(request, true) ?? UNKNOWN_FILENAME)
       w.field_str("name", analysis.file_name)
     } }
-    return .Asking(Pending { source: source.to_vec(), request: move request, question: std.bytes.Bytes.into_vec(move w.finish_bytes()), analysis: move analysis })
+    return .Asking(Pending { source: source.to_vec(), request: move request, blood: move blood, question: std.bytes.Bytes.into_vec(move w.finish_bytes()), analysis: move analysis })
   }
-  .Done(finish(source, request, move analysis, ""))
+  .Done(finish(source, request, move analysis, "", blood))
 }
 
 priv fn no_legacy_mode(a: runes.analyze.Analysis) -> runes.diagnostics.Diagnostic {
@@ -48,14 +57,60 @@ priv fn no_legacy_mode(a: runes.analyze.Analysis) -> runes.diagnostics.Diagnosti
 
 /// Goes on with a component, now that the class for its style is known.
 pub fn resume(move pending: Pending, css_hash: str) -> Compiled {
-  let Pending { source, request, analysis, .. } = move pending
-  finish(source, request, move analysis, css_hash)
+  let Pending { source, request, analysis, blood, .. } = move pending
+  finish(source, request, move analysis, css_hash, blood)
+}
+
+/// What lowering made of a component with Blood, for the parts that come after it.
+priv struct Blood {
+  before: runes.sourcemap.Before
+  program: Program
+}
+
+priv fn compile_blood(source: [u8], move request: Request) -> Step {
+  let lowered = try { runes.blood.lower(source)? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      return .Done(failure(origin_of(source, .None), request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None))
+    }
+  }
+  if request.custom_element {
+    let error = runes.diagnostics.Diagnostic { code: "blood_unsupported", message: "A component with Blood can't be a custom element yet. A JavaScript component can wrap it", start: 0, end: 0 }
+    return .Done(failure(origin_of(source, .None), request, error, [], .None))
+  }
+  let before = runes.sourcemap.Before { source: source.to_vec(), marks: lowered.marks.clone() }
+  // Lowering is a step like a preprocessor, and comes after those of the user.
+  let filename = request.filename ?? UNKNOWN_FILENAME
+  let map = before.map(lowered.source, filename)
+  if request.sourcemap is .Some(preprocessor) {
+    try { map.merge(preprocessor, filename)? } catch { runes.sourcemap.BadMap { message } => return .Done(Compiled { bad_map: .Some(message) }) }
+  }
+  request.sourcemap = .Some(map.to_json())
+  let program = Program { name: lowered.name.clone(), code: lowered.program.clone(), marks: lowered.program_marks.clone() }
+  compile_script(lowered.source, move request, .Some(Blood { before: move before, program: move program }))
+}
+
+/// The error of a tool that can check a component with Blood, but not build it.
+pub fn needs_plugin(path: str) -> Compiled {
+  let message = "This command can't build a component with `<script lang=\"blood\">`, only check it. Use the Vite plugin of `blood-runes/vite`"
+  Compiled { error: .Some(Problem { code: "blood_unsupported", message, file: .Some(path.clone()), place: .None }) }
+}
+
+priv fn origin_of(source: [u8], blood: Option<Blood>) -> Origin {
+  if blood is .Some(found) { return Origin { source: found.before.source.clone(), before: .Some(found.before.clone()) } }
+  Origin { source: source.to_vec() }
+}
+
+priv fn output_options(request: Request, source: [u8], css_hash: str, blood: Option<Blood>) -> runes.transform.Options {
+  let options = request.output(source, css_hash)
+  if blood is .Some(found) { options.before = .Some(found.before.clone()) }
+  options
 }
 
 /// The tree of a component as JSON, as it is after compiling. That trims texts, adds attributes and takes
 /// types out. The options are those of a call to `compile` that worked.
 pub fn compiled_tree(text: [u8], request: Request, modern: bool) -> Vec<u8> {
   let source = runes.css.without_bom(text)
+  if runes.blood.is_blood(source) { return failure(origin_of(source, .None), request, no_blood_tree(), [], .None).json() }
   let ignored: Vec<runes.diagnostics.Diagnostic> = []
   try {
     let component = runes.template.parse_with_early(source, runes.template.ParseOptions {}, mut ignored)?
@@ -69,7 +124,7 @@ pub fn compiled_tree(text: [u8], request: Request, modern: bool) -> Vec<u8> {
     component.js.comments = comments
     if modern { component.json(runes.template.JsonOptions {}) } else { runes.template.Component.legacy_json(move component) }
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(origin_of(source, .None), request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
     runes.sourcemap.BadMap { message } => Compiled { bad_map: .Some(message) }.json()
   }
 }
@@ -79,7 +134,7 @@ pub fn compile_module(text: [u8], request: Request) -> Compiled {
   let source = runes.css.without_bom(text)
   let analysis = try { runes.analyze.begin_module(source, request.analysis())? } catch {
     runes.diagnostics.Diagnostic { code, message, start, end } => {
-      return failure(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+      return failure(origin_of(source, .None), request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
     }
   }
   let count = analysis.warnings.len()
@@ -87,7 +142,7 @@ pub fn compile_module(text: [u8], request: Request) -> Compiled {
   try {
     let analysis = runes.analyze.finish_module(move analysis, mut warnings)?
     warnings = analysis.warnings.clone()
-    let output = Compiled { warnings: problems(source, request, warnings, count) }
+    let output = Compiled { warnings: problems(origin_of(source, .None), request, warnings, count) }
     if request.generate != "none" {
       let c = runes.transform.transform_module(move analysis, request.output(source, ""))
       let printed = c.print(true)
@@ -95,21 +150,22 @@ pub fn compile_module(text: [u8], request: Request) -> Compiled {
     }
     output
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, warnings, .Some(count))
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(origin_of(source, .None), request, runes.diagnostics.Diagnostic { code, message, start, end }, warnings, .Some(count))
   }
 }
 
-priv fn finish(source: [u8], request: Request, move analysis: runes.analyze.Analysis, css_hash: str) -> Compiled {
+priv fn finish(source: [u8], request: Request, move analysis: runes.analyze.Analysis, css_hash: str, blood: Option<Blood>) -> Compiled {
+  let origin = origin_of(source, blood)
   // Svelte takes the root folder off the file name only now, and warnings keep the name they got.
   let count = analysis.warnings.len()
   let warnings: Vec<runes.diagnostics.Diagnostic> = []
   try {
     let analysis = runes.analyze.finish(move analysis, mut warnings)?
     warnings = analysis.warnings.clone()
-    let output = Compiled { warnings: problems(source, request, warnings, count) }
+    let output = Compiled { warnings: problems(origin, request, warnings, count) }
     if request.generate != "none" {
       let has_css = analysis.component.css is .Some(_) && !analysis.inject_styles
-      let c = runes.transform.transform_component(move analysis, request.output(source, css_hash))?
+      let c = runes.transform.transform_component(move analysis, output_options(request, source, css_hash, blood))?
       let printed = c.print(false)
       let map = map_of(request, printed.mappings, true)
       if request.sourcemap is .Some(preprocessor) { map.merge(preprocessor, request.filename ?? UNKNOWN_FILENAME)? }
@@ -121,9 +177,10 @@ priv fn finish(source: [u8], request: Request, move analysis: runes.analyze.Anal
         }
       }
     }
+    if blood is .Some(found) { output.program = .Some(found.program.clone()) }
     output
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, warnings, .Some(count))
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(origin, request, runes.diagnostics.Diagnostic { code, message, start, end }, warnings, .Some(count))
     runes.sourcemap.BadMap { message } => Compiled { bad_map: .Some(message) }
   }
 }

@@ -1,0 +1,513 @@
+namespace runes.blood
+
+// Which names of the component a piece of Blood uses, where it changes them, and in which statement.
+// It follows blocks, patterns and closures to know which names are its own.
+
+/// What a name of the component stands for.
+@derive(Copy, Eq, Show)
+pub enum Target {
+  /// A variable or prop, by its number in `Script.roots`.
+  Root(u32)
+  Derived(u32)
+  Function(u32)
+  /// A function of JavaScript: an import or a callback prop.
+  Outside(u32)
+  /// Something that only JavaScript has: a snippet, or another import.
+  Foreign(u32)
+  /// A name that the template gives, by its number in `Template.scopes`.
+  Scope(u32)
+  /// A name of the code itself.
+  Own
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Change {
+  No
+  /// A method that we know nothing about is called on it.
+  Maybe
+  Yes
+}
+
+/// A use of a name.
+@derive(Copy)
+pub struct Mention {
+  pub token: u32
+  /// The first token after the fields and indexes that follow it.
+  pub end: u32
+  pub target: Target
+  pub change: Change = .No
+  pub statement: u32
+  /// The bracket after a function that is called, or 0.
+  pub bracket: u32 = 0
+  /// The code that runs before a change happens: what is assigned, or the arguments of the method.
+  pub before: Range = Range { from: 0, to: 0 }
+  /// `{ name }` in a struct, where it is the field too.
+  pub is_shorthand: bool = false
+}
+
+@derive(Copy)
+pub struct Statement {
+  pub start: u32
+  pub end: u32
+  /// The statement around it, or itself.
+  pub parent: u32
+  /// It comes right after the `=>` of a `match`, so a second statement needs braces.
+  pub is_arm: bool = false
+  /// The block goes on after it, or runs again.
+  pub has_next: bool = false
+  /// It is in a closure, which can't change the state while something goes through a part of it.
+  pub in_closure: bool = false
+}
+
+/// A block that a statement with a header has, such as that of `while`.
+@derive(Copy)
+pub struct Body { pub open: u32, pub statement: u32 }
+
+pub struct Walk {
+  pub mentions: Vec<Mention> = []
+  pub statements: Vec<Statement> = []
+  pub bodies: Vec<Body> = []
+}
+
+/// A name that hides others of the same name.
+pub struct Local { pub name: str, pub target: Target }
+
+pub struct Names {
+  pub targets: Map<str, Target>
+  /// Methods of the script that change what they are called on, and the others.
+  pub changing: Vec<str> = []
+  pub reading: Vec<str> = []
+}
+
+priv struct Walker {
+  code: view Code
+  names: view Names
+  locals: Vec<Local>
+  walk: Walk = Walk {}
+  statement: u32 = 0
+  in_closure: bool = false
+}
+
+/// Goes through statements. `locals` are the names around them, the closest last.
+pub fn walk(code: Code, names: Names, range: Range, move locals: Vec<Local>) -> Walk {
+  let w = Walker { code, names, locals: move locals }
+  // a parent for all others
+  w.walk.statements.push(Statement { start: range.from, end: range.to, parent: 0 })
+  walk_block(mut w, range, false)
+  w.walk
+}
+
+/// Goes through a single expression.
+pub fn walk_value(code: Code, names: Names, range: Range, move locals: Vec<Local>) -> Walk {
+  let w = Walker { code, names, locals: move locals }
+  w.walk.statements.push(Statement { start: range.from, end: range.to, parent: 0 })
+  walk_expression(mut w, range.from, range.to, false)
+  w.walk
+}
+
+/// Goes through the condition of an `{#if}`, and gives the names that its patterns have.
+pub fn walk_condition(code: Code, names: Names, range: Range, move locals: Vec<Local>) -> (Walk, Vec<str>) {
+  let before = locals.len()
+  let w = Walker { code, names, locals: move locals }
+  w.walk.statements.push(Statement { start: range.from, end: range.to, parent: 0 })
+  walk_expression(mut w, range.from, range.to, true)
+  let found = [local.name.clone() for local in w.locals[before..]]
+  (w.walk, found)
+}
+
+priv fn walk_block(mut w: Walker, range: Range, is_loop: bool) {
+  let outer = w.statement
+  let depth = w.locals.len()
+  let at = range.from
+  let last: Option<u64> = .None
+  while at < range.to {
+    if w.code.kind(at, range.to) == .Line || w.code.is(at, range.to, ";") {
+      at += 1
+      continue
+    }
+    let end = statement_end(w.code, at, range.to, false)
+    if last is .Some(id) { w.walk.statements[id].has_next = true }
+    last = .Some(w.walk.statements.len())
+    w.statement = w.walk.statements.len().to_u32()
+    w.walk.statements.push(Statement { start: at, end, parent: outer, in_closure: w.in_closure })
+    walk_statement(mut w, at, end)
+    at = end
+  }
+  if is_loop && last is .Some(id) { w.walk.statements[id].has_next = true }
+  w.statement = outer
+  w.locals.truncate(depth)
+}
+
+/// Whether an expression goes on after a line that ends with this symbol.
+priv fn goes_on_after(symbol: [u8]) -> bool {
+  match std.text.from_utf8_lossy(symbol) {
+    "=" | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "??" | "|" | "&" | "^" | "<" | "<=" | ">=" | "==" | "!=" | "," | "." | "?." => true
+    "->" | "=>" | ".." | "..=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<" | "<<=" | ">>=" => true
+    _ => false
+  }
+}
+
+/// Whether a line that starts with this belongs to the one before.
+priv fn goes_on_with(text: [u8]) -> bool {
+  match std.text.from_utf8_lossy(text) {
+    "." | "?." | "&&" | "||" | "??" | "|" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "else" | "catch" => true
+    _ => false
+  }
+}
+
+/// Where the statement that starts at `from` ends. `with_comma` is for the arms of a `match`.
+priv fn statement_end(code: Code, from: u32, to: u32, with_comma: bool) -> u32 {
+  let at = from
+  while at < to {
+    let token = code.token(at)
+    if token.kind == .Line {
+      let next = at
+      while code.kind(next, to) == .Line && next < to { next += 1 }
+      let open = at > from && code.token(at - 1).kind == .Symbol && goes_on_after(code.slice(at - 1))
+      let more = next < to && code.token(next).kind is .Symbol | .Word && goes_on_with(code.slice(next))
+      if !open && !more { return at }
+      at = next
+      continue
+    }
+    if token.kind == .Symbol {
+      if code.slice(at).eq(";") || with_comma && code.slice(at).eq(",") { return at }
+      if token.pair > at { at = token.pair }
+    }
+    at += 1
+  }
+  to
+}
+
+/// The first of these symbols or words that is not inside brackets, or `to`.
+priv fn find(code: Code, from: u32, to: u32, wanted: [str]) -> u32 {
+  let at = from
+  while at < to {
+    let token = code.token(at)
+    if token.kind is .Symbol | .Word {
+      let text = code.slice(at)
+      for item in wanted { if text.eq(item) { return at } }
+      if token.pair > at { at = token.pair }
+    }
+    at += 1
+  }
+  to
+}
+
+priv fn walk_statement(mut w: Walker, from: u32, to: u32) {
+  if !w.code.is(from, to, "let") && !w.code.is(from, to, "const") { return walk_expression(mut w, from, to, false) }
+  let equals = find(w.code, from, to, ["="])
+  let colon = find(w.code, from, equals, [":"])
+  if equals < to { walk_expression(mut w, equals + 1, to, false) }
+  declare(mut w, from + 1, colon)
+}
+
+priv fn starts_upper(text: [u8]) -> bool { text.len() > 0 && std.text.is_ascii_upper(text[0]) }
+
+/// Adds the names of a pattern.
+priv fn declare(mut w: Walker, from: u32, to: u32) { for name in move pattern_names(w.code, from, to) { w.locals.push(Local { name, target: .Own }) } }
+
+pub fn pattern_names(code: Code, from: u32, to: u32) -> Vec<str> {
+  let out: Vec<str> = []
+  for at in from..to {
+    if code.token(at).kind != .Word || starts_upper(code.slice(at)) { continue }
+    if at > from && code.is(at - 1, to, ".") { continue }
+    if code.is(at + 1, to, ":") || code.is(at + 1, to, ".") || code.is(at + 1, to, "(") { continue }
+    match code.text(at) {
+      "mut" | "move" | "true" | "false" | "view" | "_" => {}
+      name => out.push(name)
+    }
+  }
+  out
+}
+
+/// The `{` of the block after a header. The braces of a pattern, as in `x is .Some { a } {`, come before it.
+priv fn find_body(code: Code, from: u32, to: u32) -> u32 {
+  let at = from
+  loop {
+    let open = find(code, at, to, ["{"])
+    if open >= to || open == from { return open }
+    let after = code.token(open).pair + 1
+    let is_pattern = code.token(open - 1).kind == .Word && starts_upper(code.slice(open - 1))
+    if is_pattern && (code.is(after, to, "{") || code.is(after, to, "&&") || code.is(after, to, "||")) {
+      at = after
+      continue
+    }
+    return open
+  }
+}
+
+priv fn after_lines(code: Code, from: u32, to: u32) -> u32 {
+  let at = from
+  while at < to && code.token(at).kind == .Line { at += 1 }
+  at
+}
+
+/// The block that opens at `open`. Gives the token after it.
+priv fn walk_body(mut w: Walker, open: u32, to: u32, is_loop: bool) -> u32 {
+  if !w.code.is(open, to, "{") { return open }
+  let close = w.code.token(open).pair
+  w.walk.bodies.push(Body { open, statement: w.statement })
+  walk_block(mut w, Range { from: open + 1, to: close }, is_loop)
+  close + 1
+}
+
+/// Goes through an expression. In a header, braces after a name open a block and not a struct.
+priv fn walk_expression(mut w: Walker, from: u32, to: u32, is_header: bool) {
+  let at = from
+  while at < to {
+    let token = w.code.token(at)
+    match token.kind {
+      .Inserted => {
+        if find_name(w, w.code.text(at)[1..]) is .Some(target) { w.walk.mentions.push(Mention { token: at, end: at + 1, target, statement: w.statement }) }
+        at += 1
+      }
+      .Word => at = walk_word(mut w, at, from, to, is_header)
+      .Symbol => at = walk_symbol(mut w, at, from, to, is_header)
+      _ => at += 1
+    }
+  }
+}
+
+priv fn walk_word(mut w: Walker, at: u32, from: u32, to: u32, is_header: bool) -> u32 {
+  if at > from && (w.code.is(at - 1, to, ".") || w.code.is(at - 1, to, "?.")) { return at + 1 }
+  let depth = w.locals.len()
+  match w.code.text(at) {
+    "if" | "while" => {
+      let is_loop = w.code.is(at, to, "while")
+      let i = at
+      loop {
+        let open = find_body(w.code, i + 1, to)
+        // the condition of a list such as `[x for x in xs if x > 1]`
+        if open >= to { return i + 1 }
+        walk_expression(mut w, i + 1, open, true)
+        i = walk_body(mut w, open, to, is_loop)
+        w.locals.truncate(depth)
+        let next = after_lines(w.code, i, to)
+        if !w.code.is(next, to, "else") { return i }
+        if !w.code.is(next + 1, to, "if") { return walk_body(mut w, next + 1, to, false) }
+        i = next + 1
+      }
+    }
+    "for" => {
+      let middle = find(w.code, at, to, ["in"])
+      let open = find_body(w.code, middle + 1, to)
+      if open >= to { return at + 1 }
+      walk_expression(mut w, middle + 1, open, true)
+      declare(mut w, at + 1, middle)
+      let i = walk_body(mut w, open, to, true)
+      w.locals.truncate(depth)
+      return i
+    }
+    "loop" => {
+      let open = find_body(w.code, at + 1, to)
+      if open >= to { return at + 1 }
+      walk_expression(mut w, at + 1, open, true)
+      for i in at + 1..open {
+        if w.code.token(i).kind == .Word && w.code.is(i + 1, open, ":") { w.locals.push(Local { name: w.code.text(i), target: .Own }) }
+      }
+      let i = walk_body(mut w, open, to, true)
+      w.locals.truncate(depth)
+      return i
+    }
+    "match" => {
+      let open = find_body(w.code, at + 1, to)
+      if open >= to { return at + 1 }
+      walk_expression(mut w, at + 1, open, true)
+      return walk_arms(mut w, open)
+    }
+    "catch" => return if w.code.is(at + 1, to, "{") { walk_arms(mut w, at + 1) } else { at + 1 }
+    "is" => {
+      let end = at + 1
+      while end < to && !(w.code.token(end).kind == .Line) {
+        if w.code.is(end, to, "&&") || w.code.is(end, to, "||") || w.code.is(end, to, "??") || w.code.is(end, to, "{") { break }
+        if w.code.is(end, to, ",") || w.code.is(end, to, ";") || w.code.is(end, to, "=>") || w.code.is(end, to, ")") { break }
+        end = if w.code.token(end).pair > end { w.code.token(end).pair + 1 } else { end + 1 }
+        // fields of a pattern
+        if w.code.is(end, to, "{") && starts_upper(w.code.slice(end - 1)) && !is_header { end = w.code.token(end).pair + 1 }
+      }
+      if is_header && w.code.is(end, to, "{") { end = w.code.token(end).pair + 1 }
+      declare(mut w, at + 1, end)
+      return end
+    }
+    _ => {}
+  }
+  mention(mut w, at, from, to, is_header)
+  at + 1
+}
+
+priv fn find_name(w: Walker, name: str) -> Option<Target> {
+  let i = w.locals.len()
+  while i > 0 {
+    i -= 1
+    if w.locals[i].name == name { return .Some(w.locals[i].target) }
+  }
+  w.names.targets.lookup(name)
+}
+
+priv fn mention(mut w: Walker, at: u32, from: u32, to: u32, is_header: bool) {
+  // a label, as in `Item { id: 1 }`
+  if w.code.is(at + 1, to, ":") { return }
+  let target = find_name(w, w.code.text(at)) ?? return
+  if target == .Own { return }
+  let found = Mention { token: at, end: at + 1, target, statement: w.statement }
+  if at > from && (w.code.is(at - 1, to, "mut") || w.code.is(at - 1, to, "move")) { found.change = .Yes }
+  if w.code.is(at + 1, to, "(") { found.bracket = at + 1 }
+  if target is .Function(_) && w.code.is(at + 1, to, "<") {
+    let end = find(w.code, at + 1, to, ["("])
+    if end < to { found.bracket = end }
+  }
+  let i = at + 1
+  while i < to {
+    if w.code.is(i, to, "[") {
+      i = w.code.token(i).pair + 1
+      continue
+    }
+    if !w.code.is(i, to, ".") || i + 1 >= to { break }
+    let is_call = w.code.is(i + 2, to, "(") || !is_header && w.code.is(i + 2, to, "{") && w.code.token(i + 1).kind == .Word
+    if is_call {
+      let change = change_of(w, w.code.text(i + 1))
+      if change == .Yes || found.change == .No {
+        found.change = change
+        if w.code.is(i + 2, to, "(") { found.before = Range { from: i + 2, to: w.code.token(i + 2).pair } }
+      }
+      break
+    }
+    i += 2
+  }
+  found.end = i
+  if w.code.kind(i, to) == .Symbol {
+    match w.code.text(i) {
+      "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => {
+        found.change = .Yes
+        found.before = Range { from: i, to }
+      }
+      _ => {}
+    }
+  }
+  w.walk.mentions.push(found)
+}
+
+priv fn is_listed(list: [str], name: str) -> bool { (try std.slice.binary_search_by(list) { item => item.cmp(name) }) is .Ok(_) }
+
+/// Whether a method changes what it is called on.
+priv fn change_of(w: Walker, method: str) -> Change {
+  if w.names.changing.contains(method) { return .Yes }
+  if w.names.reading.contains(method) { return .No }
+  if is_listed(CHANGING_METHODS, method) { return .Yes }
+  if is_listed(READING_METHODS, method) { .No } else { .Maybe }
+}
+
+priv fn walk_symbol(mut w: Walker, at: u32, from: u32, to: u32, is_header: bool) -> u32 {
+  let close = w.code.token(at).pair
+  if close <= at { return at + 1 }
+  let depth = w.locals.len()
+  if w.code.is(at, to, "{") {
+    if at > from && !is_header && is_struct(w.code, from, at) {
+      walk_fields(mut w, at + 1, close)
+      return close + 1
+    }
+    let first = after_lines(w.code, at + 1, close)
+    let arrow = find(w.code, first, close, ["=>", ";", "{"])
+    if arrow < close && w.code.is(arrow, close, "=>") {
+      // `{ (a: T, b: T) -> R => … }`, or without types
+      let end = if w.code.is(first, close, "(") { w.code.token(first).pair } else { arrow }
+      let i = first
+      while i < end {
+        if w.code.is(i, end, ":") { i = find(w.code, i, end, [","]) }
+        if i < end && w.code.token(i).kind == .Word && !w.code.is(i, end, "mut") && !w.code.is(i, end, "move") {
+          w.locals.push(Local { name: w.code.text(i), target: .Own })
+        }
+        i += 1
+      }
+      let before = w.in_closure
+      w.in_closure = true
+      walk_block(mut w, Range { from: arrow + 1, to: close }, false)
+      w.in_closure = before
+      w.locals.truncate(depth)
+      return close + 1
+    }
+    return walk_body(mut w, at, to, false)
+  }
+  if w.code.is(at, to, "[") {
+    // `[x.name for x in xs if x.ok]`
+    let start = find(w.code, at + 1, close, ["for"])
+    if start < close {
+      let middle = find(w.code, start, close, ["in"])
+      declare(mut w, start + 1, middle)
+      walk_expression(mut w, at + 1, start, false)
+      walk_expression(mut w, middle + 1, close, false)
+      w.locals.truncate(depth)
+      return close + 1
+    }
+  }
+  walk_expression(mut w, at + 1, close, false)
+  // an `is` in brackets still counts outside them, as in `if (x is .Some(y)) {`
+  close + 1
+}
+
+/// Whether the brace at `at` opens the fields of a struct.
+priv fn is_struct(code: Code, from: u32, at: u32) -> bool {
+  let i = at - 1
+  if code.is(i, at, ">") {
+    let depth = 0u32
+    loop {
+      if code.is(i, at, ">") { depth += 1 }
+      if code.is(i, at, "<") { depth -= 1 }
+      if depth == 0 || i == from { break }
+      i -= 1
+    }
+    if i == from { return false }
+    i -= 1
+  }
+  code.token(i).kind == .Word && starts_upper(code.slice(i))
+}
+
+priv fn walk_fields(mut w: Walker, from: u32, to: u32) {
+  let at = from
+  while at < to {
+    if w.code.kind(at, to) == .Line || w.code.is(at, to, ",") {
+      at += 1
+      continue
+    }
+    let end = statement_end(w.code, at, to, true)
+    if w.code.is(at + 1, end, ":") {
+      walk_expression(mut w, at + 2, end, false)
+    } else if end == at + 1 && w.code.token(at).kind == .Word {
+      if find_name(w, w.code.text(at)) is .Some(target) && target != .Own {
+        w.walk.mentions.push(Mention { token: at, end, target, statement: w.statement, is_shorthand: true })
+      }
+    } else {
+      walk_expression(mut w, at, end, false)
+    }
+    at = end
+  }
+}
+
+/// The arms of a `match` or `catch` whose brace is at `open`. Gives the token after them.
+priv fn walk_arms(mut w: Walker, open: u32) -> u32 {
+  let close = w.code.token(open).pair
+  let outer = w.statement
+  let at = open + 1
+  while at < close {
+    if w.code.kind(at, close) == .Line || w.code.is(at, close, ",") {
+      at += 1
+      continue
+    }
+    let depth = w.locals.len()
+    let arrow = find(w.code, at, close, ["=>"])
+    if arrow >= close { break }
+    let guard = find(w.code, at, arrow, ["if"])
+    declare(mut w, at, guard)
+    if guard < arrow { walk_expression(mut w, guard + 1, arrow, true) }
+    let start = after_lines(w.code, arrow + 1, close)
+    let end = statement_end(w.code, start, close, true)
+    w.statement = w.walk.statements.len().to_u32()
+    w.walk.statements.push(Statement { start, end, parent: outer, is_arm: true, in_closure: w.in_closure })
+    walk_expression(mut w, start, end, false)
+    w.statement = outer
+    w.locals.truncate(depth)
+    at = end
+  }
+  close + 1
+}

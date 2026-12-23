@@ -1,0 +1,1 @@
+var e=globalThis.logged??=[],t=(...t)=>void e.push(t.join(` `));export{t};

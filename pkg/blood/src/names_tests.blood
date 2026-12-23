@@ -1,0 +1,65 @@
+namespace runes.blood
+
+/// The names that are found in `text`: `!` for a change, `?` for a possible one, and `@` with the first
+/// word of the statement where that is not the only one.
+priv fn found(text: str) -> str fails { runes.diagnostics.Diagnostic } {
+  let code = Code { source: std.bytes.of_str(text) }
+  let at = 0u64
+  let range = code.read(mut at, text.len())?
+  let names = Names { targets: Map.new<str, Target>() }
+  names.targets.insert("count", .Root(0))
+  names.targets.insert("items", .Root(1))
+  names.targets.insert("double", .Derived(0))
+  names.targets.insert("add", .Function(0))
+  let out: Vec<str> = []
+  for mention in walk(code, names, range, []).mentions {
+    let mark = match mention.change {
+      .No => ""
+      .Maybe => "?"
+      .Yes => "!"
+    }
+    let call = if mention.bracket > 0 { "()" } else { "" }
+    let short = if mention.is_shorthand { ":" } else { "" }
+    out.push("${code.text(mention.token)}$mark$call$short")
+  }
+  std.text.join(out, " ")
+}
+
+test "changes" {
+  assert found("count += double\nitems[count].name = \"a\"")? == "count! double items! count"
+  assert found("items.push(add(count)); items.len(); items.whatever()")? == "items! add() count items items?"
+  assert found("f(mut items, count); count == 1; items[0].tags.clear()")? == "items! count count items!"
+  assert found("add<i64>(1)")? == "add()"
+}
+
+test "names of its own" {
+  assert found("let count = count + 1\ncount += 1")? == "count"
+  assert found("for count in items { count.x = 1 }\ncount")? == "items count"
+  assert found("if items.first() is .Some(count) { count } else { count }\ncount")? == "items? count count"
+  assert found("items.filter { count => count.id == double }")? == "items double"
+  assert found("items.sort_by { (count: A, b: B) -> Ordering => count.x.cmp(b.x) }; count")? == "items! count"
+  assert found("[count.x for count in items if count.ok]; count")? == "items count"
+  assert found("match double { .Some(count) => count, _ => count }")? == "double count"
+  assert found("loop (count: u64 = 0) { count }\ncount")? == "count"
+}
+
+test "fields and labels" {
+  assert found("x.count; Item { count: double, items }")? == "double items:"
+  assert found("if count is .Paid { items } { items }")? == "count"
+  assert found("if x == count { items }")? == "count items"
+  assert found("Vec<Item> { count }")? == "count:"
+}
+
+test "strings" {
+  assert found(r#""$count $$items ${count + double} r" "#)? == "$$count count double"
+}
+
+test "a statement goes on over lines" {
+  let code = Code { source: std.bytes.of_str("count\n  .x\ncount +\n 1\n\nif a {\n}\nelse { count += 1 }\nitems") }
+  let at = 0u64
+  let range = code.read(mut at, code.source.len())?
+  let walked = walk(code, Names { targets: Map.new<str, Target>() }, range, [])
+  assert walked.statements.len() == 6
+  assert walked.statements[4].parent == 3
+  assert walked.bodies.len() == 2
+}

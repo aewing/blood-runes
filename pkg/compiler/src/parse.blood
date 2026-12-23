@@ -3,12 +3,18 @@ namespace runes.compiler
 /// The tree of a component as JSON, like Svelte's `parse`.
 pub fn parse(text: [u8], loose: bool, modern: bool) -> Vec<u8> {
   let source = runes.css.without_bom(text)
+  if runes.blood.is_blood(source) { return failure(origin_of(source, .None), Request { generate: "none" }, no_blood_tree(), [], .None).json() }
   try {
     let component = runes.template.parse(source, runes.template.ParseOptions { loose, keep_types: true })?
     if modern { component.json(runes.template.JsonOptions {}) } else { runes.template.Component.legacy_json(move component) }
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(origin_of(source, .None), Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
   }
+}
+
+priv fn no_blood_tree() -> runes.diagnostics.Diagnostic {
+  let message = "A component with `<script lang=\"blood\">` has no tree: the format has nothing for Blood code"
+  runes.diagnostics.Diagnostic { code: "blood_unsupported", message, start: 0, end: 0 }
 }
 
 /// The tree of a stylesheet as JSON, like Svelte's `parseCss`.
@@ -20,6 +26,6 @@ pub fn parse_css(text: [u8]) -> Vec<u8> {
     tree.write_file_json(source, mut w, runes.js.utf16_offsets(source))
     std.bytes.Bytes.into_vec(move w.finish_bytes())
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(origin_of(source, .None), Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
   }
 }

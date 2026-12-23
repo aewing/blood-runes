@@ -87,11 +87,14 @@ priv fn compiled(a: Arguments, item: Job, source: [u8]) -> runes.compiler.Compil
     typescript: item.path.ends_with(".ts"),
   }
   if item.is_module { return runes.compiler.compile_module(source, request) }
-  match runes.compiler.compile(source, move request) {
+  let result = match runes.compiler.compile(source, move request) {
     .Done(result) => result
     // Only a request with `ask_css_hash` stops here.
     .Asking(pending) => runes.compiler.resume(move pending, "")
   }
+  // The output would need a module that this command doesn't build.
+  if a.out is .Some(_) && result.program is .Some(_) { return runes.compiler.needs_plugin(item.path) }
+  result
 }
 
 /// Writes code, and its map if that is wanted.

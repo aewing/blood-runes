@@ -3,6 +3,7 @@ import { CompileError, CompileWarning } from './diagnostics.js';
 import { BloodModule, InternalError } from './module.js';
 import { validate_component_options, validate_module_options } from './options.js';
 import { css_map, js_map } from './source-map.js';
+import { units } from './units.js';
 
 /** @type {BloodModule | undefined} */
 let blood;
@@ -127,7 +128,19 @@ export function compile(source, options) {
 		context.warn
 	);
 
-	const { js, css } = result;
+	const { js, css, blood } = result;
+	if (blood) {
+		units.list.set(blood.name, { ...blood, source, filename: context.filename });
+		if (!units.has_plugin && typeof process === 'object') {
+			context.warn(
+				new CompileWarning({
+					code: 'blood_needs_plugin',
+					message: 'A component with `<script lang="blood">` only works with the Vite plugin `blood()` from `blood-runes/vite`, which builds its program',
+					filename: context.filename
+				})
+			);
+		}
+	}
 	/** @type {any} */
 	let ast;
 	return {
@@ -135,6 +148,8 @@ export function compile(source, options) {
 		css: css && { code: css.code, map: css_map(css.map, source), hasGlobal: css.hasGlobal },
 		warnings: context.warnings,
 		metadata: { runes: true },
+		// the program of a component with Blood, which the Vite plugin builds
+		...(blood && { blood: { name: blood.name, code: blood.code } }),
 		// few tools use the tree, so it is only made when one does
 		get ast() {
 			return (ast ??= call('runes_compiled_tree', [source, passed, options.modernAst ? 1 : 0]));
