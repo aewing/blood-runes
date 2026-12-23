@@ -1,0 +1,14 @@
+{
+	"private": true,
+	"type": "module",
+	"description": "Published Svelte 5 components to compile, and the compiler to compare with",
+	"dependencies": {
+		"@skeletonlabs/skeleton-svelte": "5.0.7",
+		"@threlte/extras": "9.25.1",
+		"bits-ui": "2.24.3",
+		"flowbite-svelte": "1.33.1",
+		"layerchart": "2.17.1",
+		"svelte": "5.63.0",
+		"svelte-sonner": "1.2.3"
+	}
+}
