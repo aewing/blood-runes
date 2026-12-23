@@ -1,7 +1,9 @@
 # Type checks, tests, and the full comparisons with the official compiler.
 name: check
 on:
+  # pushes to a branch with a pull request would run everything twice
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
@@ -126,6 +128,9 @@ jobs:
       - run: for seed in 1 2 3; do node tests/preprocess.mjs "$SVELTE" "$SVELTE/tests" --random 5000 --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
       - run: node tests/migrate.mjs "$SVELTE" "$SVELTE/tests"
+      # components of published libraries
+      - run: npm ci --prefix bench --ignore-scripts
+      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" bench/node_modules --seed $seed; done
       - run: for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
