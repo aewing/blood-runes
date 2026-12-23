@@ -3,23 +3,9 @@ namespace runes.print
 // Places the comments of the source around the printed nodes. A comment belongs to the first
 // printed node that starts after it, or trails the node before it when both share a line.
 
-priv fn line_of(w: Printer, at: u32) -> u64 {
-  let low = 0u64
-  let high = w.lines.len()
-  while low < high {
-    let middle = (low + high) / 2
-    if w.lines[middle] <= at { low = middle + 1 } else { high = middle }
-  }
-  low
-}
+priv fn line_of(w: Printer, at: u32) -> u32 { if w.positions is .Some(positions) { positions.js_line(at, false) } else { 0 } }
 
-priv fn find_lines(source: Vec<u8>) -> Vec<u32> {
-  let lines: Vec<u32> = [0]
-  for i in 0..source.len() {
-    if source[i] == '\n' { lines.push((i + 1).to_u32()) }
-  }
-  lines
-}
+priv fn last_line_of(w: Printer, comment: runes.js.Comment) -> u32 { if w.positions is .Some(positions) { positions.js_line(comment.span.end, true) } else { 0 } }
 
 /// A type comment turns the parentheses after it into a cast.
 priv fn is_type_comment(tree: runes.js.Tree, comment: runes.js.Comment) -> bool {
@@ -130,7 +116,7 @@ priv fn comments_until(tree: runes.js.Tree, mut w: Printer, from: u32, to: u32, 
       write(mut w, " (")
       casts += 1
     }
-    if !comment.block || line_of(w, comment.span.end) < line_of(w, to) {
+    if !comment.block || last_line_of(w, comment) < line_of(w, to) {
       layout(mut w, NEWLINE)
     } else if pad && !cast {
       layout(mut w, SPACE)

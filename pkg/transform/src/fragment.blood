@@ -215,7 +215,7 @@ pub fn Context.look_for_space(c: Context, nodes: [u32], mut seen: SeenSpace) {
   for id in nodes {
     if seen.is_html { return }
     match c.data(id) {
-      .Text(_) => if !runes.analyze.trim(c.a.component.data(id)).is_empty() { seen.has_text = true }
+      .Text(_) => if !runes.js.trim_white_space(c.a.component.data(id)).is_empty() { seen.has_text = true }
       .Element(element) if element.kind is .Regular | .SvelteElement => {
         let data = c.element_data(id)
         if !data.svg && !data.mathml { seen.is_html = true } else if seen.first is .None { seen.first = .Some(if data.svg { Namespace.Svg } else { .Mathml }) }

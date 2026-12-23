@@ -131,7 +131,7 @@ priv fn compare(op: runes.css.Op, value: [u8], expected: [u8]) -> bool {
       let word = 0u64
       let at = 0u64
       while at < value.len() {
-        let space = runes.css.space_at(value, at)
+        let space = runes.js.white_space_at(value, at)
         if space == 0 {
           at += 1
           continue
@@ -178,7 +178,7 @@ priv fn combined_values(x: Context, mut s: State, wanted: Wanted, chunks: [u32],
       let spaced: Vec<Vec<u8>> = []
       let rest: Vec<Vec<u8>> = []
       for value in move values {
-        if runes.css.space_at(value, 0) > 0 { spaced.push(move value) } else { rest.push(move value) }
+        if runes.js.white_space_at(value, 0) > 0 { spaced.push(move value) } else { rest.push(move value) }
       }
       if !rest.is_empty() {
         if !spaced.is_empty() { possible.append_cloned(open) }
@@ -211,7 +211,7 @@ priv fn combined_values(x: Context, mut s: State, wanted: Wanted, chunks: [u32],
   .Some(possible)
 }
 
-priv fn ends_with_space(text: [u8]) -> bool { runes.css.trim_end(text, 0, text.len()) < text.len() }
+priv fn ends_with_space(text: [u8]) -> bool { runes.js.before_white_space(text, 0, text.len()) < text.len() }
 
 /// A value that an expression can have, as text. `falsy` is for `false`, `NaN` and `0`, which are
 /// not the same as those texts.

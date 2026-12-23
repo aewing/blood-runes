@@ -31,7 +31,7 @@ pub fn Component.legacy_json(move c: Component) -> Vec<u8> {
     let first = c.js.list(c.js.node(declaration).a)[0]
     c.js.drop_annotation(c.js.node(first).a)
   }
-  let positions = runes.js.Positions.new(c.js.source)
+  let positions = c.js.positions()
   let input = Input { c, positions, outline: false }
   let w = std.json.Writer.new()
   w.begin_object()
@@ -81,8 +81,7 @@ priv fn write_html(input: Input, mut w: std.json.Writer) {
     w.field_null("end")
   } else {
     let source = input.c.js.source.view_of()
-    let start = input.c.node(ids[0]).start.to_u64()
-    while start < source.len() && is_white_space_at(source, start) { start += runes.js.decode(source, start).width }
+    let start = runes.js.after_white_space(source, input.c.node(ids[0]).start.to_u64())
     write_place(input, mut w, "start", .Some(start.to_i64()))
     let end = place(input.c.node(ids[ids.len() - 1]).end)
     while end > 0 {
@@ -94,7 +93,7 @@ priv fn write_html(input: Input, mut w: std.json.Writer) {
         continue
       }
       while before > 0 && source[before.to_u64()] & 0xc0 == 0x80 { before -= 1 }
-      if !is_white_space_at(source, before.to_u64()) { break }
+      if runes.js.white_space_at(source, before.to_u64()) == 0 { break }
       end = before
     }
     write_place(input, mut w, "end", .Some(end))
@@ -309,9 +308,8 @@ priv fn write_old_const(input: Input, mut w: std.json.Writer, node: Node, declar
 priv fn write_ignores(mut w: std.json.Writer, text: [u8]) {
   w.key("ignores")
   w.begin_array()
-  let at = 0u64
-  while at < text.len() && is_white_space_at(text, at) { at += runes.js.decode(text, at).width }
-  if text[at..].starts_with("svelte-ignore") && at + 13 < text.len() && is_white_space_at(text, at + 13) {
+  let at = runes.js.after_white_space(text, 0)
+  if text[at..].starts_with("svelte-ignore") && runes.js.white_space_at(text, at + 13) > 0 {
     at += 13
     while at < text.len() {
       let start = at

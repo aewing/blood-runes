@@ -494,6 +494,8 @@ pub struct Tree {
   priv moved: Map<u32, u32>
   /// Where the casts were that `Types.Erase` took off around nodes.
   priv casts: Map<u32, Span>
+  /// What of the source was read as JavaScript.
+  priv pieces: Vec<Read>
   /// Which nodes the comments belong to.
   pub attached: Attached
   /// One for each piece that has any. Empty in a tree that keeps types.

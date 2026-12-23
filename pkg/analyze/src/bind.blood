@@ -25,6 +25,7 @@ priv fn visit_bind(mut a: Analysis, id: u32, directive: runes.template.Directive
     fail runes.diagnostics.errors.bind_invalid_value(expression.span.start, expression.span.end)
   }
   if name != "group" { a.bound.insert(id, binding) } else {
+    if binding == NONE && a.options.migrate { fail crash("Error", "Cannot find declaration for bind:group") }
     if binding != NONE && a.scopes.bindings[binding.to_u64()].kind == .Snippet {
       fail runes.diagnostics.errors.bind_group_invalid_snippet_parameter(node.start, node.end)
     }

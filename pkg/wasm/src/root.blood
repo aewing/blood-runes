@@ -67,6 +67,13 @@ pub fn runes_print(words: [u8], texts: [u8], indent: [u8], ask: u32, added: [u8]
 @export("runes_print_fields")
 pub fn runes_print_fields() -> u64 { done(runes.format.field_names()) }
 
+/// Turns a component for Svelte 4 into one for Svelte 5.
+@export("runes_migrate")
+pub fn runes_migrate(source: [u8], options: [u8]) -> u64 {
+    let request = try { std.json.decode_bytes<runes.compiler.MigrateRequest>(options)? } catch { std.json.Bad => return failed() }
+    done(runes.compiler.migrate(source, request))
+}
+
 /// Whether the answer behind `handle` is a question.
 @export("runes_asks")
 pub fn runes_asks(handle: u64) -> bool {

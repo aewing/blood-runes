@@ -4,57 +4,6 @@ namespace runes.js
 // same order. A regular expression's `value` is `{}`, as it is in JavaScript's own JSON, and the
 // `value` of a BigInt is `null`, as there it can't be written at all.
 
-/// Turns places in the source, which are bytes here, into what JavaScript calls them.
-pub struct Positions {
-  /// The UTF-16 offset of every byte.
-  pub offsets: Vec<u32>
-  /// The byte at which each line starts.
-  lines: Vec<u32>
-}
-
-@derive(Copy, Eq, Show)
-pub struct Location {
-  pub line: u32
-  pub column: u32
-  /// The UTF-16 offset.
-  pub character: u32
-}
-
-pub fn Positions.new(source: [u8]) -> Positions {
-  let lines: Vec<u32> = [0]
-  let at_ = 0u64
-  while std.bytes.find_byte_opt(source[at_..], '\n') is .Some(length) {
-    at_ += length + 1
-    lines.push(at_.to_u32())
-  }
-  Positions { offsets: utf16_offsets(source), lines }
-}
-
-/// The UTF-16 offset of a byte. Places past the end of the source count on from it.
-pub fn Positions.offset(positions: Positions, at: u32) -> u32 {
-  let last = positions.offsets.len() - 1
-  let index = std.num.min(at.to_u64(), last)
-  positions.offsets[index] + (at.to_u64() - index).to_u32()
-}
-
-pub fn Positions.location(positions: Positions, at: u32) -> Location {
-  let line = std.slice.partition_point(positions.lines) { start => start <= at }
-  let character = positions.offset(at)
-  Location { line: line.to_u32(), column: character - positions.offset(positions.lines[line - 1]), character }
-}
-
-pub fn utf16_offsets(source: [u8]) -> Vec<u32> {
-  let offsets = Vec.with_capacity<u32>(source.len() + 1)
-  let units: u32 = 0
-  for i in 0..source.len() {
-    let byte = source[i]
-    offsets.push(units)
-    if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2 } else { 1 } }
-  }
-  offsets.push(units)
-  offsets
-}
-
 // Values
 
 /// Writes text as a string. Lone surrogates, which are kept as if UTF-8 allowed them, are escaped.
@@ -115,7 +64,8 @@ pub fn write_loc(mut w: std.json.Writer, positions: Positions, span: Span, chara
   w.key("loc")
   w.begin_object()
   for i in 0..2 {
-    let location = positions.location(if i == 0 { span.start } else { span.end })
+    let at = if i == 0 { span.start } else { span.end }
+    let location = if character { positions.location(at) } else { positions.js_location(at, i == 1) }
     w.key(if i == 0 { "start" } else { "end" })
     w.begin_object()
     w.field_u64("line", location.line.to_u64())

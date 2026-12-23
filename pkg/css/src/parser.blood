@@ -40,11 +40,11 @@ priv fn new_parser(source: [u8], length: u64, index: u64, loose: bool) -> Parser
 /// option of Svelte's `parse`.
 pub fn parse_style(source: [u8], start: u32, content: u32, loose: bool) -> Tree fails { runes.diagnostics.Diagnostic } {
   let from = content.to_u64()
-  let p = new_parser(source, trim_end(source, from, source.len()), from, loose)
+  let p = new_parser(source, runes.js.before_white_space(source, from, source.len()), from, loose)
   let children = read_body(mut p, true)?
   let content_end = p.index
   expect(mut p, "</style")?
-  let close = skip_space(p.source[..p.length], p.index)
+  let close = runes.js.after_white_space(p.source[..p.length], p.index)
   if close < p.length && p.source[close] == '>' { p.index = close + 1 }
   finish(move p, start, content, content_end, children)
 }
@@ -84,7 +84,7 @@ priv fn expect(mut p: Parser, token: str) fails { runes.diagnostics.Diagnostic }
   if !eat(mut p, token) { fail runes.diagnostics.errors.expected_token(here(p), here(p), token) }
 }
 
-priv fn allow_whitespace(mut p: Parser) { if p.index < p.length { p.index = skip_space(p.source[..p.length], p.index) } }
+priv fn allow_whitespace(mut p: Parser) { if p.index < p.length { p.index = runes.js.after_white_space(p.source[..p.length], p.index) } }
 
 priv fn unexpected_eof(p: Parser) -> runes.diagnostics.Diagnostic {
   let at = p.length.to_u32()
@@ -358,7 +358,7 @@ priv fn count_digits(p: Parser, ahead: u64) -> u64 {
 
 priv fn count_space(p: Parser, ahead: u64) -> u64 {
   let from = p.index + ahead
-  if from >= p.length { 0 } else { skip_space(p.source[..p.length], from) - from }
+  if from >= p.length { 0 } else { runes.js.after_white_space(p.source[..p.length], from) - from }
 }
 
 /// The width of a percentage here, or 0.
@@ -464,7 +464,7 @@ priv fn read_block_item(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnost
 
 priv fn read_declaration(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
   let start = p.index
-  while p.index < p.length && p.source[p.index] != ':' && space_at(p.source, p.index) == 0 { p.index += 1 }
+  while p.index < p.length && p.source[p.index] != ':' && runes.js.white_space_at(p.source, p.index) == 0 { p.index += 1 }
   let is_custom = p.source[start..p.index].starts_with("--")
   let property = text_from(mut p, start)
   allow_whitespace(mut p)
@@ -532,12 +532,12 @@ priv fn read_value(mut p: Parser, keep: bool) -> u32 fails { runes.diagnostics.D
 
 priv fn finish_value(mut p: Parser, start: u64, base: u64, in_extra: bool, first_comment: u64) -> u32 {
   if !in_extra {
-    let from = skip_space(p.source[..p.index], start)
-    return push_text(mut p, from, trim_end(p.source, from, p.index), false)
+    let from = runes.js.after_white_space(p.source[..p.index], start)
+    return push_text(mut p, from, runes.js.before_white_space(p.source, from, p.index), false)
   }
   copy_source(mut p, start)
-  let from = skip_space(p.extra, base)
-  let end = trim_end(p.extra, from, p.extra.len())
+  let from = runes.js.after_white_space(p.extra, base)
+  let end = runes.js.before_white_space(p.extra, from, p.extra.len())
   let value = push_text(mut p, from, end, true)
   for i in first_comment..p.comments.len() {
     p.comments[i].value = value
@@ -560,14 +560,14 @@ priv fn read_attribute_value(mut p: Parser) -> u32 fails { runes.diagnostics.Dia
   let escaped = false
   while p.index < p.length {
     let byte = p.source[p.index]
-    let closes = if quoted { byte == quote_mark } else { byte == ']' || space_at(p.source, p.index) > 0 }
+    let closes = if quoted { byte == quote_mark } else { byte == ']' || runes.js.white_space_at(p.source, p.index) > 0 }
     if escaped {
       escaped = false
     } else if byte == '\\' {
       escaped = true
     } else if closes {
-      let from = skip_space(p.source[..p.index], start)
-      let value = push_text(mut p, from, trim_end(p.source, from, p.index), false)
+      let from = runes.js.after_white_space(p.source[..p.index], start)
+      let value = push_text(mut p, from, runes.js.before_white_space(p.source, from, p.index), false)
       if quoted { p.index += 1 }
       return value
     }
@@ -626,7 +626,7 @@ priv fn read_escape(mut p: Parser, digits: u64) fails { runes.diagnostics.Diagno
   // JavaScript has no character for this, so Svelte stops with an internal error
   if code > 0x10_ffff { fail unsupported("Invalid code point $code", here(p)) }
   p.index += 1 + digits
-  p.index += if matches(p, "\r\n") { 2 } else if p.index < p.length { space_at(p.source, p.index) } else { 0 }
+  p.index += if matches(p, "\r\n") { 2 } else if p.index < p.length { runes.js.white_space_at(p.source, p.index) } else { 0 }
   // a backslash stays escaped, and `push_scalar` joins the halves of a surrogate pair
   if code == '\\' { p.extra.push('\\') }
   runes.js.push_scalar(mut p.extra, code)

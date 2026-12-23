@@ -1,0 +1,381 @@
+// A source text with changes, after the magic-string library that Svelte uses for this.
+//
+// The migration moves, removes and indents parts of the text that it has already changed, and what
+// comes out depends on how that library keeps them. So the text is kept the same way: as chunks that
+// are found by their place in the source, and that are linked in the order of the output. The edits in
+// `runes.css` are a smaller version, where nothing moves and nothing is read back.
+//
+// Positions are bytes. They are signed because the library counts negative ones from the end.
+namespace runes.migrate
+
+priv const NONE: u32 = 0
+
+/// Why a component can't be migrated. The text ends up in a comment at its start.
+pub enum Stop {
+  /// The migration has no answer for something in the component.
+  Refused(str)
+  /// What an error of JavaScript or of magic-string says, where Svelte does not see it coming.
+  Broken { kind: str, message: str }
+}
+
+priv struct Chunk {
+  start: i64
+  end: i64
+  before: str = ""
+  after: str = ""
+  /// Whether `content` stands in for the source.
+  edited: bool = false
+  content: str = ""
+  /// The chunks beside it in the output, or `NONE`.
+  previous: u32 = NONE
+  next: u32 = NONE
+}
+
+pub struct Draft {
+  pub source: Vec<u8>
+  /// The first is only there because `NONE` is 0.
+  priv chunks: Vec<Chunk>
+  priv by_start: Map<i64, u32>
+  priv by_end: Map<i64, u32>
+  priv first: u32 = 1
+  priv last: u32 = 1
+  /// The chunk that was split last. The next split is usually near it.
+  priv recent: u32 = 1
+  /// What is in front of everything and after it.
+  priv before: str = ""
+  priv after: str = ""
+}
+
+priv fn broken(message: str) -> Stop { Stop.Broken { kind: "Error", message: message.clone() } }
+
+pub fn Draft.new(source: [u8]) -> Draft {
+  let end = source.len().to_i64()
+  let by_start: Map<i64, u32> = Map.new()
+  let by_end: Map<i64, u32> = Map.new()
+  by_start.insert(0, 1)
+  by_end.insert(end, 1)
+  Draft { source: source.to_vec(), chunks: [Chunk { start: 0, end: 0 }, Chunk { start: 0, end }], by_start, by_end }
+}
+
+pub fn Draft.len(d: Draft) -> i64 { d.source.len().to_i64() }
+
+/// A part of the source as it was.
+pub fn Draft.original(d: Draft, start: i64, end: i64) -> str {
+  let from = std.num.clamp(start, 0, d.len())
+  let to = std.num.clamp(end, 0, d.len())
+  // like `substring`, which swaps them
+  std.text.from_utf8_lossy(d.source[std.num.min(from, to).to_u64()..std.num.max(from, to).to_u64()])
+}
+
+/// The number of UTF-16 units before a position, which is what the library would call it.
+priv fn Draft.units(d: Draft, position: i64) -> u64 {
+  let count = 0u64
+  for byte in d.source[..position.to_u64()] {
+    if byte & 0xc0 != 0x80 { count += if byte >= 0xf0 { 2 } else { 1 } }
+  }
+  count
+}
+
+priv fn Draft.cannot_split(d: Draft, chunk: u32, position: i64) -> Stop {
+  let before = d.source[..position.to_u64()]
+  let line = std.bytes.count_byte(before, '\n')
+  let start = if std.bytes.rfind_byte(before, '\n') is .Some(at) { at.to_i64() + 1 } else { 0 }
+  let column = d.units(position) - d.units(start)
+  let text = d.original(d.chunks[chunk.to_u64()].start, d.chunks[chunk.to_u64()].end)
+  broken("Cannot split a chunk that has already been edited ($line:$column – \"$text\")")
+}
+
+priv fn Draft.split(mut d: Draft, position: i64) fails { Stop } {
+  if d.by_start.contains(position) || d.by_end.contains(position) || position < 0 || position > d.len() { return }
+  let id = d.recent
+  loop {
+    let chunk = id.to_u64()
+    if d.chunks[chunk].start < position && position < d.chunks[chunk].end { break }
+    id = if position > d.chunks[chunk].start { d.by_start.lookup(d.chunks[chunk].end) ?? return } else { d.by_end.lookup(d.chunks[chunk].start) ?? return }
+  }
+  if d.chunks[id.to_u64()].edited && !d.chunks[id.to_u64()].content.is_empty() { fail d.cannot_split(id, position) }
+  d.split_chunk(id, position)
+}
+
+priv fn Draft.split_chunk(mut d: Draft, id: u32, position: i64) {
+  let i = id.to_u64()
+  let new = d.chunks.len().to_u32()
+  let Chunk { end, next, edited, .. } = d.chunks[i]
+  // A chunk that was removed loses what was inserted after it.
+  let after = if edited { "" } else { d.chunks[i].after.clone() }
+  d.chunks.push(Chunk { start: position, end, after, edited, previous: id, next })
+  d.chunks[i].end = position
+  d.chunks[i].next = new
+  d.chunks[i].after = ""
+  if next != NONE { d.chunks[next.to_u64()].previous = new }
+  d.by_end.insert(position, id)
+  d.by_start.insert(position, new)
+  d.by_end.insert(end, new)
+  if d.last == id { d.last = new }
+  d.recent = id
+}
+
+/// Inserts after what ends at a position, and after what was inserted there.
+pub fn Draft.append_left(mut d: Draft, position: i64, text: str) fails { Stop } {
+  d.split(position)?
+  if d.by_end.lookup(position) is .Some(id) { d.chunks[id.to_u64()].after.push(text) } else { d.before.push(text) }
+}
+
+/// Inserts after what ends at a position, but before what was inserted there.
+pub fn Draft.prepend_left(mut d: Draft, position: i64, text: str) fails { Stop } {
+  d.split(position)?
+  if d.by_end.lookup(position) is .Some(id) {
+    let i = id.to_u64()
+    d.chunks[i].after = "$text${d.chunks[i].after}"
+  } else {
+    d.before = "$text${d.before}"
+  }
+}
+
+/// Inserts before what starts at a position, but after what was inserted there.
+pub fn Draft.append_right(mut d: Draft, position: i64, text: str) fails { Stop } {
+  d.split(position)?
+  if d.by_start.lookup(position) is .Some(id) { d.chunks[id.to_u64()].before.push(text) } else { d.after.push(text) }
+}
+
+/// Inserts before what starts at a position, and before what was inserted there.
+pub fn Draft.prepend_right(mut d: Draft, position: i64, text: str) fails { Stop } {
+  d.split(position)?
+  if d.by_start.lookup(position) is .Some(id) {
+    let i = id.to_u64()
+    d.chunks[i].before = "$text${d.chunks[i].before}"
+  } else {
+    d.after = "$text${d.after}"
+  }
+}
+
+priv fn Draft.wrap(d: Draft, position: i64) -> i64 {
+  let at = position
+  if d.len() > 0 { while at < 0 { at += d.len() } }
+  at
+}
+
+priv fn Draft.clear(mut d: Draft, id: u32) {
+  let i = id.to_u64()
+  d.chunks[i].before = ""
+  d.chunks[i].after = ""
+  d.chunks[i].content = ""
+  d.chunks[i].edited = true
+}
+
+/// Replaces a range with text, but keeps what was inserted around its first chunk.
+pub fn Draft.update(mut d: Draft, from: i64, to: i64, text: str) fails { Stop } {
+  let start = d.wrap(from)
+  let end = d.wrap(to)
+  if end > d.len() { fail broken("end is out of bounds") }
+  if start == end { fail broken("Cannot overwrite a zero-length range – use appendLeft or prependRight instead") }
+  d.split(start)?
+  d.split(end)?
+  let first = d.by_start.lookup(start) ?? NONE
+  let last = d.by_end.lookup(end) ?? NONE
+  let id = first
+  while id != last {
+    let next = d.chunks[id.to_u64()].next
+    if next == NONE || d.by_start.lookup(d.chunks[id.to_u64()].end) != .Some(next) { fail broken("Cannot overwrite across a split point") }
+    d.clear(next)
+    id = next
+  }
+  d.chunks[first.to_u64()].content = text.clone()
+  d.chunks[first.to_u64()].edited = true
+}
+
+/// Replaces a range with text, and with it everything that was inserted there.
+pub fn Draft.overwrite(mut d: Draft, from: i64, to: i64, text: str) fails { Stop } {
+  d.update(from, to, text)?
+  let first = (d.by_start.lookup(d.wrap(from)) ?? NONE).to_u64()
+  d.chunks[first].before = ""
+  d.chunks[first].after = ""
+}
+
+/// Removes a range with everything that was inserted there.
+pub fn Draft.remove(mut d: Draft, from: i64, to: i64) fails { Stop } {
+  let start = d.wrap(from)
+  let end = d.wrap(to)
+  if start == end { return }
+  if start < 0 || end > d.len() { fail broken("Character is out of bounds") }
+  if start > end { fail broken("end must be greater than start") }
+  d.split(start)?
+  d.split(end)?
+  let id = d.by_start.lookup(start) ?? return
+  loop {
+    d.clear(id)
+    if end <= d.chunks[id.to_u64()].end { return }
+    id = d.by_start.lookup(d.chunks[id.to_u64()].end) ?? return
+  }
+}
+
+/// Moves a range to another position.
+pub fn Draft.move_to(mut d: Draft, start: i64, end: i64, position: i64) fails { Stop } {
+  if position >= start && position <= end { fail broken("Cannot move a selection inside itself") }
+  d.split(start)?
+  d.split(end)?
+  d.split(position)?
+  let first = d.by_start.lookup(start) ?? NONE
+  let last = d.by_end.lookup(end) ?? NONE
+  let old_left = d.chunks[first.to_u64()].previous
+  let old_right = d.chunks[last.to_u64()].next
+  let new_right = d.by_start.lookup(position) ?? NONE
+  if new_right == NONE && last == d.last { return }
+  let new_left = if new_right != NONE { d.chunks[new_right.to_u64()].previous } else { d.last }
+
+  if old_left != NONE { d.chunks[old_left.to_u64()].next = old_right }
+  if old_right != NONE { d.chunks[old_right.to_u64()].previous = old_left }
+  if new_left != NONE { d.chunks[new_left.to_u64()].next = first }
+  if new_right != NONE { d.chunks[new_right.to_u64()].previous = last }
+  if d.chunks[first.to_u64()].previous == NONE { d.first = d.chunks[last.to_u64()].next }
+  if d.chunks[last.to_u64()].next == NONE {
+    d.last = d.chunks[first.to_u64()].previous
+    d.chunks[d.last.to_u64()].next = NONE
+  }
+  d.chunks[first.to_u64()].previous = new_left
+  d.chunks[last.to_u64()].next = new_right
+  if new_left == NONE { d.first = first }
+  if new_right == NONE { d.last = last }
+}
+
+/// The changed text of a range, with what was inserted at its edges, and before and after everything.
+/// Fails if an edge is in the middle of a change.
+pub fn Draft.snip(d: Draft, from: i64, to: i64) -> str fails { Stop } {
+  let start = d.wrap(from)
+  let end = d.wrap(to)
+  if start > d.len() { fail broken("Character is out of bounds") }
+  if end > d.len() { fail broken("end must be greater than start") }
+  for edge in [start, end] {
+    // Everything before the start is gone by the time the end is cut.
+    if edge < start { continue }
+    let id = d.first
+    while id != NONE {
+      let i = id.to_u64()
+      let inside = d.chunks[i].start < edge && edge < d.chunks[i].end
+      if inside && d.chunks[i].edited && !d.chunks[i].content.is_empty() { fail d.cannot_split(id, edge) }
+      id = d.chunks[i].next
+    }
+  }
+  let out = d.before.clone()
+  let id = d.first
+  while id != NONE {
+    let i = id.to_u64()
+    let Chunk { start: a, end: b, edited, next, .. } = d.chunks[i]
+    id = next
+    let low = std.num.max(a, start)
+    let high = std.num.min(b, end)
+    if low >= high && !(a == b && a >= start && b <= end) { continue }
+    if low == a { out.push(d.chunks[i].before) }
+    if edited { out.push(d.chunks[i].content) } else { out.push(d.original(low, high)) }
+    // A chunk that was removed loses what was inserted after it when it is cut.
+    if high == b && (low == a || !edited) { out.push(d.chunks[i].after) }
+  }
+  out.push(d.after)
+  out
+}
+
+/// The changed text of a range as it is in the output, up to where the range ends there.
+pub fn Draft.slice(d: Draft, from: i64, to: i64) -> str fails { Stop } {
+  let start = d.wrap(from)
+  let end = d.wrap(to)
+  let out = ""
+  let id = d.first
+  while id != NONE && (d.chunks[id.to_u64()].start > start || d.chunks[id.to_u64()].end <= start) {
+    if d.chunks[id.to_u64()].start < end && d.chunks[id.to_u64()].end >= end { return out }
+    id = d.chunks[id.to_u64()].next
+  }
+  if id != NONE && d.chunks[id.to_u64()].edited && d.chunks[id.to_u64()].start != start {
+    fail broken("Cannot use replaced character ${d.units(start)} as slice start anchor.")
+  }
+  let first = id
+  while id != NONE {
+    let i = id.to_u64()
+    let Chunk { start: a, end: b, edited, next, .. } = d.chunks[i]
+    if id != first || a == start { out.push(d.chunks[i].before) }
+    let is_last = a < end && b >= end
+    if is_last && edited && b != end { fail broken("Cannot use replaced character ${d.units(end)} as slice end anchor.") }
+    if edited { out.push(d.chunks[i].content) } else {
+      out.push(d.original(if id == first { start } else { a }, if is_last { end } else { b }))
+    }
+    if !is_last || b == end { out.push(d.chunks[i].after) }
+    if is_last { break }
+    id = next
+  }
+  out
+}
+
+/// Indents text that was put in. `pending` is whether its first line with something in it gets the
+/// indentation too.
+priv fn indent_text(text: str, indent: str, mut pending: bool) -> str {
+  let bytes = std.bytes.of_str(text)
+  let out: Vec<u8> = []
+  let at_start = true
+  let i = 0u64
+  while i < bytes.len() {
+    let width = runes.js.decode(bytes, i).width
+    let byte = bytes[i]
+    if at_start && byte != '\r' && byte != '\n' {
+      if pending { out.push_bytes(indent) }
+      pending = true
+    }
+    out.push_bytes(bytes[i..i + width])
+    at_start = byte == '\r' || byte == '\n' || width == 3 && byte == 0xe2 && bytes[i + 1] == 0x80 && bytes[i + 2] is 0xa8 | 0xa9
+    i += width
+  }
+  std.text.from_utf8_lossy(out)
+}
+
+/// Indents every line between two positions.
+pub fn Draft.indent(mut d: Draft, indent: str, start: i64, end: i64) {
+  if indent.is_empty() { return }
+  let pending = true
+  d.before = indent_text(d.before, indent, mut pending)
+  // Whether a chunk that replaced something is in the range is decided by where the one before it in
+  // the output ends, even if one of them has moved.
+  let position: i64 = 0
+  let id = d.first
+  while id != NONE {
+    let i = id.to_u64()
+    let chunk_end = d.chunks[i].end
+    if d.chunks[i].edited {
+      let outside = position < start || position >= end && position < d.len()
+      if !outside {
+        let text = indent_text(d.chunks[i].content, indent, mut pending)
+        if !text.is_empty() { pending = text.ends_with("\n") }
+        d.chunks[i].content = text
+      }
+    } else {
+      position = std.num.max(d.chunks[i].start, start)
+      while position < chunk_end && position < end {
+        let byte = d.source[position.to_u64()]
+        if byte == '\n' { pending = true } else if byte != '\r' && pending {
+          pending = false
+          if position != d.chunks[id.to_u64()].start {
+            d.split_chunk(id, position)
+            id = d.chunks[id.to_u64()].next
+          }
+          d.chunks[id.to_u64()].before = "$indent${d.chunks[id.to_u64()].before}"
+        }
+        position += 1
+      }
+    }
+    position = d.chunks[id.to_u64()].end
+    id = d.chunks[id.to_u64()].next
+  }
+  d.after = indent_text(d.after, indent, mut pending)
+}
+
+/// The whole text with its changes.
+pub fn Draft.text(d: Draft) -> str {
+  let out = d.before.clone()
+  let id = d.first
+  while id != NONE {
+    let i = id.to_u64()
+    out.push(d.chunks[i].before)
+    if d.chunks[i].edited { out.push(d.chunks[i].content) } else { out.push(d.original(d.chunks[i].start, d.chunks[i].end)) }
+    out.push(d.chunks[i].after)
+    id = d.chunks[i].next
+  }
+  out.push(d.after)
+  out
+}

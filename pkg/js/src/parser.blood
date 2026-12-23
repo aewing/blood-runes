@@ -137,6 +137,7 @@ priv struct Parser {
   facts: Map<u32, Fact>
   moved: Map<u32, u32>
   casts: Map<u32, Span>
+  pieces: Vec<Read> = []
   /// The parameter names seen so far, to find one that is there twice.
   clashes: Vec<u32> = []
   decorators: Vec<u32> = []
@@ -157,11 +158,17 @@ pub fn parse_bytes(source: [u8], options: Options) -> Output {
   let p = new_parser(source, options)
   start_at(mut p, 0)
   let root = try { parse_file(mut p)? } catch { Bail {} => NONE }
-  let Parser { source, length, nodes, extra, numbers, atoms, comments, error, facts, moved, casts, attached, unsupported, typescript, .. } = move p
+  let Parser { source, length, nodes, extra, numbers, atoms, comments, error, facts, moved, casts, pieces, attached, unsupported, typescript, .. } = move p
   source.truncate(length)
   let errors: Vec<Error> = []
   if move error is .Some(e) { errors.push(move e) }
-  Output { tree: Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, casts, attached, unsupported, typescript, root }, errors }
+  Output { tree: Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, casts, pieces, attached, unsupported, typescript, root }, errors }
+}
+
+/// Notes how far the lexer came in this piece. A failed piece is not part of the source's JavaScript.
+priv fn end_piece(mut p: Parser, done: bool) {
+  let last = p.pieces.len() - 1
+  if done { p.pieces[last].end = p.state.token.start } else { p.pieces.truncate(last) }
 }
 
 priv fn parse_file(mut p: Parser) -> u32 fails { Bail } {
@@ -170,6 +177,7 @@ priv fn parse_file(mut p: Parser) -> u32 fails { Bail } {
   let root = parse_top_level(mut p, 0)?
   finish_piece(mut p, root, 0, 0)?
   finish_types(mut p, root, 0)
+  end_piece(mut p, true)
   root
 }
 
@@ -200,6 +208,7 @@ priv fn new_parser(source: [u8], options: Options) -> Parser {
 
 /// Makes the parser as good as new for a piece that starts here. The tree so far stays.
 priv fn start_at(mut p: Parser, start: u32) {
+  p.pieces.push(Read { start, end: start })
   p.state = State {
     token: Token { kind: .End, start, end: start },
     position: start.to_u64(),

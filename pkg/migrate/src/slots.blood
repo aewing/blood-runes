@@ -1,0 +1,276 @@
+namespace runes.migrate
+
+/// Turns an element with a `slot` attribute, or the content of a component with `let:` directives, into
+/// a snippet. Gives the end of the snippet when the caller has to put it in.
+priv fn migrate_slot_usage(mut m: Migration, id: u32, element: runes.template.Element) -> str fails { Stop } {
+  let node = m.a.component.node(id)
+  let start = node.start.to_i64()
+  let end = node.end.to_i64()
+  let parent = m.element_above(2)
+  let in_component = parent is .Some(above) && above.kind is .Component | .SvelteComponent
+  if !in_component && !(element.kind is .Component | .SvelteComponent) { return "" }
+
+  let snippet_name = "children"
+  let snippet_props: Vec<str> = []
+  let used: Vec<u32> = []
+  for item in m.a.component.siblings(element.attributes) {
+    match m.a.data(item) {
+      .Attribute(attribute) if m.slice(attribute.name) == "slot" => {
+        let text = runes.analyze.text_value(m.a, attribute.value) ?? continue
+        snippet_name = m.text(text)
+        if snippet_name == "default" { snippet_name = "children" }
+        if !is_name(snippet_name) {
+          m.has_task = true
+          let comment = "<!-- @migration-task: migrate this slot by hand, `$snippet_name` is an invalid identifier -->\n${m.indent}"
+          m.draft.append_left(start, comment)?
+          return ""
+        }
+        if in_component && parent is .Some(above) && has_prop(m, above, snippet_name) {
+          let comment = "<!-- @migration-task: migrate this slot by hand, `$snippet_name` would shadow a prop on the parent component -->\n${m.indent}"
+          m.draft.append_left(start, comment)?
+          return ""
+        }
+        used.push(item)
+      }
+      .Directive(directive) if directive.kind == .Let => {
+        let name = m.slice(directive.name)
+        snippet_props.push(if directive.expression == NONE { name } else { "$name: ${m.original_js(directive.expression)}" })
+        used.push(item)
+      }
+      _ => {}
+    }
+  }
+
+  let i = 0u64
+  while i < used.len() {
+    let first = m.a.component.node(used[i]).start
+    let last = m.a.component.node(used[i]).end
+    while i + 1 < used.len() && m.a.component.node(used[i + 1]).start == last {
+      i += 1
+      last = m.a.component.node(used[i]).end
+    }
+    remove_attribute(mut m, id, element, first.to_i64(), last.to_i64())?
+    i += 1
+  }
+
+  let nodes = m.a.component.siblings(m.a.component.first(element.fragment))
+  if element.kind == .SvelteFragment && !nodes.is_empty() {
+    // Only the content stays.
+    let first = m.a.component.node(nodes[0]).start.to_i64()
+    let last = m.a.component.node(nodes[nodes.len() - 1]).end.to_i64()
+    m.draft.remove(start, first)?
+    m.draft.remove(last, end)?
+  }
+
+  let props = if snippet_props.is_empty() { "" } else { "{ ${std.text.join(snippet_props, ", ")} }" }
+  let depth = m.path.len().to_i64()
+  let indent = m.indent.clone()
+  if snippet_name == "children" && element.kind != .SvelteFragment {
+    if snippet_props.is_empty() { return "" }
+    wrap_default_content(mut m, nodes, props)?
+    return ""
+  }
+  m.draft.append_left(start, "{#snippet $snippet_name($props)}\n${repeat(indent, depth - 2)?}")?
+  m.draft.indent(indent, start, end)
+  let snippet_end = "\n${repeat(indent, depth - 2)?}{/snippet}"
+  // The `{@render}` tag that replaces a `<slot>` would replace the end too.
+  if element.kind == .Slot && !m.a.custom_element { return snippet_end }
+  m.draft.append_left(end, snippet_end)?
+  ""
+}
+
+/// Puts the content for the default slot in a snippet, away from the content for other slots.
+priv fn wrap_default_content(mut m: Migration, nodes: [u32], props: str) fails { Stop } {
+  let depth = m.path.len().to_i64()
+  let indent = m.indent.clone()
+  let inner_start: i64 = 0
+  let inner_end: i64 = 0
+  for id in nodes {
+    let node = m.a.component.node(id)
+    let start = node.start.to_i64()
+    let end = node.end.to_i64()
+    let is_empty = node.data is .Text(_) && runes.js.trim_white_space(m.a.component.data(id)).is_empty()
+    if has_slot(m, id) {
+      if inner_start != 0 && inner_end == 0 { inner_end = start }
+    } else if inner_start == 0 && !is_empty {
+      inner_start = start
+    } else if inner_end != 0 && !is_empty {
+      // More default content after that of a named slot joins the rest. The last character before the
+      // named slot moves too, so that the end of this snippet does not come after the start of that one.
+      let last = inner_end - width_before(m.draft.source, inner_end)
+      m.draft.update(last, inner_end, "")?
+      m.draft.prepend_left(last, m.draft.original(last, inner_end))?
+      m.draft.move_to(start, end, last)?
+    }
+  }
+  if inner_start == 0 { return }
+
+  let end = m.a.component.node(nodes[nodes.len() - 1]).end.to_i64()
+  if inner_end == 0 { inner_end = end }
+  m.draft.append_left(inner_start, "{#snippet children($props)}\n${repeat(indent, depth)?}")?
+  m.draft.indent(indent, inner_start, inner_end)
+  if inner_end < end {
+    m.draft.prepend_left(inner_end, "{/snippet}\n${repeat(indent, depth)?}")?
+  } else {
+    m.draft.prepend_left(inner_end, "${repeat(indent, depth)?}{/snippet}\n${repeat(indent, depth - 1)?}")?
+  }
+}
+
+/// Whether an element is meant for a slot.
+priv fn has_slot(m: Migration, id: u32) -> bool {
+  let .Element(element) = m.a.data(id) else { return false }
+  if !(element.kind is .Regular | .SvelteElement | .Component | .SvelteComponent | .Slot | .SvelteFragment) { return false }
+  m.a.component.siblings(element.attributes).any({ item => m.a.data(item) is .Attribute(attribute) && m.slice(attribute.name) == "slot" })
+}
+
+/// Whether a component gets a prop with a name, set or bound.
+priv fn has_prop(m: Migration, component: runes.template.Element, name: str) -> bool {
+  m.a.component.siblings(component.attributes).any({ item =>
+    match m.a.data(item) {
+      .Attribute(attribute) => m.slice(attribute.name) == name
+      .Directive(directive) => directive.kind == .Bind && m.slice(directive.name) == name
+      _ => false
+    }
+  })
+}
+
+/// Whether an element is the content for a slot with a name.
+priv fn is_for_slot(m: Migration, element: runes.template.Element, name: str) -> bool {
+  m.a.component.siblings(element.attributes).any({ item =>
+    m.a.data(item) is .Attribute(attribute) && m.slice(attribute.name) == "slot" && runes.analyze.text_value(m.a, attribute.value) is .Some(text)
+      && m.text(text) == name
+  })
+}
+
+/// Removes attributes with the white space in front of them, if there is some after them.
+priv fn remove_attribute(mut m: Migration, id: u32, element: runes.template.Element, from: i64, end: i64) fails { Stop } {
+  let start = from
+  let content = m.a.component.first(element.fragment)
+  let until = if content != NONE { m.a.component.node(content).start } else { m.a.component.node(id).end }
+  // Another change can already have removed the attributes after them.
+  let suffix = m.draft.slice(end, until.to_i64())?
+  let rest = std.bytes.of_str(suffix).view_of()
+  if (runes.js.white_space_at(rest, 0) > 0 || rest.starts_with(">") || rest.starts_with("/>")) {
+    start = before_space(m.draft.source, start)
+    // The line break after a comment has to stay.
+    for comment in m.a.component.js.comments {
+      let comment_end = comment.span.end.to_i64()
+      if comment.block || comment_end < start || comment_end >= from { continue }
+      start = comment_end + runes.js.decode(m.draft.source, comment_end.to_u64()).width.to_i64()
+      break
+    }
+  }
+  m.draft.remove(start, end)?
+}
+
+/// Turns a `<slot>` into a `{@render}` tag, and makes a prop for it.
+priv fn migrate_slot(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+  let snippet_end = migrate_slot_usage(mut m, id, element)?
+  if m.a.custom_element { return }
+  let slot_name = "default"
+  let alias: Option<str> = .None
+  let slot_props = "{ "
+  for item in m.a.component.siblings(element.attributes) {
+    match m.a.data(item) {
+      .SpreadAttribute { expression } => slot_props.push("...${m.original_js(expression)}, ")
+      .Attribute(attribute) => {
+        let name = m.slice(attribute.name)
+        if name == "slot" { continue }
+        if name == "name" {
+          // The analysis makes sure that it is text.
+          slot_name = m.text(runes.analyze.text_value(m.a, attribute.value) ?? continue)
+          // A snippet with the same name around the slot, or for it, would hide the prop.
+          let shadowed = is_for_slot(m, element, slot_name)
+          for around in m.elements_around() {
+            if is_for_slot(m, around, slot_name) { shadowed = true }
+          }
+          if shadowed {
+            alias = .Some("${slot_name}_render")
+            m.derived_slots.insert("${slot_name}_render", slot_name.clone())
+          }
+          continue
+        }
+        let value = "true"
+        let parts = runes.analyze.value_parts(m.a, attribute.value)
+        if !parts.is_empty() {
+          m.path.push(.Template(id))
+          for part in parts { visit_template(mut m, .Template(part))? }
+          m.path.truncate(m.path.len() - 1)
+          let start = part_span(m, parts[0]).start.to_i64()
+          let end = part_span(m, parts[parts.len() - 1]).end.to_i64()
+          if m.a.data(parts[0]) is .Text(_) { start -= 1 }
+          if m.a.data(parts[parts.len() - 1]) is .Text(_) { end += 1 }
+          value = m.draft.snip(start, end)?
+        }
+        slot_props.push(if value == name { "$value, " } else { "$name: $value, " })
+      }
+      _ => {}
+    }
+  }
+  slot_props.push("}")
+  if slot_props == "{ }" { slot_props = "" }
+
+  let kind = if slot_props.is_empty() { "import('svelte').Snippet" } else { "import('svelte').Snippet<[any]>" }
+  let name = ""
+  if m.find_slot(.Some(slot_name.clone())) is .Some(existing) {
+    name = m.props[existing].local.clone()
+    if m.props[existing].is_vague {
+      m.props[existing].type_text = kind
+      m.props[existing].is_vague = false
+    }
+  } else {
+    let prop_name = if slot_name == "default" { "children" } else { slot_name.clone() }
+    let made = m.a.generate(m.scope, prop_name)
+    name = m.a.name(made)
+    if name != prop_name { fail slot_error(mut m, if slot_name == "default" { "<slot>" } else { "<slot name=\"$slot_name\">" }, prop_name) }
+    m.props.push(Prop { local: name.clone(), exported: name.clone(), optional: true, slot_name: .Some(slot_name.clone()), type_text: kind })
+  }
+
+  if slot_name == "default" {
+    for around in m.elements_around() {
+      let has_let = m.a.component.siblings(around.attributes).any({ item => m.a.data(item) is .Directive(directive) && directive.kind == .Let })
+      if !has_let { continue }
+      m.derived_slots.insert("${name}_render", name.clone())
+      alias = .Some("${name}_render")
+      break
+    }
+  }
+  if alias is .Some(other) { name = other.clone() }
+
+  let node = m.a.component.node(id)
+  let start = node.start.to_i64()
+  let end = node.end.to_i64()
+  let called = if m.a.legacy.uses_props { "${m.name("props")}.$name" } else { name.clone() }
+  let nodes = m.a.component.siblings(m.a.component.first(element.fragment))
+  if nodes.is_empty() {
+    m.draft.update(start, end, "{@render $called?.($slot_props)}")?
+  } else {
+    visit_template_children(mut m, .Template(id))?
+    m.draft.update(start, m.a.component.node(nodes[0]).start.to_i64(), "{#if $name}{@render $called($slot_props)}{:else}")?
+    m.draft.update(m.a.component.node(nodes[nodes.len() - 1]).end.to_i64(), end, "{/if}")?
+  }
+  if !snippet_end.is_empty() { m.draft.append_left(end, snippet_end)? }
+}
+
+/// Where a part of the value of an attribute is, without the braces.
+priv fn part_span(m: Migration, id: u32) -> runes.js.Span {
+  if m.a.data(id) is .ExpressionTag { expression } { m.a.js(expression).span } else { m.a.component.node(id).span() }
+}
+
+/// The prop that stands for a slot, or the first other prop if there is no name.
+pub fn Migration.find_slot(m: Migration, name: Option<str>) -> Option<u64> {
+  m.props.find_index({ prop => prop.slot_name == name })
+}
+
+/// A name that a variable can have.
+priv fn is_name(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  !bytes.is_empty() && !std.text.is_ascii_digit(bytes[0]) && bytes.all({ byte => is_word(byte) || byte == '$' }) && !runes.analyze.is_reserved(bytes)
+}
+
+priv fn slot_error(mut m: Migration, subject: str, prop_name: str) -> Stop {
+  let binding = m.find(prop_name)
+  if !is_name(prop_name) || binding == NONE { return .Refused("`$subject` cannot be converted to a prop") }
+  let kind = if m.a.scopes.bindings[binding.to_u64()].kind is .Prop | .BindableProp | .RestProp { "prop" } else { "declaration" }
+  .Refused("`$subject` conflicts with the `$prop_name` $kind")
+}

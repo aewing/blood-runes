@@ -91,6 +91,12 @@ pub fn before_white_space(text: [u8], from: u64, end: u64) -> u64 {
   at
 }
 
+/// `text.trim()`
+pub fn trim_white_space(text: [u8]) -> [u8] {
+  let start = after_white_space(text, 0)
+  text[start..before_white_space(text, start, text.len())]
+}
+
 priv fn hex_value(byte: u8) -> u32 {
   if is_digit(byte) { return (byte - '0').to_u32() }
   let lower = byte | 0x20

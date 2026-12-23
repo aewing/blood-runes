@@ -1,0 +1,67 @@
+namespace runes.migrate
+
+/// The modifiers that become functions around the handler, in the order in which Svelte 4 ran them.
+priv const MODIFIERS: [str; 6] = ["preventDefault", "stopPropagation", "stopImmediatePropagation", "self", "trusted", "once"]
+
+/// Turns the `on:` directives of an element into attributes.
+priv fn migrate_events(mut m: Migration, element: runes.template.Element) fails { Stop } {
+  let events: Map<str, Vec<u32>> = Map.new()
+  for id in m.a.component.siblings(element.attributes) {
+    let .Directive(directive) = m.a.data(id) else { continue }
+    if directive.kind != .On { continue }
+    let name = "on${m.slice(directive.name)}"
+    if m.modifiers(directive).any({ modifier => modifier == "capture" }) { name.push("capture") }
+    if !events.contains(name) { events.insert(name.clone(), []) }
+    events.push_entry(name, id)
+  }
+  for name in events.keys() {
+    let handlers: Vec<str> = []
+    let first = NONE
+    for id in events.get_cloned(name) ?? [] {
+      let .Directive(directive) = m.a.data(id) else { continue }
+      let event = m.slice(directive.name)
+      let body = if directive.expression != NONE { m.original_js(directive.expression) } else {
+        m.import_legacy("createBubbler")
+        let bubble = m.name("bubble")
+        let line = "const $bubble = ${m.name("createBubbler")}();"
+        if !m.script_insertions.contains(line) { m.script_insertions.push(line) }
+        "$bubble('$event')"
+      }
+      let modifiers = m.modifiers(directive)
+      for modifier in MODIFIERS {
+        if !modifiers.any({ used => used == modifier }) { continue }
+        m.import_legacy(modifier)
+        body = "${m.name(modifier)}($body)"
+      }
+      let start = m.a.component.node(id).start.to_i64()
+      let end = m.a.component.node(id).end.to_i64()
+      let is_passive = modifiers.any({ used => used == "passive" })
+      if is_passive || modifiers.any({ used => used == "nonpassive" }) {
+        let action = if is_passive { "passive" } else { "nonpassive" }
+        m.import_legacy(action)
+        m.draft.overwrite(start, end, "use:${m.name(action)}={['$event', () => $body]}")?
+        continue
+      }
+      if first == NONE { first = id } else { m.draft.remove(before_space(m.draft.source, start), end)? }
+      handlers.push(body)
+    }
+    if first == NONE { continue }
+    let replacement = if handlers.len() > 1 {
+      m.import_legacy("handlers")
+      "$name={${m.name("handlers")}(${std.text.join(handlers, ", ")})}"
+    } else if handlers[0] == name { "{$name}" } else { "$name={${handlers[0]}}" }
+    let node = m.a.component.node(first)
+    m.draft.overwrite(node.start.to_i64(), node.end.to_i64(), replacement)?
+  }
+}
+
+pub fn Migration.modifiers(m: Migration, directive: runes.template.Directive) -> Vec<str> {
+  let out: Vec<str> = []
+  let bounds = m.a.component.list(directive.modifiers)
+  let i = 0u64
+  while i + 1 < bounds.len() {
+    out.push(m.slice(runes.js.Span { start: bounds[i], end: bounds[i + 1] }))
+    i += 2
+  }
+  out
+}

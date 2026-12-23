@@ -79,7 +79,7 @@ priv fn touch_node(a: Analysis, node: Ref, parent: Ref, outer: u32, mut found: F
 }
 
 /// The children of a node, of whichever tree they are.
-priv fn children_of(a: Analysis, node: Ref) -> Vec<Ref> {
+pub fn children_of(a: Analysis, node: Ref) -> Vec<Ref> {
   let out: Vec<Ref> = []
   let .Template(id) = node else {
     if node is .Js(parent) {

@@ -46,6 +46,7 @@ pub fn Session.program(mut s: Session, start: u32, end: u32) -> u32 fails { Erro
   s.parser.preserve_parens = false
   s.parser.each = false
   s.parser.script = start
+  s.parser.pieces[s.parser.pieces.len() - 1].is_script = true
   let root = try {
     read_next(mut s.parser)?
     let root = parse_top_level(mut s.parser, start)?
@@ -55,6 +56,7 @@ pub fn Session.program(mut s: Session, start: u32, end: u32) -> u32 fails { Erro
   s.parser.length = length
   s.parser.script = 0
   for i in 0..PADDING { s.parser.source[last + i] = covered[i] }
+  end_piece(mut s.parser, root != NONE)
   if root == NONE { fail take_error(mut s.parser) }
   finish_types(mut s.parser, root, first)
   root
@@ -91,7 +93,7 @@ pub fn Session.pattern(mut s: Session, start: u32) -> Parsed fails { Error } {
 pub fn Session.each_expression(mut s: Session, start: u32) -> Parsed fails { Error } {
   let first = s.parser.nodes.len()
   let parsed = piece(mut s, start, .Each)?
-  let after = skip_white_space(s.parser, parsed.end)
+  let after = after_white_space(s.parser.source[..s.parser.length], parsed.end.to_u64())
   if s.parser.source.view_of()[after..after + 2].eq("as") {
     finish_types(mut s.parser, parsed.node, first)
     return parsed
@@ -115,6 +117,7 @@ pub fn Session.each_expression(mut s: Session, start: u32) -> Parsed fails { Err
   join_comments(mut s.parser.attached.trailing, assertion, asserted.a, NONE)
   if root != assertion { move_end(mut s.parser, root, inner.span.end) }
   finish_types(mut s.parser, root, first)
+  s.parser.pieces[s.parser.pieces.len() - 1].end = end.to_u32()
   let count = s.parser.comments.len()
   while count > 0 && s.parser.comments[count - 1].span.start >= end.to_u32() { count -= 1 }
   s.drop_comments(count)
@@ -158,9 +161,9 @@ pub fn Session.type_parameters(mut s: Session, start: u32) -> Parsed fails { Err
 /// Ends parsing and hands over the tree. `root` is chosen by the caller.
 pub fn Session.finish(move s: Session) -> Tree {
   let Session { parser } = move s
-  let Parser { source, length, nodes, extra, numbers, atoms, comments, facts, moved, casts, attached, unsupported, typescript, .. } = move parser
+  let Parser { source, length, nodes, extra, numbers, atoms, comments, facts, moved, casts, pieces, attached, unsupported, typescript, .. } = move parser
   source.truncate(length)
-  Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, casts, attached, unsupported, typescript, root: NONE }
+  Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, casts, pieces, attached, unsupported, typescript, root: NONE }
 }
 
 pub fn Session.node(s: Session, id: u32) -> Node { s.parser.nodes[id.to_u64()] }
@@ -292,6 +295,7 @@ priv fn piece(mut s: Session, start: u32, kind: Piece) -> Parsed fails { Error }
     finish_piece(mut s.parser, node, start, first)?
     Parsed { node, end }
   } catch { Bail {} => Parsed { node: NONE, end: start } }
+  end_piece(mut s.parser, node.node != NONE)
   if node.node == NONE { fail take_error(mut s.parser) }
   let count = s.parser.comments.len()
   if expression && count > 0 { node.end = std.num.max(node.end, s.parser.comments[count - 1].span.end) }
@@ -347,16 +351,6 @@ priv fn check_bindings(mut p: Parser, pattern: u32) fails { Bail } {
       _ => {}
     }
   }
-}
-
-priv fn skip_white_space(p: Parser, start: u32) -> u64 {
-  let at_ = start.to_u64()
-  while at_ < p.length {
-    let scalar = decode(p.source, at_)
-    if !is_space(scalar.value) && !is_line_terminator(scalar.value) { break }
-    at_ += scalar.width
-  }
-  at_
 }
 
 priv fn take_error(mut p: Parser) -> Error {

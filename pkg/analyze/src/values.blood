@@ -100,32 +100,9 @@ priv fn argument(values: [Value], i: u64) -> f64 fails { Thrown } {
   values[i].to_number()
 }
 
-/// Text without the white space around it, as JavaScript sees white space.
-pub fn trim(text: [u8]) -> [u8] {
-  let start = 0u64
-  while start < text.len() {
-    let scalar = runes.js.decode(text, start)
-    if !is_space(scalar.value) { break }
-    start += scalar.width
-  }
-  let end = text.len()
-  while end > start {
-    let at = end - 1
-    while at > start && text[at] & 0xc0 == 0x80 { at -= 1 }
-    if !is_space(runes.js.decode(text, at).value) { break }
-    end = at
-  }
-  text[start..end]
-}
-
-pub fn is_space(c: u32) -> bool {
-  c >= 9 && c <= 13 || c == 32 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f
-    || c == 0x205f || c == 0x3000 || c == 0xfeff
-}
-
 /// `Number(text)`
 priv fn parse_number(text: [u8]) -> f64 {
-  let s = trim(text)
+  let s = runes.js.trim_white_space(text)
   if s.is_empty() { return 0.0 }
   let radix = radix_of(s)
   if radix != 10 { return if digits_end(s, 2, radix) == s.len() && s.len() > 2 { whole(s[2..], radix) } else { std.f64.NAN } }
@@ -194,7 +171,7 @@ priv fn whole(digits: [u8], radix: u32) -> f64 {
 
 /// `Number.parseInt(text, radix)`
 priv fn parse_int(text: [u8], base: f64) -> f64 {
-  let s = trim(text)
+  let s = runes.js.trim_white_space(text)
   let negative = !s.is_empty() && s[0] == '-'
   if !s.is_empty() && (s[0] == '-' || s[0] == '+') { s = s[1..] }
   let radix = to_int32(base)
@@ -291,7 +268,7 @@ priv fn big_from(x: f64) -> std.bigint.BigInt {
 
 /// `BigInt(text)`
 priv fn parse_big(text: [u8]) -> Option<std.bigint.BigInt> {
-  let s = trim(text)
+  let s = runes.js.trim_white_space(text)
   if s.is_empty() { return .Some(std.bigint.BigInt.zero()) }
   let radix = radix_of(s)
   let negative = s[0] == '-'
@@ -497,7 +474,7 @@ priv fn call(name: str, values: [Value]) -> Value fails { Thrown } {
     "Number.isSafeInteger" => .Boolean(first is .Number(x) && x.is_finite() && x.trunc() == x && x.abs() <= 9007199254740991.0)
     "Number.parseFloat" => {
       let text = first.to_text()
-      let s = trim(text)
+      let s = runes.js.trim_white_space(text)
       let end = decimal_end(s)
       .Number(if end == 0 { std.f64.NAN } else { decimal(s[..end]) })
     }

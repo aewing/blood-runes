@@ -1,0 +1,128 @@
+namespace runes.js
+
+// Places in the source, which are bytes here, as JavaScript has them.
+//
+// Svelte counts the lines of a component by `\n` alone. acorn, which gives most nodes their `loc`, also
+// counts a `\r` on its own, U+2028 and U+2029, but only from where it starts to read. So in the rare source
+// that has those, the line of a place depends on who asks.
+
+pub struct Positions {
+  /// The UTF-16 offset of every byte.
+  pub offsets: Vec<u32>
+  /// The byte at which each line starts.
+  lines: Vec<u32>
+  /// The lines as acorn counts them, ordered by place. Empty when they are the same.
+  pieces: Vec<PieceLines> = []
+}
+
+@derive(Copy, Eq, Show)
+pub struct Location {
+  pub line: u32
+  pub column: u32
+  /// The UTF-16 offset.
+  pub character: u32
+}
+
+/// A part of the source that was read as JavaScript, up to the last token that the lexer looked at.
+@derive(Copy)
+priv struct Read {
+  start: u32
+  end: u32
+  is_script: bool = false
+}
+
+priv struct PieceLines {
+  read: Read
+  /// The number of its first line.
+  first: u32
+  /// The byte at which each line starts. That of the first can be in front of the piece.
+  lines: Vec<u32>
+}
+
+pub fn Positions.new(source: [u8]) -> Positions {
+  let lines: Vec<u32> = [0]
+  let at_ = 0u64
+  while std.bytes.find_byte_opt(source[at_..], '\n') is .Some(length) {
+    at_ += length + 1
+    lines.push(at_.to_u32())
+  }
+  Positions { offsets: utf16_offsets(source), lines }
+}
+
+/// Positions that know which parts of the source were read as JavaScript.
+pub fn Tree.positions(tree: Tree) -> Positions {
+  let positions = Positions.new(tree.source)
+  let breaks = other_line_breaks(tree.source)
+  if breaks.is_empty() { return positions }
+  for read in tree.pieces { positions.pieces.push(lines_of(positions, breaks, read)) }
+  positions.pieces.sort_by_key() { piece => piece.read.start }
+  positions
+}
+
+/// Where the lines start that only acorn sees.
+priv fn other_line_breaks(source: [u8]) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for i in 0..source.len() {
+    if source[i] == '\r' && !source[i + 1..].starts_with("\n") { out.push(i.to_u32() + 1) }
+    if source[i] == 0xe2 && is_line_terminator(decode(source, i).value) { out.push(i.to_u32() + 3) }
+  }
+  out
+}
+
+priv fn lines_of(positions: Positions, breaks: [u32], read: Read) -> PieceLines {
+  let line = std.slice.partition_point(positions.lines) { start => start <= read.start }
+  let lines: Vec<u32> = [positions.lines[line - 1]]
+  for start in positions.lines[line..] { if start <= read.end { lines.push(start) } }
+  for start in breaks { if start > read.start && start <= read.end { lines.push(start) } }
+  lines.sort()
+  // Svelte blanks out what is in front of a script, but acorn sees what is in front of an expression.
+  let before = if read.is_script { 0 } else { std.slice.partition_point(breaks) { start => start <= lines[0] } }
+  PieceLines { read, first: (line + before).to_u32(), lines }
+}
+
+/// The UTF-16 offset of a byte. Places past the end of the source count on from it.
+pub fn Positions.offset(positions: Positions, at: u32) -> u32 {
+  let last = positions.offsets.len() - 1
+  let index = std.num.min(at.to_u64(), last)
+  positions.offsets[index] + (at.to_u64() - index).to_u32()
+}
+
+/// A place as Svelte's own code has it.
+pub fn Positions.location(positions: Positions, at: u32) -> Location { positions.located(at, line_among(positions.lines, 1, at)) }
+
+/// A place as it is in the `loc` of a node from acorn, which starts or ends there.
+pub fn Positions.js_location(positions: Positions, at: u32, is_end: bool) -> Location { positions.located(at, positions.js_line_at(at, is_end)) }
+
+/// The number of the line that such a place is on.
+pub fn Positions.js_line(positions: Positions, at: u32, is_end: bool) -> u32 { positions.js_line_at(at, is_end).0 }
+
+/// The number of the line, and where it starts. The name in `{#snippet name(x)}` ends where a piece starts,
+/// but nothing in the piece does.
+priv fn Positions.js_line_at(positions: Positions, at: u32, is_end: bool) -> (u32, u32) {
+  let inside = if is_end { at - std.num.min(at, 1) } else { at }
+  let count = std.slice.partition_point(positions.pieces) { piece => piece.read.start <= inside }
+  if count == 0 || positions.pieces[count - 1].read.end <= inside { return line_among(positions.lines, 1, at) }
+  line_among(positions.pieces[count - 1].lines, positions.pieces[count - 1].first, at)
+}
+
+priv fn line_among(lines: [u32], first: u32, at: u32) -> (u32, u32) {
+  let line = std.slice.partition_point(lines) { start => start <= at }
+  (first + line.to_u32() - 1, lines[line - 1])
+}
+
+priv fn Positions.located(positions: Positions, at: u32, line: (u32, u32)) -> Location {
+  let character = positions.offset(at)
+  Location { line: line.0, column: character - positions.offset(line.1), character }
+}
+
+pub fn utf16_offsets(source: [u8]) -> Vec<u32> {
+  let offsets = Vec.with_capacity<u32>(source.len() + 1)
+  let units: u32 = 0
+  for i in 0..source.len() {
+    let byte = source[i]
+    offsets.push(units)
+    if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2 } else { 1 } }
+  }
+  offsets.push(units)
+  offsets
+}

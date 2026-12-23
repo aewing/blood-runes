@@ -6,7 +6,7 @@ namespace runes.analyze
 priv fn collecting(mut a: Analysis, id: u32, s: State) -> State { State { expression: metadata_of(mut a, id), ..s } }
 
 /// Whether text is empty or only white space, by JavaScript's `trim`.
-priv fn is_blank(text: [u8]) -> bool { skip_space(text, 0) == text.len() }
+priv fn is_blank(text: [u8]) -> bool { runes.js.after_white_space(text, 0) == text.len() }
 
 /// Whether text is empty or only the white space that HTML collapses.
 priv fn is_html_blank(text: [u8]) -> bool { std.slice.all(text) { byte => byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == '\x0c' } }
@@ -79,7 +79,7 @@ priv fn visit_value(mut a: Analysis, value: runes.template.Value, s: State) fail
 }
 
 /// The texts and expressions in the value of an attribute.
-priv fn value_parts(a: Analysis, value: runes.template.Value) -> Vec<u32> {
+pub fn value_parts(a: Analysis, value: runes.template.Value) -> Vec<u32> {
   match value {
     .True => []
     .Expression(first) | .Parts(first) => a.component.siblings(first)
@@ -164,8 +164,12 @@ priv fn check_no_await(a: Analysis, id: u32, expression: u32) fails { runes.diag
   fail runes.diagnostics.errors.illegal_await_expression(node.start, node.end)
 }
 
-/// Blocks and tags have no white space after the `{`.
+/// Blocks and tags have no white space after the `{`, except most of those in components without runes.
 priv fn check_opening(a: Analysis, id: u32, expected: u8) fails { runes.diagnostics.Diagnostic } {
+  if !a.legacy.active { check_brace(a, id, expected)? }
+}
+
+priv fn check_brace(a: Analysis, id: u32, expected: u8) fails { runes.diagnostics.Diagnostic } {
   let start = a.component.node(id).start
   let source = a.component.js.source.view_of()
   if source[start.to_u64() + 1] == expected { return }
@@ -273,6 +277,10 @@ priv fn visit_const(mut a: Analysis, id: u32, declaration: u32, s: State) fails 
 }
 
 priv fn visit_declaration_tag(mut a: Analysis, id: u32, declaration: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  if a.legacy.active && !a.legacy.maybe_runes {
+    let node = a.component.node(id)
+    fail runes.diagnostics.errors.declaration_tag_no_legacy_mode(node.start, node.end)
+  }
   let declarators = a.component.js.list(a.js(declaration).a).to_vec()
   if is_top_level(a, id) {
     for declarator in declarators {
@@ -328,7 +336,7 @@ priv fn local_snippet(a: Analysis, binding: u32) -> u32 {
 }
 
 priv fn visit_render(mut a: Analysis, id: u32, expression: u32, s: State) fails { runes.diagnostics.Diagnostic } {
-  check_opening(a, id, '@')?
+  check_brace(a, id, '@')?
   let call = a.js(expression)
   if call.kind == .Chain { call = a.js(call.a) }
   let callee = a.js(call.a)
@@ -379,14 +387,14 @@ priv fn visit_if(mut a: Analysis, id: u32, block: runes.template.IfBlock, s: Sta
 
 /// Visits the pattern of a block. What it reads can make the block wait, but does not run it again.
 priv fn visit_pattern(mut a: Analysis, pattern: u32, metadata: u32, s: State) fails { runes.diagnostics.Diagnostic } {
-  if a.js(pattern).kind == .Identifier { return visit_js(mut a, pattern, s)? }
+  if a.js(pattern).kind == .Identifier || a.legacy.active { return visit_js(mut a, pattern, s)? }
   let expression = new_metadata(mut a)
   visit_js(mut a, pattern, State { expression, ..s })?
   for binding in a.expressions[expression.to_u64()].references.clone() { add_once(mut a.expressions[metadata.to_u64()].references, binding) }
 }
 
 priv fn visit_each(mut a: Analysis, id: u32, block: runes.template.EachBlock, s: State) fails { runes.diagnostics.Diagnostic } {
-  check_opening(a, id, '#')?
+  check_brace(a, id, '#')?
   warn_if_blank(mut a, block.body)
   warn_if_blank(mut a, block.fallback)
   let node = a.component.node(id)
@@ -407,6 +415,7 @@ priv fn visit_each(mut a: Analysis, id: u32, block: runes.template.EachBlock, s:
   visit_fragment(mut a, block.body, s)?
   visit_js(mut a, block.key, s)?
   visit_fragment(mut a, block.fallback, s)?
+  if a.legacy.active { mark_list_as_state(mut a, block.pattern, inner.expression, s.scope) }
   mark_dynamic(mut a, .Template(id))
 }
 
@@ -422,8 +431,8 @@ priv fn visit_await_block(mut a: Analysis, id: u32, block: runes.template.AwaitB
   warn_if_blank(mut a, block.fulfilled)
   warn_if_blank(mut a, block.rejected)
   check_opening(a, id, '#')?
-  if block.value != NONE { check_branch(a, block.value, ":then")? }
-  if block.error != NONE { check_branch(a, block.error, ":catch")? }
+  if block.value != NONE && !a.legacy.active { check_branch(a, block.value, ":then")? }
+  if block.error != NONE && !a.legacy.active { check_branch(a, block.error, ":catch")? }
   mark_dynamic(mut a, .Template(id))
   let inner = collecting(mut a, id, s)
   visit_js(mut a, block.expression, inner)?
@@ -439,19 +448,12 @@ priv fn check_branch(a: Analysis, pattern: u32, word: str) fails { runes.diagnos
   let start = a.js(pattern).span.start
   let from = before_units(a.component.js.source, start, 10)
   let text = a.component.js.source[from.to_u64()..start.to_u64()]
-  let end = without_space(text)
+  let end = runes.js.before_white_space(text, 0, text.len())
   if end == text.len() || !text[..end].ends_with(word) { return }
   let before = text[..end - word.len()]
-  let brace = without_space(before)
+  let brace = runes.js.before_white_space(before, 0, before.len())
   if brace == before.len() || brace == 0 || before[brace - 1] != '{' { return }
   fail runes.diagnostics.errors.block_unexpected_character(from, start, ":")
-}
-
-/// The length of a text without the white space at its end.
-priv fn without_space(text: [u8]) -> u64 {
-  let end = text.len()
-  while end > 0 && std.text.is_ascii_space(text[end - 1]) { end -= 1 }
-  end
 }
 
 priv fn visit_snippet(mut a: Analysis, id: u32, block: runes.template.SnippetBlock, s: State) fails { runes.diagnostics.Diagnostic } {

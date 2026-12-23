@@ -38,7 +38,7 @@ pub fn print(words: [u8], texts: [u8], indent: [u8], ask: bool, added: [u8], add
         if stop.code != "" { w.field_str("code", stop.code) }
       }
     } else if !ask {
-      let printed = runes.print.render(p.w, .None, indent)
+      let printed = runes.print.render(p.w, indent)
       w.key("code")
       runes.js.write_text(mut w, printed.code)
       w.field_str("mappings", std.text.from_utf8_lossy(printed.mappings))

@@ -1,0 +1,362 @@
+namespace runes.analyze
+
+// What Svelte's analysis does for components without runes. Only `runes.migrate` asks for it, with
+// `Options.migrate`, because it has to know what the old syntax means. The compiler never gets here:
+// it has runes mode only.
+
+/// A `$:` statement.
+pub struct Reactive {
+  /// The statement in the JavaScript tree.
+  pub node: u32
+  /// The bindings that it assigns to and those that it reads, each once.
+  pub assignments: Vec<u32> = []
+  pub dependencies: Vec<u32> = []
+}
+
+pub struct Legacy {
+  /// Whether the component is in the old mode. The rest only means something if it is.
+  pub active: bool = false
+  /// Nothing says that it is not a component with runes either.
+  priv maybe_runes: bool = false
+  pub uses_props: bool = false
+  pub uses_rest_props: bool = false
+  /// Whether the props can be set from outside, on the component itself.
+  pub accessors: bool = false
+  /// In the order in which they run.
+  pub statements: Vec<Reactive> = []
+  /// Whether the walk is in the last of the statements.
+  priv in_statement: bool = false
+}
+
+/// An error of JavaScript that Svelte's analysis runs into. The compiler has no use for those, but the
+/// migration puts every error in the code. It has the kind of error in the place of a code.
+priv fn crash(kind: str, message: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.Diagnostic { code: kind.clone(), message: message.clone(), start: runes.diagnostics.NOWHERE, end: runes.diagnostics.NOWHERE }
+}
+
+/// Whether an error is one of those.
+pub fn is_crash(code: str) -> bool { code == "Error" || code == "TypeError" }
+
+/// Svelte looks for a constructor around `this.name = $state()`, without a check that there is enough
+/// around it.
+priv fn check_depth(a: Analysis, assignment: Ref) fails { runes.diagnostics.Diagnostic } {
+  if !(assignment is .Js(id)) || !is_field_assignment(a, id) { return }
+  let around = assignment
+  for _ in 0..4 { around = a.parent(around) }
+  if around is .None { fail crash("TypeError", "Cannot read properties of undefined (reading 'type')") }
+}
+
+/// Whether the component itself asks for the old mode.
+priv fn refuses_runes(a: Analysis) -> bool { a.options.migrate && a.component.options.runes == .Some(false) }
+
+/// Decides whether the component has runes. If it hasn't, finds out which variables are props or state.
+priv fn find_mode(mut a: Analysis) {
+  let runes = a.component.options.runes ?? {
+    a.scopes.scopes[a.scopes.module.to_u64()].references.keys().any({ name => is_rune_name(a.name(name)) }) || has_top_level_await(a)
+  }
+  a.legacy.active = !runes
+  a.legacy.accessors = a.custom_element || !runes && a.component.options.accessors == .Some(true)
+  if runes { return }
+  a.legacy.maybe_runes = a.component.options.runes is .None && first_use(mut a, "$$$$props") == NONE && first_use(mut a, "$$$$restProps") == NONE
+  let instance = a.scopes.instance
+  for id in bindings_in(a, instance) {
+    if a.scopes.bindings[id.to_u64()].kind != .StoreSub { continue }
+    let store = find_binding(a, instance, a.text(a.scopes.bindings[id.to_u64()].name)[1..]).to_u64()
+    let found = a.scopes.bindings.get_view(store) ?? continue
+    if found.kind == .Normal && found.declaration == .Let && found.reassigned { a.scopes.bindings[store].kind = .State }
+  }
+  find_exported_props(mut a)
+  for id in bindings_in(a, instance) {
+    let i = id.to_u64()
+    if a.scopes.bindings[i].kind != .Normal || !a.scopes.bindings[i].updated() { continue }
+    let own = a.scopes.bindings[i].node
+    if a.scopes.bindings[i].references.any({ used => used != own && is_reactive_place(a, used) }) { a.scopes.bindings[i].kind = .State }
+  }
+  mark_changed_lists(mut a)
+}
+
+priv fn bindings_in(a: Analysis, scope: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for name in a.scopes.scopes[scope.to_u64()].declarations.keys_view() {
+    if a.scopes.scopes[scope.to_u64()].declarations.lookup(name) is .Some(binding) { out.push(binding) }
+  }
+  out
+}
+
+/// Whether the instance script or the template has an `await` outside of functions.
+priv fn has_top_level_await(a: Analysis) -> bool {
+  let instance = program(a, a.component.instance)
+  for i in 1..a.scopes.parents.len() {
+    let node = a.component.js.nodes[i]
+    if node.kind != .Await && !(node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT)) { continue }
+    let around = Ref.Js(i.to_u32())
+    let in_function = false
+    loop {
+      let parent = a.parent(around)
+      if parent is .None { break }
+      around = parent
+      if kind_of(a, around).is_function() { in_function = true }
+    }
+    if !in_function && (around is .Template(_) || around == instance) { return true }
+  }
+  false
+}
+
+/// `export let` and `export { name }` make props.
+priv fn find_exported_props(mut a: Analysis) {
+  let .Js(program) = program(a, a.component.instance) else { return }
+  let instance = a.scopes.instance
+  for id in a.component.js.list(a.js(program).a).to_vec() {
+    let statement = a.js(id)
+    if statement.kind == .Labeled { a.legacy.maybe_runes = false }
+    if statement.kind != .ExportNamed { continue }
+    let declaration = a.js(statement.a)
+    if statement.a != NONE {
+      if declaration.kind != .VariableDeclaration || declaration.op == .Const { continue }
+      if declaration.op == .Let { a.legacy.maybe_runes = false }
+      for declarator in a.component.js.list(declaration.a).to_vec() {
+        for name in a.component.js.identifiers(a.js(declarator).a) {
+          a.scopes.bindings[a.scopes.get(instance, a.js(name).a).to_u64()].kind = .BindableProp
+        }
+      }
+      continue
+    }
+    if statement.b == NONE { continue }
+    for specifier in a.component.js.list(statement.b).to_vec() {
+      let local = a.js(a.js(specifier).a)
+      let exported = a.js(a.js(specifier).b)
+      if local.kind != .Identifier { continue }
+      let i = a.scopes.get(instance, local.a).to_u64()
+      if i != 0 && a.scopes.bindings[i].declaration == .Let { a.legacy.maybe_runes = false }
+      if exported.kind != .Identifier || i == 0 || !(a.scopes.bindings[i].declaration is .Let | .Var) { continue }
+      a.scopes.bindings[i].kind = .BindableProp
+      if exported.a != local.a { a.scopes.bindings[i].alias = .Some(exported.a) }
+    }
+  }
+}
+
+/// Whether an identifier is in the template or in a `$:` statement, where a change has to show.
+priv fn is_reactive_place(a: Analysis, used: u32) -> bool {
+  let below = Ref.Js(used)
+  let top = Ref.None
+  loop {
+    let parent = a.parent(below)
+    if parent is .None { break }
+    if parent is .Template(_) { return true }
+    top = below
+    below = parent
+  }
+  top is .Js(statement) && a.js(statement).kind == .Labeled && a.text(a.js(a.js(statement).a).a).eq("$$")
+}
+
+/// If the items of an `{#each}` block are changed, the list is too.
+priv fn mark_changed_lists(mut a: Analysis) {
+  for i in 1..a.component.nodes.len() {
+    let id = i.to_u32()
+    let .EachBlock(block) = a.data(id) else { continue }
+    let scope = a.scopes.at(.Template(id))
+    if scope == NONE || !bindings_in(a, scope).any({ binding => a.scopes.bindings[binding.to_u64()].updated() }) { continue }
+    mark_changed(mut a, block.expression, NONE, a.scopes.parent(scope))
+  }
+}
+
+priv fn mark_changed(mut a: Analysis, id: u32, parent: u32, around: u32) {
+  let own = a.scopes.at(.Js(id))
+  let scope = if own != NONE { own } else { around }
+  let node = a.js(id)
+  if node.kind == .Identifier && (parent == NONE || a.component.js.is_reference(id, parent)) {
+    let i = a.scopes.get(scope, node.a).to_u64()
+    if i != 0 && a.scopes.bindings[i].kind == .Normal && !(a.scopes.bindings[i].declaration is .Import | .Function) {
+      a.scopes.bindings[i].kind = .State
+      a.scopes.bindings[i].mutated = true
+    }
+  }
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { mark_changed(mut a, child, id, scope) }
+}
+
+/// `$$props` and `$$restProps` are variables of the instance.
+priv fn declare_legacy_names(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  for name in ["$$$$props", "$$$$restProps"] {
+    let node = make_identifier(mut a, name, runes.js.Span.nowhere(), .None)
+    let _ = a.declare(a.scopes.instance, node, .RestProp, .Synthetic, .None)?
+  }
+}
+
+/// Notes the use of `$$props` and `$$restProps`.
+priv fn note_legacy_name(mut a: Analysis, name: u32) {
+  if a.text(name).eq("$$$$props") { a.legacy.uses_props = true }
+  if a.text(name).eq("$$$$restProps") { a.legacy.uses_rest_props = true }
+}
+
+/// Adds what an assignment, or `a.b++`, changes to the `$:` statement around it.
+priv fn note_assignment(mut a: Analysis, id: u32, scope: u32) {
+  if !a.legacy.in_statement { return }
+  let node = a.js(id)
+  let names = a.component.js.identifiers(node.a)
+  if node.kind == .Update {
+    let object = a.component.js.object(node.a)
+    names = if object == NONE { [] } else { [object] }
+  }
+  let last = a.legacy.statements.len() - 1
+  for name in names {
+    let binding = a.scopes.get(scope, a.js(name).a)
+    if binding != NONE { add_once(mut a.legacy.statements[last].assignments, binding) }
+  }
+}
+
+priv fn visit_legacy_label(mut a: Analysis, id: u32, s: State) fails { runes.diagnostics.Diagnostic } {
+  if a.text(a.js(a.js(id).a).a).eq("$$") && s.section == .Instance && kind_of(a, a.parent(.Js(id))) == .Program {
+    a.legacy.statements.push(Reactive { node: id })
+    a.legacy.in_statement = true
+    visit_js_children(mut a, id, State { depth: a.scopes.depth(s.scope) + 1, ..s })?
+    a.legacy.in_statement = false
+    let last = a.legacy.statements.len() - 1
+    a.legacy.statements[last].dependencies = dependencies_of(a, s.scope)
+  }
+  visit_js_children(mut a, id, s)?
+}
+
+/// Every variable that a scope uses, except those that are only assigned to with `=`.
+priv fn dependencies_of(a: Analysis, scope: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for name in a.scopes.scopes[scope.to_u64()].references.keys_view() {
+    let binding = a.scopes.get(scope, name)
+    if binding == NONE { continue }
+    let uses = a.scopes.scopes[scope.to_u64()].references.get_view(name) ?? continue
+    if uses.any({ used => !is_assigned(a, used) }) { out.push(binding) }
+  }
+  out
+}
+
+/// Whether an identifier, or a member of it, is what a `=` assigns to.
+priv fn is_assigned(a: Analysis, used: u32) -> bool {
+  let left = Ref.Js(used)
+  let parent = a.parent(left)
+  while kind_of(a, parent) is .Member | .Index {
+    left = parent
+    parent = a.parent(parent)
+  }
+  parent is .Js(p) && a.js(p).kind == .Assign && a.js(p).op == .None && left == .Js(a.js(p).a)
+}
+
+/// The dependencies of the last statement that declares a variable by assigning to it.
+priv fn legacy_dependencies(a: Analysis, binding: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for statement in a.legacy.statements {
+    let body = a.js(a.js(statement.node).b)
+    if body.kind != .ExpressionStatement || a.js(body.a).kind != .Assign { continue }
+    let left = a.js(body.a).a
+    let names = a.component.js.identifiers(left)
+    if a.js(left).kind is .Member | .Index && a.component.js.object(left) != NONE { names = [a.component.js.object(left)] }
+    let scope = a.scopes.at(.Js(statement.node))
+    if names.any({ name => a.scopes.get(scope, a.js(name).a) == binding }) { out = statement.dependencies.clone() }
+  }
+  out
+}
+
+/// If the items of a list are changed, everything that the list is made from is state.
+priv fn mark_list_as_state(mut a: Analysis, pattern: u32, expression: u32, scope: u32) {
+  if pattern == NONE { return }
+  let mutated = a.component.js.identifiers(pattern).any({ name =>
+    let binding = a.scopes.get(scope, a.js(name).a)
+    binding != NONE && a.scopes.bindings[binding.to_u64()].mutated
+  })
+  if !mutated { return }
+  let found: Vec<u32> = []
+  for binding in a.expressions[expression.to_u64()].dependencies {
+    if a.scopes.bindings[binding.to_u64()].declaration != .Function { add_sources(a, binding, mut found) }
+  }
+  for binding in found {
+    let i = binding.to_u64()
+    if a.scopes.bindings[i].kind == .Normal && a.scopes.bindings[i].declaration is .Const | .Let | .Var { a.scopes.bindings[i].kind = .State }
+  }
+}
+
+priv fn add_sources(a: Analysis, binding: u32, mut out: Vec<u32>) {
+  if out.contains(binding) { return }
+  out.push(binding)
+  if a.scopes.bindings[binding.to_u64()].kind != .LegacyReactive { return }
+  for source in legacy_dependencies(a, binding) { add_sources(a, source, mut out) }
+}
+
+/// Runes without the `$props` and the like that make them runes.
+priv fn check_legacy_declarator(a: Analysis, value: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let call = a.js(value)
+  if call.kind != .Call || a.js(call.a).kind != .Identifier { return }
+  let name = a.js(call.a).a
+  if !(a.text(name).eq("$$state") || a.text(name).eq("$$derived") || a.text(name).eq("$$props")) { return }
+  let binding = a.scopes.get(scope, name)
+  if binding != NONE && a.scopes.bindings[binding.to_u64()].kind == .StoreSub { return }
+  fail runes.diagnostics.errors.rune_invalid_usage(call.span.start, call.span.end, a.name(name))
+}
+
+/// Puts the `$:` statements in the order in which they run: after those that give them their values.
+priv fn order_statements(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let edges: Map<u32, Vec<u32>> = Map.new()
+  for statement in a.legacy.statements {
+    for assigned in statement.assignments {
+      for used in statement.dependencies {
+        if statement.assignments.contains(used) { continue }
+        let from = a.scopes.bindings[assigned.to_u64()].name
+        let to = a.scopes.bindings[used.to_u64()].name
+        if !edges.contains(from) { edges.insert(from, []) }
+        if !edges.contains(to) { edges.insert(to, []) }
+        edges.push_entry(from, to)
+      }
+    }
+  }
+  let visited = std.IdSet.new()
+  let cycle: Vec<u32> = []
+  for name in edges.keys() {
+    let path: Vec<u32> = []
+    if !visited.contains(name) { find_cycle(edges, name, mut visited, mut path, mut cycle) }
+  }
+  if cycle.len() > 0 {
+    let names: Vec<str> = []
+    for name in cycle { names.push(a.name(name)) }
+    let first = assigning(a, cycle[0])[0]
+    let span = a.js(a.legacy.statements[first].node).span
+    fail runes.diagnostics.errors.reactive_declaration_cycle(span.start, span.end, join_words(names, " → "))
+  }
+  let order: Vec<u64> = []
+  for i in 0..a.legacy.statements.len() { add_in_order(a, i, mut order) }
+  let sorted: Vec<Reactive> = []
+  for i in order {
+    let Reactive { node, assignments, dependencies } = a.legacy.statements[i]
+    sorted.push(Reactive { node, assignments: assignments.clone(), dependencies: dependencies.clone() })
+  }
+  a.legacy.statements = sorted
+}
+
+/// Looks for a way from a name back to one on the path to it. Keeps the first that it finds.
+priv fn find_cycle(edges: Map<u32, Vec<u32>>, name: u32, mut visited: std.IdSet, mut path: Vec<u32>, mut cycle: Vec<u32>) {
+  let _ = visited.insert(name)
+  path.push(name)
+  for next in edges.get_cloned(name) ?? [] {
+    if !visited.contains(next) { find_cycle(edges, next, mut visited, mut path, mut cycle) } else if path.contains(next) && cycle.is_empty() {
+      cycle = path.clone()
+      cycle.push(next)
+    }
+  }
+  path.truncate(path.len() - 1)
+}
+
+/// The statements that assign to a variable with a name.
+priv fn assigning(a: Analysis, name: u32) -> Vec<u64> {
+  let out: Vec<u64> = []
+  for i in 0..a.legacy.statements.len() {
+    if a.legacy.statements[i].assignments.any({ binding => a.scopes.bindings[binding.to_u64()].name == name }) { out.push(i) }
+  }
+  out
+}
+
+priv fn add_in_order(a: Analysis, index: u64, mut order: Vec<u64>) {
+  if order.contains(index) { return }
+  for binding in a.legacy.statements[index].dependencies {
+    if a.legacy.statements[index].assignments.contains(binding) { continue }
+    for earlier in assigning(a, a.scopes.bindings[binding.to_u64()].name) { add_in_order(a, earlier, mut order) }
+  }
+  if !order.contains(index) { order.push(index) }
+}

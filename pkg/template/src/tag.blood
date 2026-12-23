@@ -103,9 +103,7 @@ priv fn read_pattern(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic 
 
 /// Whether only white space stands before the closing brace.
 priv fn at_closing_brace(p: Parser) -> bool {
-  let i = p.index
-  while i < p.source.len() && is_white_space_at(p.source, i) { i += if p.source[i] < 0x80 { 1 } else { runes.js.decode(p.source, i).width } }
-  byte_at(p, i) == '}'
+  byte_at(p, runes.js.after_white_space(p.source, p.index)) == '}'
 }
 
 priv fn parse_open(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
@@ -424,7 +422,7 @@ priv fn declarator_end(p: Parser, init_end: u32) -> u32 {
       continue
     }
     let before = previous_scalar(p, end)
-    if !is_white_space(before.value) { break }
+    if !runes.js.is_white_space(before.value) { break }
     end -= before.width.to_u32()
   }
   end

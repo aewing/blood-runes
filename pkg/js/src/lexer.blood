@@ -137,7 +137,7 @@ priv fn skip_trivia(p: Parser, from: u64) -> u64 {
       continue
     }
     let scalar = decode(p.source, at)
-    if !is_space(scalar.value) && !is_line_terminator(scalar.value) { break }
+    if !is_white_space(scalar.value) { break }
     at += scalar.width
   }
   at

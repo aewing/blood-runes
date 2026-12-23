@@ -2,15 +2,14 @@ namespace runes.print
 
 /// Prints the tree the way esrap prints the same tree.
 pub fn print(tree: runes.js.Tree) -> Printed {
-  let w = Printer { bindings: Map.new() }
+  let w = Printer { bindings: Map.new(), positions: .Some(tree.positions()) }
   if tree.comments.len() > 0 {
-    w.lines = find_lines(tree.source)
     for comment in tree.comments {
       if is_type_comment(tree, comment) { w.casts = true }
     }
   }
   visit(tree, mut w, tree.root)
-  render(w, .Some(runes.js.Positions.new(tree.source)), "\t")
+  render(w, "\t")
 }
 
 priv fn visit(tree: runes.js.Tree, mut w: Printer, id: u32) {
@@ -24,7 +23,7 @@ priv fn visit(tree: runes.js.Tree, mut w: Printer, id: u32) {
   w.parent = id
   mark(mut w, node.span.start, 0)
   print_node(tree, mut w, id, node)
-  mark(mut w, tree.mapped_end(id), 0)
+  mark_end(mut w, tree.mapped_end(id), 0)
   w.parent = outer
   for _ in 0..casts { write(mut w, ")") }
 }
@@ -35,7 +34,7 @@ priv fn visit_wrapped(tree: runes.js.Tree, mut w: Printer, id: u32, wrapped: boo
   write(mut w, "(")
   visit(tree, mut w, id)
   write(mut w, ")")
-  mark(mut w, tree.mapped_end(id), 0)
+  mark_end(mut w, tree.mapped_end(id), 0)
 }
 
 priv fn start_of(tree: runes.js.Tree, id: u32) -> u32 { if id == runes.js.NONE { NOWHERE } else { tree.node(id).span.start } }
@@ -131,7 +130,7 @@ priv fn print_block(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
     append(mut w, part)
     layout(mut w, DEDENT | NEWLINE)
   }
-  mark(mut w, node.span.end, -1)
+  mark_end(mut w, node.span.end, -1)
   write(mut w, "}")
 }
 
@@ -286,12 +285,12 @@ priv fn print_property(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node)
     write(mut w, "[")
     mark(mut w, key.span.start, 0)
     write(mut w, "'__proto__'")
-    mark(mut w, key.span.end, 0)
+    mark_end(mut w, key.span.end, 0)
     write(mut w, "]")
   } else if short && key.kind == .Identifier {
     mark(mut w, key.span.start, 0)
     write(mut w, tree.text(key.a))
-    mark(mut w, key.span.end, 0)
+    mark_end(mut w, key.span.end, 0)
   } else {
     print_key(tree, mut w, node)
   }
@@ -514,7 +513,7 @@ priv fn print_if(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
     visit(tree, mut w, node.b)
     layout(mut w, DEDENT | NEWLINE)
     write(mut w, "}")
-    mark(mut w, end_of(tree, node.b), 0)
+    mark_end(mut w, end_of(tree, node.b), 0)
   } else {
     visit(tree, mut w, node.b)
   }
@@ -532,7 +531,7 @@ priv fn print_for(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
     if init.kind == .VariableDeclaration {
       mark(mut w, init.span.start, 0)
       print_declaration(tree, mut w, init, true)
-      mark(mut w, init.span.end, 0)
+      mark_end(mut w, init.span.end, 0)
     } else {
       visit_wrapped(tree, mut w, head[0], contains_in(tree, head[0]))
     }
@@ -552,7 +551,7 @@ priv fn print_for_each(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node)
   if left.kind == .VariableDeclaration {
     mark(mut w, left.span.start, 0)
     print_declaration(tree, mut w, left, false)
-    mark(mut w, left.span.end, 0)
+    mark_end(mut w, left.span.end, 0)
   } else {
     visit(tree, mut w, node.a)
   }
@@ -597,7 +596,7 @@ priv fn print_node(tree: runes.js.Tree, mut w: Printer, id: u32, node: runes.js.
     .Empty => write(mut w, ";")
     .Debugger => {
       write(mut w, "debugger")
-      mark(mut w, node.span.end, 0)
+      mark_end(mut w, node.span.end, 0)
       write(mut w, ";")
     }
     .ExpressionStatement => {
@@ -847,7 +846,7 @@ priv fn print_node(tree: runes.js.Tree, mut w: Printer, id: u32, node: runes.js.
       let (object, property) = if node.op == .NewTarget { ("new", "target") } else { ("import", "meta") }
       keyword(mut w, object, node)
       write(mut w, ".")
-      mark(mut w, node.span.end, -property.len().to_i32())
+      mark_end(mut w, node.span.end, -property.len().to_i32())
       write(mut w, property)
     }
     // Only acorn-typescript accepts type parameters without a function, as in `f(<T>)`. They get into the
@@ -867,7 +866,7 @@ priv fn print_node(tree: runes.js.Tree, mut w: Printer, id: u32, node: runes.js.
       write(mut w, tree.source[node.span.start.to_u64()..after - name.len()])
       mark(mut w, node.span.start, 0)
       write(mut w, name)
-      mark(mut w, node.span.end, 0)
+      mark_end(mut w, node.span.end, 0)
       write(mut w, tree.source[after..node.span.end.to_u64()])
     }
     _ => write(mut w, tree.slice(node.span))

@@ -18,11 +18,11 @@ priv fn find_attached(code: [u8], is_script: bool) -> Option<Attached> {
     let is_line = code[at] == '/'
     if !(is_line && is_script || code[at] == '*') { continue }
     if at + 1 >= code.len() || !(code[at + 1] is '#' | '@') { continue }
-    let word = skip_space(code, at + 2)
+    let word = runes.js.after_white_space(code, at + 2)
     if !code[word..].starts_with(b"sourceMappingURL") { continue }
-    let equals = skip_space(code, word + 16)
+    let equals = runes.js.after_white_space(code, word + 16)
     if equals >= code.len() || code[equals] != '=' { continue }
-    let url = skip_space(code, equals + 1)
+    let url = runes.js.after_white_space(code, equals + 1)
     if is_line {
       let end = skip_word(code, url)
       return .Some(Attached { start, end, url: code[url..end].to_vec() })
@@ -30,7 +30,7 @@ priv fn find_attached(code: [u8], is_script: bool) -> Option<Attached> {
     // The other kind only counts at the very end.
     if !code.ends_with(b"*/") || url + 2 > code.len() { continue }
     let end = skip_word(code[0..code.len() - 2], url)
-    if skip_space(code, end) == code.len() - 2 { return .Some(Attached { start, end: code.len(), url: code[url..end].to_vec() }) }
+    if runes.js.after_white_space(code, end) == code.len() - 2 { return .Some(Attached { start, end: code.len(), url: code[url..end].to_vec() }) }
   }
   .None
 }

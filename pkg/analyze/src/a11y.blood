@@ -93,7 +93,7 @@ priv fn split_spaces(text: str) -> Vec<str> {
   let start = 0u64
   let i = 0u64
   while i < bytes.len() {
-    let end = skip_space(bytes, i)
+    let end = runes.js.after_white_space(bytes, i)
     if end == i {
       i += runes.js.decode(bytes, i).width
       continue
@@ -255,7 +255,7 @@ priv fn has_media_attribute(a: Analysis, c: Checked, name: str, scope: u32) -> b
 }
 
 priv fn is_valid_autocomplete(value: str) -> bool {
-  let tokens = split_spaces(std.text.lower(value.trim()))
+  let tokens = split_spaces(std.text.lower(std.text.from_utf8_lossy(runes.js.trim_white_space(value))))
   let i = 0u64
   if tokens[0].starts_with("section-") { i += 1 }
   if i < tokens.len() && in_words(ADDRESS_TYPE_TOKENS, tokens[i]) { i += 1 }

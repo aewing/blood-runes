@@ -53,7 +53,7 @@ pub fn Context.client_dynamic_element(mut c: Context, id: u32, element: runes.te
   let meta = c.meta(id)
   let expression = match element.this {
     .Expression(tag) => c.visit(tag, s)
-    .Text(text) => c.string(c.a.component.data(text).to_vec())
+    .Text(text) => c.tag_name(text)
     .None => NONE
   }
   let tag = c.thunk(if c.awaits(meta) { c.get_value(c.id("$$$$tag")) } else { expression })

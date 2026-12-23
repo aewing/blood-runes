@@ -19,6 +19,8 @@ pub const BLANK: u8 = 32
 pub const EMPTY: u8 = 64
 /// Tells where in the source the text that follows is, or the text before ends.
 priv const MARK: u8 = 128
+/// Goes with `MARK` when a node ends at the place.
+priv const END: u8 = 1
 
 /// Marks a position the source does not have, for nodes the compiler made.
 priv const NOWHERE: u32 = runes.js.NOWHERE
@@ -54,7 +56,8 @@ pub struct Printer {
   items: Vec<Item> = []
   parent: u32 = 0
   comment: u64 = 0
-  lines: Vec<u32> = []
+  /// Without them, the marks are lines and columns.
+  positions: Option<runes.js.Positions> = .None
   casts: bool = false
   bindings: Map<u32, bool>
 }
@@ -78,6 +81,11 @@ pub fn utf16_length(text: [u8]) -> u64 {
 /// Maps this point of the output to a place in the source, `shift` columns further.
 priv fn mark(mut w: Printer, place: u32, shift: i32) {
   if place != NOWHERE { w.breaks.push(Break { at: w.text.len(), flags: MARK, place, shift }) }
+}
+
+/// The same for the end of a node.
+priv fn mark_end(mut w: Printer, place: u32, shift: i32) {
+  if place != NOWHERE { w.breaks.push(Break { at: w.text.len(), flags: MARK | END, place, shift }) }
 }
 
 /// Maps this point of the output to a line, from 1, and a column of the source. A printer has either
@@ -193,8 +201,8 @@ pub struct Printed {
   pub mappings: Vec<u8>
 }
 
-/// The text with its layout. Without `positions`, the marks are lines and columns.
-pub fn render(w: Printer, positions: Option<runes.js.Positions>, indent: [u8]) -> Printed {
+/// The text with its layout.
+pub fn render(w: Printer, indent: [u8]) -> Printed {
   let o = Output { out: Vec.with_capacity<u8>(w.text.len() + w.breaks.len() * 2) }
   let from = 0u64
   for step in w.breaks {
@@ -206,8 +214,8 @@ pub fn render(w: Printer, positions: Option<runes.js.Positions>, indent: [u8]) -
     if step.flags & MARK != 0 {
       let line = step.place.to_u64()
       let column = 0i64
-      if positions is .Some(positions) {
-        let location = positions.location(step.place)
+      if w.positions is .Some(positions) {
+        let location = positions.js_location(step.place, step.flags & END != 0)
         line = location.line.to_u64()
         column = location.column.to_i64()
       }

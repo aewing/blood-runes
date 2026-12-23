@@ -1,0 +1,33 @@
+namespace runes.compiler
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct MigrateRequest {
+  pub filename: Option<str> = .None
+  pub use_ts: bool = false
+}
+
+/// Turns a component for Svelte 4 into one for Svelte 5, like Svelte's `migrate`. The answer is the code,
+/// whether it has comments about what is left to do, and what went wrong if that was not expected.
+pub fn migrate(source: [u8], request: MigrateRequest) -> Vec<u8> {
+  let runes.migrate.Migrated { code, has_task, failure } = runes.migrate.migrate(source, request.filename, request.use_ts)
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    w.key("code")
+    runes.js.write_text(mut w, std.bytes.of_str(code))
+    w.field_bool("hasTask", has_task)
+    match failure {
+      .None => {}
+      .Some(.Invalid { error, source: checked }) => {
+        w.key("failure")
+        let file = shown_file(Request { filename: request.filename.clone(), generate: "none" }, false)
+        write_problem(mut w, problem(checked, runes.js.Positions.new(checked), error, file))
+      }
+      .Some(.Crashed { kind, message }) => w.field_object("failure") { mut w =>
+        w.field_str("kind", kind)
+        w.field_str("message", message)
+      }
+    }
+  }
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}

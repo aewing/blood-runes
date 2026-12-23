@@ -121,8 +121,12 @@ jobs:
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --damage --seed $seed; done
+      - run: for seed in $(seq 1 30); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
+      - run: for seed in $(seq 1 10); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --damage --seed $seed; done
       - run: for seed in 1 2 3; do node tests/preprocess.mjs "$SVELTE" "$SVELTE/tests" --random 5000 --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
+      - run: node tests/migrate.mjs "$SVELTE" "$SVELTE/tests"
+      - run: for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
   suites:

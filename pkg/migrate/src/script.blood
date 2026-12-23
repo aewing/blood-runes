@@ -1,0 +1,376 @@
+namespace runes.migrate
+
+// The walk through the instance script.
+
+priv fn visit_script_children(mut m: Migration, id: u32) fails { Stop } {
+  m.path.push(.Js(id))
+  for child in js_children(m, id) { visit_script(mut m, child)? }
+  m.path.truncate(m.path.len() - 1)
+}
+
+priv fn visit_script(mut m: Migration, id: u32) fails { Stop } {
+  let node = m.a.js(id)
+  // The comments of the program are HTML comments, which the template has.
+  if node.kind != .Program {
+    for i in m.a.component.js.leading_comments(id) {
+      let comment = m.a.component.js.comments[i.to_u64()]
+      if comment.block { continue }
+      if migrate_ignore(m.a.component.js.comment_text(comment)) is .Some(text) {
+        m.draft.overwrite(comment.span.start.to_i64() + 2, comment.span.end.to_i64(), text)?
+      }
+    }
+  }
+  match node.kind {
+    .Identifier | .MetaProperty => migrate_identifier(mut m, id)?
+    .Import => migrate_import(mut m, node)?
+    .ExportNamed if node.a == NONE => migrate_export(mut m, node)?
+    .VariableDeclaration => migrate_declaration(mut m, id, node)?
+    .Break => {
+      // `break $` leaves a `$:` statement, which is a function now.
+      let is_labeled = m.path[1] is .Js(outer) && m.a.js(outer).kind == .Labeled
+      if is_labeled && node.a != NONE && m.a.text(m.a.js(node.a).a).eq("$$") {
+        m.draft.update(node.span.start.to_i64(), node.span.end.to_i64(), "return;")?
+      }
+    }
+    .Labeled => migrate_label(mut m, id, node)?
+    _ => visit_script_children(mut m, id)?
+  }
+}
+
+/// Takes out `beforeUpdate` and `afterUpdate` if nothing uses them.
+priv fn migrate_import(mut m: Migration, node: runes.js.Node) fails { Stop } {
+  let end = node.span.end.to_i64()
+  m.props_insertion_point = end
+  if !m.a.text(m.a.js(node.b).a).eq("svelte") { return }
+  let specifiers = if node.a == NONE { [] } else { m.a.component.js.list(node.a).to_vec() }
+  let used: Vec<str> = []
+  let removed = 0u64
+  for id in specifiers {
+    let specifier = m.a.js(id)
+    if specifier.kind != .ImportSpecifier || m.a.js(specifier.a).kind != .Identifier { continue }
+    let name = m.a.name(m.a.js(specifier.a).a)
+    if name != "beforeUpdate" && name != "afterUpdate" { continue }
+    if m.a.scopes.scopes[m.scope.to_u64()].references.contains(m.a.js(specifier.b).a) {
+      used.push(name)
+      continue
+    }
+    let last = specifier.span.end.to_i64()
+    let comma = find(m.draft.source, ",", last)
+    if comma != -1 && comma < find(m.draft.source, "}", last) { last = comma + 1 }
+    last = runes.js.after_white_space(m.draft.source, last.to_u64()).to_i64()
+    m.draft.remove(specifier.span.start.to_i64(), last)?
+    removed += 1
+  }
+  if removed == specifiers.len() { m.draft.remove(node.span.start.to_i64(), end)? }
+  if !used.is_empty() { fail .Refused("Can't migrate code with ${std.text.join(used, " and ")}. Please migrate by hand.") }
+}
+
+/// Takes the props out of `export { a, b }`.
+priv fn migrate_export(mut m: Migration, node: runes.js.Node) fails { Stop } {
+  let specifiers = if node.b == NONE { [] } else { m.a.component.js.list(node.b).to_vec() }
+  let removed = 0u64
+  for id in specifiers {
+    let specifier = m.a.js(id)
+    if m.a.js(specifier.a).kind != .Identifier { continue }
+    let binding = m.a.scopes.get(m.scope, m.a.js(specifier.a).a)
+    if binding == NONE || m.a.scopes.bindings[binding.to_u64()].kind != .BindableProp { continue }
+    m.draft.remove(specifier.span.start.to_i64(), specifier.span.end.to_i64())?
+    removed += 1
+  }
+  if removed == specifiers.len() { m.draft.remove(node.span.start.to_i64(), node.span.end.to_i64())? }
+}
+
+/// What a declarator declares in the scope of the instance itself, or nothing if it is in another.
+priv fn instance_bindings(m: Migration, declarator: u32) -> Vec<u32> {
+  let i = m.path.len()
+  while i > 0 {
+    i -= 1
+    let scope = m.a.scopes.at(m.path[i])
+    if scope == NONE { continue }
+    return if scope == m.scope { m.a.scopes.declarators.get_cloned(.Js(declarator)) ?? [] } else { [] }
+  }
+  []
+}
+
+priv fn migrate_declaration(mut m: Migration, id: u32, node: runes.js.Node) fails { Stop } {
+  let declarators = m.a.component.js.list(node.a).to_vec()
+  let props = 0u64
+  for i in 0..declarators.len() {
+    let declarator = m.a.js(declarators[i])
+    if !m.a.legacy.active {
+      if m.a.rune(m.scope, declarator.b) == .Props {
+        m.props_insertion_point = m.a.js(declarator.a).span.start.to_i64() + 1
+        m.has_props_rune = true
+      }
+      continue
+    }
+    let bindings = instance_bindings(m, declarators[i])
+    if bindings.any({ binding => m.a.scopes.bindings[binding.to_u64()].kind == .BindableProp }) {
+      props += 1
+      migrate_prop(mut m, id, declarators, i)?
+    } else if bindings.any({ binding => m.a.scopes.bindings[binding.to_u64()].kind == .State }) {
+      migrate_state(mut m, id, declarators[i], bindings)?
+    } else {
+      visit_script_children(mut m, id)?
+    }
+  }
+  if props != declarators.len() { return }
+  let span = node.span
+  if m.path[m.path.len() - 1] is .Js(parent) && m.a.js(parent).kind == .ExportNamed { span = m.a.js(parent).span }
+  // The whole line goes, or what there is of it inside the script.
+  let script = m.script_span()
+  let start = span.start.to_i64()
+  let end = span.end.to_i64()
+  while start > script.start.to_i64() && byte_at(m.draft.source, start) != '\n' { start -= 1 }
+  while end < script.end.to_i64() && byte_at(m.draft.source, end) != '\n' { end += 1 }
+  m.draft.update(start, end, "")?
+}
+
+/// Moves an `export let` to the props.
+priv fn migrate_prop(mut m: Migration, id: u32, declarators: [u32], index: u64) fails { Stop } {
+  let declarator = m.a.js(declarators[index])
+  if m.a.js(declarator.a).kind != .Identifier {
+    fail .Refused("Encountered an export declaration pattern that is not supported for automigration.")
+  }
+  let atom = m.a.js(declarator.a).a
+  let name = m.a.name(atom)
+  let binding = m.a.scopes.get(m.scope, atom).to_u64()
+  let bindable = m.a.scopes.bindings[binding].updated()
+  if m.a.legacy.uses_props && (declarator.b != NONE || bindable) {
+    fail .Refused("$$$$props is used together with named props in a way that cannot be automatically migrated.")
+  }
+  let exported = if m.a.scopes.bindings[binding].alias is .Some(alias) { m.a.name(alias) } else { name.clone() }
+  let known = m.props.find_index({ prop => prop.exported == exported })
+  visit_script_children(mut m, id)?
+  let init = if declarator.b == NONE { "" } else {
+    let span = m.a.js(declarator.b).span
+    m.draft.snip(span.start.to_i64(), span.end.to_i64())?
+  }
+  if known is .Some(i) {
+    // `$$Props` has it.
+    m.props[i].init = init
+    m.props[i].bindable = bindable
+    m.props[i].type_only = false
+  } else {
+    let about = describe_prop(mut m, declarator)?
+    let optional = declarator.b != NONE
+    m.props.push(Prop { local: name, exported, init, optional, bindable, type_text: about.type_text.clone(), comment: about.comment.clone(), trailing_comment: about.trailing_comment.clone() })
+  }
+
+  let start = declarator.span.start.to_i64()
+  let end = declarator.span.end.to_i64()
+  if declarators.len() > 1 {
+    // `let a, b, c` where only some are props
+    m.props_insertion_point = m.a.js(id).span.end.to_i64()
+    if index > 0 { start = find(m.draft.source, ",", m.a.js(declarators[index - 1]).span.end.to_i64()) }
+    if index + 1 < declarators.len() {
+      let next = m.a.js(declarators[index + 1]).span.start.to_i64()
+      end = if index == 0 { next } else { find_last(m.draft.source, ",", next) }
+    }
+  } else {
+    m.props_insertion_point = end
+  }
+  m.draft.update(start, end, "")?
+}
+
+/// The assignment that gives a variable its value, and the `$:` statement that it is in.
+@derive(Copy)
+priv struct Source {
+  assignment: u32 = NONE
+  statement: u32 = NONE
+}
+
+/// Whether variables only get their value in one assignment in a `$:` statement, which `source` gets.
+/// It gets the first such assignment in any case.
+priv fn is_derived(m: Migration, bindings: [u32], mut source: Source) -> bool {
+  for binding in bindings {
+    let found = m.a.scopes.bindings.get_view(binding.to_u64()) ?? continue
+    for reference in found.references {
+      let assignment = outermost(m, reference, .Assign)
+      let label = outermost(m, reference, .Labeled)
+      if assignment != NONE && label != NONE {
+        let body = m.a.js(m.a.js(label).b)
+        let left = m.a.js(m.a.js(assignment).a)
+        // In `$: foo = bar * 2` only `foo` is assigned to.
+        if body.kind != .ExpressionStatement || body.a != assignment || left.kind == .Identifier && left.a == found.name {
+          if source.assignment != NONE { return false }
+          source = Source { assignment, statement: label }
+        }
+      }
+      if outermost(m, reference, .Update) != NONE { return false }
+      let is_declaration = outermost(m, reference, .VariableDeclaration) != NONE && !(found.initial is .None)
+      if !is_declaration && (label != NONE) != (assignment != NONE) { return false }
+    }
+  }
+  true
+}
+
+/// The outermost node of a kind around another, or `NONE`. Of the labels only `$` counts.
+priv fn outermost(m: Migration, id: u32, kind: runes.js.NodeKind) -> u32 {
+  let found = NONE
+  let around = m.a.parent(.Js(id))
+  loop {
+    match around {
+      .None => return found
+      .Js(outer) => {
+        let node = m.a.js(outer)
+        if node.kind == kind && (kind != .Labeled || m.a.text(m.a.js(node.a).a).eq("$$")) { found = outer }
+      }
+      .Template(_) => {}
+    }
+    around = m.a.parent(around)
+  }
+}
+
+/// Turns a `let` into `$state` or `$derived`.
+priv fn migrate_state(mut m: Migration, id: u32, declarator: u32, bindings: [u32]) fails { Stop } {
+  let node = m.a.js(id)
+  let start = node.span.start.to_i64()
+  let declared = m.a.js(declarator)
+  if declared.b != NONE {
+    let (from, to) = m.with_parentheses(declared.b)
+    m.check_rune(node.span, "", "state")?
+    m.draft.prepend_left(from, "$$state(")?
+    m.draft.append_right(to, ")")?
+    return
+  }
+
+  let annotation = m.a.component.js.fact(declared.a).annotation
+  let name_end = m.a.js(if annotation != NONE { annotation } else { declared.a }).span.end.to_i64()
+  let source = Source {}
+  let derived = is_derived(m, bindings, mut source)
+  let label = m.a.js(source.statement)
+  let body = m.a.js(label.b)
+  let is_expression = source.statement != NONE && body.kind == .ExpressionStatement && m.a.js(body.a).kind == .Assign
+  let first = NONE
+  if source.statement != NONE && body.kind == .Block {
+    let statements = m.a.component.js.list(body.a)
+    if statements.len() == 1 && m.a.js(statements[0]).kind == .ExpressionStatement { first = statements[0] }
+  }
+  let is_constant = is_expression && !has_identifiers(m, m.a.js(body.a).b, NONE)
+  if is_constant { m.done_statements.push(source.statement) }
+
+  if is_constant || !derived || source.assignment == NONE || first == NONE && !is_expression {
+    m.check_rune(node.span, "", "state")?
+    m.draft.prepend_left(name_end, " = $$state(")?
+    if is_constant {
+      let value = m.a.js(m.a.js(source.assignment).b).span
+      m.draft.append_right(name_end, m.draft.snip(value.start.to_i64(), value.end.to_i64())?)?
+      m.draft.remove(label.span.start.to_i64(), label.span.end.to_i64())?
+    }
+    return m.draft.append_right(name_end, ")")?
+  }
+
+  // The value comes from a `$: { ... }` or `$: a = ...` that becomes a `$derived`. Its comments move too.
+  let indent = m.draft.original(find_last(m.draft.source, "\n", start) + 1, start)
+  if first != NONE {
+    for i in m.a.component.js.leading_comments(first) {
+      m.draft.prepend_left(start, "${moved_comment(m, i)}\n$indent")?
+    }
+  }
+  m.check_rune(node.span, "", "derived")?
+  m.draft.append_right(name_end, " = $$derived(")?
+  let right = m.a.js(source.assignment).b
+  m.path.push(.Js(id))
+  visit_script(mut m, right)?
+  m.path.truncate(m.path.len() - 1)
+  let value = m.a.js(right).span
+  m.draft.append_right(name_end, m.draft.snip(value.start.to_i64(), value.end.to_i64())?)?
+  m.draft.remove(label.span.start.to_i64(), label.span.end.to_i64())?
+  m.draft.append_right(name_end, ")")?
+  m.done_statements.push(source.statement)
+  if first != NONE {
+    for i in m.a.component.js.trailing_comments(first) {
+      m.draft.append_right(name_end, "\n$indent${moved_comment(m, i)}")?
+    }
+  }
+}
+
+priv fn moved_comment(m: Migration, index: u32) -> str {
+  let comment = m.a.component.js.comments[index.to_u64()]
+  let text = std.text.from_utf8_lossy(m.a.component.js.comment_text(comment))
+  if comment.block { "/*$text*/" } else { "// $text" }
+}
+
+/// Where an expression is. The parentheses around `(a, b)` count too.
+pub fn Migration.with_parentheses(m: Migration, id: u32) -> (i64, i64) {
+  let node = m.a.js(id)
+  let start = node.span.start.to_i64()
+  let end = node.span.end.to_i64()
+  if node.kind == .Sequence {
+    while start > 0 && byte_at(m.draft.source, start) != '(' { start -= 1 }
+    while end < m.draft.len() && byte_at(m.draft.source, end - 1) != ')' { end += 1 }
+  }
+  (start, end)
+}
+
+/// Whether an expression has names in it, apart from those behind a dot.
+priv fn has_identifiers(m: Migration, id: u32, parent: u32) -> bool {
+  let node = m.a.js(id)
+  if node.kind == .MetaProperty { return true }
+  if node.kind == .Identifier && !(parent != NONE && m.a.js(parent).kind == .Member && m.a.js(parent).b == id) { return true }
+  js_children(m, id).any({ child => has_identifiers(m, child, id) })
+}
+
+/// Turns a `$:` statement into a `$derived`, a `$state` or a call of `run`.
+priv fn migrate_label(mut m: Migration, id: u32, node: runes.js.Node) fails { Stop } {
+  if !m.a.legacy.active || m.path.len() > 1 || !m.a.text(m.a.js(node.a).a).eq("$$") || m.done_statements.contains(id) { return }
+  visit_script_children(mut m, id)?
+  let start = node.span.start.to_i64()
+  let end = node.span.end.to_i64()
+  let body = m.a.js(node.b)
+  let body_start = body.span.start.to_i64()
+  if body.kind == .ExpressionStatement && m.a.js(body.a).kind == .Assign {
+    if migrate_reactive(mut m, node.span, body.span, m.a.js(body.a))? { return }
+  }
+  m.import_legacy("run")
+  let run = m.name("run")
+  let indent = m.indent.clone()
+  if body.kind == .Block {
+    m.draft.update(start, body_start + 1, "$run(() => {")?
+    let body_end = body.span.end.to_i64()
+    m.draft.update(body_end - 1, body_end, "});")?
+  } else {
+    m.draft.update(start, body_start, "$run(() => {\n$indent")?
+    m.draft.indent(indent, body_start, body.span.end.to_i64())
+    m.draft.append_left(end, "\n$indent});")?
+  }
+}
+
+/// Turns `$: a = b` into a declaration, if it declares `a`. Gives whether nothing is left to do.
+priv fn migrate_reactive(mut m: Migration, statement: runes.js.Span, body: runes.js.Span, assignment: runes.js.Node) -> bool fails { Stop } {
+  let start = statement.start.to_i64()
+  let left = m.a.js(assignment.a)
+  let right = m.a.js(assignment.b)
+  let targets = m.a.component.js.identifiers(assignment.a)
+  let bindings: Vec<u32> = []
+  for target in targets {
+    let binding = m.a.scopes.get(m.scope, m.a.js(target).a)
+    if binding == NONE { fail .Broken { kind: "TypeError", message: "Cannot read properties of null (reading 'kind')" } }
+    // Svelte stops at the first that another statement declares.
+    if m.a.scopes.bindings[binding.to_u64()].kind != .LegacyReactive { return false }
+    bindings.push(binding)
+  }
+  if !is_literal(right.kind) && !(left.kind is .Member | .Index) {
+    let (from, to) = m.with_parentheses(assignment.b)
+    m.check_rune(body, "$$: ", "derived")?
+    m.draft.update(start, assignment.span.start.to_i64(), "let ")?
+    m.draft.prepend_right(from, "$$derived(")?
+    // `$: ({ a } = b())` has a parenthesis that can close it.
+    if byte_at(m.draft.source, body.start.to_i64()) != '(' { m.draft.append_left(to, ")")? }
+    return true
+  }
+  let is_constant = !has_identifiers(m, assignment.b, NONE)
+  let declared = 0u64
+  for binding in bindings {
+    let i = binding.to_u64()
+    if !targets.contains(m.a.scopes.bindings[i].node) && !(m.a.scopes.bindings[i].reassigned && is_constant) { continue }
+    declared += 1
+    m.check_rune(body, "$$: ", "state")?
+    let init = if is_constant { " = $$state(${m.original_js(assignment.b)})" } else { "" }
+    m.draft.prepend_left(start, "let ${m.a.name(m.a.scopes.bindings[i].name)}$init;\n${m.indent}")?
+  }
+  if !is_constant || bindings.is_empty() || declared != bindings.len() { return false }
+  m.draft.remove(start, statement.end.to_i64())?
+  true
+}

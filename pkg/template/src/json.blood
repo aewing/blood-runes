@@ -16,7 +16,7 @@ priv struct Input {
 }
 
 pub fn Component.json(c: Component, options: JsonOptions) -> Vec<u8> {
-  let positions = runes.js.Positions.new(c.js.source)
+  let positions = c.js.positions()
   let input = Input { c, positions, outline: options.outline }
   let w = std.json.Writer.new()
   w.begin_object()

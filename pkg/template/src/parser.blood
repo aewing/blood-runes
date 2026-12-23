@@ -47,15 +47,14 @@ priv struct Parser {
 }
 
 /// Parses a component. When plain JavaScript fails but TypeScript would not, the error says so.
-/// Positions do not count a byte order mark at the start.
-pub fn parse(text: [u8], options: ParseOptions) -> Component fails { runes.diagnostics.Diagnostic } {
+/// A byte order mark at the start is text like any other, see `runes.css.without_bom`.
+pub fn parse(source: [u8], options: ParseOptions) -> Component fails { runes.diagnostics.Diagnostic } {
   let early: Vec<runes.diagnostics.Diagnostic> = []
-  parse_with_early(text, options, mut early)?
+  parse_with_early(source, options, mut early)?
 }
 
 /// Like `parse`. If it fails, `early` has the warnings from before the error.
-pub fn parse_with_early(text: [u8], options: ParseOptions, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
-  let source = runes.css.without_bom(text)
+pub fn parse_with_early(source: [u8], options: ParseOptions, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
   let typescript = options.typescript || find_language(source).eq("ts")
   try { parse_as(source, options, typescript, mut early)? } catch {
     runes.diagnostics.Diagnostic { code, message, start, end } => {
@@ -83,7 +82,7 @@ priv fn is_typescript(source: [u8], options: ParseOptions) -> bool {
 }
 
 priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
-  let length = trimmed_length(source)
+  let length = runes.js.before_white_space(source, 0, source.len())
   let nowhere = runes.js.Span { start: 0, end: 0 }
   let p = Parser {
     js: runes.js.Session.with_types(source[0..length], typescript, if options.keep_types { .Keep } else { .Erase }),
@@ -185,18 +184,6 @@ priv fn take_options(mut p: Parser) -> u32 {
   NONE
 }
 
-/// The length without the white space at the end, as `trimEnd` leaves it.
-priv fn trimmed_length(source: [u8]) -> u64 {
-  let end = source.len()
-  while end > 0 {
-    let at = end - 1
-    while at > 0 && source[at] & 0xc0 == 0x80 { at -= 1 }
-    if !is_white_space(runes.js.decode(source, at).value) { break }
-    end = at
-  }
-  end
-}
-
 /// The language of the first script that names one. A `lang` in a comment does not count.
 priv fn find_language(source: [u8]) -> [u8] {
   let i = 0u64
@@ -207,7 +194,7 @@ priv fn find_language(source: [u8]) -> [u8] {
           i = end + 3
           continue
         }
-      } else if source[i..].starts_with("<script") && i + 7 < source.len() && is_white_space_at(source, i + 7) {
+      } else if source[i..].starts_with("<script") && i + 7 < source.len() && runes.js.white_space_at(source, i + 7) > 0 {
         let end = i + 8
         while end < source.len() && source[end] != '>' { end += 1 }
         let at = end
@@ -218,7 +205,7 @@ priv fn find_language(source: [u8]) -> [u8] {
         // A `>` inside quotes does not end the tag.
         at = i + 7
         while at < source.len() {
-          while at < source.len() && is_white_space_at(source, at) { at += 1 }
+          at = runes.js.after_white_space(source, at)
           if read_language(source, at) is .Some(value) { return source[value.start.to_u64()..value.end.to_u64()] }
           let next = skip_attribute(source, at)
           if next == at { break }
@@ -244,9 +231,9 @@ priv fn skip_attribute(source: [u8], from: u64) -> u64 {
     while i < source.len() && source[i] != quote { i += 1 }
     i += 1
   } else {
-    while i < source.len() && source[i] != '>' && !is_white_space_at(source, i) { i += 1 }
+    while i < source.len() && source[i] != '>' && runes.js.white_space_at(source, i) == 0 { i += 1 }
   }
-  if i >= source.len() || !is_white_space_at(source, i) { return from }
+  if i >= source.len() || runes.js.white_space_at(source, i) == 0 { return from }
   i
 }
 
@@ -264,15 +251,6 @@ priv fn read_language(source: [u8], at: u64) -> Option<runes.js.Span> {
   while close < source.len() && source[close] != '>' { close += 1 }
   if close >= source.len() { return .None }
   .Some(runes.js.Span { start: start.to_u32(), end: end.to_u32() })
-}
-
-/// What `\s` matches in JavaScript. `std.text.is_whitespace` differs in U+0085 and U+FEFF.
-pub fn is_white_space(value: u32) -> bool { runes.js.is_space(value) || runes.js.is_line_terminator(value) }
-
-priv fn is_white_space_at(source: [u8], at: u64) -> bool {
-  let byte = source[at]
-  if byte < 0x80 { return std.text.is_ascii_space(byte) }
-  is_white_space(runes.js.decode(source, at).value)
 }
 
 priv fn find(source: [u8], text: str, from: u64) -> Option<u64> {
@@ -299,22 +277,10 @@ priv fn expect(mut p: Parser, text: str) fails { runes.diagnostics.Diagnostic } 
   if !eat(mut p, text) { fail runes.diagnostics.errors.expected_token(at(p), at(p), text) }
 }
 
-priv fn skip_white_space(mut p: Parser) {
-  while p.index < p.source.len() {
-    let byte = p.source[p.index]
-    if byte < 0x80 {
-      if !std.text.is_ascii_space(byte) { return }
-      p.index += 1
-    } else {
-      let scalar = runes.js.decode(p.source, p.index)
-      if !is_white_space(scalar.value) { return }
-      p.index += scalar.width
-    }
-  }
-}
+priv fn skip_white_space(mut p: Parser) { p.index = runes.js.after_white_space(p.source, p.index) }
 
 priv fn require_white_space(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
-  if p.index >= p.source.len() || !is_white_space_at(p.source, p.index) {
+  if p.index >= p.source.len() || runes.js.white_space_at(p.source, p.index) == 0 {
     fail runes.diagnostics.errors.expected_whitespace(at(p), at(p))
   }
   skip_white_space(mut p)

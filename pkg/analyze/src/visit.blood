@@ -37,7 +37,8 @@ priv struct State {
 }
 
 /// The parent of a node as its visitor sees it. The parts of `{@const}` and `{@render}` tags are
-/// visited without the declaration and the call in between.
+/// visited without the declaration and the call in between, and those of `bind:value={get, set}` without
+/// the list and the arrow functions.
 priv fn outer(a: Analysis, node: Ref) -> Ref {
   let parent = a.parent(node)
   let .Js(id) = parent else { return parent }
@@ -51,7 +52,14 @@ priv fn outer(a: Analysis, node: Ref) -> Ref {
     if above is .Js(chain) && a.js(chain).kind == .Chain { above = a.parent(above) }
     if above is .Template(t) && a.data(t) is .RenderTag { .. } { return above }
   }
+  if kind == .Arrow && node is .Js(body) && a.js(id).c == body && is_bound_pair(a, above) { return a.parent(above) }
+  if is_bound_pair(a, parent) { return above }
   parent
+}
+
+/// Whether a node is the `get, set` of a `bind:` directive.
+priv fn is_bound_pair(a: Analysis, node: Ref) -> bool {
+  kind_of(a, node) == .Sequence && a.parent(node) is .Template(t) && a.data(t) is .Directive(directive) && directive.kind == .Bind
 }
 
 /// The kind of a JavaScript node, or `None` for one of the template.
@@ -92,6 +100,7 @@ priv fn visit_js(mut a: Analysis, id: u32, state: State) fails { runes.diagnosti
     .FunctionDeclaration | .FunctionExpression | .Arrow => visit_function(mut a, id, s)?
     .Assign | .Update => {
       validate_assignment(mut a, here, a.js(id).a, s)?
+      if a.legacy.active { note_assignment(mut a, id, s.scope) }
       if s.expression != NONE { a.expressions[s.expression.to_u64()].has_assignment = true }
       visit_js_children(mut a, id, s)?
     }
@@ -126,7 +135,7 @@ priv fn visit_js(mut a: Analysis, id: u32, state: State) fails { runes.diagnosti
       }
     }
     .Declarator => visit_declarator(mut a, id, s)?
-    .Import => check_import(a, id)?
+    .Import => if !a.legacy.active { check_import(a, id)? }
     .ExportNamed => visit_export(mut a, id, s)?
     .ExportSpecifier => visit_export_specifier(mut a, id, s)?
     .ExportDefault => {
@@ -135,6 +144,7 @@ priv fn visit_js(mut a: Analysis, id: u32, state: State) fails { runes.diagnosti
       if a.js(node.a).kind == .Identifier { validate_export(a, id, s.scope, a.js(node.a).a)? }
       visit_js_children(mut a, id, s)?
     }
+    .Labeled if a.legacy.active => visit_legacy_label(mut a, id, s)?
     .Labeled => {
       let node = a.js(id)
       if a.text(a.js(node.a).a).eq("$$") && s.section == .Instance && kind_of(a, a.parent(here)) == .Program {
@@ -145,7 +155,7 @@ priv fn visit_js(mut a: Analysis, id: u32, state: State) fails { runes.diagnosti
     .ClassBody => visit_class_body(mut a, id, s)?
     .ClassDeclaration => {
       let node = a.js(id)
-      if node.a != NONE { validate_name(a, a.scopes.get(s.scope, a.js(node.a).a), 0)? }
+      if node.a != NONE && !a.legacy.active { validate_name(a, a.scopes.get(s.scope, a.js(node.a).a), 0)? }
       if a.scopes.depth(s.scope) > (if s.section == .Module { 0 } else { 1 }) {
         a.warn(here, runes.diagnostics.warnings.perf_avoid_nested_class(node.span.start, node.span.end))
       }
@@ -188,7 +198,7 @@ priv fn is_direction_character(text: [u8], i: u64) -> bool {
 priv fn visit_function(mut a: Analysis, id: u32, state: State) fails { runes.diagnostics.Diagnostic } {
   let s = state
   let node = a.js(id)
-  if node.kind == .FunctionDeclaration && node.a != NONE { validate_name(a, a.scopes.get(s.scope, a.js(node.a).a), 0)? }
+  if node.kind == .FunctionDeclaration && node.a != NONE && !a.legacy.active { validate_name(a, a.scopes.get(s.scope, a.js(node.a).a), 0)? }
   if s.expression != NONE {
     let names = a.scopes.scopes[s.scope.to_u64()].references.keys()
     for name in names {
@@ -212,6 +222,10 @@ priv fn visit_await(mut a: Analysis, id: u32, s: State) fails { runes.diagnostic
   if suspends && !a.options.experimental_async {
     let span = a.js(id).span
     fail runes.diagnostics.errors.experimental_async(span.start, span.end)
+  }
+  if suspends && a.legacy.active {
+    let span = a.js(id).span
+    fail runes.diagnostics.errors.legacy_await_invalid(span.start, span.end)
   }
   visit_js_children(mut a, id, s)?
 }
@@ -292,7 +306,7 @@ priv fn visit_identifier(mut a: Analysis, id: u32, s: State) fails { runes.diagn
   }
   // `$$slots` is there with runes too.
   if a.text(node.a).eq("$$$$slots") { a.uses_slots = true }
-  check_rune_name(mut a, id, s)?
+  if a.legacy.active { note_legacy_name(mut a, node.a) } else { check_rune_name(mut a, id, s)? }
   let binding = a.scopes.get(s.scope, node.a)
   if binding == NONE { return }
   let b = binding.to_u64()
@@ -479,7 +493,7 @@ priv fn visit_export(mut a: Analysis, id: u32, s: State) fails { runes.diagnosti
     for declarator in a.component.js.list(declaration.a) {
       for name in a.component.js.identifiers(a.js(declarator).a) { validate_export(a, id, s.scope, a.js(name).a)? }
     }
-    if s.section == .Instance && declaration.op == .Let {
+    if s.section == .Instance && declaration.op == .Let && !a.legacy.active {
       fail runes.diagnostics.errors.legacy_export_invalid(node.span.start, node.span.end)
     }
   }
@@ -497,6 +511,7 @@ priv fn visit_export_specifier(mut a: Analysis, id: u32, s: State) fails { runes
   let node = a.js(id)
   let local = a.js(node.a).a
   if s.section != .Instance { return validate_export(a, id, s.scope, local)? }
+  if a.legacy.active { return }
   a.exports.push(Export { name: local, alias: .Some(a.js(node.b).a) })
   let binding = a.scopes.get(s.scope, local)
   if binding != NONE { a.scopes.bindings[binding.to_u64()].reassigned = true }

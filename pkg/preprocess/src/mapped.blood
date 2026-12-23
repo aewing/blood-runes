@@ -113,8 +113,8 @@ priv fn unchanged(input: Input, text: [u8], start: runes.js.Location) -> Mapped 
     let from = at
     if is_word(text, at) {
       while is_word(text, at) { at += 1 }
-    } else if space_at(text, at) > 0 {
-      while at < text.len() && text[at] != '\n' && space_at(text, at) > 0 { at += space_at(text, at) }
+    } else if runes.js.white_space_at(text, at) > 0 {
+      while at < text.len() && text[at] != '\n' && runes.js.white_space_at(text, at) > 0 { at += runes.js.white_space_at(text, at) }
     } else {
       at += runes.js.decode(text, at).width
       // The two halves of a surrogate pair count as characters.

@@ -1,0 +1,110 @@
+namespace runes.migrate
+
+// Finding things in the source, as the string functions of JavaScript do it.
+
+/// Where a text starts, at or after a position, or -1.
+priv fn find(source: [u8], needle: [u8], from: i64) -> i64 {
+  let start = std.num.clamp(from, 0, source.len().to_i64()).to_u64()
+  let at = std.bytes.find(source, start, source.len(), needle)
+  if at == source.len() { -1 } else { at.to_i64() }
+}
+
+/// Where a text starts, at or before a position, or -1.
+priv fn find_last(source: [u8], needle: [u8], from: i64) -> i64 {
+  let end = std.num.min(std.num.max(from, 0) + needle.len().to_i64(), source.len().to_i64())
+  if std.bytes.rfind(source[..end.to_u64()], needle) is .Some(at) { at.to_i64() } else { -1 }
+}
+
+/// The byte at a position, or 0 outside of the source.
+priv fn byte_at(source: [u8], position: i64) -> u8 {
+  if position >= 0 && position < source.len().to_i64() { source[position.to_u64()] } else { 0 }
+}
+
+/// The size of the character that ends at a position.
+priv fn width_before(source: [u8], position: i64) -> i64 {
+  let start = position - 1
+  while start > 0 && source[start.to_u64()] & 0xc0 == 0x80 { start -= 1 }
+  position - start
+}
+
+/// Goes back over the white space in front of a position.
+priv fn before_space(source: [u8], position: i64) -> i64 {
+  if position > 0 { runes.js.before_white_space(source, 0, position.to_u64()).to_i64() } else { position }
+}
+
+/// What `text.repeat(count)` gives, or throws.
+priv fn repeat(text: str, count: i64) -> str fails { Stop } {
+  if count < 0 { fail .Broken { kind: "RangeError", message: "Invalid count value: $count" } }
+  text.repeat(count.to_u64())
+}
+
+priv fn trimmed(text: str) -> str { std.text.from_utf8_lossy(runes.js.trim_white_space(std.bytes.of_str(text))) }
+
+/// The indentation that most lines seem to use.
+priv fn guess_indent(source: [u8]) -> str {
+  let tabbed = 0u64
+  let spaced = 0u64
+  let least = 0u64
+  let start = 0u64
+  loop {
+    let end = std.bytes.find_byte(source, start, source.len(), '\n')
+    let line = source[start..end]
+    if line.starts_with("\t") { tabbed += 1 }
+    if line.starts_with("  ") {
+      let count = 0u64
+      while count < line.len() && line[count] == ' ' { count += 1 }
+      least = if spaced == 0 { count } else { std.num.min(least, count) }
+      spaced += 1
+    }
+    if end == source.len() { break }
+    start = end + 1
+  }
+  if tabbed >= spaced { "\t" } else { " ".repeat(least) }
+}
+
+/// The text of a `svelte-ignore` comment with the names that the codes have now, or nothing if that
+/// changes nothing.
+priv fn migrate_ignore(text: [u8]) -> Option<str> {
+  let start = runes.js.after_white_space(text, 0)
+  if !text[start..].starts_with("svelte-ignore") { return .None }
+  let i = start + 13
+  if runes.js.after_white_space(text, i) == i { return .None }
+  i += runes.js.decode(text, i).width
+  let out = text[..i].to_vec()
+  let changed = false
+  while i < text.len() {
+    let end = code_end(text, i)
+    if end == i {
+      out.push(text[i])
+      i += 1
+      continue
+    }
+    let code = text[i..end]
+    i = end
+    if std.bytes.find_byte_opt(code, '-') is .None {
+      out.push_bytes(code)
+      continue
+    }
+    changed = true
+    out.push_bytes(runes.diagnostics.current_code(std.text.from_utf8_lossy(code)))
+    if has_code(text[end..]) { out.push(',') }
+  }
+  if changed { .Some(std.text.from_utf8_lossy(out)) } else { .None }
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+/// Where a word, or words with a `-` between them, end.
+priv fn code_end(text: [u8], from: u64) -> u64 {
+  let i = from
+  while i < text.len() && (is_word(text[i]) || i > from && text[i] == '-' && i + 1 < text.len() && is_word(text[i + 1])) { i += 1 }
+  i
+}
+
+/// Whether there is a word with a `-` in it.
+priv fn has_code(text: [u8]) -> bool {
+  for i in 1..std.num.max(text.len(), 1) {
+    if text[i] == '-' && is_word(text[i - 1]) && i + 1 < text.len() && is_word(text[i + 1]) { return true }
+  }
+  false
+}

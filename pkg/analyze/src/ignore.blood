@@ -23,10 +23,10 @@ priv fn is_code_character(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || b
 
 /// Adds the codes in the text of a comment to `out`. `offset` is where the text starts.
 priv fn read_ignores(mut a: Analysis, offset: u32, text: [u8], mut out: Vec<str>) {
-  let i = skip_space(text, 0)
+  let i = runes.js.after_white_space(text, 0)
   if !text[i..].starts_with("svelte-ignore") { return }
   i += 13
-  let after = skip_space(text, i)
+  let after = runes.js.after_white_space(text, i)
   if after == i { return }
   // One white space ends the word, and the rest is skipped below.
   while i < text.len() {
@@ -55,16 +55,6 @@ priv fn read_ignores(mut a: Analysis, offset: u32, text: [u8], mut out: Vec<str>
     // What comes after the last comma is an explanation.
     if i == text.len() || text[i] != ',' { return }
   }
-}
-
-priv fn skip_space(text: [u8], from: u64) -> u64 {
-  let i = from
-  while i < text.len() {
-    let scalar = runes.js.decode(text, i)
-    if !runes.template.is_white_space(scalar.value) { break }
-    i += scalar.width
-  }
-  i
 }
 
 /// The codes in the comments right before a template node. `before` are the nodes in front of it. At

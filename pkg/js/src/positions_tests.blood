@@ -1,0 +1,22 @@
+namespace runes.js
+
+test "acorn counts line breaks that Svelte does not" {
+  // "a", a line separator, "{ b", a carriage return, "+ c }"
+  let source = "a\u{2028}{ b\r+ c }"
+  let s = Session.new(source, false)
+  let sum = s.node(s.expression(6)?.node)
+  let positions = s.finish().positions()
+  assert positions.location(sum.span.end) == Location { line: 1, column: 9, character: 9 }
+  assert positions.js_location(sum.span.end, true) == Location { line: 2, column: 3, character: 9 }
+  // Nothing starts where the piece ends.
+  assert positions.js_location(11, false).line == 2
+  assert positions.js_location(12, false).line == 1
+}
+
+test "white space is that of JavaScript" {
+  let text = "\u{b}\u{a0} x\u{feff}\u{2029}"
+  assert trim_white_space(text).eq("x")
+  assert white_space_at("\u{85}", 0) == 0
+  assert white_space_at("", 0) == 0
+  assert before_white_space("  ", 1, 2) == 1
+}

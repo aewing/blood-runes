@@ -103,6 +103,8 @@ priv fn validate_name(a: Analysis, id: u32, depth: u32) fails { runes.diagnostic
   if binding.declaration is .Synthetic | .Param | .RestParam || depth > 1 { return }
   let name = a.text(binding.name)
   if name.is_empty() || name[0] != '$' { return }
+  // `import type { $Store }` is only there for the migration.
+  if binding.initial is .Js(from) && a.js(from).kind == .Import && a.js(from).has(runes.js.FLAG_TYPE_ONLY) && name.len() > 1 { return }
   let span = a.js(binding.node).span
   if name.len() == 1 { fail runes.diagnostics.errors.dollar_binding_invalid(span.start, span.end) }
   fail runes.diagnostics.errors.dollar_prefix_invalid(span.start, span.end)
@@ -255,7 +257,8 @@ priv fn scan_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) 
   let node = a.js(id)
   match node.kind {
     .Identifier => {
-      let used = if parent is .Js(outer) { a.component.js.is_reference(id, outer) } else { !(parent is .None) }
+      // The names of types are only there for the migration, which leaves out all under a type node.
+      let used = if parent is .Js(outer) { a.component.js.is_reference(id, outer) && !(a.options.migrate && a.js(outer).kind.is_typescript()) } else { !(parent is .None) }
       if used { w.uses.push((id, scope)) }
     }
     // The `import` of `import.meta` counts as a name.

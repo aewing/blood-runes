@@ -1,38 +1,5 @@
 namespace runes.css
 
-// White space is what `\s` matches in JavaScript. The functions in `std.text` and `std.bytes` have
-// other sets: U+0085 is in the first, and only ASCII is in the second.
-
-/// The width of the white space character at `at`, or 0.
-pub fn space_at(text: [u8], at: u64) -> u64 {
-  if at >= text.len() { return 0 }
-  let byte = text[at]
-  if byte < 0x80 { return if byte == ' ' || byte >= '\t' && byte <= '\r' { 1 } else { 0 } }
-  let scalar = runes.js.decode(text, at)
-  if runes.js.is_space(scalar.value) || runes.js.is_line_terminator(scalar.value) { scalar.width } else { 0 }
-}
-
-priv fn skip_space(text: [u8], from: u64) -> u64 {
-  let at = from
-  loop {
-    let width = space_at(text, at)
-    if width == 0 { break at }
-    at += width
-  }
-}
-
-/// Moves `end` back over white space, but not past `from`.
-pub fn trim_end(text: [u8], from: u64, end: u64) -> u64 {
-  let at = end
-  while at > from {
-    let start = at - 1
-    while start > from && text[start] & 0xc0 == 0x80 { start -= 1 }
-    if space_at(text, start) == 0 { break }
-    at = start
-  }
-  at
-}
-
 /// How many UTF-16 units `text` takes, which is its `length` in JavaScript.
 priv fn utf16_length(text: [u8]) -> u64 {
   let length = 0u64

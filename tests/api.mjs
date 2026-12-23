@@ -4,10 +4,12 @@
 // --trees compares what `parse` gives and the `ast` of `compile` instead. --damage takes broken copies.
 // Build npm/dist/runes.wasm first. Several workers share the files.
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { damaged, random } from './damage.mjs';
 
 const args = isMainThread ? process.argv.slice(2) : workerData.args;
 const option = (name, value) => {
@@ -91,6 +93,25 @@ if (isMainThread) {
 		}
 	};
 
+	const { parse } = createRequire(path.join(fs.realpathSync(svelte), 'package.json'))('acorn');
+	const is_javascript = (code) => {
+		try {
+			return !!parse(code, { sourceType: 'module', ecmaVersion: 'latest' });
+		} catch {
+			return false;
+		}
+	};
+	/** Where we differ on purpose, because Svelte fails on something that it should refuse or accept. */
+	const known_difference = (expected, actual) => {
+		if (expected.startsWith('crash')) return actual.startsWith('crash') ? undefined : 'only Svelte crashes';
+		const [a, b] = [expected, actual].map((json) => (json.startsWith('{') ? JSON.parse(json) : {}));
+		// its parser ran into an error of its own code
+		if (/^(Cannot read properties of|Maximum call stack)/.test(a.error?.message)) return 'only Svelte crashes';
+		// Svelte drops the type or can't print it
+		if (/ casts like `\(x: T\)` /.test(b.error?.message)) return 'only we refuse a cast';
+		if (a.js && b.js && !is_javascript(a.js.code) && is_javascript(b.js.code)) return 'only our code is valid';
+	};
+
 	for (const [i, file] of files.entries()) {
 		if (i % workerData.workers !== workerData.part) continue;
 		let source = fs.readFileSync(file, 'utf8');
@@ -102,7 +123,8 @@ if (isMainThread) {
 		);
 		let result = expected.startsWith('{\n "error"') ? 'same error' : 'same';
 		let text;
-		if (expected.startsWith('crash') && !actual.startsWith('crash')) result = 'only Svelte crashes';
+		const known = expected === actual ? undefined : known_difference(expected, actual);
+		if (known) result = known;
 		else if (expected !== actual) {
 			result = 'different';
 			const [a, b] = [expected, actual].map((all) => all.split('\n'));
@@ -129,16 +151,6 @@ if (isMainThread) {
 	}
 }
 
-/** Numbers from 0 to 1 that depend on the seed only. */
-function random(state) {
-	return () => {
-		state = (state + 0x6d2b79f5) | 0;
-		let t = Math.imul(state ^ (state >>> 15), 1 | state);
-		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-	};
-}
-
 function common_options(next, file) {
 	const pick = (...values) => values[Math.floor(next() * values.length)];
 	return {
@@ -160,18 +172,6 @@ function module_options(next, file) {
 function tree_options(next, file) {
 	const { pick, common } = common_options(next, file);
 	return { ...common, runes: true, experimental: { async: true }, modern: pick(true, false, false), loose: pick(true, false), ast: pick(true, false, false) };
-}
-
-/** A copy with a piece left out, written twice, or replaced. With `halves`, half a character can get in. */
-function damaged(next, source, halves) {
-	const pick = (list) => list[Math.floor(next() * list.length)];
-	const parts = source.slice(0, 4000).match(/[\w$-]+|\s+|[^]/gu) ?? [''];
-	const extra = ['{', '}', '<', '>', '/', '"', "'", '`', '=', ' ', '\n', '{#', '{/', '{:', '{@', '</', '/>', '<!--', '-->', '|', ':', '(', ')', ',', '.', '&nbsp;', '\u00a0', '😀', ...(halves ? ['\ud83d', '\ude00'] : []), '{/if}', '{:else}', '{:then x}', '</div>', '<p>', '<!-- svelte-ignore a11y-structure b_c -->', '<style>'];
-	for (let n = 1 + Math.floor(next() * 2); n > 0; n--) {
-		const at = Math.floor(next() * parts.length);
-		parts.splice(at, Math.floor(next() * 2), ...pick([[], [parts[at] ?? '', parts[at] ?? ''], [pick(extra)]]));
-	}
-	return parts.join('');
 }
 
 function component_options(next, file, source) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { compile, compileModule, InternalError, parse, parseCss } from '../src/index.js';
+import { compile, compileModule, InternalError, migrate, parse, parseCss } from '../src/index.js';
 import { BloodModule } from '../src/module.js';
 
 const counter = '<script>let n = $state(0)</script><button onclick={() => n++}>{n}</button>';
@@ -28,6 +28,13 @@ test('errors look like those of Svelte', () => {
 		start: { line: 1, column: 0, character: 0 }
 	});
 	assert.throws(() => compile('', { nonsense: 1 }), { code: 'options_unrecognised' });
+	// The functions in `bind:` count as part of it.
+	assert.throws(() => compile('<input bind:value={() => $state.get, (v) => v} />', {}), { code: 'rune_invalid_name', position: [7, 46] });
+	// Types in the options are no reason to suggest `lang="ts"`.
+	assert.throws(() => compile('<svelte:options customElement={{ extend: (c) => class extends c { public x = 1 } }} />', {}), {
+		code: 'js_parse_error',
+		message: 'Unexpected token\nhttps://svelte.dev/e/js_parse_error'
+	});
 	assert.throws(() => compile('<svelte:options runes={false} />', {}), { code: 'legacy_mode_unsupported' });
 	assert.throws(() => compile('', { runes: false }), { code: 'legacy_mode_unsupported' });
 	assert.throws(() => compile('<p></p>', { sourcemap: 'nonsense' }), SyntaxError);
@@ -71,4 +78,16 @@ test('memory stays flat, and a failed call does not break the next', () => {
 	assert.equal(blood.memory, before);
 	assert.throws(() => blood.call('no_such_call', ['x']), InternalError);
 	assert.ok(JSON.parse(run()).js.code);
+});
+
+test('old syntax becomes new, and what goes wrong is printed', (t) => {
+	const error = t.mock.method(console, 'error', () => {});
+	const log = t.mock.method(console, 'log', () => {});
+	assert.deepEqual(migrate('<script>\n\texport let é;\n</script>\n\n<p on:click>{é}</p>', { filename: 'A.svelte' }), {
+		code: `<script>\n\timport { createBubbler } from 'svelte/legacy';\n\n\tconst bubble = createBubbler();\n\tlet { é } = $props();\n</script>\n\n<p onclick={bubble('click')}>{é}</p>`
+	});
+	assert.equal(error.mock.callCount() + log.mock.callCount(), 0);
+	assert.match(migrate('<p>{a b}</p>', { filename: 'A.svelte' }).code, /^<!-- @migration-task .*-->\n<p>\{a b\}<\/p>$/s);
+	assert.equal(error.mock.calls[0].arguments[1].code, 'expected_token');
+	assert.match(log.mock.calls[0].arguments[0], /`A\.svelte`/);
 });

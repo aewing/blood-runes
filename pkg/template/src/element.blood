@@ -28,7 +28,7 @@ priv fn read_tag_name(mut p: Parser, attribute: bool) -> runes.js.Span fails { r
   if p.index >= p.source.len() && !p.loose { fail unexpected_end(p) }
   while p.index < p.source.len() {
     let byte = p.source[p.index]
-    if byte == '/' || byte == '>' || attribute && (byte == '"' || byte == '\'' || byte == '=') || is_white_space_at(p.source, p.index) { break }
+    if byte == '/' || byte == '>' || attribute && (byte == '"' || byte == '\'' || byte == '=') || runes.js.white_space_at(p.source, p.index) > 0 { break }
     p.index += if byte < 0x80 { 1 } else { runes.js.decode(p.source, p.index).width }
   }
   runes.js.Span { start, end: at(p) }
@@ -299,7 +299,7 @@ priv fn comments_before(p: Parser, start: u32, only_last: bool) -> Vec<u32> {
 }
 
 /// Whether nothing is left of a text once JavaScript's `trim` has run on it.
-priv fn is_blank(p: Parser, node: Node, text: Text) -> bool { trimmed_length(text_data(p, node, text)) == 0 }
+priv fn is_blank(p: Parser, node: Node, text: Text) -> bool { runes.js.trim_white_space(text_data(p, node, text)).is_empty() }
 
 priv fn text_data(p: Parser, node: Node, text: Text) -> [u8] {
   if text.decoded is .Some(span) { p.text.view_of()[span.start.to_u64()..span.end.to_u64()] } else { slice(p, node.span()) }
@@ -364,8 +364,7 @@ priv fn parse_script(mut p: Parser, start: u32) fails { runes.diagnostics.Diagno
 /// The position after `</script>`, which may have white space before the `>`.
 priv fn closing_script_end(p: Parser, from: u64) -> Option<u64> {
   if p.source[from] != '<' || !p.source.view_of()[from..].starts_with("</script") { return .None }
-  let i = from + 8
-  while i < p.source.len() && is_white_space_at(p.source, i) { i += runes.js.decode(p.source, i).width }
+  let i = runes.js.after_white_space(p.source, from + 8)
   if byte_at(p, i) == '>' { .Some(i + 1) } else { .None }
 }
 
@@ -462,7 +461,7 @@ priv fn static_value(p: Parser) -> u64 {
     if end < p.source.len() { return end + 1 - p.index }
   }
   let i = p.index
-  while i < p.source.len() && p.source[i] != '>' && !is_white_space_at(p.source, i) { i += runes.js.decode(p.source, i).width }
+  while i < p.source.len() && p.source[i] != '>' && runes.js.white_space_at(p.source, i) == 0 { i += runes.js.decode(p.source, i).width }
   i - p.index
 }
 
@@ -613,7 +612,7 @@ priv fn at_sequence_end(p: Parser, until: SequenceEnd) -> bool {
   match until {
     .Single => byte == '\''
     .Double => byte == '"'
-    .Unquoted => (byte is '"' | '\'' | '=' | '<' | '>' | '`') || matches(p, "/>") || is_white_space_at(p.source, p.index)
+    .Unquoted => (byte is '"' | '\'' | '=' | '<' | '>' | '`') || matches(p, "/>") || runes.js.white_space_at(p.source, p.index) > 0
     .Textarea => byte == '<' && textarea_end(p) is .Some(_)
   }
 }
@@ -622,7 +621,7 @@ priv fn at_sequence_end(p: Parser, until: SequenceEnd) -> bool {
 priv fn textarea_end(p: Parser) -> Option<u64> {
   let i = p.index + 10
   if i >= p.source.len() || !std.bytes.eq_ignore_ascii_case(p.source, p.index, i, "</textarea") { return .None }
-  if p.source[i] != '>' && !is_white_space_at(p.source, i) { return .None }
+  if p.source[i] != '>' && runes.js.white_space_at(p.source, i) == 0 { return .None }
   let end = std.bytes.find_byte(p.source, i, p.source.len(), '>')
   if end < p.source.len() { .Some(end + 1) } else { .None }
 }

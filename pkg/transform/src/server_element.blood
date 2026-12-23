@@ -47,7 +47,7 @@ pub fn Context.server_value(mut c: Context, value: runes.template.Value, promise
       return c.promised(promises, visited, c.meta(parts[0]))
     }
     let data = c.a.component.data(parts[0]).to_vec()
-    if trims { data = runes.analyze.trim(squash_spaces(data)).to_vec() }
+    if trims { data = runes.js.trim_white_space(squash_spaces(data)).to_vec() }
     return c.string(if is_component { data } else { escape_html(data, true) })
   }
   let quasis: Vec<u32> = []
@@ -259,7 +259,7 @@ priv fn with_hash(text: [u8], hash: [u8]) -> Vec<u8> {
   let out = text.to_vec()
   out.push(' ')
   out.push_bytes(hash)
-  runes.analyze.trim(out).to_vec()
+  runes.js.trim_white_space(out).to_vec()
 }
 
 pub fn Context.emit_attribute(mut c: Context, name: [u8], text: [u8], s: State) {
@@ -500,10 +500,18 @@ pub fn Context.has_select_value(c: Context, element: runes.template.Element) -> 
   })
 }
 
+/// The name in `<svelte:element this="name">`. Svelte writes it into the code just as it is in the source.
+/// Here quotes and line breaks are escaped, which would end the string.
+pub fn Context.tag_name(mut c: Context, id: u32) -> u32 {
+  let raw = c.a.component.slice(c.a.component.node(id).span())
+  let ends = std.slice.any(raw) { byte => byte == '\'' || byte == '\\' || byte == '\n' || byte == '\r' }
+  c.string(if ends { c.a.component.data(id).to_vec() } else { raw.to_vec() })
+}
+
 pub fn Context.server_dynamic_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
   let tag = match element.this {
     .Expression(expression) => c.visit(expression, s)
-    .Text(text) => c.string(c.a.component.data(text).to_vec())
+    .Text(text) => c.tag_name(text)
     .None => NONE
   }
   if c.dev() {
