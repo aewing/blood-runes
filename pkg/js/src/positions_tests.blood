@@ -28,6 +28,8 @@ test "a type that was cut off still decides the line of its expression" {
   let whole = s.node(s.each_expression(16)?.node)
   let positions = s.finish().positions()
   assert whole.span.end == 25
-  assert positions.js_location(30, true).line == 3
+  assert positions.cut_location(30).line == 3
+  // The name `d` ends there too.
+  assert positions.js_location(30, true).line == 2
   assert positions.location(30).line == 2
 }

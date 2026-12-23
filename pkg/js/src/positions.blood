@@ -97,6 +97,13 @@ pub fn Positions.location(positions: Positions, at: u32) -> Location { positions
 /// A place as it is in the `loc` of a node from acorn, which starts or ends there.
 pub fn Positions.js_location(positions: Positions, at: u32, is_end: bool) -> Location { positions.located(at, positions.js_line_at(at, is_end)) }
 
+/// The end that the `loc` of an expression kept when its piece was cut off there. A name that Svelte read
+/// itself can end at the same place, and is on the line that Svelte counts.
+pub fn Positions.cut_location(positions: Positions, at: u32) -> Location {
+  for piece in positions.pieces { if piece.read.cut_from == at { return positions.located(at, line_among(piece.lines, piece.first, at)) } }
+  positions.js_location(at, true)
+}
+
 /// The number of the line that such a place is on.
 pub fn Positions.js_line(positions: Positions, at: u32, is_end: bool) -> u32 { positions.js_line_at(at, is_end).0 }
 
@@ -105,8 +112,7 @@ pub fn Positions.js_line(positions: Positions, at: u32, is_end: bool) -> u32 { p
 priv fn Positions.js_line_at(positions: Positions, at: u32, is_end: bool) -> (u32, u32) {
   let inside = if is_end { at - std.num.min(at, 1) } else { at }
   let count = std.slice.partition_point(positions.pieces) { piece => piece.read.start <= inside }
-  let is_cut = is_end && count > 0 && positions.pieces[count - 1].read.cut_from == at
-  if count == 0 || positions.pieces[count - 1].read.end <= inside && !is_cut { return line_among(positions.lines, 1, at) }
+  if count == 0 || positions.pieces[count - 1].read.end <= inside { return line_among(positions.lines, 1, at) }
   line_among(positions.pieces[count - 1].lines, positions.pieces[count - 1].first, at)
 }
 
