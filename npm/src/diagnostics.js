@@ -38,11 +38,13 @@ export class CompileWarning extends CompileDiagnostic {
 }
 
 export class CompileError extends Error {
-	message = '';
 	#diagnostic;
 
 	constructor(found) {
 		super(found.message);
+		// Tools that copy an error only see enumerable properties. As a class field, which is how Svelte does
+		// it, V8 in Node 22 stops making it enumerable once this code is optimised, after some 3,000 errors.
+		Object.defineProperty(this, 'message', { enumerable: true });
 		// where the compiler threw it is noise
 		this.stack = '';
 		this.#diagnostic = new CompileDiagnostic(found);
