@@ -15,10 +15,10 @@ case "$(uname -s)-$(uname -m)" in
 esac
 cache="$HOME/.cache/blood-runes"
 sdk="$cache/wasi-sdk-$SDK"
+mkdir -p "$cache"
+work=$(mktemp -d "$cache/new.XXXXXX")
+trap 'rm -rf "$work"' EXIT
 if [ ! -d "$sdk" ]; then
-  mkdir -p "$cache"
-  work=$(mktemp -d "$cache/new.XXXXXX")
-  trap 'rm -rf "$work"' EXIT
   echo "getting wasi-sdk $SDK, which has the Clang and the linker for this" >&2
   curl -fsSL --retry 3 -o "$work/sdk.tar.gz" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$SDK/wasi-sdk-$SDK.0-$host.tar.gz"
   if command -v sha256sum >/dev/null; then echo "$sum  $work/sdk.tar.gz" | sha256sum -c - >&2; else echo "$sum  $work/sdk.tar.gz" | shasum -a 256 -c - >&2; fi
@@ -30,4 +30,6 @@ fi
 
 mkdir -p npm/dist
 unset BLOOD_CPU # it can be set for native builds, and would change this one
-BLOOD_CC="$sdk/bin/clang" BLOOD_WASM_LD="$PWD/npm/tools/wasm-ld" blood build runes.wasm --release --target wasm32-unknown-unknown --emit cdylib -o npm/dist/runes.wasm
+# What Blood keeps from earlier builds in `.blood` can change the result, so this starts without it. That
+# takes hardly longer, because most of the time goes into linking.
+BLOOD_CC="$sdk/bin/clang" BLOOD_WASM_LD="$PWD/npm/tools/wasm-ld" blood --db "$work/store" build runes.wasm --release --target wasm32-unknown-unknown --emit cdylib -o npm/dist/runes.wasm
