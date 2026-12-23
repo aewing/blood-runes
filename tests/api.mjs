@@ -120,7 +120,6 @@ if (isMainThread) {
 		if (i % workerData.workers !== workerData.part) continue;
 		let source = fs.readFileSync(file, 'utf8');
 		if (damage) source = damaged(random(seed * 1e6 + i), source, trees);
-		if (/<svelte:options[^>]* runes\s*=\s*\{\s*false\s*\}/.test(source)) continue;
 		const options = () => (trees ? tree_options : modules ? module_options : component_options)(random(seed * 1e6 + i), file, source);
 		const [expected, actual] = [theirs, ours].map((compiler) =>
 			trees ? describe_trees(compiler, source, options) : describe(modules ? compiler.compileModule : compiler.compile, source, options)
@@ -145,11 +144,12 @@ if (isMainThread) {
 			const { modern, loose, ast } = options();
 			if (result === 'same') has.push(`${modern ? 'modern' : 'old'}${ast ? ' from compile' : loose ? ' loose' : ''}`);
 		} else if (result === 'same') {
-			const { js, css, warnings } = JSON.parse(expected);
+			const { js, css, warnings, metadata } = JSON.parse(expected);
 			if (js?.map.ignoreList) has.push('with a merged map');
 			if (css) has.push('with css');
 			if (css?.map.ignoreList) has.push('with a merged css map');
 			if (warnings.length) has.push('with warnings');
+			if (metadata.runes === false) has.push('in legacy mode');
 		} else if (result === 'same error' && JSON.parse(expected).early.length) has.push('with warnings before the error');
 		parentPort.postMessage({ result, text, has });
 	}
@@ -175,14 +175,16 @@ function module_options(next, file) {
 
 function tree_options(next, file) {
 	const { pick, common } = common_options(next, file);
-	return { ...common, runes: true, experimental: { async: true }, modern: pick(true, false, false), loose: pick(true, false), ast: pick(true, false, false) };
+	return { ...common, runes: pick(undefined, undefined, true, false), experimental: { async: true }, modern: pick(true, false, false), loose: pick(true, false), ast: pick(true, false, false) };
 }
 
 function component_options(next, file, source) {
 	const { pick, common } = common_options(next, file);
 	const options = {
 		...common,
-		runes: true,
+		runes: pick(undefined, undefined, undefined, true, true, false, () => undefined),
+		accessors: pick(undefined, undefined, undefined, true),
+		immutable: pick(undefined, undefined, undefined, true),
 		css: pick(undefined, 'external', 'injected', () => 'injected'),
 		cssHash: pick(undefined, undefined, ({ css, filename, name, hash }) => `x-${name.replace(/\W/g, '')}-${hash(css)}-${hash(filename)}`),
 		cssOutputFilename: pick(undefined, 'out/styles/a.css', path.join(path.dirname(file), 'a.css')),

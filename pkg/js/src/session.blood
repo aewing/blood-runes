@@ -117,7 +117,9 @@ pub fn Session.each_expression(mut s: Session, start: u32) -> Parsed fails { Err
   join_comments(mut s.parser.attached.trailing, assertion, asserted.a, NONE)
   if root != assertion { move_end(mut s.parser, root, inner.span.end) }
   finish_types(mut s.parser, root, first)
-  s.parser.pieces[s.parser.pieces.len() - 1].end = end.to_u32()
+  let last = s.parser.pieces.len() - 1
+  s.parser.pieces[last].end = end.to_u32()
+  s.parser.pieces[last].cut_from = before.span.end
   let count = s.parser.comments.len()
   while count > 0 && s.parser.comments[count - 1].span.start >= end.to_u32() { count -= 1 }
   s.drop_comments(count)

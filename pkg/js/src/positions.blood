@@ -29,6 +29,9 @@ priv struct Read {
   start: u32
   end: u32
   is_script: bool = false
+  /// Where the piece ended before the ` as item` of an `{#each}` block was cut off, or 0. The `loc` of its
+  /// expression can still end there.
+  cut_from: u32 = 0
 }
 
 priv struct PieceLines {
@@ -71,9 +74,10 @@ priv fn other_line_breaks(source: [u8]) -> Vec<u32> {
 
 priv fn lines_of(positions: Positions, breaks: [u32], read: Read) -> PieceLines {
   let line = std.slice.partition_point(positions.lines) { start => start <= read.start }
+  let end = std.num.max(read.end, read.cut_from)
   let lines: Vec<u32> = [positions.lines[line - 1]]
-  for start in positions.lines[line..] { if start <= read.end { lines.push(start) } }
-  for start in breaks { if start > read.start && start <= read.end { lines.push(start) } }
+  for start in positions.lines[line..] { if start <= end { lines.push(start) } }
+  for start in breaks { if start > read.start && start <= end { lines.push(start) } }
   lines.sort()
   // Svelte blanks out what is in front of a script, but acorn sees what is in front of an expression.
   let before = if read.is_script { 0 } else { std.slice.partition_point(breaks) { start => start <= lines[0] } }
@@ -101,7 +105,8 @@ pub fn Positions.js_line(positions: Positions, at: u32, is_end: bool) -> u32 { p
 priv fn Positions.js_line_at(positions: Positions, at: u32, is_end: bool) -> (u32, u32) {
   let inside = if is_end { at - std.num.min(at, 1) } else { at }
   let count = std.slice.partition_point(positions.pieces) { piece => piece.read.start <= inside }
-  if count == 0 || positions.pieces[count - 1].read.end <= inside { return line_among(positions.lines, 1, at) }
+  let is_cut = is_end && count > 0 && positions.pieces[count - 1].read.cut_from == at
+  if count == 0 || positions.pieces[count - 1].read.end <= inside && !is_cut { return line_among(positions.lines, 1, at) }
   line_among(positions.pieces[count - 1].lines, positions.pieces[count - 1].first, at)
 }
 

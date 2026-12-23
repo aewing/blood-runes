@@ -26,7 +26,6 @@ pub fn compile(text: [u8], move request: Request) -> Step {
       return .Done(failure(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, early, .None))
     }
   }
-  if analysis.component.options.runes == .Some(false) { return .Done(failure(source, request, no_legacy_mode(analysis), analysis.warnings, .None)) }
   if request.ask_css_hash && analysis.component.css is .Some(css) {
     let w = std.json.Writer.new()
     w.object { mut w => w.field_object("needsHash") { mut w =>
@@ -38,12 +37,6 @@ pub fn compile(text: [u8], move request: Request) -> Step {
     return .Asking(Pending { source: source.to_vec(), request: move request, question: std.bytes.Bytes.into_vec(move w.finish_bytes()), analysis: move analysis })
   }
   .Done(finish(source, request, move analysis, ""))
-}
-
-priv fn no_legacy_mode(a: runes.analyze.Analysis) -> runes.diagnostics.Diagnostic {
-  let node = a.component.node(a.component.options.node)
-  let message = "This component asks for legacy mode with `runes={false}`, which Blood Runes does not have. Remove the option and use runes"
-  runes.diagnostics.Diagnostic { code: "legacy_mode_unsupported", message, start: node.start, end: node.end }
 }
 
 /// Goes on with a component, now that the class for its style is known.
@@ -106,7 +99,7 @@ priv fn finish(source: [u8], request: Request, move analysis: runes.analyze.Anal
   try {
     let analysis = runes.analyze.finish(move analysis, mut warnings)?
     warnings = analysis.warnings.clone()
-    let output = Compiled { warnings: problems(source, request, warnings, count) }
+    let output = Compiled { warnings: problems(source, request, warnings, count), runes: !analysis.legacy.active }
     if request.generate != "none" {
       let has_css = analysis.component.css is .Some(_) && !analysis.inject_styles
       let c = runes.transform.transform_component(move analysis, request.output(source, css_hash))?

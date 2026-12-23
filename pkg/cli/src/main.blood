@@ -78,6 +78,7 @@ priv fn compiled(a: Arguments, item: Job, source: [u8]) -> runes.compiler.Compil
     custom_renderer: a.custom_renderer.clone(),
     inject_css: a.inject_css || a.custom_element,
     custom_element: a.custom_element,
+    runes: if a.runes { .Some(true) } else { .None },
     namespace_name: .Some(a.element_namespace.text()),
     preserve_comments: a.preserve_comments,
     preserve_whitespace: a.preserve_whitespace,

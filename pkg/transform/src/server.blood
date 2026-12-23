@@ -10,6 +10,7 @@ pub fn Context.server_component(mut c: Context) fails { runes.diagnostics.Diagno
     c.a.component.js.root = c.make_list(.Program, [c.make(.ExportDefault, nothing, NONE)])
     return
   }
+  c.a.sort_constants()?
   c.hoisted.push(c.import_all("$$", "svelte/internal/server"))
   c.hoisted.append_copy(c.a.body.hoisted)
   let state = c.first_state()

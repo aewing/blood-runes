@@ -69,6 +69,8 @@ jobs:
           # The results of the npm package are compared in the job below. This is the native build.
           - name: native output
             run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev && node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server
+          - name: native output in legacy mode
+            run: for phase in client-legacy client-legacy-dev client-legacy-options client-legacy-element client-legacy-sync server-legacy server-legacy-dev server-legacy-options; do node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done
           - name: css
             run: node tests/css-parse.mjs "$SVELTE"
           - name: css output
@@ -133,6 +135,9 @@ jobs:
       # components of published libraries
       - run: npm ci --prefix bench --ignore-scripts
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" bench/node_modules --seed $seed; done
+      - run: npm ci --prefix tests/libraries --ignore-scripts
+      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" tests/libraries/node_modules --seed $seed; done
+      - run: for seed in $(seq 1 3); do node tests/api.mjs "$SVELTE" tests/libraries/node_modules --damage --seed $seed; done
       - run: for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.

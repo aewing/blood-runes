@@ -94,6 +94,7 @@ pub fn Context.own_props(c: Context) -> Vec<(u32, u32)> {
 
 /// Compiles a component for the browser. The result is the root of the JavaScript tree.
 pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
+  c.a.sort_constants()?
   c.hoisted.push(c.import_all("$$", "svelte/internal/client"))
   c.hoisted.append_copy(c.a.body.hoisted)
   let state = c.first_state()
