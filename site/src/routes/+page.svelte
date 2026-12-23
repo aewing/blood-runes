@@ -1,4 +1,5 @@
 <script>
+	import Meta from '#lib/Meta.svelte';
 	import { resolve } from '$app/paths';
 	import Bars from '#lib/Bars.svelte';
 	import Playground from '#lib/Playground.svelte';
@@ -10,10 +11,11 @@
 	const faster = $derived((results.client.svelte.median / results.client.runes.median).toFixed(1));
 </script>
 
-<svelte:head>
-	<title>Blood Runes: the Svelte 5 compiler, written in Blood</title>
-	<meta name="description" content="A port of the Svelte 5 compiler to Blood. The same JavaScript and CSS as Svelte's, byte for byte, in less time." />
-</svelte:head>
+<Meta
+	type="website"
+	title="the Svelte 5 compiler, written in Blood"
+	description="A port of the Svelte 5 compiler to Blood. The same JavaScript and CSS as Svelte's own compiler, byte for byte, in about a quarter of the time."
+/>
 
 <main id="content">
 	<section class="intro">
