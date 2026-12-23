@@ -4,6 +4,7 @@ namespace runes.compiler
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
 pub struct MigrateRequest {
   pub filename: Option<str> = .None
+  pub root_dir: Option<str> = .None
   pub use_ts: bool = false
 }
 
@@ -18,9 +19,9 @@ pub fn migrate(source: [u8], request: MigrateRequest) -> Vec<u8> {
     w.field_bool("hasTask", has_task)
     match failure {
       .None => {}
-      .Some(.Invalid { error, source: checked }) => {
+      .Some(.Invalid { error, source: checked, late }) => {
         w.key("failure")
-        let file = shown_file(Request { filename: request.filename.clone(), generate: "none" }, false)
+        let file = shown_file(Request { filename: request.filename.clone(), root_dir: request.root_dir.clone(), generate: "none" }, late)
         write_problem(mut w, problem(Origin { source: checked.clone() }, runes.js.Positions.new(checked), error, file))
       }
       .Some(.Crashed { kind, message }) => w.field_object("failure") { mut w =>

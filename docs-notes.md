@@ -1,6 +1,8 @@
 # Real apps and libraries, with legacy mode
 
-Measured with the compiler of `master-i666xo` at aac4e72, against Svelte 5.63.0. No option `runes` was set, so each component picked its mode. No difference was found, so there is nothing to fix.
+Measured with the compiler of `master-i666xo` at aac4e72, against Svelte 5.63.0. No option `runes` was set, so each component picked its mode. No difference was found in any of this.
+
+CI found one bug elsewhere: errors that `migrate` prints had the whole path of a file in the working folder, where Svelte has the relative one. It is fixed, with a test, in 526aba2 on `claude/real-apps`, and merged here.
 
 ## GitButler
 
