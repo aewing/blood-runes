@@ -233,7 +233,7 @@ A counter and a keyed list, written by hand in each shape, with the same operati
 - **A DOM host of our own**, the command buffer this design first had, saves about 2 ms per 1,000 rows. It would have to rebuild transitions, bindings, hydration, server rendering, snippets and everything else of Svelte's runtime, and JavaScript components could not be used inside it.
 - **Size** is where Blood is worse: a small component is 30 to 35 KB of WebAssembly, 13 to 15 KB with gzip, before it does anything. The same component in Svelte is under 1 KB.
 
-So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#should-you-use-it): 13 to 25 KB with gzip, and lists close to `$state.raw`.
+So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#when-to-use-it): 13 to 25 KB with gzip, and lists close to `$state.raw`.
 
 ### Pipeline
 
