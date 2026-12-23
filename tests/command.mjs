@@ -1,5 +1,5 @@
 // Compares the native command with the official compiler: a folder in one run, for the browser and for
-// the server, with the code, the CSS and the mappings. SVELTE is the path of its package.
+// the server, with the code, the CSS and the mappings. Also checks its version. SVELTE is the path of its package.
 //
 //   node tests/command.mjs SVELTE DIR...
 import { execFileSync } from 'node:child_process';
@@ -15,6 +15,10 @@ const command = path.join(root, 'out/runes');
 const counts = {};
 const different = [];
 const count = (what) => (counts[what] = (counts[what] ?? 0) + 1);
+
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'npm/package.json'), 'utf8'));
+const shown = execFileSync(command, ['--version'], { encoding: 'utf8' }).trim();
+if (shown !== version) different.push(`the command says it is ${shown}, and npm/package.json says ${version}`);
 
 for (const [index, dir] of dirs.entries()) {
 	for (const generate of ['client', 'server']) {

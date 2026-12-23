@@ -548,11 +548,30 @@ priv fn math(name: str, values: [Value]) -> f64 fails { Thrown } {
     "atanh" => if x == 0.0 { x } else { std.f64.log1p(2.0 * x / (1.0 - x)) / 2.0 }
     "pow" => power(x, argument(values, 1)?)
     "fround" => x.to_f32().to_f64()
-    "f16round" => x.to_f16().to_f64()
+    "f16round" => to_half(x)
     "clz32" => to_uint32(x).leading_zeros().to_f64()
     "imul" => (to_uint32(x).to_u64() * to_uint32(argument(values, 1)?).to_u64() & 0xffff_ffff).to_u32().cast_signed().to_f64()
     _ => std.f64.NAN
   }
+}
+
+/// The nearest half-precision number. `f64.to_f16` does this too, but without an instruction for it, as with
+/// `BLOOD_CPU=generic`, it calls a function that the libraries of GCC before version 12 don't have.
+priv fn to_half(x: f64) -> f64 {
+  let size = x.abs()
+  if x.is_nan() { return x }
+  // Half way between the largest one and what would come next.
+  if size >= 65520.0 { return std.f64.copysign(std.f64.INFINITY, x) }
+  // The numbers are 2^-24 apart up to 2^-13, and from there twice as far with every power of two.
+  let step: f64 = 1.0 / 16777216.0
+  let end: f64 = 1.0 / 8192.0
+  while size >= end {
+    end *= 2.0
+    step *= 2.0
+  }
+  // There are no fractions above 2^52, so adding it rounds, and to the even one if both are as near.
+  let whole: f64 = 4503599627370496.0
+  std.f64.copysign((size / step + whole - whole) * step, x)
 }
 
 /// `Math.PI` and the like.

@@ -1,0 +1,95 @@
+# Builds and tests everything that a release has. `check.yml` runs it for every pull request, so that a
+# release does nothing for the first time.
+name: build
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: npm package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      wasm: ${{ steps.wasm.outputs.sum }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - id: wasm
+        run: |
+          sum=$(sha256sum < npm/dist/runes.wasm | cut -d ' ' -f 1)
+          echo "sum=$sum" >> "$GITHUB_OUTPUT"
+          echo "runes.wasm: $sum" >> "$GITHUB_STEP_SUMMARY"
+      - run: node --test npm/test/*.test.js
+      - run: npm pack
+        working-directory: npm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-npm
+          path: npm/*.tgz
+          if-no-files-found: error
+
+  # The native command. Every platform also builds the npm package's compiler again, which has to give the
+  # same bytes: otherwise nobody could check a release.
+  command:
+    name: command for ${{ matrix.name }}
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    # A program needs at least the glibc of the system that it was built on. This one has 2.28, from 2018,
+    # and the runner's own would leave out most servers.
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-latest
+            container: almalinux:8
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: almalinux:8
+          - name: macos-arm64
+            runner: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: matrix.container
+        run: dnf install -y clang lld git tar gzip findutils diffutils
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      # Blood's default is a CPU from 2013 or newer, and older ones stop at the first instruction they
+      # don't have. This is just as fast.
+      - run: mkdir -p out && BLOOD_CPU=generic blood build runes.cli.main --release -o out/runes
+      - run: |
+          svelte="$RUNNER_TEMP/svelte/packages/svelte"
+          cd "$svelte/tests"
+          node "$GITHUB_WORKSPACE/tests/command.mjs" "$svelte" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
+      - run: |
+          mkdir -p out/pack
+          cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
+          tar -czf "out/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: out/runes-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+      - run: tools/build-wasm.sh
+      - run: |
+          sum=$(node -p "crypto.createHash('sha256').update(fs.readFileSync('npm/dist/runes.wasm')).digest('hex')")
+          echo "here $sum, in the npm package $WASM"
+          [ "$sum" = "$WASM" ]
+        env:
+          WASM: ${{ needs.package.outputs.wasm }}

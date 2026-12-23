@@ -1,0 +1,22 @@
+namespace runes.analyze
+
+test "numbers are rounded to half precision like the CPU does it" {
+  let bits = 0u32
+  while bits < 0x7c00 {
+    let low = std.f16.from_bits(bits.to_u16()).to_f64()
+    // The next one is infinity after the largest, and the place half way to it is where that starts.
+    let high = if bits == 0x7bff { 65536.0 } else { std.f16.from_bits((bits + 1).to_u16()).to_f64() }
+    let middle = (low + high) / 2.0
+    let below = std.f64.from_bits(middle.to_bits() - 1)
+    let above = std.f64.from_bits(middle.to_bits() + 1)
+    for x in [low, below, middle, above, -low, -below, -middle, -above] {
+      assert to_half(x).to_bits() == x.to_f16().to_f64().to_bits()
+    }
+    bits += 1
+  }
+  assert to_half(std.f64.INFINITY) == std.f64.INFINITY
+  assert to_half(1e300) == std.f64.INFINITY
+  assert to_half(-1e300) == std.f64.NEG_INFINITY
+  assert to_half(5e-324) == 0.0
+  assert to_half(std.f64.NAN).is_nan()
+}
