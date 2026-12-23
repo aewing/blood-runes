@@ -24,7 +24,7 @@ pub fn Component.json(c: Component, options: JsonOptions) -> Vec<u8> {
   w.begin_array()
   w.end_array()
   w.field_u64("start", 0)
-  w.field_u64("end", (positions.offset(c.js.source.len().to_u32()) + c.tail).to_u64())
+  w.field_u64("end", (positions.offset(c.length) + c.tail).to_u64())
   w.field_str("type", "Root")
   write_child(input, mut w, "fragment", c.fragment)
   w.key("options")
@@ -70,7 +70,7 @@ priv fn write_js(input: Input, mut w: std.json.Writer, name: str, id: u32) {
 }
 
 priv fn write_span(input: Input, mut w: std.json.Writer, start: u32, end: u32) {
-  w.field_u64("start", offset(input, start))
+  if start == runes.js.NOWHERE { w.field_i64("start", -1) } else { w.field_u64("start", offset(input, start)) }
   if end == runes.js.NOWHERE { w.field_i64("end", -1) } else { w.field_u64("end", offset(input, end)) }
 }
 
@@ -113,6 +113,11 @@ priv fn write_location(input: Input, mut w: std.json.Writer, name: str, at: u32)
 
 priv fn write_name(input: Input, mut w: std.json.Writer, name: runes.js.Span, location: runes.js.Span) {
   write_text(mut w, "name", input.c.slice(name))
+  if name.start >= input.c.length && location.start == name.start {
+    // The compiler added it.
+    w.field_null("name_loc")
+    return
+  }
   w.key("name_loc")
   w.begin_object()
   write_location(input, mut w, "start", location.start)
@@ -186,6 +191,15 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
     return
   }
   let node = input.c.node(id)
+  if node.start == runes.js.NOWHERE && node.data is .Text(_) {
+    w.begin_object()
+    w.field_str("type", "Text")
+    write_text(mut w, "data", input.c.data(id))
+    write_text(mut w, "raw", input.c.raw(id))
+    write_span(input, mut w, node.start, node.end)
+    w.end_object()
+    return
+  }
   if node.data is .Style(style) && !input.outline {
     write_style(input, mut w, style)
     return
@@ -205,7 +219,7 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
   match node.data {
     .None | .Fragment(_) => {}
     .Text(_) => {
-      let raw = input.c.slice(node.span())
+      let raw = input.c.raw(id)
       let raw_first = !is_in_raw_element(input.c, node)
       if raw_first { write_text(mut w, "raw", raw) }
       write_text(mut w, "data", input.c.data(id))
@@ -267,32 +281,28 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
       write_modifiers(input, mut w, directive.modifiers)
       write_value(input, mut w, directive.value)
     }
-    .Directive(directive) => {
-      write_name(input, mut w, directive.name, input.c.name_span(node.start, directive.name, directive.modifiers))
-      write_js(input, mut w, "expression", directive.expression)
-      write_modifiers(input, mut w, directive.modifiers)
-      if directive.kind is .In | .Out | .Transition {
-        w.field_bool("intro", directive.kind != .Out)
-        w.field_bool("outro", directive.kind != .In)
-      }
-    }
+    .Directive(directive) => write_directive(input, mut w, node, directive)
     .Script(script) => {
-      w.field_str("context", if script.module { "module" } else { "default" })
-      if input.outline {
-        write_js(input, mut w, "content", script.program)
-      } else {
-        let comments: Vec<runes.js.MarkupComment> = []
-        for id in input.c.list(script.comments) {
-          if input.c.node(id).data is .Comment(text) { comments.push(runes.js.MarkupComment { span: input.c.node(id).span(), text }) }
-        }
-        w.key("content")
-        input.c.js.write_script(mut w, input.positions, script.program, node.span(), comments)
-      }
+      write_script(input, mut w, node, script)
       write_children(input, mut w, "attributes", script.attributes)
     }
     .Style(style) => write_children(input, mut w, "attributes", style.attributes)
   }
   w.end_object()
+}
+
+priv fn write_script(input: Input, mut w: std.json.Writer, node: Node, script: Script) {
+  w.field_str("context", if script.module { "module" } else { "default" })
+  if input.outline {
+    write_js(input, mut w, "content", script.program)
+  } else {
+    let comments: Vec<runes.js.MarkupComment> = []
+    for id in input.c.list(script.comments) {
+      if input.c.node(id).data is .Comment(text) { comments.push(runes.js.MarkupComment { span: input.c.node(id).span(), text }) }
+    }
+    w.key("content")
+    input.c.js.write_script(mut w, input.positions, script.program, node.span(), comments)
+  }
 }
 
 /// Whether Svelte has the positions of a node before its type.
@@ -318,8 +328,18 @@ priv fn is_in_raw_element(c: Component, node: Node) -> bool {
 
 priv fn write_style(input: Input, mut w: std.json.Writer, style: Style) {
   let .Some(css) = input.c.css else { return }
-  css.write_json(input.c.js.source, mut w, input.positions.offsets, { mut w => write_nodes(input, mut w, style.attributes) }) { mut w =>
+  css.write_json(false, input.c.js.source, mut w, input.positions.offsets, { mut w => write_nodes(input, mut w, style.attributes) }) { mut w =>
     write_node(input, mut w, style.comment)
+  }
+}
+
+priv fn write_directive(input: Input, mut w: std.json.Writer, node: Node, directive: Directive) {
+  write_name(input, mut w, directive.name, input.c.name_span(node.start, directive.name, directive.modifiers))
+  write_js(input, mut w, "expression", directive.expression)
+  write_modifiers(input, mut w, directive.modifiers)
+  if directive.kind is .In | .Out | .Transition {
+    w.field_bool("intro", directive.kind != .Out)
+    w.field_bool("outro", directive.kind != .In)
   }
 }
 

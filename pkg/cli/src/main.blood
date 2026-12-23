@@ -165,7 +165,7 @@ priv fn parse_css(source: [u8], start: u32, content: u32, mut w: std.json.Writer
   }
   let tree = runes.css.parse_style(source, start, content, false)?
   w.key("tree")
-  tree.write_json(source, mut w, runes.js.utf16_offsets(source), { mut w => w.array { _ => () } }) { mut w => w.null() }
+  tree.write_json(false, source, mut w, runes.js.utf16_offsets(source), { mut w => w.array { _ => () } }) { mut w => w.null() }
 }
 
 /// What the analysis finds, and then the CSS for given results of pruning. The words are "inject",

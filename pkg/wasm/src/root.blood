@@ -17,9 +17,17 @@ pub fn runes_compile_module(source: [u8], options: [u8]) -> u64 {
     done(runes.compiler.compile_module(source, request))
 }
 
-/// The tree of a component. `loose` is 1 to keep going after unfinished code.
+/// The tree of a component after compiling it with these options.
+@export("runes_compiled_tree")
+pub fn runes_compiled_tree(source: [u8], options: [u8], modern: u32) -> u64 {
+    let request = read(options) ?? return failed()
+    done(runes.compiler.compiled_tree(source, request, modern == 1))
+}
+
+/// The tree of a component. `loose` is 1 to keep going after unfinished code, and `modern` is 0 for the
+/// form that the tree had in Svelte 4.
 @export("runes_parse")
-pub fn runes_parse(source: [u8], loose: u32) -> u64 { done(runes.compiler.parse(source, loose == 1)) }
+pub fn runes_parse(source: [u8], loose: u32, modern: u32) -> u64 { done(runes.compiler.parse(source, loose == 1, modern == 1)) }
 
 @export("runes_parse_css")
 pub fn runes_parse_css(source: [u8]) -> u64 { done(runes.compiler.parse_css(source)) }

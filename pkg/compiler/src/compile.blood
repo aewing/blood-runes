@@ -52,6 +52,28 @@ pub fn resume(move pending: Pending, css_hash: str) -> Vec<u8> {
   finish(source, request, move analysis, css_hash)
 }
 
+/// The tree of a component as JSON, as it is after compiling. That trims texts, adds attributes and takes
+/// types out. The options are those of a call to `compile` that worked.
+pub fn compiled_tree(text: [u8], request: Request, modern: bool) -> Vec<u8> {
+  let source = runes.css.without_bom(text)
+  let ignored: Vec<runes.diagnostics.Diagnostic> = []
+  try {
+    let component = runes.template.parse_with_early(source, runes.template.ParseOptions {}, mut ignored)?
+    let analysis = runes.analyze.begin(move component, request.analysis(), mut ignored)?
+    let analysis = runes.analyze.finish(move analysis, mut ignored)?
+    // The transform leaves out the comments that are not printed.
+    let comments = analysis.component.js.comments.clone()
+    let component = if request.generate == "none" { analysis.component } else {
+      runes.transform.transform_component(move analysis, request.output(source, ""))?.a.component
+    }
+    component.js.comments = comments
+    if modern { component.json(runes.template.JsonOptions {}) } else { runes.template.Component.legacy_json(move component) }
+  } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+    runes.sourcemap.BadMap { message } => write_bad_map(message)
+  }
+}
+
 /// Compiles a `.svelte.js` or `.svelte.ts` module.
 pub fn compile_module(text: [u8], request: Request) -> Vec<u8> {
   let source = runes.css.without_bom(text)

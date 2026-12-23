@@ -211,7 +211,10 @@ pub fn Tree.write_json(tree: Tree, mut w: std.json.Writer, positions: Positions,
     return
   }
   w.field_str("type", name)
-  if node.span.start != NOWHERE {
+  if node.span.start == NOWHERE && node.kind != .Empty {
+    // The compiler made it.
+    write_fields(tree, mut w, positions, id, node)
+  } else if node.span.start != NOWHERE {
     if !(node.kind is .VariableDeclaration | .Declarator && node.has(FLAG_BARE)) { write_span(mut w, positions, node.span) }
     if !node.has(FLAG_BARE) {
       let end = tree.mapped_end(id)
@@ -222,6 +225,14 @@ pub fn Tree.write_json(tree: Tree, mut w: std.json.Writer, positions: Positions,
     write_attached(tree, mut w, positions, "trailingComments", tree.trailing_comments(id))
   }
   w.end_object()
+}
+
+/// Leaves out the type of a name or pattern.
+pub fn Tree.drop_annotation(mut tree: Tree, id: u32) {
+  let fact = tree.fact(id)
+  if fact.annotation == NONE { return }
+  fact.annotation = NONE
+  tree.facts.insert(id, fact)
 }
 
 /// Writes an identifier that the template parser made itself.
@@ -478,6 +489,14 @@ priv fn write_fields(tree: Tree, mut w: std.json.Writer, positions: Positions, i
     .Object | .ObjectPattern => {
       write_children(tree, mut w, positions, "properties", node.a)
       write_pattern_facts(tree, mut w, positions, fact)
+    }
+    .Property if node.span.start == NOWHERE => {
+      w.field_str("kind", node.op.text())
+      write_child(tree, mut w, positions, "key", node.a)
+      write_child(tree, mut w, positions, "value", node.b)
+      w.field_bool("method", node.has(FLAG_METHOD))
+      w.field_bool("shorthand", node.has(FLAG_SHORTHAND))
+      w.field_bool("computed", node.has(FLAG_COMPUTED))
     }
     .Property => {
       w.field_bool("method", node.has(FLAG_METHOD))

@@ -1,0 +1,431 @@
+namespace runes.template
+
+// The tree as JSON in the form of Svelte 4, which `parse` still gives by default.
+
+/// A place in bytes. Loose mode can give nodes an end of -1.
+priv fn place(at: u32) -> i64 { if at == runes.js.NOWHERE { -1 } else { at.to_i64() } }
+
+priv fn write_place(input: Input, mut w: std.json.Writer, name: str, at: Option<i64>) {
+  match at {
+    .None => w.field_null(name)
+    .Some(value) => if value < 0 { w.field_i64(name, value) } else { w.field_u64(name, offset(input, value.to_u32())) }
+  }
+}
+
+/// The place after the first `}` from `from` on, or 0.
+priv fn after_brace(input: Input, from: i64) -> i64 {
+  let source = input.c.js.source.view_of()
+  if std.bytes.find_byte_opt(source[std.num.max(from, 0).to_u64()..], '}') is .Some(distance) { std.num.max(from, 0) + distance.to_i64() + 1 } else { 0 }
+}
+
+/// The last place up to `from` with this byte, or -1.
+priv fn last_place(input: Input, byte: u8, from: i64) -> i64 {
+  let end = std.num.min(std.num.max(from, 0).to_u64() + 1, input.c.js.source.len())
+  if std.bytes.rfind_byte(input.c.js.source[0..end], byte) is .Some(at) { at.to_i64() } else { -1 }
+}
+
+/// Writes the whole component. The types of `{@const}` names go away, so the tree changes.
+pub fn Component.legacy_json(move c: Component) -> Vec<u8> {
+  for id in 0..c.nodes.len() {
+    let .ConstTag { declaration } = c.nodes[id].data else { continue }
+    let first = c.js.list(c.js.node(declaration).a)[0]
+    c.js.drop_annotation(c.js.node(first).a)
+  }
+  let positions = runes.js.Positions.new(c.js.source)
+  let input = Input { c, positions, outline: false }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_html(input, mut w)
+  for id in [c.instance, c.module] {
+    if id == NONE { continue }
+    let node = c.node(id)
+    let .Script(script) = node.data else { continue }
+    w.key(if id == c.module { "module" } else { "instance" })
+    w.begin_object()
+    w.field_str("type", "Script")
+    write_span(input, mut w, node.start, node.end)
+    write_script(input, mut w, node, script)
+    w.end_object()
+  }
+  if c.style != NONE && c.node(c.style).data is .Style(style) && c.css is .Some(css) {
+    w.key("css")
+    css.write_json(true, c.js.source, mut w, positions.offsets, { mut w => write_old_list(input, mut w, c.siblings(style.attributes)) }) { mut w =>
+      write_node(input, mut w, style.comment)
+    }
+  }
+  if !c.js.comments.is_empty() {
+    w.key("_comments")
+    c.js.write_comments(mut w, positions)
+  }
+  w.end_object()
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+/// The nodes outside the scripts and the style. `<svelte:options>` is one of them here.
+priv fn write_html(input: Input, mut w: std.json.Writer) {
+  let ids: Vec<u32> = []
+  let options = input.c.options.node
+  for id in input.c.siblings(input.c.first(input.c.fragment)) {
+    if options != NONE && place(input.c.node(options).end) <= place(input.c.node(id).start) {
+      ids.push(options)
+      options = NONE
+    }
+    ids.push(id)
+  }
+  if options != NONE { ids.push(options) }
+  w.key("html")
+  w.begin_object()
+  w.field_str("type", "Fragment")
+  if ids.is_empty() {
+    w.field_null("start")
+    w.field_null("end")
+  } else {
+    let source = input.c.js.source.view_of()
+    let start = input.c.node(ids[0]).start.to_u64()
+    while start < source.len() && is_white_space_at(source, start) { start += runes.js.decode(source, start).width }
+    write_place(input, mut w, "start", .Some(start.to_i64()))
+    let end = place(input.c.node(ids[ids.len() - 1]).end)
+    while end > 0 {
+      let before = end - 1
+      if before.to_u64() >= source.len() {
+        // Loose mode can step past the end, looking for a quote. The white space there is not in the source.
+        if input.c.tail == 0 { break }
+        end = before
+        continue
+      }
+      while before > 0 && source[before.to_u64()] & 0xc0 == 0x80 { before -= 1 }
+      if !is_white_space_at(source, before.to_u64()) { break }
+      end = before
+    }
+    write_place(input, mut w, "end", .Some(end))
+  }
+  w.key("children")
+  write_old_list(input, mut w, ids)
+  w.end_object()
+}
+
+priv fn write_old_list(input: Input, mut w: std.json.Writer, ids: [u32]) {
+  w.begin_array()
+  for id in ids { write_old_node(input, mut w, id) }
+  w.end_array()
+}
+
+/// The place of the first node in a fragment.
+priv fn start_of(input: Input, fragment: u32) -> Option<i64> {
+  let first = input.c.first(fragment)
+  if first == NONE { .None } else { .Some(place(input.c.node(first).start)) }
+}
+
+/// The end of the last node in a fragment.
+priv fn end_of(input: Input, fragment: u32) -> Option<i64> {
+  let ids = input.c.siblings(input.c.first(fragment))
+  if ids.is_empty() { .None } else { .Some(place(input.c.node(ids[ids.len() - 1]).end)) }
+}
+
+priv fn is_plain_space(byte: u8) -> bool { byte is ' ' | '\t' | '\r' | '\n' }
+
+/// Writes the children of a fragment.
+priv fn write_all_in(input: Input, mut w: std.json.Writer, fragment: u32) {
+  w.key("children")
+  write_old_list(input, mut w, input.c.siblings(input.c.first(fragment)))
+}
+
+/// Writes the children of a fragment without the white space around them.
+priv fn write_inside(input: Input, mut w: std.json.Writer, fragment: u32) {
+  let ids = input.c.siblings(input.c.first(fragment))
+  w.key("children")
+  w.begin_array()
+  for i in 0..ids.len() {
+    let is_end = i == 0 || i + 1 == ids.len()
+    if !is_end || !(input.c.node(ids[i]).data is .Text(_)) {
+      write_old_node(input, mut w, ids[i])
+      continue
+    }
+    let data = input.c.data(ids[i])
+    let from = 0u64
+    let to = data.len()
+    if i == 0 { while from < to && is_plain_space(data[from]) { from += 1 } }
+    if i + 1 == ids.len() { while to > from && is_plain_space(data[to - 1]) { to -= 1 } }
+    if from < to { write_old_text(input, mut w, ids[i], data[from..to]) }
+  }
+  w.end_array()
+}
+
+priv fn write_old_text(input: Input, mut w: std.json.Writer, id: u32, data: [u8]) {
+  let node = input.c.node(id)
+  if node.start == runes.js.NOWHERE {
+    write_node(input, mut w, id)
+    return
+  }
+  let is_style = input.c.node(input.c.node(node.parent).parent).data is .Element(element) && element.kind == .Regular && input.c.slice(element.name).eq("style")
+  let positions_first = has_positions_first(input.c, node) && !is_style
+  w.begin_object()
+  if positions_first { write_span(input, mut w, node.start, node.end) }
+  w.field_str("type", "Text")
+  if !positions_first { write_span(input, mut w, node.start, node.end) }
+  let raw = input.c.raw(id)
+  if is_in_raw_element(input.c, node) {
+    write_text(mut w, "data", data)
+    if !is_style { write_text(mut w, "raw", raw) }
+  } else {
+    write_text(mut w, "raw", raw)
+    write_text(mut w, "data", data)
+  }
+  w.end_object()
+}
+
+priv fn begin_old(input: Input, mut w: std.json.Writer, node: Node, name: str) {
+  w.begin_object()
+  w.field_str("type", name)
+  write_span(input, mut w, node.start, node.end)
+}
+
+/// The type of an element, and the name that it always has.
+priv fn old_name(kind: ElementKind) -> (str, str) {
+  match kind {
+    .Regular => ("Element", "")
+    .Component => ("InlineComponent", "")
+    .Slot => ("Slot", "")
+    .SvelteComponent => ("InlineComponent", "svelte:component")
+    .SvelteElement => ("Element", "svelte:element")
+    .SvelteSelf => ("InlineComponent", "svelte:self")
+    .SvelteFragment => ("SlotTemplate", "svelte:fragment")
+    .SvelteBoundary => ("SvelteBoundary", "svelte:boundary")
+    .SvelteHead => ("Head", "svelte:head")
+    .SvelteOptions => ("Options", "svelte:options")
+    .SvelteWindow => ("Window", "svelte:window")
+    .SvelteDocument => ("Document", "svelte:document")
+    .SvelteBody => ("Body", "svelte:body")
+    .Title => ("Title", "title")
+  }
+}
+
+priv fn write_old_element(input: Input, mut w: std.json.Writer, node: Node, element: Element) {
+  let (kind, name) = old_name(element.kind)
+  w.begin_object()
+  w.field_str("type", kind)
+  if !name.is_empty() { w.field_str("name", name) }
+  write_span(input, mut w, node.start, node.end)
+  if name.is_empty() { write_text(mut w, "name", input.c.slice(element.name)) }
+  match element.this {
+    .None => {}
+    .Expression(expression) => {
+      let js = input.c.js.node(expression)
+      let source = input.c.js.source.view_of()
+      if element.kind == .SvelteElement && js.kind == .String && source[js.span.start.to_u64() - 1] != '{' {
+        write_text(mut w, "tag", input.c.js.text(js.a))
+      } else {
+        write_js(input, mut w, if element.kind == .SvelteElement { "tag" } else { "expression" }, expression)
+      }
+    }
+    .Text(text) => write_text(mut w, if element.kind == .SvelteElement { "tag" } else { "expression" }, input.c.data(text))
+  }
+  w.key("attributes")
+  write_old_list(input, mut w, input.c.siblings(element.attributes))
+  if element.kind == .SvelteBoundary { write_inside(input, mut w, element.fragment) } else if element.kind != .SvelteOptions { write_all_in(input, mut w, element.fragment) }
+  w.end_object()
+}
+
+/// Writes an `{:else}` block, which here has a node of its own.
+priv fn write_else(input: Input, mut w: std.json.Writer, node: Node, start: Option<i64>, fragment: u32) {
+  let end = last_place(input, '{', place(node.end) - 1)
+  w.key("else")
+  w.begin_object()
+  w.field_str("type", "ElseBlock")
+  write_place(input, mut w, "start", .Some(start ?? end))
+  write_place(input, mut w, "end", .Some(end))
+  write_inside(input, mut w, fragment)
+  w.end_object()
+}
+
+priv fn write_old_if(input: Input, mut w: std.json.Writer, node: Node, block: IfBlock) {
+  let start = if block.elseif { start_of(input, block.consequent) ?? last_place(input, '{', place(node.end) - 1) } else { place(node.start) }
+  w.begin_object()
+  w.field_str("type", "IfBlock")
+  write_place(input, mut w, "start", .Some(start))
+  write_place(input, mut w, "end", .Some(place(node.end)))
+  write_js(input, mut w, "expression", block.condition)
+  write_inside(input, mut w, block.consequent)
+  if block.alternate != NONE {
+    let first = input.c.first(block.alternate)
+    let is_chain = first != NONE && input.c.node(first).next == NONE && input.c.node(first).data is .IfBlock(inner) && inner.elseif
+    let from = if is_chain && input.c.node(first).data is .IfBlock(inner) { inner.consequent } else { block.alternate }
+    write_else(input, mut w, node, start_of(input, from), block.alternate)
+  }
+  if block.elseif { w.field_bool("elseif", true) }
+  w.end_object()
+}
+
+/// A part of `{#await}`. One that is not there is written too, with `skip`.
+priv fn write_part(input: Input, mut w: std.json.Writer, key: str, name: str, fragment: u32, start: Option<i64>, end: Option<i64>) {
+  w.key(key)
+  w.begin_object()
+  w.field_str("type", name)
+  write_place(input, mut w, "start", start)
+  write_place(input, mut w, "end", end)
+  write_all_in(input, mut w, fragment)
+  w.field_bool("skip", fragment == NONE)
+  w.end_object()
+}
+
+priv fn write_old_await(input: Input, mut w: std.json.Writer, node: Node, block: AwaitBlock) {
+  let after = place(input.c.js.node(block.expression).span.end)
+  begin_old(input, mut w, node, "AwaitBlock")
+  write_js(input, mut w, "expression", block.expression)
+  write_js(input, mut w, "value", block.value)
+  write_js(input, mut w, "error", block.error)
+  // Each part starts where the one before it ends.
+  let last: Option<i64> = .None
+  for (key, name, fragment) in [("pending", "PendingBlock", block.pending), ("then", "ThenBlock", block.fulfilled), ("catch", "CatchBlock", block.rejected)] {
+    if fragment == NONE {
+      write_part(input, mut w, key, name, fragment, .None, .None)
+      continue
+    }
+    let start = last ?? start_of(input, fragment) ?? after_brace(input, after)
+    let end = end_of(input, fragment) ?? (if key == "pending" { start } else { last_place(input, '}', last ?? after) + 1 })
+    write_part(input, mut w, key, name, fragment, .Some(start), .Some(end))
+    last = .Some(end)
+  }
+  w.end_object()
+}
+
+priv fn write_old_const(input: Input, mut w: std.json.Writer, node: Node, declaration: u32) {
+  let js = input.c.js.node(declaration)
+  let first = input.c.js.node(input.c.js.list(js.a)[0])
+  begin_old(input, mut w, node, "ConstTag")
+  w.key("expression")
+  w.begin_object()
+  w.field_str("type", "AssignmentExpression")
+  w.field_u64("start", offset(input, js.span.start) + 6)
+  w.field_u64("end", offset(input, js.span.end))
+  w.field_str("operator", "=")
+  write_js(input, mut w, "left", first.a)
+  write_js(input, mut w, "right", first.b)
+  w.end_object()
+  w.end_object()
+}
+
+/// The codes in a `svelte-ignore` comment, each with its current name if it is an old one.
+priv fn write_ignores(mut w: std.json.Writer, text: [u8]) {
+  w.key("ignores")
+  w.begin_array()
+  let at = 0u64
+  while at < text.len() && is_white_space_at(text, at) { at += runes.js.decode(text, at).width }
+  if text[at..].starts_with("svelte-ignore") && at + 13 < text.len() && is_white_space_at(text, at + 13) {
+    at += 13
+    while at < text.len() {
+      let start = at
+      while at < text.len() && (std.text.is_ascii_alnum(text[at]) || text[at] is '_' | '$' | '-') { at += 1 }
+      if at == start {
+        at += 1
+        continue
+      }
+      let code = std.text.from_utf8_lossy(text[start..at])
+      w.str(code)
+      if runes.diagnostics.is_known_code(code) { continue }
+      let current = runes.diagnostics.current_code(code)
+      if runes.diagnostics.is_known_code(current) { w.str(current) }
+    }
+  }
+  w.end_array()
+}
+
+priv fn write_old_value(input: Input, mut w: std.json.Writer, value: Value) {
+  match value {
+    .True => w.field_bool("value", true)
+    .Expression(id) => {
+      w.key("value")
+      write_old_list(input, mut w, [id])
+    }
+    .Parts(first) => {
+      w.key("value")
+      write_old_list(input, mut w, input.c.siblings(first))
+    }
+  }
+}
+
+priv fn write_old_directive(input: Input, mut w: std.json.Writer, node: Node, directive: Directive) {
+  w.begin_object()
+  write_span(input, mut w, node.start, node.end)
+  w.field_str("type", match directive.kind {
+    .Animate => "Animation"
+    .Bind => "Binding"
+    .Class => "Class"
+    .Let => "Let"
+    .On => "EventHandler"
+    .In | .Out | .Transition => "Transition"
+    .Use => "Action"
+  })
+  write_directive(input, mut w, node, directive)
+  w.end_object()
+}
+
+priv fn write_old_node(input: Input, mut w: std.json.Writer, id: u32) {
+  let node = input.c.node(id)
+  match node.data {
+    .Text(_) => write_old_text(input, mut w, id, input.c.data(id))
+    .Comment(text) => {
+      begin_old(input, mut w, node, "Comment")
+      write_text(mut w, "data", input.c.slice(text))
+      write_ignores(mut w, input.c.slice(text))
+      w.end_object()
+    }
+    .ExpressionTag { expression } => {
+      let parent = input.c.node(node.parent)
+      let is_shorthand = parent.data is .Attribute(_) && parent.start != runes.js.NOWHERE && input.c.js.source[parent.start.to_u64()] == '{'
+      begin_old(input, mut w, node, if is_shorthand { "AttributeShorthand" } else { "MustacheTag" })
+      write_js(input, mut w, "expression", expression)
+      w.end_object()
+    }
+    .HtmlTag { expression } | .SpreadAttribute { expression } => {
+      begin_old(input, mut w, node, if node.data is .HtmlTag { .. } { "RawMustacheTag" } else { "Spread" })
+      write_js(input, mut w, "expression", expression)
+      w.end_object()
+    }
+    .ConstTag { declaration } => write_old_const(input, mut w, node, declaration)
+    .IfBlock(block) => write_old_if(input, mut w, node, block)
+    .EachBlock(block) => {
+      begin_old(input, mut w, node, "EachBlock")
+      write_inside(input, mut w, block.body)
+      write_js(input, mut w, "context", block.pattern)
+      write_js(input, mut w, "expression", block.expression)
+      if block.index is .Some(index) { write_text(mut w, "index", input.c.slice(index)) }
+      if block.key != NONE { write_js(input, mut w, "key", block.key) }
+      if block.fallback != NONE { write_else(input, mut w, node, start_of(input, block.fallback), block.fallback) }
+      w.end_object()
+    }
+    .AwaitBlock(block) => write_old_await(input, mut w, node, block)
+    .KeyBlock { expression, fragment } => {
+      begin_old(input, mut w, node, "KeyBlock")
+      write_js(input, mut w, "expression", expression)
+      write_inside(input, mut w, fragment)
+      w.end_object()
+    }
+    .SnippetBlock(block) => {
+      begin_old(input, mut w, node, "SnippetBlock")
+      write_js(input, mut w, "expression", block.name)
+      write_js_list(input, mut w, "parameters", input.c.js.list(block.parameters))
+      write_inside(input, mut w, block.body)
+      if block.type_parameters is .Some(span) { write_text(mut w, "typeParams", input.c.slice(span)) }
+      w.end_object()
+    }
+    .Element(element) => write_old_element(input, mut w, node, element)
+    .Attribute(attribute) => {
+      begin_old(input, mut w, node, "Attribute")
+      write_name(input, mut w, attribute.name, attribute.name)
+      write_old_value(input, mut w, attribute.value)
+      w.end_object()
+    }
+    .StyleDirective(directive) => {
+      w.begin_object()
+      write_span(input, mut w, node.start, node.end)
+      w.field_str("type", "StyleDirective")
+      write_name(input, mut w, directive.name, input.c.name_span(node.start, directive.name, directive.modifiers))
+      write_modifiers(input, mut w, directive.modifiers)
+      write_old_value(input, mut w, directive.value)
+      w.end_object()
+    }
+    .Directive(directive) => write_old_directive(input, mut w, node, directive)
+    _ => write_node(input, mut w, id)
+  }
+}

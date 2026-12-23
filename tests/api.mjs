@@ -1,6 +1,7 @@
 // Compares everything that the npm package gives for a file with what Svelte gives: code, source maps,
 // CSS, warnings and errors. Each file gets options that are picked at random, but the same every time.
-// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--sample N] [--seed N] [--show N] [--modules]
+// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--sample N] [--seed N] [--show N] [--modules | --trees [--damage]]
+// --trees compares what `parse` gives and the `ast` of `compile` instead, with --damage for broken copies.
 // Build npm/dist/runes.wasm first. Several workers share the files.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +38,10 @@ if (isMainThread) {
 	option('--show');
 	const sample = +option('--sample', 1);
 	const seed = +option('--seed', 1);
-	const modules = args.includes('--modules') && !!args.splice(args.indexOf('--modules'), 1);
+	const flag = (name) => args.includes(name) && !!args.splice(args.indexOf(name), 1);
+	const modules = flag('--modules');
+	const trees = flag('--trees');
+	const damage = flag('--damage');
 	const [svelte, ...inputs] = args;
 	const official = pathToFileURL(path.resolve(svelte, 'src/compiler/index.js')).href;
 	const theirs = await import(official);
@@ -55,6 +59,16 @@ if (isMainThread) {
 	files = files.filter((file) => !file.includes('/_output/')).sort().filter((_, i) => i % sample === 0);
 
 	/** Everything in a result, as text. */
+	const describe_trees = (compiler, source, options) => {
+		const { modern, loose, ast, ...others } = options();
+		try {
+			const tree = ast ? compiler.compile(source, { ...others, modernAst: modern }).ast : compiler.parse(source, { modern, loose });
+			return JSON.stringify(tree, (_, value) => (typeof value === 'bigint' ? `${value}n` : value instanceof RegExp ? `${value}` : value), 1);
+		} catch (error) {
+			if (!error.code) return `crash ${error.stack || error}\n${error.cause?.stack}`;
+			return JSON.stringify({ error: { ...error }, name: error.name, text: String(error), json: error }, null, 1);
+		}
+	};
 	const describe = (compile, source, options) => {
 		// an error comes after warnings too, and only the filter sees those
 		const early = [];
@@ -74,11 +88,13 @@ if (isMainThread) {
 
 	for (const [i, file] of files.entries()) {
 		if (i % workerData.workers !== workerData.part) continue;
-		const source = fs.readFileSync(file, 'utf8');
+		let source = fs.readFileSync(file, 'utf8');
+		if (damage) source = damaged(random(seed * 1e6 + i), source);
 		if (/<svelte:options[^>]* runes=\{false\}/.test(source)) continue;
-		const options = () => (modules ? module_options : component_options)(random(seed * 1e6 + i), file, source);
-		const expected = describe(modules ? theirs.compileModule : theirs.compile, source, options);
-		const actual = describe(modules ? ours.compileModule : ours.compile, source, options);
+		const options = () => (trees ? tree_options : modules ? module_options : component_options)(random(seed * 1e6 + i), file, source);
+		const [expected, actual] = [theirs, ours].map((compiler) =>
+			trees ? describe_trees(compiler, source, options) : describe(modules ? compiler.compileModule : compiler.compile, source, options)
+		);
 		let result = expected.startsWith('{\n "error"') ? 'same error' : 'same';
 		let text;
 		if (expected.startsWith('crash') && !actual.startsWith('crash')) result = 'only Svelte crashes';
@@ -94,7 +110,10 @@ if (isMainThread) {
 			text = `--- ${file}\noptions: ${JSON.stringify(options()).slice(0, 700)}\nSvelte: ${around(a)}\nours:   ${around(b)}\n`;
 		}
 		const has = [];
-		if (result === 'same') {
+		if (trees) {
+			const { modern, loose, ast } = options();
+			if (result === 'same') has.push(`${modern ? 'modern' : 'old'}${ast ? ' from compile' : loose ? ' loose' : ''}`);
+		} else if (result === 'same') {
 			const { js, css, warnings } = JSON.parse(expected);
 			if (js?.map.ignoreList) has.push('with a merged map');
 			if (css) has.push('with css');
@@ -131,6 +150,23 @@ function common_options(next, file) {
 
 function module_options(next, file) {
 	return common_options(next, file).common;
+}
+
+function tree_options(next, file) {
+	const { pick, common } = common_options(next, file);
+	return { ...common, runes: true, experimental: { async: true }, modern: pick(true, false, false), loose: pick(true, false), ast: pick(true, false, false) };
+}
+
+/** A copy with a piece left out, written twice, or replaced. */
+function damaged(next, source) {
+	const pick = (list) => list[Math.floor(next() * list.length)];
+	const parts = source.slice(0, 4000).match(/[\w$-]+|\s+|[^]/gu) ?? [''];
+	const extra = ['{', '}', '<', '>', '/', '"', "'", '`', '=', ' ', '\n', '{#', '{/', '{:', '{@', '</', '/>', '<!--', '-->', '|', ':', '(', ')', ',', '.', '&nbsp;', '\u00a0', '😀', '{/if}', '{:else}', '{:then x}', '</div>', '<p>', '<!-- svelte-ignore a11y-structure b_c -->', '<style>'];
+	for (let n = 1 + Math.floor(next() * 2); n > 0; n--) {
+		const at = Math.floor(next() * parts.length);
+		parts.splice(at, Math.floor(next() * 2), ...pick([[], [parts[at] ?? '', parts[at] ?? ''], [pick(extra)]]));
+	}
+	return parts.join('');
 }
 
 function component_options(next, file, source) {

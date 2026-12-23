@@ -2,12 +2,6 @@ namespace runes.analyze
 
 // `svelte-ignore` comments, and the warnings that are left.
 
-/// Warnings of the running app that a comment in the source can turn off.
-priv const RUNTIME_CODES: [str; 8] = [
-  "await_waterfall", "await_reactivity_loss", "state_snapshot_uncloneable", "binding_property_non_reactive",
-  "hydration_attribute_changed", "hydration_html_changed", "ownership_invalid_binding", "ownership_invalid_mutation",
-]
-
 /// The set of a node that has not been visited.
 priv const UNSEEN: u32 = 0xffff_ffff
 
@@ -24,26 +18,6 @@ priv struct Ignores {
 }
 
 priv fn no_ignores() -> Ignores { Ignores { sets: [[]], comments: runes.js.Attached.new() } }
-
-priv fn is_known_code(code: str) -> bool {
-  std.slice.any(runes.diagnostics.warnings.CODES) { known => known == code } || std.slice.any(RUNTIME_CODES) { known => known == code }
-}
-
-/// What a code from an older version is called now.
-priv fn current_code(code: str) -> str {
-  match code {
-    "non-top-level-reactive-declaration" => "reactive_declaration_invalid_placement"
-    "module-script-reactive-declaration" => "reactive_declaration_module_script"
-    "empty-block" => "block_empty"
-    "avoid-is" => "attribute_avoid_is"
-    "invalid-html-attribute" => "attribute_invalid_property_name"
-    "a11y-structure" => "a11y_figcaption_parent"
-    "illegal-attribute-character" => "attribute_illegal_colon"
-    "invalid-rest-eachblock-binding" => "bind_invalid_each_rest"
-    "unused-export-let" => "export_let_unused"
-    _ => code.replace("-", "_")
-  }
-}
 
 priv fn is_code_character(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$' || byte == '-' }
 
@@ -63,18 +37,18 @@ priv fn read_ignores(mut a: Analysis, offset: u32, text: [u8], mut out: Vec<str>
     let start = i
     while i < text.len() && is_code_character(text[i]) { i += 1 }
     let code = std.text.from_utf8_lossy(text[start..i])
-    if is_known_code(code) {
+    if runes.diagnostics.is_known_code(code) {
       out.push(code)
     } else {
       let from = offset + start.to_u32()
       let to = offset + i.to_u32()
-      let replacement = current_code(code)
-      a.warn(.None, if is_known_code(replacement) {
+      let replacement = runes.diagnostics.current_code(code)
+      a.warn(.None, if runes.diagnostics.is_known_code(replacement) {
         runes.diagnostics.warnings.legacy_code(from, to, code, replacement)
       } else {
         let codes: Vec<str> = []
         for known in runes.diagnostics.warnings.CODES { codes.push(known.clone()) }
-        for known in RUNTIME_CODES { codes.push(known.clone()) }
+        for known in runes.diagnostics.RUNTIME_CODES { codes.push(known.clone()) }
         runes.diagnostics.warnings.unknown_code(from, to, code, fuzzy_match(code, codes))
       })
     }

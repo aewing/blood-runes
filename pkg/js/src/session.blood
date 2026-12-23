@@ -186,12 +186,12 @@ pub fn Session.drop_comments(mut s: Session, count: u64) { s.parser.comments.tru
 pub fn Session.annotate(mut s: Session, pattern: u32, annotation: u32, start: u32, end: u32) {
   s.parser.saw_typescript = true
   let made = s.node(pattern).kind == .Identifier
+  if !made { move_end(mut s.parser, pattern, end) }
   if s.parser.types == .Keep {
     let index = annotation.to_u64()
     s.parser.nodes[index].span = Span { start, end }
     s.parser.nodes[index].flags |= FLAG_BARE
     set_annotation(mut s.parser, pattern, annotation)
-    if !made { move_end(mut s.parser, pattern, end) }
   }
 }
 

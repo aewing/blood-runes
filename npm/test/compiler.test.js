@@ -63,5 +63,5 @@ test('memory stays flat, and a failed call does not break the next', () => {
 	for (let i = 0; i < 1500; i++) run();
 	assert.equal(blood.memory, before);
 	assert.throws(() => blood.call('no_such_call', ['x']), InternalError);
-	assert.ok(run().js.code);
+	assert.ok(JSON.parse(run()).js.code);
 });

@@ -122,6 +122,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut earl
     typescript,
     saw_typescript,
     saw_type_cast,
+    length: length.to_u32(),
     tail,
     warnings,
   }
@@ -321,7 +322,7 @@ priv fn text_of(p: Parser, span: runes.js.Span) -> str { std.text.from_utf8_loss
 
 /// Moves past `text`, or to the end of the source without it. Returns what came before it.
 priv fn read_until(mut p: Parser, text: str) -> runes.js.Span fails { runes.diagnostics.Diagnostic } {
-  if p.index >= p.source.len() { fail unexpected_end(p) }
+  if p.index >= p.source.len() && !p.loose { fail unexpected_end(p) }
   let start = at(p)
   p.index = find(p.source, text, p.index) ?? p.source.len()
   runes.js.Span { start, end: at(p) }
@@ -375,10 +376,12 @@ priv fn new_fragment(mut p: Parser, transparent: bool) -> u32 {
   add_node(mut p, Node { start, data: .Fragment(Fragment { transparent }) })
 }
 
-/// Adds a node to the open fragment.
+/// Adds a node to the open fragment. In loose mode none may be open, after an unfinished `{:else if}`, and
+/// then the node is not part of the tree.
 priv fn append(mut p: Parser, node: Node) -> u32 {
-  let parent = p.fragments[p.fragments.len() - 1]
   let id = add_node(mut p, node)
+  if p.fragments.is_empty() { return id }
+  let parent = p.fragments[p.fragments.len() - 1]
   p.nodes[id.to_u64()].parent = parent
   let .Fragment(fragment) = node_at(p, parent).data else { return id }
   if fragment.last == NONE { fragment.first = id } else { p.nodes[fragment.last.to_u64()].next = id }
@@ -420,15 +423,14 @@ priv fn open_block(mut p: Parser, id: u32, fragment: u32) {
 /// Lets the current block go on in another fragment, as after `{:else}`.
 priv fn swap_fragment(mut p: Parser, fragment: u32) {
   p.nodes[fragment.to_u64()].parent = p.stack[p.stack.len() - 1]
-  p.fragments.truncate(p.fragments.len() - 1)
+  let _ = p.fragments.pop() ?? NONE
   p.fragments.push(fragment)
 }
 
 /// Closes the current element or block.
 priv fn close_block(mut p: Parser) {
-  let id = p.fragments[p.fragments.len() - 1]
-  p.fragments.truncate(p.fragments.len() - 1)
   p.stack.truncate(p.stack.len() - 1)
+  let id = p.fragments.pop() ?? NONE
   let .Fragment(fragment) = node_at(p, id).data else { return }
   if !fragment.transparent { return }
   let child = fragment.first

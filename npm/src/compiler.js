@@ -20,13 +20,35 @@ let blood;
  */
 export function call(name, args, answer, warn = () => {}) {
 	blood ??= new BloodModule(readFileSync(wasm));
-	const result = blood.call(name, args, answer);
+	const text = blood.call(name, args, answer);
+	const result = JSON.parse(text);
+	if (text.includes('"regex":{') || text.includes('"bigint":"')) revive(result);
 	// an error comes with the warnings from before it
 	for (const warning of result.warnings ?? []) warn(new CompileWarning(warning));
 	if (result.error) throw new CompileError(result.error);
 	if (result.badMap) throw new SyntaxError(`The source map of a preprocessor can't be used: ${result.badMap}`);
 	if (result.badOptions) throw new InternalError('the compiler and its wrapper are from different versions');
 	return result;
+}
+
+/**
+ * Gives regular expressions and big integers in a tree their value, which JSON doesn't have.
+ * @param {any} node
+ */
+function revive(node) {
+	if (node === null || typeof node !== 'object') return;
+	if (node.type === 'Literal') {
+		if (node.bigint) node.value = BigInt(node.bigint);
+		if (!node.regex) return;
+		try {
+			node.value = new RegExp(node.regex.pattern, node.regex.flags);
+		} catch {
+			// this version of JavaScript doesn't know it yet
+			node.value = null;
+		}
+		return;
+	}
+	for (const key in node) revive(node[key]);
 }
 
 /** @param {string} source */
@@ -84,30 +106,28 @@ export function compile(source, options) {
 
 	const renderer = validated.experimental.customRenderer(about);
 	const map = validated.sourcemap;
+	const passed = JSON.stringify({
+		...request(validated),
+		name: validated.name,
+		hasRenderers: renderer !== undefined,
+		customRenderer: renderer ?? undefined,
+		injectCss: validated.css(about) === 'injected',
+		askCssHash: validated.cssHash !== undefined,
+		cssOutputFilename: validated.cssOutputFilename,
+		outputFilename: validated.outputFilename,
+		customElement: validated.customElement(about),
+		legacyApi: validated.compatibility.componentApi === 4,
+		namespaceName: validated.namespace,
+		preserveComments: validated.preserveComments,
+		preserveWhitespace: validated.preserveWhitespace,
+		treeFragments: validated.fragments === 'tree',
+		hmr: validated.hmr,
+		hideVersion: !validated.discloseVersion,
+		sourcemap: map ? (typeof map === 'string' ? map : JSON.stringify(map)) : undefined
+	});
 	const result = call(
 		'runes_compile',
-		[
-			source,
-			JSON.stringify({
-				...request(validated),
-				name: validated.name,
-				hasRenderers: renderer !== undefined,
-				customRenderer: renderer ?? undefined,
-				injectCss: validated.css(about) === 'injected',
-				askCssHash: validated.cssHash !== undefined,
-				cssOutputFilename: validated.cssOutputFilename,
-				outputFilename: validated.outputFilename,
-				customElement: validated.customElement(about),
-				legacyApi: validated.compatibility.componentApi === 4,
-				namespaceName: validated.namespace,
-				preserveComments: validated.preserveComments,
-				preserveWhitespace: validated.preserveWhitespace,
-				treeFragments: validated.fragments === 'tree',
-				hmr: validated.hmr,
-				hideVersion: !validated.discloseVersion,
-				sourcemap: map ? (typeof map === 'string' ? map : JSON.stringify(map)) : undefined
-			})
-		],
+		[source, passed],
 		({ needsHash: { css, filename, name } }) => validated.cssHash({ css, filename, name, hash }),
 		context.warn
 	);
@@ -122,7 +142,7 @@ export function compile(source, options) {
 		metadata: { runes: true },
 		// few tools use the tree, so it is only made when one does
 		get ast() {
-			return (ast ??= parse(source, { modern: options.modernAst }));
+			return (ast ??= call('runes_compiled_tree', [source, passed, options.modernAst ? 1 : 0]));
 		},
 		set ast(value) {
 			ast = value;
@@ -149,13 +169,12 @@ export function compileModule(source, options) {
 }
 
 /**
+ * The tree of a component. Without `modern` it has the form that it had in Svelte 4.
  * @param {string} source
  * @param {{ modern?: boolean, loose?: boolean }} [options]
  */
 export function parse(source, { modern, loose } = {}) {
-	// the tree of Svelte 4, which is the default there
-	if (!modern) return svelte.parse(source, { modern: false, loose });
-	return call('runes_parse', [without_bom(source), loose ? 1 : 0]);
+	return call('runes_parse', [without_bom(source), loose ? 1 : 0, modern ? 1 : 0]);
 }
 
 /** @param {string} source */

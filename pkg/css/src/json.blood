@@ -8,23 +8,27 @@ priv struct Input {
   offsets: view [u32]
   /// `parseCss` leaves the empty analysis fields in its result, and `parse` removes them.
   metadata: bool
+  /// The form of Svelte 4, which has no groups between combinators in a selector.
+  flat: bool = false
 }
 
 /// Writes the `StyleSheet` node of `parse(source, { modern: true })`. `offsets` has the UTF-16 offset
 /// of every byte. The attributes of the `<style>` tag and the HTML comment before it belong to the
 /// template, so the callbacks write their values.
+/// `flat` gives the form that the tree had in Svelte 4.
 pub fn Tree.write_json(
   tree: Tree,
+  flat: bool,
   source: [u8],
   mut w: std.json.Writer,
   offsets: [u32],
   attributes: (mut std.json.Writer) -> (),
   comment: (mut std.json.Writer) -> (),
 ) {
-  let input = Input { tree, source, offsets, metadata: false }
+  let input = Input { tree, source, offsets, metadata: false, flat }
   let root = tree.node(tree.root)
   w.begin_object()
-  w.field_str("type", "StyleSheet")
+  w.field_str("type", if flat { "Style" } else { "StyleSheet" })
   write_span(input, mut w, root.start, root.end)
   w.key("attributes")
   attributes(mut w)
@@ -121,8 +125,29 @@ priv fn write_comments(input: Input, mut w: std.json.Writer) {
   }
 }
 
+priv fn write_flat_selector(input: Input, mut w: std.json.Writer, node: Node) {
+  w.begin_object()
+  w.field_str("type", "Selector")
+  write_span(input, mut w, node.start, node.end)
+  w.key("children")
+  w.begin_array()
+  // Selectors inside `:is(...)` and the like have the new form.
+  let inner = Input { flat: false, ..input }
+  for id in input.tree.list(node.a) {
+    let relative = input.tree.node(id)
+    if relative.b != NONE { write_node(inner, mut w, relative.b) }
+    for selector in input.tree.list(relative.a) { write_node(inner, mut w, selector) }
+  }
+  w.end_array()
+  w.end_object()
+}
+
 priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
   let node = input.tree.node(id)
+  if input.flat && node.kind == .ComplexSelector {
+    write_flat_selector(input, mut w, node)
+    return
+  }
   w.begin_object()
   w.field("type", node.kind)
   match node.kind {

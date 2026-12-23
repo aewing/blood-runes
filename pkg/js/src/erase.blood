@@ -56,7 +56,6 @@ priv fn erase_node(mut p: Parser, id: u32) {
       }
       p.nodes[index].a = take_list(mut p, mark)
     }
-    .Member | .Index | .Call => p.nodes[index].c = NONE
     _ => {}
   }
   p.nodes[index].flags &= ~FLAG_FACTS

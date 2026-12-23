@@ -222,6 +222,8 @@ pub struct Component {
   /// Types appeared, or Flow's `(x: T)` casts, which TypeScript does not have.
   pub saw_typescript: bool
   pub saw_type_cast: bool
+  /// How much of `js.source` is from the file. The names that the compiler adds come after it.
+  pub length: u32
   /// The UTF-16 length of the white space at the end, which parsing leaves out.
   pub tail: u32
   pub warnings: Vec<runes.diagnostics.Diagnostic>

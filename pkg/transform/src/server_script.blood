@@ -246,6 +246,7 @@ pub fn Context.server_props(mut c: Context, pattern: u32, s: State) -> u32 {
     return c.declarator(c.visit(c.make_list(.ObjectPattern, hidden), s), c.id("$$$$props"))
   }
   let properties: Vec<u32> = []
+  let has_defaults = false
   for property in c.items(node.a) {
     if c.kind(property) == .Rest { properties.append_copy(hidden) }
     let value = c.js(c.js(property).b)
@@ -253,11 +254,16 @@ pub fn Context.server_props(mut c: Context, pattern: u32, s: State) -> u32 {
       properties.push(property)
       continue
     }
+    has_defaults = true
     let argument = c.first_argument(value.b)
     let initial = if argument == NONE { c.void0() } else { c.visit(argument, s) }
     properties.push(c.with_b(property, c.make(.AssignPattern, value.a, initial)))
   }
-  c.declarator(c.visit(c.with_a(pattern, c.list(properties)), s), c.id("$$$$props"))
+  let all = c.list(properties)
+  let result = c.declarator(c.visit(c.with_a(pattern, all), s), c.id("$$$$props"))
+  // The tree that `compile` gives has the hidden ones too, unless the pattern is a new one.
+  if !has_defaults { c.a.component.js.nodes[pattern.to_u64()].a = all }
+  result
 }
 
 pub fn Context.server_state(mut c: Context, d: runes.js.Node, mut out: Vec<u32>, s: State) {

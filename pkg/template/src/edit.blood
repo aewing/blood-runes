@@ -18,6 +18,7 @@ pub fn Component.of_module(move tree: runes.js.Tree) -> Component {
     typescript: false,
     saw_typescript: false,
     saw_type_cast: false,
+    length: 0,
     tail: 0,
     warnings: [],
   }
@@ -50,20 +51,18 @@ pub fn Component.add_attribute(mut c: Component, element: u32, name: str, value:
 /// Leaves out a line break at the start of a text.
 pub fn Component.skip_first_line_break(mut c: Component, id: u32) {
   let data = c.data(id)
-  let count: u32 = if data.starts_with("\r\n") { 2 } else if data.starts_with("\n") { 1 } else { return }
-  let .Text(text) = c.node(id).data else { return }
-  if text.decoded is .Some(span) {
-    text.decoded = .Some(runes.js.Span { start: span.start + count, end: span.end })
-    c.nodes[id.to_u64()].data = .Text(text)
-  } else {
-    c.nodes[id.to_u64()].start += count
-  }
+  let count: u64 = if data.starts_with("\r\n") { 2 } else if data.starts_with("\n") { 1 } else { return }
+  let rest = data[count..].to_vec()
+  let raw = c.raw(id)
+  let raw_count: u64 = if raw.starts_with("\r\n") { 2 } else if raw.starts_with("\n") { 1 } else { 0 }
+  c.set_text(id, raw[raw_count..].to_vec(), rest)
 }
 
 /// Adds an attribute with an empty text as its value.
 pub fn Component.add_empty_attribute(mut c: Component, element: u32, name: str) {
   let text = c.nodes.len().to_u32()
-  c.nodes.push(Node { start: runes.js.NOWHERE, end: runes.js.NOWHERE, data: .Text(Text { decoded: .Some(runes.js.Span { start: 0, end: 0 }) }) })
+  let empty: Option<runes.js.Span> = .Some(runes.js.Span { start: 0, end: 0 })
+  c.nodes.push(Node { start: runes.js.NOWHERE, end: runes.js.NOWHERE, data: .Text(Text { decoded: empty, raw: empty }) })
   let attribute = c.add_attribute(element, name, .Parts(text))
   c.nodes[text.to_u64()].parent = attribute
 }

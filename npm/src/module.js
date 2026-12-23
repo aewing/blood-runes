@@ -20,7 +20,7 @@ export class BloodModule {
 	}
 
 	/**
-	 * Runs an export that takes texts and numbers and gives a handle to JSON.
+	 * Runs an export that takes texts and numbers and gives a handle to JSON, which it returns.
 	 * @param {string} name
 	 * @param {(string | number)[]} args
 	 * @param {(question: any) => string} [answer] what to answer when the compiler asks something
@@ -49,13 +49,11 @@ export class BloodModule {
 			}
 			handle = run(() => this.#pass(wasm, 'runes_resume', [handle, reply]));
 		}
-		return JSON.parse(
-			run(() => {
-				const text = this.#read(wasm, handle);
-				wasm.runes_drop(handle);
-				return text;
-			})
-		);
+		return run(() => {
+			const text = this.#read(wasm, handle);
+			wasm.runes_drop(handle);
+			return text;
+		});
 	}
 
 	/** Bytes of memory the current instance holds. */
