@@ -22,7 +22,7 @@ export class BloodModule {
 	/**
 	 * Runs an export that takes texts, bytes and numbers and gives a handle to JSON, which it returns.
 	 * @param {string} name
-	 * @param {(string | number | Uint8Array)[]} args
+	 * @param {(string | number | bigint | Uint8Array)[]} args
 	 * @param {(question: any) => string} [answer] what to answer when the compiler asks something
 	 */
 	call(name, args, answer) {
@@ -32,7 +32,7 @@ export class BloodModule {
 				return job();
 			} catch (error) {
 				this.#exports = undefined;
-				const reason = error instanceof RangeError ? 'This file is nested too deeply' : `${name} stopped unexpectedly`;
+				const reason = error.name === 'RangeError' ? 'This file is nested too deeply' : `${name} stopped unexpectedly`;
 				throw new InternalError(reason, { cause: error });
 			}
 		};
@@ -71,8 +71,9 @@ export class BloodModule {
 	#pass(wasm, name, args) {
 		const texts = [];
 		const passed = args.flatMap((value) => {
+			if (typeof value === 'number' || typeof value === 'bigint') return [value];
+			// `instanceof` is no help here: tests that simulate a browser have a `Uint8Array` of their own
 			const bytes = typeof value === 'string' ? encode(value) : value;
-			if (!(bytes instanceof Uint8Array)) return [value];
 			const at = this.#allocate(wasm, bytes.length);
 			new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
 			texts.push([at, bytes.length]);

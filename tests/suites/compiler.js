@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import * as svelte from 'svelte/compiler';
 import * as runes from '../../npm/src/index.js';
 
-export * from 'svelte/compiler';
-export const { migrate, parse, parseCss, print } = runes;
+export * from '../../npm/src/index.js';
 
 /** Written at once, because workers can end without notice. */
 const count = (what) => fs.appendFileSync(process.env.RUNES_COUNTS, `${what}\n`);
@@ -19,9 +18,18 @@ const attempt = (compile, source, options) => {
 	}
 };
 
+const with_values = (tree) => {
+	if (Array.isArray(tree)) return tree.map(with_values);
+	if (tree === null || Object.getPrototypeOf(tree) !== Object.prototype) return tree;
+	const entries = Object.entries(tree).filter(([, value]) => value !== undefined);
+	return Object.fromEntries(entries.map(([key, value]) => [key, typeof value === 'object' ? with_values(value) : value]));
+};
+
 /** Whether Svelte compiles a component in legacy mode. The filter of the test must not see this. */
 function is_legacy(source, options) {
-	const quiet = { ...options, warningFilter: () => true };
+	// `compatibility` only gives a warning, and only the first time
+	const { compatibility, ...others } = options;
+	const quiet = { ...others, warningFilter: () => true };
 	const { result, error } = attempt(svelte.compile, source, quiet);
 	if (result) return !result.metadata.runes;
 	// an error doesn't say in which mode it was, so it is one of runes mode if that gives it too
@@ -31,7 +39,10 @@ function is_legacy(source, options) {
 export function compile(source, options) {
 	if (is_legacy(source, options)) {
 		count('legacy');
-		return svelte.compile(source, options);
+		const result = svelte.compile(source, options);
+		// a test compares this with what our `parse` gives, which has no keys without a value
+		if (result.ast) Object.defineProperty(result, 'ast', { value: with_values(result.ast) });
+		return result;
 	}
 	const { result, error } = attempt(runes.compile, source, options);
 	count(error ? 'error' : 'ours');

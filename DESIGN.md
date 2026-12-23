@@ -62,16 +62,17 @@ A component written in JavaScript holds JavaScript values and closures. Moving i
 The goal is the whole Svelte 5 compiler. It always behaves like the official compiler with `runes: true`.
 
 - **In scope:** the full template syntax, TypeScript, client and server output, `.svelte.js` and `.svelte.ts` modules, scoped CSS, warnings and errors, source maps, `dev` and `hmr` output.
-- **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `migrate`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
-- **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`). Old syntax gives the errors the official compiler gives in runes mode, or goes to the official compiler when fallback is on.
-- **Stays in JavaScript:** `preprocess` is re-exported from `svelte/compiler`. It only runs the user's JavaScript plugins, so there is nothing in it to port.
+- **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `preprocess`, `migrate`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
+- **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`). Old syntax gives the errors the official compiler gives in runes mode.
+- **Nothing comes from Svelte's compiler:** it is not a dependency and there is no fallback to it. What we can't do is an error that says so. Only the tests use it, as the judge.
+- **Stays in JavaScript:** calling the user's functions, such as preprocessors. Finding the tags, replacing them and merging the maps is Blood.
 - **Target:** one pinned Svelte version at a time, starting with 5.63.0. The output imports `svelte/internal/client`, which is private and changes between releases, so the compiler and runtime versions must match.
 
 ### Options and modes
 
 These rules decide how a file is compiled, so they have to match exactly:
 
-- **Runes mode:** always on. The official compiler puts a file that uses no runes in legacy mode unless told otherwise, so for those files our output matches its output with `runes: true`, not its default. `runes: false`, as an option or in `<svelte:options>`, is an error unless fallback is on.
+- **Runes mode:** always on. The official compiler puts a file that uses no runes in legacy mode unless told otherwise, so for those files our output matches its output with `runes: true`, not its default. `runes: false`, as an option or in `<svelte:options>`, is an error.
 - **Unknown options:** any other attribute on `<svelte:options>` is the error `svelte_options_unknown_attribute`.
 - **Script language:** only `lang="ts"` changes the parser. Every other value is parsed as JavaScript, with no warning.
 
@@ -123,14 +124,16 @@ pub struct Tree {
 | `runes.transform` | Client and server transforms |
 | `runes.print` | `esrap`-compatible printer, source maps |
 | `runes.format` | The public `print`: whole trees of `parse`, or of a user, back into source |
+| `runes.preprocess` | Finds and replaces the tags that preprocessors get, for `preprocess` |
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
 | `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What it has to know about components without runes is in `legacy.blood` of `runes.analyze`, behind an option that only it uses. |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
+| `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
 | `npm/` | JavaScript wrapper with the `svelte/compiler` API |
 
-Every package except `runes.cli` declares `caps: []`: a compiler library needs no files, network or clock.
+Every package except the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
 
 ### The WebAssembly boundary
 
@@ -150,14 +153,14 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ```js
 // vite.config.js
-import { createCompiler } from 'blood-runes';
+import * as compiler from 'blood-runes';
 
 export default defineConfig({
-	plugins: [svelte({ compiler: createCompiler({ fallback: true }) })]
+	plugins: [svelte({ compiler })]
 });
 ```
 
-With `fallback` on, a file our compiler can't handle yet goes to `svelte/compiler`, and the console names the file and the reason. That allows use in real apps before coverage is complete. Tests always run with fallback off.
+The Vite plugin takes any object with the functions of `svelte/compiler`. The app keeps the `svelte` package for its runtime.
 
 ## How we know it's right
 

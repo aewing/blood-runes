@@ -26,10 +26,14 @@ node tests/css-prune.mjs SVELTE         # which selectors match an element
 node tests/values.mjs SVELTE            # constant values of random expressions
 node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out
 node tests/output.mjs SVELTE DIR... --phase client       # one set of options, natively, with a diff of what differs
-tools/build-wasm.sh                     # the npm package's compiler, which the next four need
+tools/build-wasm.sh                     # the npm package's compiler, which the next five need
 node tests/api.mjs SVELTE DIR... --seed 1       # whole results with random options: the quickest full check, a few seconds
+node tests/api.mjs SVELTE DIR... --trees         # what `parse` gives. --modules is for `.svelte.js`, --damage breaks every file first
+node tests/preprocess.mjs SVELTE DIR... --random 1000 --seed 1   # `preprocess`, with random preprocessors
+node tests/migrate.mjs SVELTE DIR...            # `migrate`, also with --damage
 node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, parts of them and changed ones
-node --test npm/test/*.test.js          # the npm package
+node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
+node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
@@ -56,13 +60,15 @@ Already found, and easy to miss:
 | Sets of node ids | `std.BitSet`, `std.IdSet`, and `std.Worklist` for walks |
 | Encode numbers, hashes | `std.enc`, `std.hash`, `std.crypto` |
 
-`std.text.is_whitespace` is not JavaScript's white space: it has U+0085 and lacks U+FEFF.
+`std.text.is_whitespace` is not JavaScript's white space: it has U+0085 and lacks U+FEFF. `std.text.is_ascii_space` lacks the vertical tab. Use `runes.js.white_space_at` and its neighbours.
+
+Lines are counted in two ways. Svelte only counts `\n`, and acorn also counts a lone `\r`, U+2028 and U+2029. `Tree.positions()` gives both.
 
 ## How the code is written
 
 - **Port the behaviour, not the objects.** Trees are flat `Vec`s of small `Copy` nodes with `u32` ids, and id `0` (`NONE`) means "nothing". Never change a source tree after parsing. Facts about nodes go in tables.
 - **Keep Svelte's structure visible.** One Blood file per Svelte file or small group, with the same function names where that reads well, so a change upstream is easy to find here.
-- **Every gap is explicit.** Something not ported yet must fail with an error that names it. It must never produce wrong output quietly.
+- **Every gap is explicit.** Something not ported yet must fail with an error that names it. It must never produce wrong output quietly, and never fall back to Svelte's compiler, which only the tests may import.
 - **Text is UTF-8 bytes.** Positions are byte offsets. They become UTF-16 only on output, so watch every place where Svelte measures a string's `length`.
 - **Comments** say what the code can't. No names of people, no dates, no history.
 - Two-space indentation, `priv` for everything another package doesn't need, tests next to the code in `*_tests.blood`.
@@ -89,7 +95,7 @@ Already found, and easy to miss:
 
 ## Checks on GitHub
 
-Every push runs the type checks, the tests and the full comparisons in [check.yml](.github/workflows/check.yml). Use it for the heavy runs, and keep to small targeted ones locally. Its `--known` numbers are the differences left for now. Lower them when a change fixes some, and never raise them.
+Every push runs the type checks, the tests and the full comparisons in [check.yml](.github/workflows/check.yml). Use it for the heavy runs, and keep to small targeted ones locally.
 
 ## Memory
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { compile, compileModule, InternalError, migrate, parse, parseCss } from '../src/index.js';
+import { compile, compileModule, InternalError, migrate, parse, parseCss, print } from '../src/index.js';
 import { BloodModule } from '../src/module.js';
 
 const counter = '<script>let n = $state(0)</script><button onclick={() => n++}>{n}</button>';
@@ -90,4 +90,16 @@ test('old syntax becomes new, and what goes wrong is printed', (t) => {
 	assert.match(migrate('<p>{a b}</p>', { filename: 'A.svelte' }).code, /^<!-- @migration-task .*-->\n<p>\{a b\}<\/p>$/s);
 	assert.equal(error.mock.calls[0].arguments[1].code, 'expected_token');
 	assert.match(log.mock.calls[0].arguments[0], /`A\.svelte`/);
+});
+
+test('works where a simulated browser has replaced the classes of Node', () => {
+	const { Uint8Array, URL } = globalThis;
+	globalThis.Uint8Array = class extends Uint8Array {};
+	globalThis.URL = class {};
+	try {
+		assert.match(compile('<p>é</p>', { filename: 'é.svelte' }).js.code, /<p>é<\/p>/);
+		assert.equal(print(parse('<p>é</p>', { modern: true })).code, '<p>é</p>');
+	} finally {
+		Object.assign(globalThis, { Uint8Array, URL });
+	}
 });

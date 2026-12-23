@@ -15,10 +15,33 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 | Client output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
 | Server output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
 | Source maps | Same maps as Svelte for JavaScript and CSS, also merged with those of preprocessors. |
-| Package | `compile`, `compileModule`, `migrate`, `parse`, `parseCss`, `preprocess` and `print` with the options, results and errors of `svelte/compiler`. |
+| Package | Everything that `svelte/compiler` exports, with the same options, results and errors. All of it is our own code: Svelte's compiler is neither used nor installed. |
+| Command | `runes` compiles whole folders, in parallel, without Node. |
 | Svelte's own tests | They pass with this compiler in place of Svelte's. |
 
-The target is Svelte 5.63.0 in runes mode. Components in the older syntax get an error, or go to Svelte's own compiler when `fallback` is on. After the compiler come components with `<script lang="blood">` and other template languages.
+The target is Svelte 5.63.0 in runes mode. Components in the older syntax get an error, and `migrate` can rewrite them. Apps still need the `svelte` package, in the same version, for its runtime: the code that a component needs in the browser. After the compiler come components with `<script lang="blood">` and other template languages.
+
+## Try it
+
+Build the package with `tools/build-wasm.sh`, install the `npm` folder in an app, and give it to the Vite plugin:
+
+```js
+// vite.config.js
+import * as compiler from 'blood-runes';
+
+export default defineConfig({
+	plugins: [svelte({ compiler })]
+});
+```
+
+With SvelteKit it is `sveltekit({ compiler })`. [npm/README.md](npm/README.md) lists what differs from Svelte's compiler.
+
+The command needs no app at all. Without `--out` it only shows errors and warnings:
+
+```bash
+blood build runes.cli.main --release -o out/runes
+out/runes src --out dist
+```
 
 ## How it is checked
 

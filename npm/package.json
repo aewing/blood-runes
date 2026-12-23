@@ -18,13 +18,15 @@
 	},
 	"files": [
 		"src",
-		"dist"
+		"dist",
+		"THIRD_PARTY_NOTICES.md"
 	],
 	"engines": {
 		"node": ">=20"
 	},
 	"scripts": {
 		"build": "../tools/build-wasm.sh",
+		"prepack": "cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
 		"test": "node --test test/*.test.js"
 	},
 	"dependencies": {
