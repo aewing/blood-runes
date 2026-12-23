@@ -170,7 +170,8 @@ jobs:
         working-directory: tests/blood
       - run: npx playwright install --with-deps chromium
         working-directory: tests/blood
-      - run: npm test
+      # takes half a minute. It got stuck once, and this makes Node say which file it is
+      - run: timeout -k 10 300 npm test
         working-directory: tests/blood
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
