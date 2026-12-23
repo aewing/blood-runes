@@ -101,7 +101,7 @@ jobs:
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: tools/build-wasm.sh
-      - run: node --import ./npm/test/hooks.mjs --test npm/test/*.test.js
+      - run: node --test npm/test/*.test.js
       - run: for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
 

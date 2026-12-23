@@ -2,11 +2,29 @@
 	"name": "blood-runes",
 	"version": "0.0.0",
 	"private": true,
+	"description": "The Svelte 5 compiler, written in Blood",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/aewing/blood-runes.git",
+		"directory": "npm"
+	},
 	"type": "module",
-	"exports": "./src/index.js",
+	"exports": {
+		".": {
+			"types": "./src/index.d.ts",
+			"default": "./src/index.js"
+		}
+	},
+	"files": [
+		"src",
+		"dist"
+	],
+	"engines": {
+		"node": ">=20"
+	},
 	"scripts": {
 		"build": "../tools/build-wasm.sh",
-		"test": "node --import ./test/hooks.mjs --test test/*.test.js"
+		"test": "node --test test/*.test.js"
 	}
 }

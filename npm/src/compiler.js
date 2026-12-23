@@ -5,7 +5,6 @@ import { CompileError, CompileWarning } from './diagnostics.js';
 import { BloodModule, InternalError } from './module.js';
 import { validate_component_options, validate_module_options } from './options.js';
 import { css_map, js_map } from './source-map.js';
-import * as svelte from 'svelte/compiler';
 
 // not with `new URL`, which is another class in tests that simulate a browser
 const wasm = join(dirname(fileURLToPath(import.meta.url)), '../dist/runes.wasm');
@@ -66,22 +65,19 @@ function request(options) {
 }
 
 /**
- * The result, or `undefined` if the component needs legacy mode and `leave_legacy` is on.
+ * Compiles a component, always in runes mode.
  * @param {string} source
  * @param {any} options
- * @param {boolean} [leave_legacy]
  */
-export function compile_component(source, options, leave_legacy = false) {
+export function compile(source, options) {
 	source = without_bom(source);
 	const context = start(options);
 	const validated = validate_component_options(options, '', context);
 	const about = { filename: validated.filename };
-	const runes = validated.runes(about);
-	if (runes === false && leave_legacy) return;
-	if (runes === false) {
+	if (validated.runes(about) === false) {
 		throw new CompileError({
 			code: 'legacy_mode_unsupported',
-			message: 'Blood Runes has no legacy mode. Remove the `runes: false` option, or turn on `fallback` to compile such components with Svelte',
+			message: 'The `runes: false` option asks for legacy mode, which Blood Runes does not have. Remove the option and use runes',
 			filename: context.filename
 		});
 	}
@@ -98,8 +94,6 @@ export function compile_component(source, options, leave_legacy = false) {
 				hasRenderers: renderer !== undefined,
 				customRenderer: renderer ?? undefined,
 				injectCss: validated.css(about) === 'injected',
-				runes: runes === true,
-				leaveLegacy: leave_legacy,
 				askCssHash: validated.cssHash !== undefined,
 				cssOutputFilename: validated.cssOutputFilename,
 				outputFilename: validated.outputFilename,
@@ -117,7 +111,6 @@ export function compile_component(source, options, leave_legacy = false) {
 		({ needsHash: { css, filename, name } }) => validated.cssHash({ css, filename, name, hash }),
 		context.warn
 	);
-	if (result.legacy) return;
 
 	const { js, css } = result;
 	/** @type {any} */

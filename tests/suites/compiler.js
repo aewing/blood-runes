@@ -1,28 +1,45 @@
-// Stands in for `svelte/compiler` while Svelte's own tests run. Components that Svelte puts in legacy
-// mode go to Svelte. Errors of our compiler never do.
+// Stands in for `svelte/compiler` while Svelte's own tests run. Many of those tests are about legacy mode,
+// which our compiler doesn't have. Svelte's compiler says which files those are, and compiles them.
 import fs from 'node:fs';
 import * as svelte from 'svelte/compiler';
-import { compile_component, compileModule as compile_module, parse, parseCss } from '../../npm/src/compiler.js';
+import * as runes from '../../npm/src/index.js';
 
 export * from 'svelte/compiler';
-export { parse, parseCss };
+export const { parse, parseCss } = runes;
 
 /** Written at once, because workers can end without notice. */
 const count = (what) => fs.appendFileSync(process.env.RUNES_COUNTS, `${what}\n`);
 
-export function compile(source, options) {
-	let result;
+/** The result, or the error in its place. */
+const attempt = (compile, source, options) => {
 	try {
-		result = compile_component(source, options, true);
+		return { result: compile(source, options) };
 	} catch (error) {
-		count('error');
-		throw error;
+		return { error };
 	}
-	count(result ? 'ours' : 'legacy');
-	return result ?? svelte.compile(source, options);
+};
+
+/** Whether Svelte compiles a component in legacy mode. The filter of the test must not see this. */
+function is_legacy(source, options) {
+	const quiet = { ...options, warningFilter: () => true };
+	const { result, error } = attempt(svelte.compile, source, quiet);
+	if (result) return !result.metadata.runes;
+	// an error doesn't say in which mode it was, so it is one of runes mode if that gives it too
+	return attempt(svelte.compile, source, { ...quiet, runes: true }).error?.code !== error.code;
+}
+
+export function compile(source, options) {
+	if (is_legacy(source, options)) {
+		count('legacy');
+		return svelte.compile(source, options);
+	}
+	const { result, error } = attempt(runes.compile, source, options);
+	count(error ? 'error' : 'ours');
+	if (error) throw error;
+	return result;
 }
 
 export function compileModule(source, options) {
 	count('module');
-	return compile_module(source, options);
+	return runes.compileModule(source, options);
 }

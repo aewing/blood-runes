@@ -1,9 +1,8 @@
 // Compares everything that the npm package gives for a file with what Svelte gives: code, source maps,
 // CSS, warnings and errors. Each file gets options that are picked at random, but the same every time.
-// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE)... [--sample N] [--seed N] [--show N] [--modules]
+// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--sample N] [--seed N] [--show N] [--modules]
 // Build npm/dist/runes.wasm first. Several workers share the files.
 import fs from 'node:fs';
-import { registerHooks } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,17 +40,15 @@ if (isMainThread) {
 	const modules = args.includes('--modules') && !!args.splice(args.indexOf('--modules'), 1);
 	const [svelte, ...inputs] = args;
 	const official = pathToFileURL(path.resolve(svelte, 'src/compiler/index.js')).href;
-	registerHooks({
-		resolve: (name, context, next) => (name === 'svelte/compiler' ? { url: official, shortCircuit: true } : next(name, context))
-	});
 	const theirs = await import(official);
 	const ours = await import('../npm/src/index.js');
 
 	let files = [];
 	for (const input of inputs) {
-		if (!fs.statSync(input).isDirectory()) files.push(path.resolve(input));
+		if (input.startsWith('@')) files.push(...fs.readFileSync(input.slice(1), 'utf8').split('\n').filter(Boolean));
+		else if (!fs.statSync(input).isDirectory()) files.push(path.resolve(input));
 		else for (const entry of fs.readdirSync(input, { withFileTypes: true, recursive: true })) {
-			if (entry.isFile() && entry.name.endsWith(modules ? '.js' : '.svelte')) files.push(path.resolve(entry.parentPath, entry.name));
+			if (entry.isFile() && (modules ? /\.[jt]s$/ : /\.svelte$/).test(entry.name)) files.push(path.resolve(entry.parentPath, entry.name));
 		}
 	}
 	// Svelte's own tests write there

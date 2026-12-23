@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { compile, compileModule, createCompiler, InternalError, parse, parseCss } from '../src/index.js';
+import { compile, compileModule, InternalError, parse, parseCss } from '../src/index.js';
 import { BloodModule } from '../src/module.js';
 
 const counter = '<script>let n = $state(0)</script><button onclick={() => n++}>{n}</button>';
@@ -49,23 +49,10 @@ test('trees', () => {
 	assert.throws(() => parseCss('p {'), { name: 'CompileError' });
 });
 
-test('with fallback, Svelte takes what needs legacy mode', () => {
-	const taken = [];
-	const compiler = createCompiler({ fallback: true, onfallback: (filename, reason) => taken.push([filename, reason]) });
-	const legacy = '<script>export let a = 1; $: b = a * 2;</script>{b}';
-	assert.match(compiler.compile(legacy, { filename: 'Old.svelte' }).js.code, /legacy_pre_effect/);
-	assert.equal(compiler.compile(counter, { filename: 'New.svelte' }).metadata.runes, true);
-	assert.equal(compiler.compile('<svelte:options runes={false} />', { filename: 'Off.svelte', runes: true }).metadata.runes, false);
-	assert.deepEqual(taken, [['Old.svelte', 'it needs legacy mode'], ['Off.svelte', 'it needs legacy mode']]);
-	// an error that both have is thrown
-	assert.throws(() => compiler.compile('<div>', {}), { code: 'element_unclosed' });
-	assert.equal(taken.length, 2);
-	assert.equal(typeof compiler.preprocess, 'function');
-});
-
-test('without fallback, components always have runes mode', () => {
-	assert.equal(createCompiler().compile('<p>a</p>', {}).metadata.runes, true);
-	assert.throws(() => createCompiler().compile('<script>export let a</script>', {}), { code: 'legacy_export_invalid' });
+test('components always have runes mode', () => {
+	assert.equal(compile('<p>a</p>', {}).metadata.runes, true);
+	assert.throws(() => compile('<script>export let a</script>', {}), { code: 'legacy_export_invalid' });
+	assert.throws(() => compile('<script>let a = 1; $: b = a;</script>', {}), { code: 'legacy_reactive_statement_invalid' });
 });
 
 test('memory stays flat, and a failed call does not break the next', () => {

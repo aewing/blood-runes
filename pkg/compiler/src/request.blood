@@ -16,10 +16,6 @@ pub struct Request {
   pub has_renderers: bool = false
   pub custom_renderer: Option<str> = .None
   pub inject_css: bool = false
-  /// The `runes` option is on.
-  pub runes: bool = false
-  /// Stop with `{"legacy": true}` at a component that Svelte compiles in legacy mode.
-  pub leave_legacy: bool = false
   /// Stop where the class that scopes the style is needed. `resume` goes on with it.
   pub ask_css_hash: bool = false
   pub css_output_filename: Option<str> = .None

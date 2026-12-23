@@ -15,13 +15,6 @@ pub enum Step {
   Asking(Pending)
 }
 
-/// Something went wrong that is not in the component.
-pub enum Stop {
-  At { diagnostic: runes.diagnostics.Diagnostic, file: Option<str> }
-  /// The map of the preprocessor can't be read.
-  Map(str)
-}
-
 /// Compiles a component.
 pub fn compile(text: [u8], move request: Request) -> Step {
   let source = runes.css.without_bom(text)
@@ -34,9 +27,7 @@ pub fn compile(text: [u8], move request: Request) -> Step {
       return .Done(write_error(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, early, .None))
     }
   }
-  let mode = analysis.component.options.runes
-  if request.leave_legacy && !(mode ?? (request.runes || analysis.uses_runes)) { return .Done(std.bytes.of_str("{\"legacy\":true}")) }
-  if mode == .Some(false) { return .Done(write_error(source, request, no_legacy_mode(analysis), analysis.warnings, .None)) }
+  if analysis.component.options.runes == .Some(false) { return .Done(write_error(source, request, no_legacy_mode(analysis), analysis.warnings, .None)) }
   if request.ask_css_hash && analysis.component.css is .Some(css) {
     let w = std.json.Writer.new()
     w.object { mut w => w.field_object("needsHash") { mut w =>
@@ -51,7 +42,7 @@ pub fn compile(text: [u8], move request: Request) -> Step {
 
 priv fn no_legacy_mode(a: runes.analyze.Analysis) -> runes.diagnostics.Diagnostic {
   let node = a.component.node(a.component.options.node)
-  let message = "Blood Runes has no legacy mode. Remove `runes={false}`, or turn on the `fallback` option to compile this component with Svelte"
+  let message = "This component asks for legacy mode with `runes={false}`, which Blood Runes does not have. Remove the option and use runes"
   runes.diagnostics.Diagnostic { code: "legacy_mode_unsupported", message, start: node.start, end: node.end }
 }
 

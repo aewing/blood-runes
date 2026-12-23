@@ -27,16 +27,7 @@ priv fn prepare(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   apply_component_options(mut a)?
   a.find_scopes()?
   find_stores(mut a)?
-  a.uses_runes = uses_runes(a)
   name_component(mut a)?
-}
-
-priv fn uses_runes(a: Analysis) -> bool {
-  for atom in a.scopes.scopes[a.scopes.module.to_u64()].references.keys() { if is_rune_name(a.name(atom)) { return true } }
-  for script in [a.component.module, a.component.instance] {
-    if program(a, script) is .Js(root) && has_await(a, root) { return true }
-  }
-  false
 }
 
 /// The part after `begin`.

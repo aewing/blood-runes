@@ -10,6 +10,9 @@ priv fn erase_types(mut p: Parser, root: u32, first: u64) {
   for i in first..p.nodes.len() {
     let node = p.nodes[i]
     if node.has(FLAG_FACTS | FLAG_TYPE_ONLY) || node.kind.is_typescript() { typed = true }
+    // These go away as well, even when there are no types around them.
+    if node.kind == .ExportNamed && node.a == NONE && list_length(p, node.b) == 0 { typed = true }
+    if node.kind == .Identifier && node.a == ATOM_THIS { typed = true }
     if node.kind is .EnumDeclaration | .Decorator | .ModuleDeclaration | .ParameterProperty | .ImportEquals | .ExportAssignment
       | .NamespaceExport | .TypeCast || node.kind == .Field && node.has(FLAG_FACTS) {
       refused = true

@@ -7,9 +7,6 @@ pub struct Analysis {
   pub options: Options
   pub scopes: Scopes
   pub warnings: Vec<runes.diagnostics.Diagnostic> = []
-  /// Whether the component has a rune, or an `await` outside functions. Svelte takes one with neither
-  /// for legacy mode, unless an option decides.
-  pub uses_runes: bool = false
   /// The name of the component in the output.
   pub component_name: u32 = 0
   /// The name that the file gives it.
