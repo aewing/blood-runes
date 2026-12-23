@@ -4,10 +4,10 @@ Package {
     src: "src"
     caps: []
     deps: [
-        Dep { name: "runes.js", source: .Path { path: "../js" } }
-        Dep { name: "runes.css", source: .Path { path: "../css" } }
-        Dep { name: "runes.template", source: .Path { path: "../template" } }
-        Dep { name: "runes.analyze", source: .Path { path: "../analyze" } }
-        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+        Dep { name: "runes.js" }
+        Dep { name: "runes.css" }
+        Dep { name: "runes.template" }
+        Dep { name: "runes.analyze" }
+        Dep { name: "runes.diagnostics" }
     ]
 }
