@@ -18,8 +18,8 @@ before(async () => {
 });
 
 after(async () => {
-	await browser.close();
-	await server.close();
+	await browser?.close();
+	await server?.close();
 });
 
 test('every link goes somewhere', async () => {
@@ -48,21 +48,103 @@ test('the example runs', async () => {
 	await page.getByText('3 runes').waitFor();
 });
 
+/** Replaces what is in the editor. Pasting, unlike typing, leaves out the closing brackets that it adds. */
+async function write(text) {
+	await page.locator('.monaco-editor .view-lines').click();
+	await page.keyboard.press('ControlOrMeta+a');
+	await page.evaluate((text) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/plain', text);
+		document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	}, text);
+}
+
 test('the playground compiles and runs what is typed', async () => {
-	const editor = page.getByLabel('App.svelte');
-	await editor.fill('<script>\n\tlet n = $state(1);\n</script>\n<button onclick={() => (n *= 2)}>n is {n}</button>\n<style>button { color: rgb(1, 2, 3) }</style>');
+	await write('<script>\n\tlet n = $state(1);\n</script>\n<button onclick={() => (n *= 2)}>n is {n}</button>\n<style>button { color: rgb(1, 2, 3) }</style>');
 	const button = page.getByRole('button', { name: 'n is 1' });
 	await button.click();
 	await page.getByRole('button', { name: 'n is 2' }).waitFor();
 	assert.equal(await page.getByRole('button', { name: 'n is 2' }).evaluate((node) => getComputedStyle(node).color), 'rgb(1, 2, 3)');
 	await page.getByRole('tab', { name: 'Server' }).click();
 	await page.getByText('$$renderer.push').first().waitFor();
+	await page.locator('.panel pre span[class^=mtk]').first().waitFor();
 	await page.getByRole('tab', { name: 'CSS' }).press('ArrowLeft');
 
-	await editor.fill('<p>');
+	await write('<p>');
 	await page.getByText('`<p>` was left open (line 1)').waitFor();
-	await editor.fill('<p>{1 + 1}</p>');
+	await page.locator('.monaco-editor .squiggly-error').first().waitFor();
+	await write('<p>{1 + 1}</p>');
+	await page.locator('.monaco-editor .squiggly-error').first().waitFor({ state: 'detached' });
 	await page.getByRole('tab', { name: 'Result' }).click();
 	await page.locator('.stage p', { hasText: '2' }).waitFor();
 	assert.deepEqual(problems, []);
+});
+
+test('the editor has the colours of every language', async () => {
+	/** The colour of a word on a line that it has written, and of the text around it. */
+	const colour = (line, word) =>
+		page.locator('.monaco-editor .view-line').evaluateAll(
+			(lines, [line, word]) => {
+				const found = lines.sort((a, b) => a.offsetTop - b.offsetTop)[line - 1];
+				const span = [...found.querySelectorAll('span[class^=mtk]')].find((span) => span.textContent.trim() === word);
+				return span && getComputedStyle(span).color;
+			},
+			[line, word]
+		);
+	const [keyword, name, string] = ['rgb(160, 17, 31)', 'rgb(98, 44, 188)', 'rgb(3, 37, 99)'];
+	await write(
+		[
+			'<script lang="ts">',
+			'\tinterface A { b: string }',
+			'</script>',
+			'{#each items as { id }, i (id)}',
+			'\t<Menu.Item {...rest} a="b {i ? \'}\' : `${{ a: 1 }}`} c" bind:value />',
+			'{:else}{promise.then((x) => x)}{/each}',
+			'<style>',
+			'\tp { color: red }',
+			'</style>',
+			'<script lang="blood">',
+			'\tpub fn greet(name: str) -> str { "hello, $name" }',
+			'</script>'
+		].join('\n')
+	);
+	await page.waitForTimeout(500);
+	const expected = [
+		[2, 'interface', keyword],
+		[4, '#each', keyword],
+		[4, 'as', keyword],
+		[5, 'Menu.Item', name],
+		[5, "'}'", string],
+		[5, 'c"', string],
+		[5, 'bind', keyword],
+		[6, ':else', keyword],
+		[6, 'then', name],
+		[6, '/each', keyword],
+		[8, 'color:', name],
+		[11, 'fn', keyword],
+		[11, 'greet', name]
+	];
+	for (const [line, word, wanted] of expected) assert.equal(await colour(line, word), wanted, `${word} on line ${line}`);
+});
+
+test('Tab leaves the editor until something is typed', async () => {
+	await page.reload({ waitUntil: 'networkidle' });
+	const inside = () => page.evaluate(() => !!document.activeElement.closest('.monaco-editor'));
+	await page.locator('.monaco-editor .view-lines').click();
+	assert.equal(await inside(), true);
+	await page.keyboard.press('Tab');
+	assert.equal(await inside(), false);
+	await page.locator('.monaco-editor .view-lines').click();
+	await page.keyboard.type('a');
+	await page.keyboard.press('Tab');
+	assert.equal(await inside(), true);
+});
+
+test('a touch screen gets a plain field', async () => {
+	const phone = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+	await phone.goto(start, { waitUntil: 'networkidle' });
+	await phone.getByLabel('App.svelte').fill('<b>{6 * 7}</b>');
+	await phone.locator('.stage b', { hasText: '42' }).waitFor();
+	assert.equal(await phone.locator('.monaco-editor').count(), 0);
+	await phone.close();
 });

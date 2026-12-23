@@ -16,6 +16,8 @@
 		"@sveltejs/vite-plugin-svelte": "7.4.0",
 		"blood-runes": "file:../npm",
 		"marked": "18.4.4",
+		"monaco-blood": "file:vendor/monaco-blood-0.1.0.tgz",
+		"monaco-editor": "0.58.0",
 		"playwright": "1.63.0",
 		"shiki": "4.8.2",
 		"svelte": "5.63.0",

@@ -108,6 +108,8 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 `site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`.
 
+The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/bloodletter/tree/main/editors/monaco) for `<script lang="blood">`, which it colours but the compiler can't compile yet. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
+
 ## Releasing
 
 Change `version` in `npm/package.json`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the package, makes a GitHub release with it, and publishes it on npm. It does nothing when the version has a release already.
