@@ -50,7 +50,6 @@ priv fn write_code(mut l: Lowering, mut out: Piece, range: Range, walked: Walk, 
   let fresh: Map<u32, u64> = Map.new<u32, u64>()
   for mention in walked.mentions {
     let token = l.code.token(mention.token)
-    let length = token.end - token.start
     let name = l.code.text(mention.token)
     match mention.target {
       .Root(id) => {

@@ -52,7 +52,7 @@ priv fn write_component(mut l: Lowering) -> Piece fails { runes.diagnostics.Diag
   let effects = Piece {}
   let gates = 0u64
   for i in 0..l.script.effects.len() {
-    let effect = l.script.effects[i].clone()
+    let effect = l.script.effects[i]
     let body = l.code.trim(effect.body)
     if body.is_empty() { continue }
     let walked = walk(l.code, l.script.names, body, [])

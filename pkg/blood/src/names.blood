@@ -179,6 +179,9 @@ priv fn statement_end(code: Code, from: u32, to: u32, with_comma: bool) -> u32 {
   to
 }
 
+/// Whether nothing starts here, between fields, arms and the like.
+priv fn is_separator(code: Code, at: u32, to: u32) -> bool { code.kind(at, to) == .Line || code.is(at, to, ",") || code.is(at, to, ";") }
+
 /// The first of these symbols or words that is not inside brackets, or `to`.
 priv fn find(code: Code, from: u32, to: u32, wanted: [str]) -> u32 {
   let at = from
@@ -466,7 +469,7 @@ priv fn is_struct(code: Code, from: u32, at: u32) -> bool {
 priv fn walk_fields(mut w: Walker, from: u32, to: u32) {
   let at = from
   while at < to {
-    if w.code.kind(at, to) == .Line || w.code.is(at, to, ",") {
+    if is_separator(w.code, at, to) {
       at += 1
       continue
     }
@@ -490,7 +493,7 @@ priv fn walk_arms(mut w: Walker, open: u32) -> u32 {
   let outer = w.statement
   let at = open + 1
   while at < close {
-    if w.code.kind(at, close) == .Line || w.code.is(at, close, ",") {
+    if is_separator(w.code, at, close) {
       at += 1
       continue
     }

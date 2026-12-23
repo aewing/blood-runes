@@ -96,7 +96,19 @@ pub struct Lowered {
 
 /// Whether a component has a script in Blood.
 pub fn is_blood(source: [u8]) -> bool {
-  std.bytes.find(source, 0, source.len(), "blood") < source.len() && runes.template.find_language(source).eq("blood")
+  let at = 0u64
+  loop {
+    at = std.bytes.find(source, at, source.len(), "<")
+    if at >= source.len() { return false }
+    let rest = source[at..]
+    if rest.starts_with("<!--") {
+      at = std.bytes.find(source, at, source.len(), "-->")
+    } else if is_tag(rest, "<script") {
+      let end = tag_end(source, at)
+      if has_blood(source[at..end]) { return true }
+      at = std.bytes.find(source, end, source.len(), "</script")
+    } else { at += 1 }
+  }
 }
 
 pub fn lower(source: [u8]) -> Lowered fails { runes.diagnostics.Diagnostic } {

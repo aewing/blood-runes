@@ -45,6 +45,7 @@ There is a playground on [the site](https://aewing.github.io/blood-runes/), whic
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [Blood components](docs/blood-components.md): `<script lang="blood">`, experimental
 - [Questions](docs/questions.md): why it exists, and how it compares with the ports in Rust
 - [What differs](docs/differences.md) from Svelte's compiler
 - [How it is checked](docs/checks.md)
@@ -57,7 +58,9 @@ There is a playground on [the site](https://aewing.github.io/blood-runes/), whic
 
 Every function of `svelte/compiler` is there, with every option except `runes: false`: client and server output, source maps, scoped CSS, TypeScript, custom elements, hot reload, all errors and warnings, `parse`, `print`, `preprocess` and `migrate`. The package has no Svelte compiler inside and never falls back to it.
 
-Next come [legacy mode](DESIGN.md#legacy-mode), and components with `<script lang="blood">`.
+Components can also have [a script in Blood](docs/blood-components.md), which becomes WebAssembly. That is experimental and not in a release yet.
+
+Next comes [legacy mode](DESIGN.md#legacy-mode).
 
 ## Licence
 

@@ -287,7 +287,6 @@ priv fn visit_render(mut l: Lowering, node: runes.template.Node, expression: u32
 }
 
 priv fn visit_element(mut l: Lowering, node: runes.template.Node, element: runes.template.Element, locals: Vec<u32>) fails { runes.diagnostics.Diagnostic } {
-  let name = std.text.from_utf8_lossy(l.template.slice(element.name))
   match element.kind {
     .SvelteComponent => fail unsupported(node.start, element.name.end, "`<svelte:component>` doesn't work with Blood. Use `{#if}` to choose a component")
     .Slot => fail unsupported(node.start, element.name.end, "`<slot>` doesn't work with Blood. Use a prop of the type `Snippet` and `{@render}`")

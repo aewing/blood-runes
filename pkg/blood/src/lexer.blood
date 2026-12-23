@@ -102,8 +102,14 @@ priv fn read_tokens(mut code: Code, mut at: u64, to: u64, is_inserted: bool) fai
       '\'' => {
         let start = at
         at += 1
-        if at < to && code.source[at] == '\\' { at += 2 }
-        while at < to && code.source[at] != '\'' && code.source[at] != '\n' { at += 1 }
+        if at < to && code.source[at] == '\\' {
+          // an escape, which can have several characters
+          at += 2
+          while at < to && code.source[at] != '\'' && code.source[at] != '\n' { at += 1 }
+        } else {
+          at += 1
+          while at < to && code.source[at] & 0xc0 == 0x80 { at += 1 }
+        }
         if at >= to || code.source[at] != '\'' {
           fail problem(start, start + 1, "Blood puts text in double quotes. Single quotes are for one byte, such as 'a'")
         }

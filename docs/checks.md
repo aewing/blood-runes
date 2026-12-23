@@ -11,6 +11,7 @@ Only the tests use Svelte's compiler. The package doesn't contain it.
 | Broken files | The same components with pieces taken out, doubled or replaced. Errors have to be the same too |
 | Svelte's own tests | Svelte's suites, in simulated and real browsers, with this compiler for everything in runes mode. Many of those tests are about legacy mode, and Svelte's compiler still does those |
 | Published libraries | Components from npm, such as those of `bits-ui`, `layerchart` and `flowbite-svelte` |
+| Blood components | They are built by Vite and run in a browser and on a server. One is compared with the same component in JavaScript after every click. Broken ones have to give an error, never a crash |
 | The command | Whole folders, compared file by file |
 
 All of these run on GitHub for every pull request, and so does the build of this site.

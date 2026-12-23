@@ -30,6 +30,7 @@ pub struct Derived {
   pub value: Range
 }
 
+@derive(Copy)
 pub struct Effect {
   pub body: Range
   pub is_pre: bool
@@ -284,8 +285,7 @@ priv fn read_type(code: Code, at: u32, end: u32) -> Type {
   let i = open + 1
   let is_plain = true
   while i < end - 1 {
-    let kind = code.kind(i, end)
-    if kind == .Line || code.is(i, end, ",") || code.is(i, end, "pub") || code.is(i, end, "priv") {
+    if is_separator(code, i, end) || code.is(i, end, "pub") || code.is(i, end, "priv") {
       i += 1
       continue
     }
@@ -386,7 +386,7 @@ priv fn read_props(code: Code, mut script: Script, at: u32, equals: u32, end: u3
   let fields = props_type(code, script, close + 2, equals)?
   let i = at + 2
   while i < close {
-    if code.kind(i, close) == .Line || code.is(i, close, ",") {
+    if is_separator(code, i, close) {
       i += 1
       continue
     }
@@ -460,7 +460,7 @@ priv fn props_type(code: Code, script: Script, from: u32, to: u32) -> Vec<Field>
     let i = from + 1
     let close = code.token(from).pair
     while i < close {
-      if code.kind(i, close) == .Line || code.is(i, close, ",") {
+      if is_separator(code, i, close) {
         i += 1
         continue
       }

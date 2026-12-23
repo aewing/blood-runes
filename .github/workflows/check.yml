@@ -133,6 +133,26 @@ jobs:
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" bench/node_modules --seed $seed; done
       - run: for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
 
+  # Components with Blood: built by Vite, and run in a browser and on a server.
+  components:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - run: for seed in $(seq 1 10); do node tests/blood-damage.mjs --seed $seed; done
+      - run: npm ci
+        working-directory: tests/blood
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests/blood
+      - run: npm test
+        working-directory: tests/blood
+
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
   suites:
     runs-on: ubuntu-latest

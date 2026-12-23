@@ -35,6 +35,9 @@ node tests/preprocess.mjs SVELTE DIR... --random 1000 --seed 1   # `preprocess`,
 node tests/migrate.mjs SVELTE DIR...            # `migrate`, also with --damage
 node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, parts of them and changed ones
 node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
+(cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
+node tests/blood-damage.mjs --seed 1    # broken components with Blood
+node tools/methods.mjs                  # after an upgrade of Blood: which of its methods change something
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
@@ -109,7 +112,9 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 `site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`. `npm run images` draws the picture for shared links again.
 
-The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours but the compiler can't compile yet. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
+The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours. It can't run those, because Blood's compiler is a native program.
+
+`docs/blood-components.md` has examples that run: a line that is only a link to a file in `docs/examples` becomes the component with its source. So `npm run build` needs Blood on the PATH, and Clang. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
 
 ## Releasing
 

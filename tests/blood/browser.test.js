@@ -251,3 +251,36 @@ test('every type, and more than fits at once', async () => {
 	assert.equal(await fails({ l: undefined }), 'Long.svelte expected the prop `every` to be str');
 	assert.equal(await page.evaluate(() => window.show('Long', {}).then(() => 'worked', (error) => error.message)), 'Long.svelte expected the prop `every` to be a `Every`');
 });
+
+test('inputs that are empty or hold something else', async () => {
+	await show('Inputs', { given: null });
+	assert.equal(await text('p'), 'true 3 1.5 1');
+	await page.fill('#whole', '');
+	assert.equal(await text('p'), 'true 3 1.5 1');
+	await page.fill('#whole', '4.5');
+	assert.equal(await text('p'), 'true 3 1.5 1');
+	await page.fill('#whole', '45');
+	await page.fill('#maybe', '');
+	await page.selectOption('select', ['a', 'b']);
+	assert.equal(await text('p'), 'true 45 2');
+	assert.deepEqual(problems, []);
+});
+
+test('components and lists inside rows', async () => {
+	await show('Nested');
+	assert.deepEqual(await texts('.box'), ['a!0:1a!2a! 1close', 'b!1:empty n1close', 'c!2:3c! 3close']);
+	await page.locator('i').nth(1).click();
+	await page.click('#mark');
+	assert.deepEqual(await texts('.box'), ['a!!0:1a!!2!a!! 1close', 'b!!1:empty n1close', 'c!!2:3c!! 3close']);
+	await page.click('#turn');
+	assert.deepEqual(await texts('.box'), ['c!!0:3c!! 3close', 'b!!1:empty n1close', 'a!!2:1a!!2!a!! 1close']);
+	// the parts of a group that has moved, and then the group itself
+	await page.locator('i').nth(2).click();
+	assert.deepEqual(await texts('i'), ['3c!!', '1a!!', '2!!!a!!']);
+	await page.click('#first');
+	await page.locator('.close').nth(0).click();
+	assert.deepEqual(await texts('.box'), ['a!!0:1a!!2!!!a!! 1close']);
+	await page.locator('.close').click();
+	assert.equal(await page.locator('.box').count(), 0);
+	assert.deepEqual(problems, []);
+});

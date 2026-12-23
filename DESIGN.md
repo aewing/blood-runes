@@ -128,6 +128,8 @@ pub struct Tree {
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
 | `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What it has to know about components without runes is in `legacy.blood` of `runes.analyze`, behind an option that only it uses. |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
+| `runes.blood` | Lowers a component with Blood to an ordinary one and a program |
+| `runes.bridge` | The format of values between a program and JavaScript. It is built into programs, not into the compiler. |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
@@ -211,7 +213,7 @@ A counter and a keyed list, written by hand in each shape, with the same operati
 - **A DOM host of our own**, the command buffer this design first had, saves about 2 ms per 1,000 rows. It would have to rebuild transitions, bindings, hydration, server rendering, snippets and everything else of Svelte's runtime, and JavaScript components could not be used inside it.
 - **Size** is where Blood is worse: a small component is 30 to 35 KB of WebAssembly, 13 to 15 KB with gzip, before it does anything. The same component in Svelte is under 1 KB.
 
-So the snapshot was chosen. The current numbers, from generated code, are in [the docs](docs/blood-components.md).
+So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#should-you-use-it): 13 to 25 KB with gzip, and lists close to `$state.raw`.
 
 ### Pipeline
 

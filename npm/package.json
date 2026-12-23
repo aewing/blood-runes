@@ -29,10 +29,7 @@
 			"types": "./src/vite.d.ts",
 			"default": "./src/vite.js"
 		},
-		"./component": {
-			"types": "./src/component.d.ts",
-			"default": "./src/component.js"
-		}
+		"./component": "./src/component.js"
 	},
 	"imports": {
 		"#wasm": {

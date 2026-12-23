@@ -136,6 +136,8 @@ export interface CompileResult {
 		/** Whether some of the rules are for the whole page. */
 		hasGlobal: boolean;
 	};
+	/** The program of a component with `<script lang="blood">`, which `blood-runes/vite` builds. */
+	blood?: { name: string; code: string };
 	warnings: Warning[];
 	metadata: {
 		/** Always `true`. */
