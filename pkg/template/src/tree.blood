@@ -1,0 +1,273 @@
+namespace runes.template
+
+pub const NONE: u32 = 0
+
+/// One node of the template. Nodes are kept in one list and refer to each other by index, where
+/// `NONE` means nothing. Nodes under the same parent are linked through `next`.
+@derive(Copy)
+pub struct Node {
+  pub start: u32
+  /// `NOWHERE` for a block that loose mode never saw the end of.
+  pub end: u32 = runes.js.NOWHERE
+  pub parent: u32 = 0
+  pub next: u32 = 0
+  pub data: Data
+}
+
+/// What a node is. Fields named `expression`, `condition`, `pattern`, `key` and the like are ids in
+/// the JavaScript tree. Fragments, `first` and `attributes` are ids in this one.
+@derive(Copy)
+pub enum Data {
+  None
+  Fragment(Fragment)
+  Text(Text)
+  /// An HTML comment, without its `<!--` and `-->`.
+  Comment(runes.js.Span)
+  ExpressionTag { expression: u32 }
+  HtmlTag { expression: u32 }
+  RenderTag { expression: u32 }
+  ConstTag { declaration: u32 }
+  DeclarationTag { declaration: u32 }
+  /// `names` is a list of JavaScript ids.
+  DebugTag { names: u32 }
+  IfBlock(IfBlock)
+  EachBlock(EachBlock)
+  AwaitBlock(AwaitBlock)
+  KeyBlock { expression: u32, fragment: u32 }
+  SnippetBlock(SnippetBlock)
+  Element(Element)
+  Attribute(Attribute)
+  SpreadAttribute { expression: u32 }
+  AttachTag { expression: u32 }
+  Directive(Directive)
+  StyleDirective(StyleDirective)
+  Script(Script)
+  Style(Style)
+}
+
+@derive(Copy)
+pub struct Fragment {
+  pub first: u32 = 0
+  pub last: u32 = 0
+  /// It does not open a scope of its own.
+  pub transparent: bool
+}
+
+/// `decoded` is a part of `Component.text`, for text with character references.
+@derive(Copy)
+pub struct Text {
+  pub decoded: Option<runes.js.Span> = .None
+}
+
+@derive(Copy)
+pub struct IfBlock {
+  pub elseif: bool
+  pub condition: u32
+  pub consequent: u32
+  pub alternate: u32 = 0
+}
+
+@derive(Copy)
+pub struct EachBlock {
+  pub expression: u32
+  pub pattern: u32 = 0
+  pub index: Option<runes.js.Span> = .None
+  pub key: u32 = 0
+  pub body: u32
+  pub fallback: u32 = 0
+}
+
+@derive(Copy)
+pub struct AwaitBlock {
+  pub expression: u32
+  /// The patterns after `then` and `catch`. The two fragments are `fulfilled` and `rejected`.
+  pub value: u32 = 0
+  pub error: u32 = 0
+  pub pending: u32 = 0
+  pub fulfilled: u32 = 0
+  pub rejected: u32 = 0
+}
+
+@derive(Copy)
+pub struct SnippetBlock {
+  pub name: u32
+  pub type_parameters: Option<runes.js.Span> = .None
+  /// A list in the JavaScript tree.
+  pub parameters: u32
+  pub body: u32
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum ElementKind {
+  Regular
+  Component
+  SvelteComponent
+  SvelteElement
+  SvelteSelf
+  SvelteFragment
+  SvelteBoundary
+  SvelteHead
+  SvelteOptions
+  SvelteWindow
+  SvelteDocument
+  SvelteBody
+  Slot
+  Title
+}
+
+@derive(Copy)
+pub struct Element {
+  pub kind: ElementKind
+  pub name: runes.js.Span
+  pub attributes: u32 = 0
+  pub fragment: u32
+  /// What `svelte:component` and `svelte:element` render.
+  pub this: This = .None
+}
+
+@derive(Copy)
+pub enum This {
+  None
+  Expression(u32)
+  /// The `Text` node of `this="div"`.
+  Text(u32)
+}
+
+@derive(Copy)
+pub struct Attribute {
+  pub name: runes.js.Span
+  pub value: Value
+  /// Written as `{name}`.
+  pub shorthand: bool = false
+}
+
+@derive(Copy)
+pub enum Value {
+  /// No value, as in `disabled`.
+  True
+  /// One expression without quotes, as in `class={name}`. The id of its `ExpressionTag`.
+  Expression(u32)
+  /// The first of the texts and expressions between quotes, or `NONE` for an empty list.
+  Parts(u32)
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum DirectiveKind {
+  Animate
+  Bind
+  Class
+  In
+  Let
+  On
+  Out
+  Transition
+  Use
+}
+
+@derive(Copy)
+pub struct Directive {
+  pub kind: DirectiveKind
+  pub name: runes.js.Span
+  /// A list of starts and ends.
+  pub modifiers: u32
+  /// `NONE` without a value. For `bind:` and `class:` it is then the name itself.
+  pub expression: u32
+  pub shorthand: bool = false
+}
+
+@derive(Copy)
+pub struct StyleDirective {
+  pub name: runes.js.Span
+  pub modifiers: u32
+  pub value: Value
+}
+
+@derive(Copy)
+pub struct Script {
+  pub module: bool
+  /// The program in the JavaScript tree.
+  pub program: u32
+  pub attributes: u32
+  /// A list of the HTML comments right before the script.
+  pub comments: u32
+}
+
+@derive(Copy)
+pub struct Style {
+  pub attributes: u32
+  /// The HTML comment right before the style, or `NONE`.
+  pub comment: u32
+}
+
+/// A parsed component.
+pub struct Component {
+  /// The scripts and every expression of the template. It also holds the source.
+  pub js: runes.js.Tree
+  pub css: Option<runes.css.Tree>
+  pub nodes: Vec<Node>
+  /// Lists of ids or positions. Each starts with its length.
+  pub lists: Vec<u32>
+  /// Text with its character references decoded.
+  pub text: Vec<u8>
+  pub fragment: u32
+  pub instance: u32
+  pub module: u32
+  pub style: u32
+  pub options: Options
+  pub typescript: bool
+  /// Types appeared, or Flow's `(x: T)` casts, which TypeScript does not have.
+  pub saw_typescript: bool
+  pub saw_type_cast: bool
+  /// The UTF-16 length of the white space at the end, which parsing leaves out.
+  pub tail: u32
+  pub warnings: Vec<runes.diagnostics.Diagnostic>
+}
+
+pub fn Component.node(c: Component, id: u32) -> Node { c.nodes[id.to_u64()] }
+
+pub fn Component.list(c: Component, id: u32) -> [u32] {
+  let start = id.to_u64()
+  c.lists[start + 1..start + 1 + c.lists[start].to_u64()]
+}
+
+pub fn Component.slice(c: Component, span: runes.js.Span) -> [u8] { c.js.slice(span) }
+
+pub fn Node.span(node: Node) -> runes.js.Span { runes.js.Span { start: node.start, end: node.end } }
+
+/// The text of a `Text` node as the browser sees it.
+pub fn Component.data(c: Component, id: u32) -> [u8] {
+  let node = c.node(id)
+  if node.data is .Text(text) && text.decoded is .Some(span) {
+    c.text[span.start.to_u64()..span.end.to_u64()]
+  } else {
+    c.slice(node.span())
+  }
+}
+
+/// The first node in a fragment.
+pub fn Component.first(c: Component, fragment: u32) -> u32 {
+  match c.node(fragment).data {
+    .Fragment(data) => data.first
+    _ => NONE
+  }
+}
+
+/// The ids of a node and the ones after it under the same parent.
+pub fn Component.siblings(c: Component, first: u32) -> Vec<u32> {
+  let ids: Vec<u32> = []
+  let id = first
+  while id != NONE {
+    ids.push(id)
+    id = c.nodes[id.to_u64()].next
+  }
+  ids
+}
+
+/// The kinds that Svelte's own `is_element_node` counts.
+pub fn ElementKind.is_element(kind: ElementKind) -> bool {
+  kind is .SvelteElement | .Regular | .SvelteFragment | .Component | .SvelteComponent | .SvelteSelf | .Slot
+}
+
+pub fn ElementKind.is_component(kind: ElementKind) -> bool { kind is .Component | .SvelteComponent | .SvelteSelf }

@@ -1,0 +1,20 @@
+namespace runes.js
+
+test "identifier tables" {
+  assert is_identifier_start('a') && is_identifier_start(0x3b1) && is_identifier_start(0x20000)
+  assert !is_identifier_start('0') && !is_identifier_start(0x301) && !is_identifier_start(0x2028)
+  assert is_identifier_part('0') && is_identifier_part(0x301) && is_identifier_part(0x200d)
+}
+
+test "surrogate halves join when pushed" {
+  let bytes: Vec<u8> = []
+  push_scalar(mut bytes, 0xd83d)
+  assert bytes.view_of().eq(b"\xed\xa0\xbd")
+  push_scalar(mut bytes, 0xde00)
+  assert bytes.view_of().eq(b"\xf0\x9f\x98\x80")
+}
+
+test "decoding never reads past the end" {
+  assert decode(b"\xf0\x9f", 0).value == REPLACEMENT
+  assert decode(b"\xf0\x9f\x98\x80", 0).value == 0x1f600
+}

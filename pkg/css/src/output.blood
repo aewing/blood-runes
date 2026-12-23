@@ -1,0 +1,86 @@
+// The class name of a component, and the source map of its styles.
+namespace runes.css
+
+/// Scoped CSS, and the `mappings` of its source map.
+pub struct Output {
+  pub code: Vec<u8>
+  pub mappings: Vec<u8>
+}
+
+priv const UNKNOWN_FILENAME: str = "(unknown)"
+
+/// The class that Svelte's default `cssHash` gives a component. `css` is the content of its
+/// `<style>`. `filename` is relative to the root folder, and `(unknown)` if there is none.
+pub fn class_name(css: [u8], filename: str) -> str {
+  "svelte-${if filename == UNKNOWN_FILENAME { hash(css) } else { hash(filename) }}"
+}
+
+/// Svelte's `hash`, in base 36. It leaves out `\r`.
+@overflow(wrap)
+pub fn hash(text: [u8]) -> str {
+  let value = 5381u32
+  let at = text.len()
+  while at > 0 {
+    at -= 1
+    if text[at] & 0xc0 == 0x80 || text[at] == '\r' { continue }
+    let code = runes.js.decode(text, at).value
+    if code > 0xffff {
+      // backwards over UTF-16 units
+      value = (value << 5) - value ^ (0xdc00 | code & 0x3ff)
+      code = 0xd7c0 + (code >> 10)
+    }
+    value = (value << 5) - value ^ code
+  }
+  let digits: Vec<u8> = []
+  loop {
+    let digit = (value % 36).to_u8()
+    digits.push(if digit < 10 { '0' + digit } else { 'a' + digit - 10 })
+    value = value / 36
+    if value == 0 { break }
+  }
+  digits.reverse()
+  std.text.from_utf8_lossy(digits)
+}
+
+/// The source map as JSON. The file names are the `filename` and `cssOutputFilename` options, or
+/// empty. Maps of preprocessors, which the `sourcemap` option has, are not merged into it.
+pub fn Output.source_map(output: Output, source: [u8], filename: str, output_filename: str) -> str {
+  let file = if output_filename.is_empty() { filename.clone() } else { output_filename.clone() }
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    w.field_u64("version", 3)
+    if !file.is_empty() { w.field_str("file", last_part(file)) }
+    w.field_array("sources") { mut w => w.str(if filename.is_empty() { file.clone() } else { relative_path(file, filename) }) }
+    w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(source)) }
+    w.field_array("names") { mut w => () }
+    w.field_str("mappings", std.text.from_utf8_lossy(output.mappings))
+  }
+  w.finish()
+}
+
+/// Adds the source map to the code, which is what `dev` does with styles that are injected.
+pub fn Output.embed_source_map(mut output: Output, map: str) {
+  if output.code.is_empty() { return }
+  output.code.push_bytes("\n/*# sourceMappingURL=data:application/json;charset=utf-8;base64,")
+  output.code.push_bytes(std.enc.base64_str(map, .Standard))
+  output.code.push_bytes(" */")
+}
+
+priv fn path_parts(path: str) -> Vec<str> { path.replace("\\", "/").split("/") }
+
+priv fn last_part(path: str) -> str {
+  let parts = path_parts(path)
+  parts[parts.len() - 1].clone()
+}
+
+/// The path from the folder of `from`. Unlike `std.path.relative` it only compares the text.
+priv fn relative_path(from: str, to: str) -> str {
+  let from = path_parts(from)
+  let to = path_parts(to)
+  let folders = from.len() - 1
+  let common = 0u64
+  while common < folders && common < to.len() && from[common] == to[common] { common += 1 }
+  let parts: Vec<str> = [".." for _ in common..folders]
+  for part in to.view_of()[common..] { parts.push(part.clone()) }
+  std.text.join(parts, "/")
+}

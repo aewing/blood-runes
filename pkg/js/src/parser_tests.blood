@@ -1,0 +1,48 @@
+namespace runes.js
+
+test "errors" {
+  let cases = [
+    ("foo bar", "4..7: expected `;`, found `bar`"),
+    ("a ?? b || c", "0..11: `??` cannot be mixed with `&&` or `||` without parentheses"),
+    ("({ a = 1 })", "5..6: shorthand property initializer is only allowed in a pattern"),
+    ("let a; let a", "11..12: `a` has already been declared"),
+    ("'use strict'; let yield", "18..23: `yield` is reserved here"),
+    ("class A { a = arguments }", "14..23: `arguments` is not allowed in a class initializer"),
+    ("class A { b() { this.#a } }", "21..23: private name `#a` is not declared"),
+    ("function f(a = 1) { 'use strict' }", "20..32: `use strict` is not allowed with non-simple parameters"),
+    ("/(/", "0..3: invalid regular expression: unterminated group"),
+    ("new.target", "0..10: `new.target` is only allowed in a function"),
+  ]
+  for case in cases {
+    let errors = parse(case.0, Options {}).errors
+    assert errors.len() == 1
+    let error = errors[0]
+    assert "${error.span.start}..${error.span.end}: ${error.message}" == case.1
+  }
+}
+
+test "ambiguous syntax" {
+  let sources = [
+    "a\nb",
+    "a / b / c",
+    "a = /b/g",
+    "(a, { b = 1 }, ...c) => a",
+    "({ a = 1 } = b)",
+    "async (a) => await a",
+    "async\n(a)",
+    "let\na",
+    "f() = 1",
+    "for (let of of a);",
+  ]
+  for source in sources {
+    assert parse(source, Options {}).errors.is_empty()
+  }
+}
+
+test "deep nesting is an error" {
+  for source in ["(".repeat(100000), "(()=>{".repeat(1000)] {
+    let errors = parse(source, Options {}).errors
+    assert errors.len() == 1
+    assert errors[0].message == "source is nested too deeply"
+  }
+}

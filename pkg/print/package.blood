@@ -1,0 +1,7 @@
+/// Prints JavaScript trees with the layout of Svelte's printer, esrap.
+Package {
+    name: "runes.print"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "runes.js", source: .Path { path: "../js" } }]
+}

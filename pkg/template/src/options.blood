@@ -1,0 +1,278 @@
+namespace runes.template
+
+// `<svelte:options>`, as in Svelte's read/options.js.
+
+pub struct Options {
+  /// The element itself, or `NONE`.
+  pub node: u32
+  pub runes: Option<bool> = .None
+  pub custom_renderer: CustomRenderer = .Default
+  pub custom_element: Option<CustomElement> = .None
+  pub element_namespace: Option<str> = .None
+  pub css_injected: bool = false
+  pub immutable: Option<bool> = .None
+  pub preserve_whitespace: Option<bool> = .None
+  pub accessors: Option<bool> = .None
+}
+
+pub enum CustomRenderer {
+  Default
+  /// `customRenderer={null}`, which turns off the one from the compiler options.
+  Off
+  Module(str)
+}
+
+pub struct CustomElement {
+  pub tag: Option<str> = .None
+  pub props: Option<Vec<CustomElementProp>> = .None
+  pub shadow: Shadow = .Default
+  /// An expression in the JavaScript tree, or `NONE`.
+  pub extend: u32 = 0
+}
+
+pub enum Shadow {
+  Default
+  Open
+  Off
+  /// An object in the JavaScript tree.
+  Options(u32)
+}
+
+pub struct CustomElementProp {
+  pub name: str
+  pub kind: Option<str> = .None
+  pub reflect: Option<bool> = .None
+  pub attribute: Option<str> = .None
+}
+
+/// The value of an attribute when it is known without running anything.
+priv enum StaticValue {
+  True
+  Text(str)
+  Boolean(bool)
+  Null
+  /// Any other literal.
+  Literal
+  Unknown
+}
+
+priv const NAMESPACE_SVG: str = "http://www.w3.org/2000/svg"
+priv const NAMESPACE_MATHML: str = "http://www.w3.org/1998/Math/MathML"
+
+priv fn read_options(c: Component, raw: u32) -> Options fails { runes.diagnostics.Diagnostic } {
+  let options = Options { node: raw }
+  let .Element(element) = c.node(raw).data else { return options }
+  for id in c.siblings(element.attributes) {
+    let node = c.node(id)
+    let .Attribute(attribute) = node.data else { fail runes.diagnostics.errors.svelte_options_invalid_attribute(node.start, node.end) }
+    let value = static_value_of(c, attribute.value)
+    let name = std.text.from_utf8_lossy(c.slice(attribute.name))
+    match name {
+      "runes" => options.runes = .Some(read_boolean(value, node)?)
+      "tag" => fail runes.diagnostics.errors.svelte_options_deprecated_tag(node.start, node.end)
+      "customRenderer" => options.custom_renderer = read_custom_renderer(value, node)?
+      "customElement" => options.custom_element = read_custom_element(c, node, attribute.value)?
+      "namespace" => {
+        let name = match value {
+          .Text(text) => text
+          _ => ""
+        }
+        options.element_namespace = match name {
+          "html" | "mathml" | "svg" => .Some(name)
+          _ if name == NAMESPACE_SVG => .Some("svg")
+          _ if name == NAMESPACE_MATHML => .Some("mathml")
+          _ => fail invalid_value(node, "\"html\", \"mathml\" or \"svg\"")
+        }
+      }
+      "css" => {
+        let injected = value is .Text(text) && text == "injected"
+        if !injected { fail invalid_value(node, "\"injected\"") }
+        options.css_injected = true
+      }
+      "immutable" => options.immutable = .Some(read_boolean(value, node)?)
+      "preserveWhitespace" => options.preserve_whitespace = .Some(read_boolean(value, node)?)
+      "accessors" => options.accessors = .Some(read_boolean(value, node)?)
+      _ => fail runes.diagnostics.errors.svelte_options_unknown_attribute(node.start, node.end, name)
+    }
+  }
+  options
+}
+
+priv fn invalid_value(node: Node, list: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.errors.svelte_options_invalid_attribute_value(node.start, node.end, list)
+}
+
+priv fn literal_value(c: Component, id: u32) -> StaticValue {
+  let node = c.js.node(id)
+  match node.kind {
+    .String => .Text(std.text.from_utf8_lossy(c.js.text(node.a)))
+    .Boolean => .Boolean(node.has(runes.js.FLAG_TRUE))
+    .Null => .Null
+    .Number | .BigInt | .Regex => .Literal
+    _ => .Unknown
+  }
+}
+
+priv fn static_value_of(c: Component, value: Value) -> StaticValue {
+  let id = match value {
+    .True | .Parts(0) => return .True
+    .Expression(id) | .Parts(id) => id
+  }
+  let node = c.node(id)
+  if node.next != NONE { return .Unknown }
+  match node.data {
+    .Text(_) => .Text(std.text.from_utf8_lossy(c.data(id)))
+    .ExpressionTag { expression } => literal_value(c, expression)
+    _ => .Unknown
+  }
+}
+
+priv fn read_boolean(value: StaticValue, node: Node) -> bool fails { runes.diagnostics.Diagnostic } {
+  match value {
+    .True => true
+    .Boolean(value) => value
+    _ => fail invalid_value(node, "true or false")
+  }
+}
+
+priv fn read_custom_renderer(value: StaticValue, node: Node) -> CustomRenderer fails { runes.diagnostics.Diagnostic } {
+  match value {
+    .Text(name) => .Module(name.clone())
+    .Null => .Off
+    _ => fail invalid_value(node, "a string or null")
+  }
+}
+
+priv fn read_custom_element(c: Component, node: Node, value: Value) -> Option<CustomElement> fails { runes.diagnostics.Diagnostic } {
+  let invalid = runes.diagnostics.errors.svelte_options_invalid_customelement(node.start, node.end)
+  let first = match value {
+    .True | .Parts(0) => fail invalid
+    .Expression(id) | .Parts(id) => id
+  }
+  let element = CustomElement {}
+  let .ExpressionTag { expression } = c.node(first).data else {
+    let tag = static_value_of(c, value)
+    check_tag(tag, node.start, node.end)?
+    if tag is .Text(name) { element.tag = .Some(name) }
+    return .Some(element)
+  }
+  let object = c.js.node(expression)
+  if object.kind == .Null { return .None }
+  if object.kind != .Object { fail invalid }
+  let shadow = NONE
+  let props = NONE
+  let tag = NONE
+  let extend = NONE
+  let seen: [bool; 4] = [false, false, false, false]
+  for id in c.js.list(object.a) {
+    let property = c.js.node(id)
+    if !is_plain_property(c, property) { fail invalid }
+    match std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)) {
+      "tag" if !seen[0] => {
+        seen[0] = true
+        tag = property.b
+      }
+      "props" if !seen[1] => {
+        seen[1] = true
+        props = property.b
+      }
+      "shadow" if !seen[2] => {
+        seen[2] = true
+        shadow = property.b
+      }
+      "extend" if !seen[3] => {
+        seen[3] = true
+        extend = property.b
+      }
+      _ => {}
+    }
+  }
+  if tag != NONE {
+    let name = literal_value(c, tag)
+    check_tag(name, runes.diagnostics.NOWHERE, runes.diagnostics.NOWHERE)?
+    if name is .Text(text) { element.tag = .Some(text) }
+  }
+  if props != NONE {
+    let .Some(list) = read_props(c, props) else {
+      fail runes.diagnostics.errors.svelte_options_invalid_customelement_props(node.start, node.end)
+    }
+    element.props = .Some(list)
+  }
+  if shadow != NONE {
+    element.shadow = if c.js.node(shadow).kind == .Object {
+      Shadow.Options(shadow)
+    } else {
+      match literal_value(c, shadow) {
+        .Text("open") => Shadow.Open
+        .Text("none") => Shadow.Off
+        _ => fail runes.diagnostics.errors.svelte_options_invalid_customelement_shadow(node.start, node.end)
+      }
+    }
+  }
+  element.extend = extend
+  .Some(element)
+}
+
+/// `name: value`, with a plain name.
+priv fn is_plain_property(c: Component, property: runes.js.Node) -> bool {
+  property.kind == .Property && !property.has(runes.js.FLAG_COMPUTED) && c.js.node(property.a).kind == .Identifier
+}
+
+priv fn read_props(c: Component, id: u32) -> Option<Vec<CustomElementProp>> {
+  let object = c.js.node(id)
+  if object.kind != .Object { return .None }
+  let props: Vec<CustomElementProp> = []
+  for id in c.js.list(object.a) {
+    let property = c.js.node(id)
+    if !is_plain_property(c, property) { return .None }
+    let settings = c.js.node(property.b)
+    if settings.kind != .Object { return .None }
+    let prop = CustomElementProp { name: std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)) }
+    for id in c.js.list(settings.a) {
+      let setting = c.js.node(id)
+      if !is_plain_property(c, setting) { return .None }
+      let value = literal_value(c, setting.b)
+      match std.text.from_utf8_lossy(c.js.text(c.js.node(setting.a).a)) {
+        "type" => {
+          let .Text(kind) = value else { return .None }
+          if !contains(["String", "Number", "Boolean", "Array", "Object"], kind) { return .None }
+          prop.kind = .Some(kind)
+        }
+        "reflect" => {
+          let .Boolean(reflect) = value else { return .None }
+          prop.reflect = .Some(reflect)
+        }
+        "attribute" => {
+          let .Text(attribute) = value else { return .None }
+          prop.attribute = .Some(attribute)
+        }
+        _ => return .None
+      }
+    }
+    // A name written twice keeps its place and takes the later settings, as in a JavaScript object.
+    if std.slice.find_index(props, { other => other.name == prop.name }) is .Some(i) { props[i] = prop } else { props.push(prop) }
+  }
+  .Some(props)
+}
+
+priv const RESERVED_TAG_NAMES: [str; 8] = [
+  "annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph",
+]
+
+priv fn check_tag(tag: StaticValue, start: u32, end: u32) fails { runes.diagnostics.Diagnostic } {
+  let .Text(name) = tag else { fail runes.diagnostics.errors.svelte_options_invalid_tagname(start, end) }
+  if name.len() == 0 { return }
+  if !is_custom_element_name(name) { fail runes.diagnostics.errors.svelte_options_invalid_tagname(start, end) }
+  if contains(RESERVED_TAG_NAMES, name) { fail runes.diagnostics.errors.svelte_options_reserved_tagname(start, end) }
+}
+
+priv fn is_custom_element_name(name: [u8]) -> bool {
+  if !(name[0] >= 'a' && name[0] <= 'z') || std.bytes.find_byte_opt(name, '-') is .None { return false }
+  let i = 0u64
+  while i < name.len() {
+    let scalar = runes.js.decode(name, i)
+    if !is_custom_element_part(scalar.value) { return false }
+    i += scalar.width
+  }
+  true
+}

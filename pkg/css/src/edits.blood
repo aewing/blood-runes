@@ -1,0 +1,243 @@
+// Changes to a source text, collected first and applied in one pass, with a source map.
+//
+// Svelte uses the magic-string library for this. What a change does there can depend on the ones
+// before it: removing a range also drops what was inserted inside it, but not what is inserted
+// later. So the text is kept the same way here, as a list of chunks that is split where a change
+// begins or ends. There is nothing like it in the standard library.
+namespace runes.css
+
+/// A piece of inserted text, as a range of `Edits.text`.
+@derive(Copy)
+priv struct Piece {
+  start: u32
+  end: u32
+  next: u32
+}
+
+/// A list of pieces.
+@derive(Copy)
+priv struct Pieces {
+  first: u32 = 0
+  last: u32 = 0
+}
+
+/// A range of the source with the text around it. The list has the chunks in source order.
+@derive(Copy)
+priv struct Chunk {
+  start: u32
+  end: u32
+  previous: u32 = 0
+  next: u32 = 0
+  before: Pieces = Pieces {}
+  after: Pieces = Pieces {}
+  /// Whether `content` stands in for the source, which removes it if there is no content.
+  edited: bool = false
+  content: Pieces = Pieces {}
+}
+
+priv struct Edits {
+  chunks: Vec<Chunk>
+  pieces: Vec<Piece> = [Piece { start: 0, end: 0, next: 0 }]
+  text: Vec<u8> = []
+  /// The chunk that changed last. The next change is usually near it.
+  recent: u32 = 1
+  /// Set when a change splits text that replaced a range. The result would be wrong.
+  conflict: bool = false
+}
+
+/// The chunks that end and begin at a position, or 0.
+@derive(Copy)
+priv struct Border {
+  left: u32
+  right: u32
+}
+
+priv fn new_edits(length: u64) -> Edits {
+  Edits { chunks: [Chunk { start: 0, end: 0 }, Chunk { start: 0, end: length.to_u32() }] }
+}
+
+priv fn split(mut e: Edits, position: u64) -> Border {
+  let at = position.to_u32()
+  let id = e.recent
+  loop {
+    let chunk = e.chunks[id.to_u64()]
+    if at == chunk.start { return Border { left: chunk.previous, right: id } }
+    if at == chunk.end { return Border { left: id, right: chunk.next } }
+    if at > chunk.start && at < chunk.end { break }
+    id = if at < chunk.start { chunk.previous } else { chunk.next }
+  }
+  let old = e.chunks[id.to_u64()]
+  if old.content.first != 0 { e.conflict = true }
+  let new = e.chunks.len().to_u32()
+  // a chunk that was removed loses what was inserted after it
+  let after = if old.edited { Pieces {} } else { old.after }
+  e.chunks.push(Chunk { start: at, previous: id, before: Pieces {}, after, ..old })
+  e.chunks[id.to_u64()] = Chunk { end: at, next: new, after: Pieces {}, ..old }
+  if old.next != 0 { e.chunks[old.next.to_u64()].previous = new }
+  e.recent = id
+  Border { left: id, right: new }
+}
+
+priv fn new_piece(mut e: Edits, text: str) -> u32 {
+  let id = e.pieces.len().to_u32()
+  let start = e.text.len().to_u32()
+  e.text.push_bytes(text)
+  e.pieces.push(Piece { start, end: e.text.len().to_u32(), next: 0 })
+  id
+}
+
+priv fn append(mut e: Edits, list: Pieces, text: str) -> Pieces {
+  let id = new_piece(mut e, text)
+  if list.first == 0 { return Pieces { first: id, last: id } }
+  e.pieces[list.last.to_u64()].next = id
+  Pieces { first: list.first, last: id }
+}
+
+// Every position is inside the source, and never at its ends, because a component has a `<style>`
+// tag around the text that changes.
+
+/// Inserts after the text that ends at `at`.
+priv fn append_left(mut e: Edits, at: u64, text: str) {
+  let id = split(mut e, at).left.to_u64()
+  let list = e.chunks[id].after
+  e.chunks[id].after = append(mut e, list, text)
+}
+
+/// Inserts before the text that begins at `at`, and after what was already inserted there.
+priv fn append_right(mut e: Edits, at: u64, text: str) {
+  let id = split(mut e, at).right.to_u64()
+  let list = e.chunks[id].before
+  e.chunks[id].before = append(mut e, list, text)
+}
+
+/// Inserts before the text that begins at `at`, and before what was already inserted there.
+priv fn prepend_right(mut e: Edits, at: u64, text: str) {
+  let id = split(mut e, at).right.to_u64()
+  let list = e.chunks[id].before
+  let piece = new_piece(mut e, text)
+  e.pieces[piece.to_u64()].next = list.first
+  e.chunks[id].before = Pieces { first: piece, last: if list.first == 0 { piece } else { list.last } }
+}
+
+/// Removes a range, with everything that was inserted in it.
+priv fn remove(mut e: Edits, start: u64, end: u64) {
+  if start == end { return }
+  replace(mut e, start, end, "")
+  let first = split(mut e, start).right.to_u64()
+  e.chunks[first].before = Pieces {}
+  e.chunks[first].after = Pieces {}
+}
+
+/// Replaces a range, but keeps what was inserted around its first chunk.
+priv fn replace(mut e: Edits, start: u64, end: u64, text: str) {
+  let first = split(mut e, start).right
+  let last = split(mut e, end).left
+  let id = first
+  while id != last {
+    id = e.chunks[id.to_u64()].next
+    let chunk = e.chunks[id.to_u64()]
+    e.chunks[id.to_u64()] = Chunk { before: Pieces {}, after: Pieces {}, edited: true, content: Pieces {}, ..chunk }
+  }
+  let content = if text.is_empty() { Pieces {} } else { append(mut e, Pieces {}, text) }
+  e.chunks[first.to_u64()].edited = true
+  e.chunks[first.to_u64()].content = content
+}
+
+/// Writes the `mappings` of a source map.
+priv struct Mappings {
+  out: Vec<u8> = []
+  /// The column in the output, and the position in the source, in UTF-16 units.
+  generated: u64 = 0
+  line: u64 = 0
+  column: u64 = 0
+  /// What the previous segment had, because segments hold differences.
+  last_generated: u64 = 0
+  last_line: u64 = 0
+  last_column: u64 = 0
+  line_is_empty: bool = true
+}
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Writes a difference in the variable-length format of source maps, which `std.enc` doesn't have.
+priv fn push_difference(mut out: Vec<u8>, to: u64, from: u64) {
+  let rest = if to >= from { (to - from) << 1 } else { (from - to) << 1 | 1 }
+  loop {
+    let digit = rest & 31
+    rest = rest >> 5
+    out.push(BASE64[if rest > 0 { digit | 32 } else { digit }])
+    if rest == 0 { break }
+  }
+}
+
+priv fn push_segment(mut m: Mappings) {
+  if !m.line_is_empty { m.out.push(',') }
+  m.line_is_empty = false
+  push_difference(mut m.out, m.generated, m.last_generated)
+  // always the first and only source
+  m.out.push('A')
+  push_difference(mut m.out, m.line, m.last_line)
+  push_difference(mut m.out, m.column, m.last_column)
+  m.last_generated = m.generated
+  m.last_line = m.line
+  m.last_column = m.column
+}
+
+/// Moves over a chunk of the source. If it is in the output, a segment goes at its start, at the
+/// start of each line and at every position in `locations`.
+priv fn map_source(mut m: Mappings, source: [u8], chunk: Chunk, locations: std.BitSet) {
+  let first = true
+  for at in chunk.start.to_u64()..chunk.end.to_u64() {
+    let byte = source[at]
+    if byte & 0xc0 == 0x80 { continue }
+    if byte == '\n' {
+      m.line += 1
+      m.column = 0
+      if chunk.edited { continue }
+      m.out.push(';')
+      m.generated = 0
+      m.last_generated = 0
+      m.line_is_empty = true
+      first = true
+      continue
+    }
+    let units = if byte >= 0xf0 { 2u64 } else { 1u64 }
+    if !chunk.edited {
+      if first || locations.get(at) { push_segment(mut m) }
+      first = false
+      m.generated += units
+    }
+    m.column += units
+  }
+}
+
+/// Adds inserted text to the output. It never has a line break.
+priv fn write_pieces(e: Edits, list: Pieces, mut code: Vec<u8>, mut m: Mappings) {
+  let id = list.first
+  while id != 0 {
+    let piece = e.pieces[id.to_u64()]
+    let text = e.text.view_of()[piece.start.to_u64()..piece.end.to_u64()]
+    code.push_bytes(text)
+    m.generated += utf16_length(text)
+    id = piece.next
+  }
+}
+
+/// Applies the changes. `locations` has source positions that get their own segment in the map.
+priv fn finish_edits(e: Edits, source: [u8], locations: std.BitSet) -> Output {
+  let code = Vec.with_capacity<u8>(e.text.len() + source.len())
+  let m = Mappings {}
+  let id = 1u32
+  while id != 0 {
+    let chunk = e.chunks[id.to_u64()]
+    write_pieces(e, chunk.before, mut code, mut m)
+    if chunk.content.first != 0 { push_segment(mut m) }
+    write_pieces(e, chunk.content, mut code, mut m)
+    if !chunk.edited { code.push_bytes(source[chunk.start.to_u64()..chunk.end.to_u64()]) }
+    map_source(mut m, source, chunk, locations)
+    write_pieces(e, chunk.after, mut code, mut m)
+    id = chunk.next
+  }
+  let Mappings { out, .. } = move m
+  Output { code, mappings: out }
+}

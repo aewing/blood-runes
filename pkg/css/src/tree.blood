@@ -1,0 +1,150 @@
+namespace runes.css
+
+@repr(u8)
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind {
+  None
+  StyleSheet
+  Rule
+  Atrule
+  Block
+  Declaration
+  SelectorList
+  ComplexSelector
+  RelativeSelector
+  Combinator
+  TypeSelector
+  IdSelector
+  ClassSelector
+  AttributeSelector
+  PseudoElementSelector
+  PseudoClassSelector
+  Percentage
+  Nth
+  NestingSelector
+}
+
+/// What a combinator, an attribute matcher or a pseudo-class means. `None` on a pseudo-class is
+/// any name without special treatment, and on an attribute selector it is a missing matcher.
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Op {
+  None
+  Descendant
+  Child
+  NextSibling
+  LaterSibling
+  Column
+  Equals
+  Includes
+  DashMatch
+  Prefix
+  Suffix
+  Substring
+  Global
+  Is
+  Where
+  Has
+  Not
+  Root
+  Host
+}
+
+/// How a combinator or a matcher is written.
+pub fn Op.text(op: Op) -> str {
+  match op {
+    .Descendant => " "
+    .Child => ">"
+    .NextSibling => "+"
+    .LaterSibling => "~"
+    .Column => "||"
+    .Equals => "="
+    .Includes => "~="
+    .DashMatch => "|="
+    .Prefix => "^="
+    .Suffix => "$$="
+    .Substring => "*="
+    .None | .Global | .Is | .Where | .Has | .Not | .Root | .Host => ""
+  }
+}
+
+pub const NONE: u32 = 0
+
+/// `a`, `b` and `c` hold ids of nodes, lists or texts:
+///
+/// | Kind | a | b | c |
+/// |---|---|---|---|
+/// | StyleSheet, SelectorList, ComplexSelector, Block | list | | |
+/// | Rule | selector list | block | |
+/// | Atrule | name | prelude | block or `NONE` |
+/// | Declaration | property | value | |
+/// | RelativeSelector | list | combinator or `NONE` | |
+/// | TypeSelector | name | namespace or `NONE` | |
+/// | IdSelector, ClassSelector | name | | |
+/// | AttributeSelector | name | value or `NONE` | flags or `NONE` |
+/// | PseudoElementSelector, PseudoClassSelector | name | selector list or `NONE` | |
+/// | Percentage, Nth | text | | |
+@derive(Copy)
+pub struct Node {
+  pub kind: Kind
+  pub op: Op = Op.None
+  pub start: u32
+  pub end: u32
+  pub a: u32 = 0
+  pub b: u32 = 0
+  pub c: u32 = 0
+}
+
+/// A piece of the source, or of `Tree.extra` when escapes or comments make the text differ from it.
+@derive(Copy)
+pub struct Text {
+  pub start: u32
+  pub end: u32
+  pub extra: bool
+}
+
+/// A comment inside a prelude or a value is left out of its text. `value` is that text, and `at`
+/// is where the comment was, as an offset into `Tree.extra`.
+@derive(Copy)
+pub struct Comment {
+  pub start: u32
+  pub end: u32
+  pub value: u32 = 0
+  pub at: u32 = 0
+}
+
+/// A stylesheet. It has no copy of the source, so whatever reads its text needs the same source
+/// that was parsed. Text is UTF-8, except that an escape can produce half of a surrogate pair,
+/// which is kept as three bytes.
+pub struct Tree {
+  pub nodes: Vec<Node>
+  pub lists: Vec<u32>
+  pub texts: Vec<Text>
+  pub extra: Vec<u8>
+  pub comments: Vec<Comment>
+  pub root: u32
+  /// The part between `<style>` and `</style>`, or the whole of a bare stylesheet.
+  pub content_start: u32
+  pub content_end: u32
+}
+
+pub fn Tree.node(tree: Tree, id: u32) -> Node { tree.nodes[id.to_u64()] }
+
+pub fn Tree.list(tree: Tree, id: u32) -> [u32] {
+  let start = id.to_u64()
+  tree.lists[start + 1..start + 1 + tree.lists[start].to_u64()]
+}
+
+pub fn Tree.children(tree: Tree, id: u32) -> [u32] { tree.list(tree.node(id).a) }
+
+pub fn Tree.text(tree: Tree, source: [u8], id: u32) -> [u8] {
+  let text = tree.texts[id.to_u64()]
+  if text.extra {
+    tree.extra[text.start.to_u64()..text.end.to_u64()]
+  } else {
+    source[text.start.to_u64()..text.end.to_u64()]
+  }
+}
+
+/// The position after `</style>`.
+pub fn Tree.end(tree: Tree) -> u32 { tree.node(tree.root).end }

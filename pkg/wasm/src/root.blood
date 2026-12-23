@@ -1,0 +1,30 @@
+namespace runes.wasm
+
+/// Starts a job on UTF-8 `source` and returns a handle to its result.
+/// Read the result with `runes_len` and `runes_take`.
+@export("runes_echo")
+pub fn runes_echo(source: [u8]) -> u64 { std.hot.box_new(echo(source)) }
+
+/// The size in bytes of the result behind `handle`.
+@export("runes_len")
+pub fn runes_len(handle: u64) -> u32 {
+    std.hot.with_box<Vec<u8>, u32>(handle) { result => result.len().to_u32() }
+}
+
+/// Copies the result into `out`, which must hold `runes_len` bytes, and frees `handle`.
+@export("runes_take")
+pub fn runes_take(handle: u64, mut out: [u8]) {
+    let result = std.hot.box_into_inner<Vec<u8>>(handle)
+    for i in 0..result.len() { out[i] = result[i] }
+}
+
+/// Stands in for the compiler until there is one: proves text survives the trip both ways.
+priv fn echo(source: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(source.len() + 6)
+    out.push_bytes("blood:")
+    out.push_bytes(source)
+    out
+}
+
+/// Keeps the exports reachable from the package's entry.
+pub fn root() -> u64 { 0 }

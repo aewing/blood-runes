@@ -1,0 +1,716 @@
+namespace runes.js
+
+priv fn fatal_at(mut p: Parser, start: u64, end: u64, move message: str) fails { Bail } {
+  report(mut p, start.to_u32(), std.num.min(end, p.length).to_u32(), move message)
+  fail Bail {}
+}
+
+priv fn skip_line_comment(mut p: Parser) {
+  let start = p.position
+  while p.position < p.length {
+    let byte = p.source[p.position]
+    if byte == '\n' || byte == '\r' { break }
+    if byte == 0xe2 && is_line_terminator(decode(p.source, p.position).value) { break }
+    p.position += 1
+  }
+  push_comment(mut p, start, false)
+}
+
+priv fn push_comment(mut p: Parser, start: u64, block: bool) {
+  let start = start.to_u32()
+  let count = p.comments.len()
+  if count == 0 || p.comments[count - 1].span.start < start {
+    p.comments.push(Comment { span: Span { start, end: p.position.to_u32() }, block })
+  }
+}
+
+priv fn skip_block_comment(mut p: Parser) -> bool fails { Bail } {
+  let start = p.position
+  let newline = false
+  p.position += 2
+  while true {
+    if p.position >= p.length {
+      fatal_at(mut p, start, p.length, "unterminated comment")?
+    }
+    let byte = p.source[p.position]
+    if byte == '*' && p.source[p.position + 1] == '/' {
+      p.position += 2
+      break
+    }
+    if byte == '\n' || byte == '\r' {
+      newline = true
+    } else if byte == 0xe2 && is_line_terminator(decode(p.source, p.position).value) {
+      newline = true
+    }
+    p.position += 1
+  }
+  push_comment(mut p, start, true)
+  newline
+}
+
+priv fn skip_trivia(mut p: Parser) -> bool fails { Bail } {
+  let newline = p.position == 0
+  if newline && p.source[0] == '#' && p.source[1] == '!' { skip_line_comment(mut p) }
+  while p.position < p.length {
+    let byte = p.source[p.position]
+    match byte {
+      ' ' | '\t' | 0x0b | 0x0c => p.position += 1
+      '\n' | '\r' => {
+        newline = true
+        p.position += 1
+      }
+      '/' => {
+        let next = p.source[p.position + 1]
+        if next == '/' {
+          skip_line_comment(mut p)
+        } else if next == '*' {
+          if skip_block_comment(mut p)? { newline = true }
+        } else {
+          break
+        }
+      }
+      '<' => {
+        if p.context.module || p.source[p.position + 1] != '!' || p.source[p.position + 2] != '-' || p.source[p.position + 3] != '-' {
+          break
+        }
+        skip_line_comment(mut p)
+      }
+      '-' => {
+        if p.context.module || !newline || p.source[p.position + 1] != '-' || p.source[p.position + 2] != '>' {
+          break
+        }
+        skip_line_comment(mut p)
+      }
+      _ => {
+        if byte < 0x80 { break }
+        let scalar = decode(p.source, p.position)
+        if is_line_terminator(scalar.value) {
+          newline = true
+        } else if !is_space(scalar.value) {
+          break
+        }
+        p.position += scalar.width
+      }
+    }
+  }
+  newline
+}
+
+priv fn scan(mut p: Parser) fails { Bail } {
+  let newline = skip_trivia(mut p)?
+  let start = p.position
+  p.token = Token {
+    kind: .End,
+    flags: if newline { TOKEN_NEWLINE } else { 0 },
+    start: start.to_u32(),
+    end: start.to_u32(),
+  }
+  if start >= p.length { return }
+  let byte = p.source[start]
+  if is_ascii_start(byte) || byte == '\\' || byte >= 0x80 {
+    scan_identifier(mut p)?
+  } else if is_digit(byte) || byte == '.' && is_digit(p.source[start + 1]) {
+    scan_number(mut p)?
+  } else {
+    scan_punctuator(mut p, byte)?
+  }
+  p.token.end = p.position.to_u32()
+}
+
+@inline
+priv fn punctuate(mut p: Parser, kind: TokenKind, width: u64) {
+  p.token.kind = kind
+  p.position += width
+}
+
+priv fn scan_punctuator(mut p: Parser, byte: u8) fails { Bail } {
+  let start = p.position
+  let next = p.source[start + 1]
+  let third = p.source[start + 2]
+  match byte {
+    '(' => punctuate(mut p, .LeftParen, 1)
+    ')' => punctuate(mut p, .RightParen, 1)
+    '{' => punctuate(mut p, .LeftBrace, 1)
+    '}' => punctuate(mut p, .RightBrace, 1)
+    '[' => punctuate(mut p, .LeftBracket, 1)
+    ']' => punctuate(mut p, .RightBracket, 1)
+    ';' => punctuate(mut p, .Semicolon, 1)
+    ',' => punctuate(mut p, .Comma, 1)
+    ':' => punctuate(mut p, .Colon, 1)
+    '~' => punctuate(mut p, .Tilde, 1)
+    '@' => punctuate(mut p, .At, 1)
+    '"' | '\'' => scan_string(mut p, byte)?
+    '`' => scan_template(mut p)?
+    '#' => {
+      if !is_ascii_start(next) && next != '\\' && next < 0x80 {
+        fatal_at(mut p, start, start + 1, "unexpected `#`")?
+      }
+      p.position += 1
+      scan_identifier(mut p)?
+      p.token.kind = .PrivateName
+    }
+    '.' => {
+      if next == '.' && third == '.' {
+        punctuate(mut p, .Ellipsis, 3)
+      } else {
+        punctuate(mut p, .Dot, 1)
+      }
+    }
+    '?' => {
+      if next == '?' {
+        if third == '=' { punctuate(mut p, .QuestionQuestionEqual, 3) } else { punctuate(mut p, .QuestionQuestion, 2) }
+      } else if next == '.' && !is_digit(third) {
+        punctuate(mut p, .QuestionDot, 2)
+      } else {
+        punctuate(mut p, .Question, 1)
+      }
+    }
+    '=' => {
+      if next == '=' {
+        if third == '=' { punctuate(mut p, .EqualEqualEqual, 3) } else { punctuate(mut p, .EqualEqual, 2) }
+      } else if next == '>' {
+        punctuate(mut p, .Arrow, 2)
+      } else {
+        punctuate(mut p, .Equal, 1)
+      }
+    }
+    '!' => {
+      if next == '=' {
+        if third == '=' { punctuate(mut p, .BangEqualEqual, 3) } else { punctuate(mut p, .BangEqual, 2) }
+      } else {
+        punctuate(mut p, .Bang, 1)
+      }
+    }
+    '+' => {
+      if next == '+' { punctuate(mut p, .PlusPlus, 2) } else if next == '=' { punctuate(mut p, .PlusEqual, 2) } else { punctuate(mut p, .Plus, 1) }
+    }
+    '-' => {
+      if next == '-' { punctuate(mut p, .MinusMinus, 2) } else if next == '=' { punctuate(mut p, .MinusEqual, 2) } else { punctuate(mut p, .Minus, 1) }
+    }
+    '*' => {
+      if next == '*' {
+        if third == '=' { punctuate(mut p, .StarStarEqual, 3) } else { punctuate(mut p, .StarStar, 2) }
+      } else if next == '=' {
+        punctuate(mut p, .StarEqual, 2)
+      } else {
+        punctuate(mut p, .Star, 1)
+      }
+    }
+    '/' => {
+      if next == '=' { punctuate(mut p, .SlashEqual, 2) } else { punctuate(mut p, .Slash, 1) }
+    }
+    '%' => {
+      if next == '=' { punctuate(mut p, .PercentEqual, 2) } else { punctuate(mut p, .Percent, 1) }
+    }
+    '&' => {
+      if next == '&' {
+        if third == '=' { punctuate(mut p, .AmpersandAmpersandEqual, 3) } else { punctuate(mut p, .AmpersandAmpersand, 2) }
+      } else if next == '=' {
+        punctuate(mut p, .AmpersandEqual, 2)
+      } else {
+        punctuate(mut p, .Ampersand, 1)
+      }
+    }
+    '|' => {
+      if next == '|' {
+        if third == '=' { punctuate(mut p, .PipePipeEqual, 3) } else { punctuate(mut p, .PipePipe, 2) }
+      } else if next == '=' {
+        punctuate(mut p, .PipeEqual, 2)
+      } else {
+        punctuate(mut p, .Pipe, 1)
+      }
+    }
+    '^' => {
+      if next == '=' { punctuate(mut p, .CaretEqual, 2) } else { punctuate(mut p, .Caret, 1) }
+    }
+    '<' => {
+      if next == '<' {
+        if third == '=' { punctuate(mut p, .LessLessEqual, 3) } else { punctuate(mut p, .LessLess, 2) }
+      } else if next == '=' {
+        punctuate(mut p, .LessEqual, 2)
+      } else {
+        punctuate(mut p, .Less, 1)
+      }
+    }
+    '>' => {
+      if next == '>' {
+        if third == '>' {
+          if p.source[start + 3] == '=' { punctuate(mut p, .GreaterGreaterGreaterEqual, 4) } else { punctuate(mut p, .GreaterGreaterGreater, 3) }
+        } else if third == '=' {
+          punctuate(mut p, .GreaterGreaterEqual, 3)
+        } else {
+          punctuate(mut p, .GreaterGreater, 2)
+        }
+      } else if next == '=' {
+        punctuate(mut p, .GreaterEqual, 2)
+      } else {
+        punctuate(mut p, .Greater, 1)
+      }
+    }
+    _ => fatal_at(mut p, start, start + 1, "unexpected character")?
+  }
+}
+
+priv fn scan_identifier(mut p: Parser) fails { Bail } {
+  let start = p.position
+  while is_ascii_part(p.source[p.position]) { p.position += 1 }
+  let byte = p.source[p.position]
+  let escaped = false
+  let atom = if byte == '\\' || byte >= 0x80 {
+    escaped = scan_identifier_slow(mut p, start)?
+    p.atoms.intern(p.scratch)
+  } else {
+    p.atoms.intern(p.source.view_of()[start..p.position])
+  }
+  p.token.atom = atom
+  if escaped { p.token.flags |= TOKEN_ESCAPED }
+  p.token.kind = if atom == ATOM_EMPTY || atom > KEYWORDS.len().to_u32() {
+    .Identifier
+  } else if escaped {
+    .EscapedKeyword
+  } else {
+    KEYWORDS[atom.to_u64() - 1]
+  }
+}
+
+priv fn scan_identifier_slow(mut p: Parser, start: u64) -> bool fails { Bail } {
+  let escaped = false
+  p.scratch.clear()
+  p.scratch.push_bytes(p.source.view_of()[start..p.position])
+  while p.position < p.length {
+    let at = p.position
+    let first = p.scratch.len() == 0
+    let byte = p.source[at]
+    let scalar = if byte == '\\' {
+      escaped = true
+      if p.source[at + 1] != 'u' {
+        fatal_at(mut p, at, at + 1, "expected a unicode escape sequence")?
+      }
+      p.position += 2
+      let value = scan_unicode_escape(mut p)
+      if value is .None {
+        fatal_at(mut p, at, p.position, "invalid unicode escape sequence")?
+      }
+      Scalar { value: value ?? 0, width: 0 }
+    } else {
+      decode(p.source, at)
+    }
+    let valid = if first { is_identifier_start(scalar.value) } else { is_identifier_part(scalar.value) }
+    if !valid {
+      if byte == '\\' || first {
+        fatal_at(mut p, at, std.num.max(at + scalar.width, p.position), "invalid character in identifier")?
+      }
+      break
+    }
+    p.position += scalar.width
+    push_scalar(mut p.scratch, scalar.value)
+  }
+  escaped
+}
+
+@overflow(wrap)
+priv fn scan_unicode_escape(mut p: Parser) -> Option<u32> {
+  if p.source[p.position] == '{' {
+    let at = p.position + 1
+    let value: u32 = 0
+    let digits: u64 = 0
+    while at < p.length {
+      let digit = hex_value(p.source[at])
+      if digit > 15 { break }
+      value = value * 16 + digit
+      if value > 0x10ffff { return .None }
+      digits += 1
+      at += 1
+    }
+    if digits == 0 || p.source[at] != '}' { return .None }
+    p.position = at + 1
+    return .Some(value)
+  }
+  scan_hex(mut p, 4)
+}
+
+@overflow(wrap)
+priv fn scan_hex(mut p: Parser, count: u64) -> Option<u32> {
+  let value: u32 = 0
+  for i in 0..count {
+    if p.position + i >= p.length { return .None }
+    let digit = hex_value(p.source[p.position + i])
+    if digit > 15 { return .None }
+    value = value * 16 + digit
+  }
+  p.position += count
+  .Some(value)
+}
+
+priv fn scan_digits(mut p: Parser, radix: u32) fails { Bail } {
+  let separated = true
+  while p.position < p.length {
+    let byte = p.source[p.position]
+    if byte == '_' {
+      if separated {
+        fatal_at(mut p, p.position, p.position + 1, "numeric separator must be between digits")?
+      }
+      separated = true
+    } else {
+      if hex_value(byte) >= radix { break }
+      separated = false
+    }
+    p.position += 1
+  }
+  if separated && p.position > 0 && p.source[p.position - 1] == '_' {
+    fatal_at(mut p, p.position - 1, p.position, "numeric separator must be between digits")?
+  }
+}
+
+priv fn digits_text(mut p: Parser, start: u64) {
+  p.scratch.clear()
+  for at in start..p.position {
+    let byte = p.source[at]
+    if byte != '_' { p.scratch.push(byte) }
+  }
+}
+
+priv fn radix_value(digits: [u8], bits: u64) -> f64 {
+  let mantissa: u64 = 0
+  let exponent: u64 = 0
+  let sticky: u64 = 0
+  for byte in digits {
+    let digit = hex_value(byte).to_u64()
+    if mantissa >> 59 == 0 {
+      mantissa = (mantissa << bits) | digit
+    } else {
+      exponent += bits
+      if digit != 0 { sticky = 1 }
+    }
+  }
+  let value = (mantissa | sticky).to_f64()
+  let power = std.num.min(exponent, 2000)
+  while power > 0 {
+    let step = std.num.min(power, 1000)
+    value *= std.f64.from_bits((step + 1023) << 52)
+    power -= step
+  }
+  value
+}
+
+pub fn parse_decimal(digits: [u8]) -> f64 {
+  let small = digits.len() <= 15
+  let value: u64 = 0
+  if small {
+    for byte in digits {
+      if !is_digit(byte) {
+        small = false
+        break
+      }
+      value = value * 10 + (byte - '0').to_u64()
+    }
+  }
+  if small { return value.to_f64() }
+  let text = ""
+  if digits.len() > 0 && digits[0] == '.' { text.push("0") }
+  for i in 0..digits.len() {
+    let byte = digits[i]
+    if byte == '.' && (i + 1 >= digits.len() || !is_digit(digits[i + 1])) { continue }
+    text.push(std.text.from_scalar(byte.to_u32()))
+  }
+  std.num.parse_f64(text) ?? std.f64.NAN
+}
+
+priv fn scan_number(mut p: Parser) fails { Bail } {
+  let start = p.position
+  let next = p.source[start + 1]
+  let radix: u32 = if p.source[start] != '0' {
+    10
+  } else {
+    match next | 0x20 {
+      'x' => 16
+      'o' => 8
+      'b' => 2
+      _ => 10
+    }
+  }
+  if radix != 10 {
+    p.position += 2
+    let digits = p.position
+    scan_digits(mut p, radix)?
+    if p.position == digits {
+      fatal_at(mut p, start, p.position, "expected digits after radix prefix")?
+    }
+    if p.source[p.position] == 'n' { return scan_bigint(mut p, start)? }
+    digits_text(mut p, digits)
+    p.token.number = radix_value(p.scratch, if radix == 16 { 4 } else if radix == 8 { 3 } else { 1 })
+    return finish_number(mut p)?
+  }
+  if p.source[start] == '0' && (is_digit(next) || next == '_') {
+    return scan_legacy_number(mut p)?
+  }
+  if p.source[start] != '.' { scan_digits(mut p, 10)? }
+  if p.source[p.position] == 'n' { return scan_bigint(mut p, start)? }
+  scan_fraction(mut p, start)?
+}
+
+priv fn scan_fraction(mut p: Parser, start: u64) fails { Bail } {
+  if p.source[p.position] == '.' {
+    p.position += 1
+    if is_digit(p.source[p.position]) || p.source[p.position] == '_' { scan_digits(mut p, 10)? }
+  }
+  if p.source[p.position] | 0x20 == 'e' {
+    p.position += 1
+    if p.source[p.position] == '+' || p.source[p.position] == '-' { p.position += 1 }
+    if !is_digit(p.source[p.position]) {
+      fatal_at(mut p, start, p.position, "expected digits in exponent")?
+    }
+    scan_digits(mut p, 10)?
+  }
+  digits_text(mut p, start)
+  p.token.number = parse_decimal(p.scratch)
+  finish_number(mut p)?
+}
+
+priv fn scan_legacy_number(mut p: Parser) fails { Bail } {
+  let start = p.position
+  let octal = true
+  while is_digit(p.source[p.position]) {
+    if p.source[p.position] >= '8' { octal = false }
+    p.position += 1
+  }
+  if p.source[p.position] == '_' {
+    fatal_at(mut p, p.position, p.position + 1, "numeric separator is not allowed after a leading zero")?
+  }
+  p.token.flags |= TOKEN_OCTAL
+  if !octal { return scan_fraction(mut p, start)? }
+  digits_text(mut p, start)
+  p.token.number = radix_value(p.scratch, 3)
+  finish_number(mut p)?
+}
+
+priv fn scan_bigint(mut p: Parser, start: u64) fails { Bail } {
+  digits_text(mut p, start)
+  p.token.atom = p.atoms.intern(p.scratch)
+  p.position += 1
+  finish_number(mut p)?
+  p.token.kind = .BigInt
+}
+
+priv fn finish_number(mut p: Parser) fails { Bail } {
+  let at = p.position
+  let byte = p.source[at]
+  if is_ascii_part(byte) || byte == '\\' || byte >= 0x80 && is_identifier_start(decode(p.source, at).value) {
+    fatal_at(mut p, at, at + 1, "identifier directly after number")?
+  }
+  p.token.kind = .Number
+}
+
+@derive(Copy, Eq)
+priv enum Escape { Valid, Octal, Invalid }
+
+priv fn scan_escape(mut p: Parser) -> Escape {
+  let byte = p.source[p.position + 1]
+  p.position += 2
+  let simple: u8 = match byte {
+    'n' => '\n'
+    't' => '\t'
+    'r' => '\r'
+    'b' => 0x08
+    'v' => 0x0b
+    'f' => 0x0c
+    _ => 0
+  }
+  if simple != 0 {
+    p.scratch.push(simple)
+    return .Valid
+  }
+  match byte {
+    '\r' => {
+      if p.source[p.position] == '\n' { p.position += 1 }
+      .Valid
+    }
+    '\n' => .Valid
+    'x' => {
+      let value = scan_hex(mut p, 2)
+      if value is .Some(value) {
+        push_scalar(mut p.scratch, value)
+        .Valid
+      } else {
+        .Invalid
+      }
+    }
+    'u' => {
+      let value = scan_unicode_escape(mut p)
+      if value is .Some(value) {
+        push_scalar(mut p.scratch, value)
+        .Valid
+      } else {
+        .Invalid
+      }
+    }
+    _ => {
+      if is_digit(byte) { return scan_octal_escape(mut p, byte) }
+      let scalar = decode(p.source, p.position - 1)
+      p.position += scalar.width - 1
+      if !is_line_terminator(scalar.value) { push_scalar(mut p.scratch, scalar.value) }
+      .Valid
+    }
+  }
+}
+
+priv fn scan_octal_escape(mut p: Parser, byte: u8) -> Escape {
+  if byte >= '8' {
+    p.scratch.push(byte)
+    return .Octal
+  }
+  let next = p.source[p.position]
+  if byte == '0' && !is_digit(next) {
+    p.scratch.push(0)
+    return .Valid
+  }
+  let value = (byte - '0').to_u32()
+  let limit: u64 = if byte <= '3' { 2 } else { 1 }
+  for _ in 0..limit {
+    let digit = p.source[p.position]
+    if digit < '0' || digit > '7' { break }
+    value = value * 8 + (digit - '0').to_u32()
+    p.position += 1
+  }
+  push_scalar(mut p.scratch, value)
+  .Octal
+}
+
+priv fn scan_string(mut p: Parser, quote: u8) fails { Bail } {
+  let start = p.position
+  p.position += 1
+  let body = p.position
+  while true {
+    let byte = p.source[p.position]
+    if byte == quote || byte == '\\' || byte == '\n' || byte == '\r' || p.position >= p.length { break }
+    p.position += 1
+  }
+  p.token.kind = .String
+  if p.source[p.position] == quote {
+    p.token.atom = p.atoms.intern(p.source.view_of()[body..p.position])
+    p.position += 1
+    return
+  }
+  p.scratch.clear()
+  p.scratch.push_bytes(p.source.view_of()[body..p.position])
+  while true {
+    let byte = p.source[p.position]
+    if p.position >= p.length || byte == '\n' || byte == '\r' {
+      fatal_at(mut p, start, p.position, "unterminated string")?
+    }
+    if byte == quote { break }
+    if byte == '\\' {
+      let at = p.position
+      match scan_escape(mut p) {
+        .Valid => {}
+        .Octal => p.token.flags |= TOKEN_OCTAL
+        .Invalid => fatal_at(mut p, at, p.position, "invalid escape sequence")?
+      }
+    } else {
+      copy_scalar(mut p)
+    }
+  }
+  p.position += 1
+  p.token.atom = p.atoms.intern(p.scratch)
+}
+
+@inline
+priv fn copy_scalar(mut p: Parser) {
+  let byte = p.source[p.position]
+  if byte < 0x80 {
+    p.scratch.push(byte)
+    p.position += 1
+  } else {
+    let scalar = decode(p.source, p.position)
+    push_scalar(mut p.scratch, scalar.value)
+    p.position += scalar.width
+  }
+}
+
+priv fn scan_template(mut p: Parser) fails { Bail } {
+  let start = p.position
+  p.position += 1
+  let body = p.position
+  p.scratch.clear()
+  while true {
+    if p.position >= p.length {
+      fatal_at(mut p, start, p.position, "unterminated template")?
+    }
+    let byte = p.source[p.position]
+    if byte == '`' {
+      p.token.flags |= TOKEN_TAIL
+      break
+    }
+    if byte == '$' && p.source[p.position + 1] == '{' { break }
+    if byte == '\\' {
+      if scan_escape(mut p) != .Valid { p.token.flags |= TOKEN_UNCOOKED }
+    } else if byte == '\r' {
+      p.scratch.push('\n')
+      p.position += if p.source[p.position + 1] == '\n' { 2 } else { 1 }
+    } else {
+      copy_scalar(mut p)
+    }
+  }
+  p.token.kind = .Template
+  p.token.atom = p.atoms.intern(p.scratch)
+  p.scratch.clear()
+  let at = body
+  while at < p.position {
+    let byte = p.source[at]
+    at += 1
+    if byte == '\r' {
+      if p.source[at] == '\n' { at += 1 }
+      p.scratch.push('\n')
+    } else {
+      p.scratch.push(byte)
+    }
+  }
+  p.token.raw = p.atoms.intern(p.scratch)
+  p.position += if p.token.flags & TOKEN_TAIL != 0 { 1 } else { 2 }
+}
+
+priv fn rescan_template(mut p: Parser) fails { Bail } {
+  p.position = p.token.start.to_u64()
+  p.token.flags = 0
+  scan_template(mut p)?
+  p.token.end = p.position.to_u32()
+}
+
+priv fn rescan_regex(mut p: Parser) fails { Bail } {
+  let start = p.token.start.to_u64()
+  p.position = start + 1
+  let class = false
+  while true {
+    let byte = p.source[p.position]
+    if p.position >= p.length || byte == '\n' || byte == '\r' || byte == 0xe2 && is_line_terminator(decode(p.source, p.position).value) {
+      fatal_at(mut p, start, p.position, "unterminated regular expression")?
+    }
+    if byte == '\\' {
+      p.position += 1
+      let next = p.source[p.position]
+      if next == '\n' || next == '\r' || next == 0xe2 { continue }
+    } else if byte == '[' {
+      class = true
+    } else if byte == ']' {
+      class = false
+    } else if byte == '/' && !class {
+      break
+    }
+    p.position += 1
+  }
+  let body = p.position
+  p.position += 1
+  let flags = p.position
+  while p.position < p.length {
+    let scalar = decode(p.source, p.position)
+    if scalar.value == '\\' {
+      fatal_at(mut p, p.position, p.position + 1, "invalid regular expression flag")?
+    }
+    if !is_identifier_part(scalar.value) { break }
+    p.position += scalar.width
+  }
+  p.token.kind = .Regex
+  p.token.end = p.position.to_u32()
+  p.token.atom = p.atoms.intern(p.source.view_of()[start + 1..body])
+  p.token.raw = p.atoms.intern(p.source.view_of()[flags..p.position])
+}

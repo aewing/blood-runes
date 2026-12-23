@@ -1,0 +1,379 @@
+namespace runes.js
+
+@derive(Copy, Eq)
+pub enum SourceKind { Script, Module }
+
+pub struct Options {
+  pub kind: SourceKind = SourceKind.Script
+  pub typescript: bool = false
+  pub jsx: bool = false
+  /// `using` declarations, which Svelte's parser does not know yet.
+  pub explicit_resources: bool = false
+  pub strict: bool = false
+  pub new_target: bool = false
+  pub super_property: bool = false
+  pub super_call: bool = false
+  pub field_initializer: bool = false
+  pub private_names: Vec<str> = []
+}
+
+pub struct Output {
+  pub tree: Tree
+  pub errors: Vec<Error>
+}
+
+@derive(Copy)
+priv struct Bail {}
+
+priv const PADDING: u64 = 4
+priv const MAX_DEPTH: u32 = 1000
+priv const NO_POSITION: u32 = 0xffff_ffff
+
+@derive(Copy)
+priv struct Context {
+  strict: bool = false
+  module: bool = false
+  function: bool = false
+  generator: bool = false
+  asynchronous: bool = false
+  new_target: bool = false
+  super_property: bool = false
+  super_call: bool = false
+  field_initializer: bool = false
+  static_block: bool = false
+}
+
+@derive(Copy)
+priv struct Cover {
+  shorthand: u32 = NO_POSITION
+  prototype: u32 = NO_POSITION
+}
+
+@derive(Copy)
+priv struct Scope {
+  id: u32
+  function: bool
+  module: bool = false
+  body: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum LabelKind { Plain, Loop, Switch }
+
+@derive(Copy)
+priv struct Label {
+  atom: u32
+  kind: LabelKind
+  start: u32
+}
+
+@derive(Copy)
+priv struct NameUse {
+  atom: u32
+  span: Span
+}
+
+priv struct PrivateScope {
+  declared: Map<u32, u8>
+  used: Vec<NameUse>
+}
+
+priv struct Parser {
+  source: Vec<u8>
+  length: u64
+  position: u64
+  token: Token
+  previous_end: u32
+  typescript: bool
+  jsx: bool
+  explicit_resources: bool
+  component: bool = false
+  saw_typescript: bool = false
+  saw_type_cast: bool = false
+  context: Context
+  cover: Cover
+  yield_at: u32
+  await_at: u32
+  await_name_at: u32
+  arrow_at: u32
+  label_base: u64
+  depth: u32
+  halted: bool
+  scope_count: u32
+  nodes: Vec<Node>
+  extra: Vec<u32>
+  pending: Vec<u32>
+  numbers: Vec<f64>
+  atoms: Atoms
+  comments: Vec<Comment>
+  errors: Vec<Error>
+  scratch: Vec<u8>
+  scopes: Vec<Scope>
+  bindings: Map<u64, u8>
+  labels: Vec<Label>
+  private_scopes: Vec<PrivateScope>
+  exports: Map<u32, bool>
+  unresolved_exports: Vec<NameUse>
+}
+
+priv struct Checkpoint {
+  position: u64
+  token: Token
+  previous_end: u32
+  nodes: u64
+  extra: u64
+  pending: u64
+  errors: u64
+  depth: u32
+  context: Context
+  cover: Cover
+  yield_at: u32
+  await_at: u32
+  await_name_at: u32
+}
+
+pub fn parse(source: str, options: Options) -> Output { parse_bytes(source, options) }
+
+pub fn parse_bytes(source: [u8], options: Options) -> Output {
+  let p = new_parser(source, options)
+  let root = parse_program(mut p)
+  let Parser { source, length, nodes, extra, numbers, atoms, comments, errors, .. } = move p
+  source.truncate(length)
+  errors.sort_by { a, b => a.span.start.cmp(b.span.start) }
+  Output {
+    tree: Tree { source, nodes, extra, numbers, atoms, comments, root },
+    errors,
+  }
+}
+
+priv fn new_parser(source: [u8], options: Options) -> Parser {
+  let module = options.kind == .Module
+  let bytes = Vec.with_capacity<u8>(source.len() + PADDING)
+  bytes.push_bytes(source)
+  for _ in 0..PADDING { bytes.push(0) }
+  let p = Parser {
+    source: bytes,
+    length: source.len(),
+    position: 0,
+    token: Token { kind: .End, start: 0, end: 0 },
+    previous_end: 0,
+    typescript: options.typescript,
+    jsx: options.jsx,
+    explicit_resources: options.explicit_resources,
+    context: Context {
+      strict: module || options.strict,
+      module,
+      asynchronous: module,
+      new_target: options.new_target,
+      super_property: options.super_property,
+      super_call: options.super_call,
+      field_initializer: options.field_initializer,
+    },
+    cover: Cover {},
+    yield_at: NO_POSITION,
+    await_at: NO_POSITION,
+    await_name_at: NO_POSITION,
+    arrow_at: NO_POSITION,
+    label_base: 0,
+    depth: 0,
+    halted: false,
+    scope_count: 0,
+    nodes: Vec.with_capacity<Node>(source.len() / 8 + 16),
+    extra: [0],
+    pending: [],
+    numbers: [],
+    atoms: Atoms.new(),
+    comments: [],
+    errors: [],
+    scratch: [],
+    scopes: [],
+    bindings: Map.new(),
+    labels: [],
+    private_scopes: [],
+    exports: Map.new(),
+    unresolved_exports: [],
+  }
+  p.nodes.push(Node { kind: .None, span: Span { start: 0, end: 0 } })
+  if options.private_names.len() > 0 {
+    let declared: Map<u32, u8> = Map.new()
+    for name in options.private_names {
+      declared.insert(p.atoms.intern(name), PRIVATE_OTHER)
+    }
+    p.private_scopes.push(PrivateScope { declared, used: [] })
+  }
+  p
+}
+
+priv fn checkpoint(p: Parser) -> Checkpoint {
+  Checkpoint {
+    position: p.position,
+    token: p.token,
+    previous_end: p.previous_end,
+    nodes: p.nodes.len(),
+    extra: p.extra.len(),
+    pending: p.pending.len(),
+    errors: p.errors.len(),
+    depth: p.depth,
+    context: p.context,
+    cover: p.cover,
+    yield_at: p.yield_at,
+    await_at: p.await_at,
+    await_name_at: p.await_name_at,
+  }
+}
+
+priv fn restore(mut p: Parser, saved: Checkpoint) {
+  p.position = saved.position
+  p.token = saved.token
+  p.previous_end = saved.previous_end
+  p.nodes.truncate(saved.nodes)
+  p.extra.truncate(saved.extra)
+  p.pending.truncate(saved.pending)
+  p.errors.truncate(saved.errors)
+  p.depth = saved.depth
+  p.context = saved.context
+  p.cover = saved.cover
+  p.yield_at = saved.yield_at
+  p.await_at = saved.await_at
+  p.await_name_at = saved.await_name_at
+}
+
+priv fn report(mut p: Parser, start: u32, end: u32, move message: str) {
+  if p.halted { return }
+  p.errors.push(Error { span: Span { start, end }, message })
+}
+
+priv fn report_node(mut p: Parser, id: u32, move message: str) {
+  let span = p.nodes[id.to_u64()].span
+  report(mut p, span.start, span.end, move message)
+}
+
+priv fn report_token(mut p: Parser, move message: str) {
+  let token = p.token
+  report(mut p, token.start, token.end, move message)
+}
+
+priv fn describe_token(p: Parser) -> str {
+  match p.token.kind {
+    .Identifier | .EscapedKeyword => {
+      let text = std.text.from_utf8_lossy(p.source.view_of()[p.token.start.to_u64()..p.token.end.to_u64()])
+      "`$text`"
+    }
+    _ => p.token.kind.describe()
+  }
+}
+
+priv fn unexpected(mut p: Parser) {
+  let found = describe_token(p)
+  report_token(mut p, "unexpected $found")
+}
+
+priv fn halt(mut p: Parser) {
+  p.halted = true
+  p.position = p.length
+  p.token = Token { kind: .End, start: p.length.to_u32(), end: p.length.to_u32() }
+}
+
+priv fn descend(mut p: Parser) fails { Bail } {
+  p.depth += 1
+  if p.depth > MAX_DEPTH {
+    report_token(mut p, "source is nested too deeply")
+    halt(mut p)
+    fail Bail {}
+  }
+}
+
+priv fn at(p: Parser, kind: TokenKind) -> bool { p.token.kind == kind }
+
+priv fn at_name(p: Parser, atom: u32) -> bool {
+  p.token.kind == .Identifier && p.token.atom == atom && p.token.flags & TOKEN_ESCAPED == 0
+}
+
+priv fn newline_before(p: Parser) -> bool { p.token.flags & TOKEN_NEWLINE != 0 }
+
+priv fn advance(mut p: Parser) fails { Bail } {
+  p.previous_end = p.token.end
+  scan(mut p)?
+}
+
+priv fn eat(mut p: Parser, kind: TokenKind) -> bool fails { Bail } {
+  if p.token.kind != kind { return false }
+  advance(mut p)?
+  true
+}
+
+priv fn eat_name(mut p: Parser, atom: u32) -> bool fails { Bail } {
+  if !at_name(p, atom) { return false }
+  advance(mut p)?
+  true
+}
+
+priv fn expect(mut p: Parser, kind: TokenKind) fails { Bail } {
+  if p.token.kind != kind {
+    let wanted = kind.describe()
+    let found = describe_token(p)
+    report_token(mut p, "expected $wanted, found $found")
+    fail Bail {}
+  }
+  advance(mut p)?
+}
+
+priv fn expect_name(mut p: Parser, atom: u32) fails { Bail } {
+  if !eat_name(mut p, atom)? {
+    let wanted = std.text.from_utf8_lossy(p.atoms.text(atom))
+    let found = describe_token(p)
+    report_token(mut p, "expected `$wanted`, found $found")
+    fail Bail {}
+  }
+}
+
+priv fn can_insert_semicolon(p: Parser) -> bool {
+  p.token.kind == .End || p.token.kind == .RightBrace || newline_before(p)
+}
+
+priv fn semicolon(mut p: Parser) fails { Bail } {
+  if eat(mut p, .Semicolon)? || can_insert_semicolon(p) { return }
+  let found = describe_token(p)
+  report_token(mut p, "expected `;`, found $found")
+  fail Bail {}
+}
+
+priv fn peek(mut p: Parser) -> Token {
+  let position = p.position
+  let token = p.token
+  let errors = p.errors.len()
+  let peeked = try {
+    scan(mut p)?
+    p.token
+  } catch {
+    Bail {} => Token { kind: .End, start: token.end, end: token.end }
+  }
+  p.errors.truncate(errors)
+  p.position = position
+  p.token = token
+  peeked
+}
+
+priv fn push_node(mut p: Parser, node: Node) -> u32 {
+  let id = p.nodes.len().to_u32()
+  p.nodes.push(node)
+  id
+}
+
+priv fn since(p: Parser, start: u32) -> Span { Span { start, end: p.previous_end } }
+
+priv fn take_list(mut p: Parser, mark: u64) -> u32 {
+  let count = p.pending.len() - mark
+  if count == 0 { return 0 }
+  let list = p.extra.len().to_u32()
+  p.extra.push(count.to_u32())
+  for i in mark..p.pending.len() { p.extra.push(p.pending[i]) }
+  p.pending.truncate(mark)
+  list
+}
+
+priv fn list_length(p: Parser, list: u32) -> u64 { p.extra[list.to_u64()].to_u64() }
+
+priv fn list_item(p: Parser, list: u32, index: u64) -> u32 { p.extra[list.to_u64() + 1 + index] }
+
+priv fn node_at(p: Parser, id: u32) -> Node { p.nodes[id.to_u64()] }

@@ -1,0 +1,432 @@
+namespace runes.template
+
+// Everything in braces, as in Svelte's state/tag.js.
+
+priv fn parse_tag(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  p.index += 1
+  skip_white_space(mut p)
+  if eat(mut p, "#") { return parse_open(mut p)? }
+  if eat(mut p, ":") { return parse_next(mut p)? }
+  if eat(mut p, "@") { return parse_special(mut p)? }
+  if matches(p, "/") && !matches(p, "/*") && !matches(p, "//") {
+    p.index += 1
+    return parse_close(mut p)?
+  }
+  let declaration = read_declaration(mut p)?
+  if declaration != NONE {
+    let end = at(p)
+    let _ = append(mut p, Node { start, end, data: .DeclarationTag { declaration } })
+    return
+  }
+  let expression = read_expression(mut p, '{')?
+  close_brace(mut p)?
+  let end = at(p)
+  let _ = append(mut p, Node { start, end, data: .ExpressionTag { expression } })
+}
+
+priv fn close_brace(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  skip_white_space(mut p)
+  expect(mut p, "}")?
+}
+
+/// Whether a whole word is next, not the start of a longer one.
+priv fn matches_word(p: Parser, word: str) -> bool {
+  matches(p, word) && !is_word(byte_at(p, p.index + word.len()))
+}
+
+/// Reads `const x = 1` or `let x = 1`, or nothing when the tag holds an expression.
+priv fn read_declaration(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  for word in ["var", "interface", "enum"] {
+    if matches_word(p, word) {
+      fail runes.diagnostics.errors.declaration_tag_invalid_type(start, start + word.len().to_u32())
+    }
+  }
+  if !matches_word(p, "let") && !matches_word(p, "const") && !matches_word(p, "type") { return NONE }
+  let comments = p.js.comments().len()
+  let parsed = try { p.js.statement(start)? } catch {
+    runes.js.Error { span, message } => {
+      if p.loose && find_matching_bracket(p.source, p.index, '{') is .Some(end) {
+        p.index = end
+        let op = if matches_at(p, start, "const") { runes.js.Op.Const } else { runes.js.Op.Let }
+        let node = p.js.loose_declaration(op, start, end.to_u32())
+        close_brace(mut p)?
+        return node
+      }
+      fail js_error(p, span.start, message, false)
+    }
+  }
+  let node = p.js.node(parsed.node)
+  if node.kind == .ExpressionStatement {
+    p.js.drop_comments(comments)
+    return NONE
+  }
+  if node.kind != .VariableDeclaration || node.op != .Let && node.op != .Const {
+    fail runes.diagnostics.errors.declaration_tag_invalid_type(node.span.start, node.span.end)
+  }
+  p.index = node.span.end.to_u64()
+  close_brace(mut p)?
+  parsed.node
+}
+
+priv fn matches_at(p: Parser, start: u32, text: str) -> bool { p.source.view_of()[start.to_u64()..].starts_with(text) }
+
+/// The position of the brace that opened the tag.
+priv fn brace_before(p: Parser, from: u64) -> u32 {
+  let i = std.num.min(from, p.source.len() - 1)
+  while p.source[i] != '{' { i -= 1 }
+  i.to_u32()
+}
+
+priv fn read_pattern(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let name = read_identifier(mut p)?
+  let node = NONE
+  if name.end > name.start {
+    node = p.js.identifier(name.start, name.end)
+  } else {
+    if !matches(p, "{") && !matches(p, "[") { fail runes.diagnostics.errors.expected_pattern(at(p), at(p)) }
+    node = read_piece(mut p, .Pattern)?.node
+    p.index = p.js.node(node).span.end.to_u64()
+  }
+  let end = p.index
+  skip_white_space(mut p)
+  if !p.typescript || !matches(p, ":") {
+    p.index = end
+    return node
+  }
+  let annotation = read_piece(mut p, .TypeAnnotation)?
+  p.js.annotate(node, annotation.node, end.to_u32(), annotation.end)
+  p.index = annotation.end.to_u64()
+  node
+}
+
+/// Whether only white space stands before the closing brace.
+priv fn at_closing_brace(p: Parser) -> bool {
+  let i = p.index
+  while i < p.source.len() && is_white_space_at(p.source, i) { i += if p.source[i] < 0x80 { 1 } else { runes.js.decode(p.source, i).width } }
+  byte_at(p, i) == '}'
+}
+
+priv fn parse_open(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  let start = brace_before(p, p.index - 2)
+  if eat(mut p, "if") {
+    require_white_space(mut p)?
+    let condition = read_expression(mut p, '{')?
+    close_brace(mut p)?
+    let consequent = new_fragment(mut p, false)
+    let id = append(mut p, Node { start, data: .IfBlock(IfBlock { elseif: false, condition, consequent }) })
+    open_block(mut p, id, consequent)
+    return
+  }
+  if eat(mut p, "each") { return parse_each(mut p, start)? }
+  if eat(mut p, "await") { return parse_await(mut p, start)? }
+  if eat(mut p, "key") {
+    require_white_space(mut p)?
+    let expression = read_expression(mut p, '{')?
+    close_brace(mut p)?
+    let fragment = new_fragment(mut p, false)
+    let id = append(mut p, Node { start, data: .KeyBlock { expression, fragment } })
+    open_block(mut p, id, fragment)
+    return
+  }
+  if eat(mut p, "snippet") { return parse_snippet(mut p, start)? }
+  fail runes.diagnostics.errors.expected_block_type(at(p), at(p))
+}
+
+priv fn parse_each(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  require_white_space(mut p)?
+  let parsed = read_piece(mut p, .Each)?
+  p.index = parsed.end.to_u64()
+  let block = EachBlock { expression: parsed.node, body: NONE }
+  skip_white_space(mut p)
+  if eat(mut p, "as") {
+    require_white_space(mut p)?
+    block.pattern = read_pattern(mut p)?
+  } else {
+    p.index = p.js.node(parsed.node).span.end.to_u64()
+  }
+  skip_white_space(mut p)
+  if eat(mut p, ",") {
+    skip_white_space(mut p)
+    let index = read_identifier(mut p)?
+    if index.end == index.start { fail runes.diagnostics.errors.expected_identifier(at(p), at(p)) }
+    block.index = .Some(index)
+    skip_white_space(mut p)
+  }
+  if eat(mut p, "(") {
+    skip_white_space(mut p)
+    block.key = read_expression(mut p, '(')?
+    skip_white_space(mut p)
+    expect(mut p, ")")?
+    skip_white_space(mut p)
+  }
+  if !eat(mut p, "}") {
+    // The expression took in the `as`, as in `{#each items. as item}`.
+    if !p.loose || !ends_with(p, " as ") { fail expected(p, "}") }
+    let from = p.index
+    block.pattern = read_pattern(mut p)?
+    expect(mut p, "}")?
+    block.expression = p.js.empty_identifier(p.js.node(block.expression).span.start, (from - 4).to_u32())
+  }
+  block.body = new_fragment(mut p, false)
+  let id = append(mut p, Node { start, data: .EachBlock(block) })
+  open_block(mut p, id, block.body)
+}
+
+/// Reads the name after `then` or `catch`, when there is one.
+priv fn read_result(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  if at_closing_brace(p) {
+    skip_white_space(mut p)
+    return NONE
+  }
+  require_white_space(mut p)?
+  let pattern = read_pattern(mut p)?
+  skip_white_space(mut p)
+  pattern
+}
+
+@derive(Copy)
+priv enum Clause { Pending, Then, Catch }
+
+priv fn parse_await(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  require_white_space(mut p)?
+  let block = AwaitBlock { expression: read_expression(mut p, '{')? }
+  skip_white_space(mut p)
+  let clause = if eat(mut p, "then") { Clause.Then } else if eat(mut p, "catch") { Clause.Catch } else { Clause.Pending }
+  match clause {
+    .Then => block.value = read_result(mut p)?
+    .Catch => block.error = read_result(mut p)?
+    .Pending => {}
+  }
+  if !eat(mut p, "}") {
+    // The expression took in the clause, as in `{#await promise. then value}`.
+    let from = p.index
+    let width = if ends_with(p, " then ") { 6u64 } else if ends_with(p, " catch ") { 7 } else { 0 }
+    if !p.loose || width == 0 { fail expected(p, "}") }
+    let pattern = read_pattern(mut p)?
+    expect(mut p, "}")?
+    block.expression = p.js.empty_identifier(p.js.node(block.expression).span.start, (from - width).to_u32())
+    if width == 6 {
+      block.value = pattern
+      clause = .Then
+    } else {
+      block.error = pattern
+      clause = .Catch
+    }
+  }
+  let fragment = new_fragment(mut p, false)
+  match clause {
+    .Pending => block.pending = fragment
+    .Then => block.fulfilled = fragment
+    .Catch => block.rejected = fragment
+  }
+  let id = append(mut p, Node { start, data: .AwaitBlock(block) })
+  open_block(mut p, id, fragment)
+}
+
+priv fn ends_with(p: Parser, text: str) -> bool {
+  p.index >= text.len() && p.source.view_of()[p.index - text.len()..].starts_with(text)
+}
+
+priv fn parse_snippet(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  require_white_space(mut p)?
+  let name = read_identifier(mut p)?
+  if name.end == name.start && !p.loose { fail runes.diagnostics.errors.expected_identifier(at(p), at(p)) }
+  let block = SnippetBlock { name: p.js.identifier(name.start, name.end), parameters: NONE, body: NONE }
+  skip_white_space(mut p)
+  if p.typescript && matches(p, "<") {
+    let from = at(p)
+    let end = p.js.node(read_piece(mut p, .TypeParameters)?.node).span.end
+    block.type_parameters = .Some(runes.js.Span { start: from + 1, end: end - 1 })
+    p.index = end.to_u64()
+    skip_white_space(mut p)
+  }
+  if matches(p, "(") {
+    let function = p.js.node(read_piece(mut p, .Parameters)?.node)
+    block.parameters = function.b
+    p.index = function.span.end.to_u64()
+  } else if !p.loose {
+    fail expected(p, "(")
+  }
+  close_brace(mut p)?
+  block.body = new_fragment(mut p, false)
+  let id = append(mut p, Node { start, data: .SnippetBlock(block) })
+  open_block(mut p, id, block.body)
+}
+
+/// `{:else}`, `{:then}` and the like.
+priv fn parse_next(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  let start = at(p) - 1
+  let id = p.stack[p.stack.len() - 1]
+  match node_at(p, id).data {
+    .IfBlock(block) => {
+      if !eat(mut p, "else") { fail runes.diagnostics.errors.expected_token(start, start, "{:else} or {:else if}") }
+      if eat(mut p, "if") { fail runes.diagnostics.errors.block_invalid_elseif(start, start) }
+      if block.alternate != NONE { fail runes.diagnostics.errors.block_duplicate_clause(start, start, "{:else}") }
+      skip_white_space(mut p)
+      let alternate = new_fragment(mut p, false)
+      p.nodes[id.to_u64()].data = .IfBlock(IfBlock { alternate, ..block })
+      swap_fragment(mut p, alternate)
+      if !eat(mut p, "if") { return close_brace(mut p)? }
+      require_white_space(mut p)?
+      let condition = read_expression(mut p, '{')?
+      close_brace(mut p)?
+      let from = brace_before(p, start.to_u64() - 1)
+      let consequent = new_fragment(mut p, false)
+      let child = append(mut p, Node { start: from, data: .IfBlock(IfBlock { elseif: true, condition, consequent }) })
+      p.stack.push(child)
+      swap_fragment(mut p, consequent)
+    }
+    .EachBlock(block) => {
+      if !eat(mut p, "else") { fail runes.diagnostics.errors.expected_token(start, start, "{:else}") }
+      if block.fallback != NONE { fail runes.diagnostics.errors.block_duplicate_clause(start, start, "{:else}") }
+      close_brace(mut p)?
+      let fallback = new_fragment(mut p, false)
+      p.nodes[id.to_u64()].data = .EachBlock(EachBlock { fallback, ..block })
+      swap_fragment(mut p, fallback)
+    }
+    .AwaitBlock(block) => {
+      let then = eat(mut p, "then")
+      if !then && !eat(mut p, "catch") {
+        fail runes.diagnostics.errors.expected_token(start, start, "{:then ...} or {:catch ...}")
+      }
+      if (if then { block.fulfilled } else { block.rejected }) != NONE {
+        fail runes.diagnostics.errors.block_duplicate_clause(start, start, if then { "{:then}" } else { "{:catch}" })
+      }
+      let changed = block
+      if !eat(mut p, "}") {
+        require_white_space(mut p)?
+        let pattern = read_pattern(mut p)?
+        if then { changed.value = pattern } else { changed.error = pattern }
+        close_brace(mut p)?
+      }
+      let fragment = new_fragment(mut p, false)
+      if then { changed.fulfilled = fragment } else { changed.rejected = fragment }
+      p.nodes[id.to_u64()].data = .AwaitBlock(changed)
+      swap_fragment(mut p, fragment)
+    }
+    _ => fail runes.diagnostics.errors.block_invalid_continuation_placement(start, start)
+  }
+}
+
+/// `{/if}` and the like. Elements left open inside the block end where the tag starts.
+priv fn parse_close(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  let start = at(p) - 1
+  loop {
+    let id = p.stack[p.stack.len() - 1]
+    let word = match node_at(p, id).data {
+      .IfBlock(_) => "if"
+      .EachBlock(_) => "each"
+      .KeyBlock { .. } => "key"
+      .AwaitBlock(_) => "await"
+      .SnippetBlock(_) => "snippet"
+      .Element(element) if p.loose && element.kind == .Regular => ""
+      _ => fail runes.diagnostics.errors.block_unexpected_close(start, start)
+    }
+    if word.len() > 0 && eat(mut p, word) { break }
+    if word.len() > 0 && !p.loose { fail expected(p, word) }
+    p.nodes[id.to_u64()].end = start - 1
+    close_block(mut p)
+  }
+  close_brace(mut p)?
+  let end = at(p)
+  loop {
+    let id = p.stack[p.stack.len() - 1]
+    p.nodes[id.to_u64()].end = end
+    let nested = node_at(p, id).data is .IfBlock(block) && block.elseif
+    if !nested {
+      close_block(mut p)
+      return
+    }
+    p.stack.truncate(p.stack.len() - 1)
+  }
+}
+
+/// `{@html}`, `{@const}` and the like.
+priv fn parse_special(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  let start = brace_before(p, p.index)
+  if eat(mut p, "html") {
+    require_white_space(mut p)?
+    let expression = read_expression(mut p, '{')?
+    close_brace(mut p)?
+    let end = at(p)
+    let _ = append(mut p, Node { start, end, data: .HtmlTag { expression } })
+    return
+  }
+  if eat(mut p, "debug") {
+    let names: Vec<u32> = []
+    if at_closing_brace(p) {
+      close_brace(mut p)?
+    } else {
+      let expression = read_expression(mut p, '{')?
+      let node = p.js.node(expression)
+      if node.kind == .Sequence { names = p.js.list(node.a).to_vec() } else { names.push(expression) }
+      for name in names {
+        let part = p.js.node(name)
+        if part.kind != .Identifier { fail runes.diagnostics.errors.debug_tag_invalid_arguments(part.span.start, part.span.start) }
+      }
+      close_brace(mut p)?
+    }
+    let list = add_list(mut p, names)
+    let end = at(p)
+    let _ = append(mut p, Node { start, end, data: .DebugTag { names: list } })
+    return
+  }
+  if eat(mut p, "const") { return parse_const(mut p, start)? }
+  if eat(mut p, "render") {
+    require_white_space(mut p)?
+    let expression = read_expression(mut p, '{')?
+    let node = p.js.node(expression)
+    let call = if node.kind == .Chain { p.js.node(node.a).kind } else { node.kind }
+    if call != .Call { fail runes.diagnostics.errors.render_tag_invalid_expression(node.span.start, node.span.end) }
+    close_brace(mut p)?
+    let end = at(p)
+    let _ = append(mut p, Node { start, end, data: .RenderTag { expression } })
+    return
+  }
+  fail runes.diagnostics.errors.expected_tag(at(p), at(p))
+}
+
+priv fn parse_const(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  require_white_space(mut p)?
+  let id = read_pattern(mut p)?
+  skip_white_space(mut p)
+  expect(mut p, "=")?
+  skip_white_space(mut p)
+  let from = p.index
+  let init = read_expression(mut p, '{')?
+  let span = p.js.node(init).span
+  let end = declarator_end(p, span.end)
+  if p.js.node(init).kind == .Sequence && std.bytes.find_byte_opt(p.source.view_of()[from..span.start.to_u64()], '(') is .None {
+    fail runes.diagnostics.errors.const_tag_invalid_expression(span.start, span.end)
+  }
+  close_brace(mut p)?
+  let close = at(p)
+  let declaration = p.js.constant(id, init, end, runes.js.Span { start: start + 2, end: close - 1 })
+  let _ = append(mut p, Node { start, end: close, data: .ConstTag { declaration } })
+}
+
+/// The end of the initial value with its closing parentheses, without comments and white space.
+priv fn declarator_end(p: Parser, init_end: u32) -> u32 {
+  let comments = p.js.comments()
+  let end = at(p)
+  let i = comments.len()
+  while end > init_end {
+    while i > 0 && comments[i - 1].span.end > end { i -= 1 }
+    if i > 0 && comments[i - 1].span.end == end && comments[i - 1].span.start >= init_end {
+      end = comments[i - 1].span.start
+      continue
+    }
+    let before = previous_scalar(p, end)
+    if !is_white_space(before.value) { break }
+    end -= before.width.to_u32()
+  }
+  end
+}
+
+priv fn previous_scalar(p: Parser, end: u32) -> runes.js.Scalar {
+  let i = end.to_u64() - 1
+  while i > 0 && p.source[i] & 0xc0 == 0x80 { i -= 1 }
+  runes.js.decode(p.source, i)
+}

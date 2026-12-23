@@ -1,0 +1,87 @@
+namespace runes.template
+
+// Character references, as in Svelte's utils/html.js.
+
+/// What browsers show for the code points 128 to 159. Unlike `std.text.windows_1252_char`, the
+/// five unused ones stay as they are.
+priv const WINDOWS_1252: [u32; 32] = [
+  8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226, 8211, 8212,
+  732, 8482, 353, 8250, 339, 157, 382, 376,
+]
+
+priv const LONGEST_ENTITY: u64 = 32
+
+/// Decodes `&amp;`, `&#38;` and the like. In an attribute, a name without `;` counts only when no
+/// letter, digit or `=` follows it.
+pub fn decode_references(raw: [u8], attribute: bool) -> Vec<u8> {
+  let out = Vec.with_capacity<u8>(raw.len())
+  let i = 0u64
+  while i < raw.len() {
+    let next = std.bytes.find_byte(raw, i, raw.len(), '&')
+    out.push_bytes(raw[i..next])
+    if next == raw.len() { break }
+    let width = if next + 1 < raw.len() && raw[next + 1] == '#' {
+      decode_number(raw, next, attribute, mut out)
+    } else {
+      decode_name(raw, next, attribute, mut out)
+    }
+    if width == 0 { out.push('&') }
+    i = next + std.num.max(width, 1)
+  }
+  out
+}
+
+priv fn decode_number(raw: [u8], start: u64, attribute: bool, mut out: Vec<u8>) -> u64 {
+  let i = start + 2
+  let hex = i < raw.len() && (raw[i] == 'x' || raw[i] == 'X')
+  if hex { i += 1 }
+  let first = i
+  let code = 0u64
+  while i < raw.len() {
+    let digit = match raw[i] {
+      byte if std.text.is_ascii_digit(byte) => byte - '0'
+      byte if hex && std.text.is_ascii_hexdigit(byte) => std.text.ascii_lower(byte) - 'a' + 10
+      _ => break
+    }
+    // Anything above the last code point has the same result.
+    code = std.num.min(code * (if hex { 16 } else { 10 }) + digit.to_u64(), 0x110000)
+    i += 1
+  }
+  if i == first { return 0 }
+  if i < raw.len() && raw[i] == ';' { i += 1 }
+  out.push_scalar(valid_code(code.to_u32(), attribute))
+  i - start
+}
+
+priv fn decode_name(raw: [u8], start: u64, attribute: bool, mut out: Vec<u8>) -> u64 {
+  let length = std.num.min(raw.len() - start - 1, LONGEST_ENTITY)
+  while length > 1 {
+    let next = start + 1 + length
+    let name = raw[start + 1..next]
+    let ends = name[length - 1] == ';' || !attribute || next >= raw.len() || !is_word(raw[next]) && raw[next] != '='
+    if ends && find_entity(name) is .Some(index) {
+      let first = ENTITY_CODES[index * 2]
+      let second = ENTITY_CODES[index * 2 + 1]
+      out.push_scalar(if second == 0 { valid_code(first, attribute) } else { first })
+      if second != 0 { out.push_scalar(second) }
+      return length + 1
+    }
+    length -= 1
+  }
+  0
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+priv fn find_entity(name: [u8]) -> Option<u64> {
+  try { .Some(std.slice.binary_search_by(ENTITY_NAMES) { entity => std.bytes.cmp(entity, name) }?) } catch {
+    std.NotFound {} => .None
+  }
+}
+
+priv fn valid_code(code: u32, attribute: bool) -> u32 {
+  if code == 10 && !attribute { return 32 }
+  if code == 0 { return 0xfffd }
+  if code >= 128 && code <= 159 { return WINDOWS_1252[(code - 128).to_u64()] }
+  if code >= 0xd800 && code <= 0xdfff || code > 0x10ffff { 0xfffd } else { code }
+}

@@ -1,0 +1,151 @@
+namespace runes.print
+
+// The layout engine.
+//
+// esrap builds a tree of nested command lists, because a construct is laid out only after its
+// children are printed. Children always print in source order, so here the text goes into one
+// buffer and a layout decision fills a slot that was reserved between two pieces of text.
+
+priv const INDENT: u8 = 1
+priv const DEDENT: u8 = 2
+/// Turns the next line break into a blank line.
+priv const MARGIN: u8 = 4
+priv const NEWLINE: u8 = 8
+/// A space, unless a line break is due.
+priv const SPACE: u8 = 16
+/// A space that is always written.
+priv const BLANK: u8 = 32
+/// Writes a due line break although no text follows it.
+priv const EMPTY: u8 = 64
+
+/// Marks a position the source does not have, for nodes the compiler made.
+priv const NOWHERE: u32 = runes.js.NOWHERE
+
+@derive(Copy)
+priv struct Break {
+  at: u64
+  flags: u8
+}
+
+/// What a construct needs to know about the text of a part. `length` counts UTF-16 units.
+@derive(Copy)
+priv struct Part {
+  length: u64 = 0
+  has_newline: bool = false
+  multiline: bool = false
+}
+
+@derive(Copy)
+priv struct Item {
+  slot: u64
+  part: Part
+  multiline: bool
+}
+
+priv struct Printer {
+  text: Vec<u8> = []
+  breaks: Vec<Break> = []
+  part: Part = Part {}
+  items: Vec<Item> = []
+  parent: u32 = 0
+  comment: u64 = 0
+  lines: Vec<u32> = []
+  casts: bool = false
+  bindings: Map<u32, bool>
+}
+
+priv fn write(mut w: Printer, text: [u8]) {
+  w.text.push_bytes(text)
+  w.part.length += utf16_length(text)
+  if w.part.has_newline { w.part.multiline = true }
+}
+
+pub fn utf16_length(text: [u8]) -> u64 {
+  let length = 0u64
+  for byte in text {
+    if byte & 0xc0 != 0x80 { length += if byte >= 0xf0 { 2 } else { 1 } }
+  }
+  length
+}
+
+priv fn layout(mut w: Printer, flags: u8) {
+  let at = w.text.len()
+  w.breaks.push(Break { at, flags })
+  if flags & NEWLINE != 0 { w.part.has_newline = true }
+}
+
+priv fn reserve(mut w: Printer) -> u64 {
+  let at = w.text.len()
+  w.breaks.push(Break { at, flags: 0 })
+  w.breaks.len() - 1
+}
+
+/// Decides a slot as if its layout were written to the current part.
+priv fn fill(mut w: Printer, slot: u64, flags: u8) {
+  w.breaks[slot].flags = flags
+  if flags & NEWLINE != 0 { w.part.has_newline = true }
+  if flags & BLANK != 0 {
+    w.part.length += 1
+    if w.part.has_newline { w.part.multiline = true }
+  }
+}
+
+priv fn open(mut w: Printer) -> Part {
+  let outer = w.part
+  w.part = Part {}
+  outer
+}
+
+priv fn close(mut w: Printer, outer: Part) -> Part {
+  let part = w.part
+  w.part = outer
+  part
+}
+
+priv fn append(mut w: Printer, part: Part) {
+  w.part.length += part.length
+  if w.part.has_newline || part.multiline { w.part.multiline = true }
+}
+
+priv struct Output {
+  out: Vec<u8>
+  depth: u64 = 0
+  flags: u8 = 0
+}
+
+priv fn flush(mut o: Output) {
+  if o.flags & NEWLINE != 0 {
+    if o.flags & MARGIN != 0 { o.out.push('\n') }
+    o.out.push('\n')
+    for _ in 0..o.depth { o.out.push('\t') }
+  } else if o.flags & SPACE != 0 {
+    o.out.push(' ')
+  }
+  o.flags = 0
+}
+
+priv fn render(w: Printer) -> Vec<u8> {
+  let o = Output { out: Vec.with_capacity<u8>(w.text.len() + w.breaks.len() * 2) }
+  let from = 0u64
+  for step in w.breaks {
+    if step.at > from {
+      flush(mut o)
+      o.out.push_bytes(w.text.view_of()[from..step.at])
+      from = step.at
+    }
+    if step.flags & INDENT != 0 { o.depth += 1 }
+    if step.flags & DEDENT != 0 { o.depth -= 1 }
+    if step.flags & EMPTY != 0 { flush(mut o) }
+    if step.flags & BLANK != 0 {
+      flush(mut o)
+      o.out.push(' ')
+    }
+    o.flags |= step.flags & (MARGIN | NEWLINE | SPACE)
+  }
+  if w.text.len() > from {
+    flush(mut o)
+    o.out.push_bytes(w.text.view_of()[from..w.text.len()])
+  }
+  let Output { out, .. } = move o
+  out
+}

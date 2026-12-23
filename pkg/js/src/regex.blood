@@ -1,0 +1,882 @@
+namespace runes.js
+
+@derive(Copy, Eq, Show)
+pub struct RegexFlags {
+  pub indices: bool = false
+  pub global: bool = false
+  pub ignore_case: bool = false
+  pub multiline: bool = false
+  pub dot_all: bool = false
+  pub unicode: bool = false
+  pub unicode_sets: bool = false
+  pub sticky: bool = false
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum RegexKind {
+  Empty
+  Character
+  Dot
+  Start
+  End
+  Boundary
+  NotBoundary
+  Digit
+  NotDigit
+  Space
+  NotSpace
+  Word
+  NotWord
+  Property
+  NotProperty
+  Class
+  NotClass
+  Range
+  Strings
+  Union
+  Intersection
+  Difference
+  Reference
+  NamedReference
+  Capture
+  Group
+  Lookahead
+  NotLookahead
+  Lookbehind
+  NotLookbehind
+  Sequence
+  Alternation
+  Greedy
+  Lazy
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum PropertyKind { General, Script, ScriptExtensions, Binary, Strings }
+
+pub const MODIFIER_IGNORE_CASE: u32 = 1
+pub const MODIFIER_MULTILINE: u32 = 2
+pub const MODIFIER_DOT_ALL: u32 = 4
+pub const UNLIMITED: u32 = 0xffff_ffff
+
+@derive(Copy)
+pub struct RegexNode {
+  pub kind: RegexKind
+  pub property: PropertyKind = PropertyKind.General
+  pub a: u32 = 0
+  pub b: u32 = 0
+  pub c: u32 = 0
+}
+
+pub struct GroupName {
+  pub name: Vec<u8>
+  pub index: u32
+  priv path: Vec<Branch>
+}
+
+@derive(Copy)
+priv struct Branch {
+  disjunction: u32
+  alternative: u32
+}
+
+pub struct Pattern {
+  pub nodes: Vec<RegexNode>
+  pub extra: Vec<u32>
+  pub names: Vec<GroupName>
+  pub captures: u32
+  pub root: u32
+}
+
+pub struct PatternError { pub message: str }
+
+priv struct PatternParser {
+  units: Vec<u32>
+  position: u64
+  unicode: bool
+  sets: bool
+  named: bool
+  total: u32
+  captures: u32
+  disjunctions: u32
+  depth: u32
+  nodes: Vec<RegexNode>
+  extra: Vec<u32>
+  names: Vec<GroupName>
+  references: Vec<Vec<u8>>
+  path: Vec<Branch>
+}
+
+pub fn parse_regex_flags(text: [u8]) -> RegexFlags fails { PatternError } {
+  let flags = RegexFlags {}
+  for i in 0..text.len() {
+    let seen = match text[i] {
+      'd' => std.mem.replace(mut flags.indices, true)
+      'g' => std.mem.replace(mut flags.global, true)
+      'i' => std.mem.replace(mut flags.ignore_case, true)
+      'm' => std.mem.replace(mut flags.multiline, true)
+      's' => std.mem.replace(mut flags.dot_all, true)
+      'u' => std.mem.replace(mut flags.unicode, true)
+      'v' => std.mem.replace(mut flags.unicode_sets, true)
+      'y' => std.mem.replace(mut flags.sticky, true)
+      _ => true
+    }
+    if seen { fail PatternError { message: "invalid flags" } }
+  }
+  if flags.unicode && flags.unicode_sets { fail PatternError { message: "invalid flags" } }
+  flags
+}
+
+pub fn parse_pattern(source: [u8], flags: RegexFlags) -> Pattern fails { PatternError } {
+  let unicode = flags.unicode || flags.unicode_sets
+  let r = PatternParser {
+    units: pattern_units(source, unicode),
+    position: 0,
+    unicode,
+    sets: flags.unicode_sets,
+    named: unicode,
+    total: 0,
+    captures: 0,
+    disjunctions: 0,
+    depth: 0,
+    nodes: [],
+    extra: [0],
+    names: [],
+    references: [],
+    path: [],
+  }
+  count_groups(mut r)
+  let root = parse_disjunction(mut r)?
+  if r.position < r.units.len() {
+    fail PatternError { message: if unit(r) == ')' { "unmatched `)`" } else { "unexpected character" } }
+  }
+  for reference in r.references {
+    if !r.names.any({ group => group.name == reference }) { fail PatternError { message: "reference to an undefined group" } }
+  }
+  let PatternParser { nodes, extra, names, captures, .. } = move r
+  Pattern { nodes, extra, names, captures, root }
+}
+
+priv fn pattern_units(source: [u8], unicode: bool) -> Vec<u32> {
+  let units: Vec<u32> = []
+  let at: u64 = 0
+  while at < source.len() {
+    let scalar = decode(source, at)
+    at += scalar.width
+    if scalar.value >= 0x10000 && !unicode {
+      units.push(0xd800 + ((scalar.value - 0x10000) >> 10))
+      units.push(0xdc00 + ((scalar.value - 0x10000) & 0x3ff))
+    } else {
+      units.push(scalar.value)
+    }
+  }
+  units
+}
+
+priv fn count_groups(mut r: PatternParser) {
+  let depth: u64 = 0
+  let i: u64 = 0
+  let length = r.units.len()
+  while i < length {
+    match r.units[i] {
+      '\\' => i += 1
+      '[' => depth = if r.sets { depth + 1 } else { 1 }
+      ']' => {
+        if depth > 0 { depth -= 1 }
+      }
+      '(' => {
+        if depth == 0 {
+          let next = unit_at(r, i + 1)
+          let named = next == '?' && unit_at(r, i + 2) == '<' && unit_at(r, i + 3) != '=' && unit_at(r, i + 3) != '!'
+          if named { r.named = true }
+          if named || next != '?' { r.total += 1 }
+        }
+      }
+      _ => {}
+    }
+    i += 1
+  }
+}
+
+priv const NO_UNIT: u32 = 0xffff_ffff
+
+priv fn unit_at(r: PatternParser, at: u64) -> u32 { if at < r.units.len() { r.units[at] } else { NO_UNIT } }
+
+priv fn unit(r: PatternParser) -> u32 { unit_at(r, r.position) }
+
+priv fn next_unit(r: PatternParser) -> u32 { unit_at(r, r.position + 1) }
+
+priv fn eat_unit(mut r: PatternParser, value: u32) -> bool {
+  if unit(r) != value { return false }
+  r.position += 1
+  true
+}
+
+priv fn add_regex(mut r: PatternParser, node: RegexNode) -> u32 {
+  let id = r.nodes.len().to_u32()
+  r.nodes.push(node)
+  id
+}
+
+priv fn add_regex_list(mut r: PatternParser, items: Vec<u32>) -> u32 {
+  if items.is_empty() { return 0 }
+  let list = r.extra.len().to_u32()
+  r.extra.push(items.len().to_u32())
+  for item in items { r.extra.push(item) }
+  list
+}
+
+priv fn parse_disjunction(mut r: PatternParser) -> u32 fails { PatternError } {
+  r.depth += 1
+  if r.depth > 500 { fail PatternError { message: "pattern is nested too deeply" } }
+  r.disjunctions += 1
+  let disjunction = r.disjunctions
+  let alternatives: Vec<u32> = []
+  let level = r.path.len()
+  while true {
+    r.path.push(Branch { disjunction, alternative: alternatives.len().to_u32() })
+    alternatives.push(parse_alternative(mut r)?)
+    r.path.truncate(level)
+    if !eat_unit(mut r, '|') { break }
+  }
+  r.depth -= 1
+  if alternatives.len() == 1 { return alternatives[0] }
+  let a = add_regex_list(mut r, alternatives)
+  add_regex(mut r, RegexNode { kind: .Alternation, a })
+}
+
+priv fn parse_alternative(mut r: PatternParser) -> u32 fails { PatternError } {
+  let terms: Vec<u32> = []
+  while true {
+    let next = unit(r)
+    if next == NO_UNIT || next == '|' || next == ')' { break }
+    terms.push(parse_term(mut r)?)
+  }
+  if terms.is_empty() { return add_regex(mut r, RegexNode { kind: .Empty }) }
+  if terms.len() == 1 { return terms[0] }
+  let a = add_regex_list(mut r, terms)
+  add_regex(mut r, RegexNode { kind: .Sequence, a })
+}
+
+priv fn parse_term(mut r: PatternParser) -> u32 fails { PatternError } {
+  let first = r.captures
+  let atom = parse_atom(mut r)?
+  let kind = r.nodes[atom.to_u64()].kind
+  let quantifiable = match kind {
+    .Start | .End | .Boundary | .NotBoundary | .Lookbehind | .NotLookbehind => false
+    .Lookahead | .NotLookahead => !r.unicode
+    _ => true
+  }
+  let bounds = parse_quantifier(mut r)?
+  if bounds is .Some(bounds) {
+    if !quantifiable { fail PatternError { message: "nothing to repeat" } }
+    let lazy = eat_unit(mut r, '?')
+    let range = add_regex_list(mut r, [bounds.0, bounds.1])
+    let captures = add_regex_list(mut r, [first, r.captures])
+    return add_regex(mut r, RegexNode { kind: if lazy { .Lazy } else { .Greedy }, a: atom, b: range, c: captures })
+  }
+  atom
+}
+
+priv fn parse_quantifier(mut r: PatternParser) -> Option<(u32, u32)> fails { PatternError } {
+  match unit(r) {
+    '*' => {
+      r.position += 1
+      .Some((0, UNLIMITED))
+    }
+    '+' => {
+      r.position += 1
+      .Some((1, UNLIMITED))
+    }
+    '?' => {
+      r.position += 1
+      .Some((0, 1))
+    }
+    '{' => {
+      let bounds = parse_braces(mut r)
+      if bounds is .Some(bounds) {
+        if bounds.0 > bounds.1 { fail PatternError { message: "quantifier range is out of order" } }
+      }
+      bounds
+    }
+    _ => .None
+  }
+}
+
+priv fn parse_braces(mut r: PatternParser) -> Option<(u32, u32)> {
+  let start = r.position
+  r.position += 1
+  let low = parse_count(mut r)
+  let high: Option<u32> = if low is .None {
+    low
+  } else if eat_unit(mut r, ',') {
+    if unit(r) == '}' { .Some(UNLIMITED) } else { parse_count(mut r) }
+  } else {
+    low
+  }
+  let closed = eat_unit(mut r, '}')
+  match (low, high) {
+    (.Some(low), .Some(high)) if closed => .Some((low, high))
+    _ => {
+      r.position = start
+      .None
+    }
+  }
+}
+
+priv fn is_decimal(value: u32) -> bool { value >= '0' && value <= '9' }
+
+priv fn parse_count(mut r: PatternParser) -> Option<u32> {
+  if !is_decimal(unit(r)) { return .None }
+  let value: u64 = 0
+  while is_decimal(unit(r)) {
+    value = std.num.min(value * 10 + (unit(r) - '0').to_u64(), UNLIMITED.to_u64())
+    r.position += 1
+  }
+  .Some(value.to_u32())
+}
+
+priv fn single(mut r: PatternParser, kind: RegexKind) -> u32 {
+  r.position += 1
+  add_regex(mut r, RegexNode { kind })
+}
+
+priv fn parse_atom(mut r: PatternParser) -> u32 fails { PatternError } {
+  let value = unit(r)
+  match value {
+    '^' => return single(mut r, .Start)
+    '$' => return single(mut r, .End)
+    '.' => return single(mut r, .Dot)
+    '(' => return parse_group(mut r)?
+    '[' => return if r.sets { parse_set(mut r)? } else { parse_class_atoms(mut r)? }
+    '\\' => return parse_escape(mut r)?
+    '*' | '+' | '?' => fail PatternError { message: "nothing to repeat" }
+    '{' => {
+      if r.unicode || parse_braces(mut r) is .Some(_) { fail PatternError { message: "nothing to repeat" } }
+    }
+    '}' | ']' => {
+      if r.unicode { fail PatternError { message: "unmatched bracket" } }
+    }
+    _ => {}
+  }
+  r.position += 1
+  add_regex(mut r, RegexNode { kind: .Character, a: value })
+}
+
+priv fn parse_group(mut r: PatternParser) -> u32 fails { PatternError } {
+  r.position += 1
+  let node = if !eat_unit(mut r, '?') {
+    parse_capture(mut r)?
+  } else {
+    let kind = unit(r)
+    let look = next_unit(r)
+    if kind == '=' || kind == '!' {
+      r.position += 1
+      let a = parse_disjunction(mut r)?
+      RegexNode { kind: if kind == '=' { .Lookahead } else { .NotLookahead }, a }
+    } else if kind == '<' && (look == '=' || look == '!') {
+      r.position += 2
+      let a = parse_disjunction(mut r)?
+      RegexNode { kind: if look == '=' { .Lookbehind } else { .NotLookbehind }, a }
+    } else if kind == '<' {
+      let name = parse_group_name(mut r)?
+      check_group_name(r, name)?
+      r.names.push(GroupName { name, index: r.captures + 1, path: r.path.clone() })
+      parse_capture(mut r)?
+    } else {
+      parse_modified_group(mut r)?
+    }
+  }
+  if !eat_unit(mut r, ')') { fail PatternError { message: "unterminated group" } }
+  add_regex(mut r, node)
+}
+
+priv fn parse_capture(mut r: PatternParser) -> RegexNode fails { PatternError } {
+  r.captures += 1
+  let b = r.captures
+  let a = parse_disjunction(mut r)?
+  RegexNode { kind: .Capture, a, b }
+}
+
+priv fn parse_modified_group(mut r: PatternParser) -> RegexNode fails { PatternError } {
+  let b = parse_modifiers_list(mut r)?
+  let negated = eat_unit(mut r, '-')
+  let c = if negated { parse_modifiers_list(mut r)? } else { 0 }
+  if negated && b == 0 && c == 0 || b & c != 0 || !eat_unit(mut r, ':') { fail PatternError { message: "invalid group" } }
+  let a = parse_disjunction(mut r)?
+  RegexNode { kind: .Group, a, b, c }
+}
+
+priv fn parse_modifiers_list(mut r: PatternParser) -> u32 fails { PatternError } {
+  let modifiers: u32 = 0
+  while true {
+    let modifier: u32 = match unit(r) {
+      'i' => MODIFIER_IGNORE_CASE
+      'm' => MODIFIER_MULTILINE
+      's' => MODIFIER_DOT_ALL
+      _ => 0
+    }
+    if modifier == 0 { break }
+    if modifiers & modifier != 0 { fail PatternError { message: "invalid group" } }
+    modifiers |= modifier
+    r.position += 1
+  }
+  modifiers
+}
+
+priv fn may_both_participate(a: Vec<Branch>, b: Vec<Branch>) -> bool {
+  for left in a {
+    for right in b {
+      if left.disjunction == right.disjunction && left.alternative != right.alternative { return false }
+    }
+  }
+  true
+}
+
+priv fn check_group_name(r: PatternParser, name: Vec<u8>) fails { PatternError } {
+  for group in r.names {
+    if group.name == name && may_both_participate(group.path, r.path) { fail PatternError { message: "duplicate group name" } }
+  }
+}
+
+priv fn parse_group_name(mut r: PatternParser) -> Vec<u8> fails { PatternError } {
+  if !eat_unit(mut r, '<') { fail PatternError { message: "invalid group name" } }
+  let name: Vec<u8> = []
+  while !eat_unit(mut r, '>') {
+    let value = parse_name_unit(mut r)?
+    let valid = if name.is_empty() { is_identifier_start(value) } else { is_identifier_part(value) }
+    if !valid { fail PatternError { message: "invalid group name" } }
+    push_scalar(mut name, value)
+  }
+  if name.is_empty() { fail PatternError { message: "invalid group name" } }
+  name
+}
+
+priv fn join_surrogates(high: u32, low: u32) -> u32 { 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00) }
+
+priv fn is_high(value: u32) -> bool { value >= 0xd800 && value <= 0xdbff }
+
+priv fn is_low(value: u32) -> bool { value >= 0xdc00 && value <= 0xdfff }
+
+priv fn parse_name_unit(mut r: PatternParser) -> u32 fails { PatternError } {
+  let value = unit(r)
+  r.position += 1
+  if value == NO_UNIT { fail PatternError { message: "invalid group name" } }
+  if value == '\\' {
+    if !eat_unit(mut r, 'u') { fail PatternError { message: "invalid group name" } }
+    let escaped = parse_unicode_unit(mut r, true)
+    if escaped is .Some(escaped) { return escaped }
+    fail PatternError { message: "invalid group name" }
+  }
+  if is_high(value) && is_low(unit(r)) {
+    r.position += 1
+    return join_surrogates(value, unit_at(r, r.position - 1))
+  }
+  value
+}
+
+priv fn parse_hex_units(mut r: PatternParser, count: u64) -> Option<u32> {
+  let value: u32 = 0
+  for i in 0..count {
+    let next = unit_at(r, r.position + i)
+    let digit = if next < 128 { hex_value(next.to_u8()) } else { 255 }
+    if digit > 15 { return .None }
+    value = value * 16 + digit
+  }
+  r.position += count
+  .Some(value)
+}
+
+priv fn parse_unicode_unit(mut r: PatternParser, unicode: bool) -> Option<u32> {
+  let start = r.position
+  if unicode && eat_unit(mut r, '{') {
+    let value: u32 = 0
+    let digits: u64 = 0
+    while value <= 0x10ffff {
+      let next = unit(r)
+      let digit = if next < 128 { hex_value(next.to_u8()) } else { 255 }
+      if digit > 15 { break }
+      value = value * 16 + digit
+      digits += 1
+      r.position += 1
+    }
+    if digits > 0 && value <= 0x10ffff && eat_unit(mut r, '}') { return .Some(value) }
+    r.position = start
+    return .None
+  }
+  let high = parse_hex_units(mut r, 4)
+  if unicode && high is .Some(high) && is_high(high) && unit(r) == '\\' && next_unit(r) == 'u' {
+    let middle = r.position
+    r.position += 2
+    let low = parse_hex_units(mut r, 4)
+    if low is .Some(low) && is_low(low) { return .Some(join_surrogates(high, low)) }
+    r.position = middle
+  }
+  high
+}
+
+priv fn class_escape(value: u32) -> RegexKind {
+  match value {
+    'd' => .Digit
+    'D' => .NotDigit
+    's' => .Space
+    'S' => .NotSpace
+    'w' => .Word
+    'W' => .NotWord
+    _ => .Empty
+  }
+}
+
+priv fn parse_escape(mut r: PatternParser) -> u32 fails { PatternError } {
+  let value = next_unit(r)
+  if value == NO_UNIT { fail PatternError { message: "trailing backslash" } }
+  if value == 'b' || value == 'B' {
+    r.position += 1
+    return single(mut r, if value == 'b' { .Boundary } else { .NotBoundary })
+  }
+  if value == 'k' && r.named {
+    r.position += 2
+    let name = parse_group_name(mut r)?
+    let a = r.references.len().to_u32()
+    r.references.push(name)
+    let extra = r.extra.len().to_u32()
+    for byte in r.references[a.to_u64()] { r.extra.push(byte.to_u32()) }
+    let c = r.extra.len().to_u32() - extra
+    return add_regex(mut r, RegexNode { kind: .NamedReference, a, b: extra, c })
+  }
+  if value >= '1' && value <= '9' {
+    let start = r.position
+    r.position += 1
+    let index = parse_count(mut r) ?? 0
+    if index <= r.total { return add_regex(mut r, RegexNode { kind: .Reference, a: index }) }
+    if r.unicode { fail PatternError { message: "reference to an undefined group" } }
+    r.position = start
+  }
+  let shorthand = parse_class_escape(mut r)?
+  if shorthand is .Some(id) { return id }
+  let a = parse_character_escape(mut r, false)?
+  add_regex(mut r, RegexNode { kind: .Character, a })
+}
+
+priv fn parse_class_escape(mut r: PatternParser) -> Option<u32> fails { PatternError } {
+  let value = next_unit(r)
+  let kind = class_escape(value)
+  if kind != .Empty {
+    r.position += 1
+    return .Some(single(mut r, kind))
+  }
+  if r.unicode && (value == 'p' || value == 'P') {
+    r.position += 2
+    return .Some(parse_property(mut r, value == 'P')?)
+  }
+  .None
+}
+
+priv fn is_syntax_character(value: u32) -> bool {
+  match value {
+    '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' => true
+    '[' | ']' | '{' | '}' | '|' | '/' => true
+    _ => false
+  }
+}
+
+priv fn parse_character_escape(mut r: PatternParser, class: bool) -> u32 fails { PatternError } {
+  let value = next_unit(r)
+  r.position += 2
+  match value {
+    't' => return 0x09
+    'n' => return 0x0a
+    'v' => return 0x0b
+    'f' => return 0x0c
+    'r' => return 0x0d
+    'c' => {
+      let letter = unit(r)
+      let lower = letter | 0x20
+      let extended = class && !r.unicode && (is_decimal(letter) || letter == '_')
+      if letter < 128 && lower >= 'a' && lower <= 'z' || extended {
+        r.position += 1
+        return letter % 32
+      }
+      if r.unicode { fail PatternError { message: "invalid escape" } }
+      r.position -= 1
+      return '\\'
+    }
+    'x' => {
+      let escaped = parse_hex_units(mut r, 2)
+      if escaped is .Some(escaped) { return escaped }
+      if r.unicode { fail PatternError { message: "invalid escape" } }
+      return 'x'
+    }
+    'u' => {
+      let unicode = r.unicode
+      let escaped = parse_unicode_unit(mut r, unicode)
+      if escaped is .Some(escaped) { return escaped }
+      if r.unicode { fail PatternError { message: "invalid unicode escape" } }
+      return 'u'
+    }
+    _ => {}
+  }
+  if is_decimal(value) {
+    if value == '0' && !is_decimal(unit(r)) { return 0 }
+    if r.unicode { fail PatternError { message: "invalid decimal escape" } }
+    return parse_octal(mut r, value)
+  }
+  if r.unicode && !is_syntax_character(value) && !(class && value == '-') { fail PatternError { message: "invalid escape" } }
+  if value == 'k' && r.named || value == NO_UNIT { fail PatternError { message: "invalid escape" } }
+  value
+}
+
+priv fn parse_octal(mut r: PatternParser, first: u32) -> u32 {
+  if first >= '8' { return first }
+  let value = first - '0'
+  let limit: u64 = if first <= '3' { 2 } else { 1 }
+  for _ in 0..limit {
+    let next = unit(r)
+    if next < '0' || next > '7' { break }
+    value = value * 8 + (next - '0')
+    r.position += 1
+  }
+  value
+}
+
+priv fn find_property(names: [str], ids: [u8], name: str) -> Option<u32> {
+  for i in 0..names.len() {
+    if names[i] == name { return .Some(ids[i].to_u32()) }
+  }
+  .None
+}
+
+priv fn parse_property(mut r: PatternParser, negated: bool) -> u32 fails { PatternError } {
+  if !eat_unit(mut r, '{') { fail PatternError { message: "invalid property name" } }
+  let name = ""
+  let value = ""
+  let assigned = false
+  while !eat_unit(mut r, '}') {
+    let next = unit(r)
+    if next >= 128 { fail PatternError { message: "invalid property name" } }
+    r.position += 1
+    if next == '=' && !assigned {
+      assigned = true
+    } else if assigned {
+      value.push(std.text.from_scalar(next))
+    } else {
+      name.push(std.text.from_scalar(next))
+    }
+  }
+  let kind: PropertyKind = if !assigned {
+    .Binary
+  } else if name == "General_Category" || name == "gc" {
+    .General
+  } else if name == "Script" || name == "sc" {
+    .Script
+  } else if name == "Script_Extensions" || name == "scx" {
+    .ScriptExtensions
+  } else {
+    fail PatternError { message: "invalid property name" }
+  }
+  let node: RegexKind = if negated { .NotProperty } else { .Property }
+  let id = match kind {
+    .General => find_property(GENERAL_NAMES, GENERAL_IDS, value)
+    .Binary => find_property(GENERAL_NAMES, GENERAL_IDS, name)
+    _ => find_property(SCRIPT_NAMES, SCRIPT_IDS, value)
+  }
+  if id is .Some(a) {
+    return add_regex(mut r, RegexNode { kind: node, property: if assigned { kind } else { .General }, a })
+  }
+  if !assigned {
+    let id = find_property(BINARY_NAMES, BINARY_IDS, name)
+    if id is .Some(a) { return add_regex(mut r, RegexNode { kind: node, property: .Binary, a }) }
+    let id = find_property(STRING_NAMES, STRING_IDS, name)
+    if id is .Some(a) && r.sets && !negated { return add_regex(mut r, RegexNode { kind: node, property: .Strings, a }) }
+  }
+  fail PatternError { message: "invalid property name" }
+}
+
+priv fn parse_class_atoms(mut r: PatternParser) -> u32 fails { PatternError } {
+  r.position += 1
+  let negated = eat_unit(mut r, '^')
+  let items: Vec<u32> = []
+  while !eat_unit(mut r, ']') {
+    if unit(r) == NO_UNIT { fail PatternError { message: "unterminated character class" } }
+    let low = parse_class_atom(mut r)?
+    if unit(r) != '-' || next_unit(r) == ']' || next_unit(r) == NO_UNIT {
+      items.push(low)
+      continue
+    }
+    r.position += 1
+    let high = parse_class_atom(mut r)?
+    let left = r.nodes[low.to_u64()]
+    let right = r.nodes[high.to_u64()]
+    if left.kind == .Range && right.kind == .Range {
+      if left.a > right.a { fail PatternError { message: "character class range is out of order" } }
+      items.push(add_regex(mut r, RegexNode { kind: .Range, a: left.a, b: right.a }))
+    } else {
+      if r.unicode { fail PatternError { message: "invalid character class range" } }
+      items.push(low)
+      items.push(add_regex(mut r, RegexNode { kind: .Range, a: '-', b: '-' }))
+      items.push(high)
+    }
+  }
+  let a = add_regex_list(mut r, items)
+  add_regex(mut r, RegexNode { kind: if negated { .NotClass } else { .Class }, a })
+}
+
+priv fn parse_class_atom(mut r: PatternParser) -> u32 fails { PatternError } {
+  let value = unit(r)
+  let character = if value != '\\' {
+    r.position += 1
+    value
+  } else if next_unit(r) == 'b' {
+    r.position += 2
+    0x08
+  } else {
+    if next_unit(r) == NO_UNIT { fail PatternError { message: "unterminated character class" } }
+    let shorthand = parse_class_escape(mut r)?
+    if shorthand is .Some(id) { return id }
+    parse_character_escape(mut r, true)?
+  }
+  add_regex(mut r, RegexNode { kind: .Range, a: character, b: character })
+}
+
+priv fn may_contain_strings(r: PatternParser, id: u32) -> bool {
+  let node = r.nodes[id.to_u64()]
+  match node.kind {
+    .Property => node.property == .Strings
+    .Strings => {
+      let list = node.a.to_u64()
+      for i in 0..r.extra[list].to_u64() {
+        if r.extra[r.extra[list + 1 + i].to_u64()] != 1 { return true }
+      }
+      false
+    }
+    .Class | .Union => {
+      let list = node.a.to_u64()
+      for i in 0..r.extra[list].to_u64() {
+        if may_contain_strings(r, r.extra[list + 1 + i]) { return true }
+      }
+      false
+    }
+    .Intersection => may_contain_strings(r, node.a) && may_contain_strings(r, node.b)
+    .Difference => may_contain_strings(r, node.a)
+    _ => false
+  }
+}
+
+priv fn parse_set(mut r: PatternParser) -> u32 fails { PatternError } {
+  r.depth += 1
+  if r.depth > 500 { fail PatternError { message: "pattern is nested too deeply" } }
+  r.position += 1
+  let negated = eat_unit(mut r, '^')
+  let items: Vec<u32> = []
+  let operator: u32 = 0
+  while !eat_unit(mut r, ']') {
+    if unit(r) == NO_UNIT { fail PatternError { message: "unterminated character class" } }
+    let next = unit(r)
+    if (next == '-' || next == '&') && next_unit(r) == next {
+      if items.len() != 1 || operator != 0 && operator != next { fail PatternError { message: "invalid set operation" } }
+      operator = next
+      r.position += 2
+      if operator == '&' && unit(r) == '&' { fail PatternError { message: "invalid set operation" } }
+      let b = parse_set_operand(mut r)?
+      let a = items[0]
+      items[0] = add_regex(mut r, RegexNode { kind: if operator == '&' { .Intersection } else { .Difference }, a, b })
+      continue
+    }
+    if operator != 0 { fail PatternError { message: "invalid set operation" } }
+    let low = parse_set_operand(mut r)?
+    let left = r.nodes[low.to_u64()]
+    if unit(r) == '-' && next_unit(r) != '-' {
+      r.position += 1
+      let high = parse_set_operand(mut r)?
+      let right = r.nodes[high.to_u64()]
+      if left.kind != .Range || right.kind != .Range { fail PatternError { message: "invalid character class range" } }
+      if left.a > right.a { fail PatternError { message: "character class range is out of order" } }
+      items.push(add_regex(mut r, RegexNode { kind: .Range, a: left.a, b: right.a }))
+      if (unit(r) == '-' || unit(r) == '&') && next_unit(r) == unit(r) { fail PatternError { message: "invalid set operation" } }
+    } else {
+      items.push(low)
+    }
+  }
+  r.depth -= 1
+  let a = add_regex_list(mut r, items)
+  let id = add_regex(mut r, RegexNode { kind: .Class, a })
+  if negated {
+    if may_contain_strings(r, id) { fail PatternError { message: "negated character class may contain strings" } }
+    r.nodes[id.to_u64()].kind = .NotClass
+  }
+  id
+}
+
+priv fn is_double_punctuator(value: u32) -> bool {
+  match value {
+    '&' | '!' | '#' | '$' | '%' | '*' | '+' | ',' | '.' => true
+    ':' | ';' | '<' | '=' | '>' | '?' | '@' | '^' | '`' | '~' => true
+    _ => false
+  }
+}
+
+priv fn is_set_punctuator(value: u32) -> bool {
+  match value {
+    '&' | '-' | '!' | '#' | '%' | ',' | ':' | ';' | '<' => true
+    '=' | '>' | '@' | '`' | '~' => true
+    _ => false
+  }
+}
+
+priv fn parse_set_character(mut r: PatternParser) -> u32 fails { PatternError } {
+  let value = unit(r)
+  if value == NO_UNIT { fail PatternError { message: "unterminated character class" } }
+  if value == '\\' {
+    let next = next_unit(r)
+    if next == 'b' || is_set_punctuator(next) {
+      r.position += 2
+      return if next == 'b' { 0x08 } else { next }
+    }
+    return parse_character_escape(mut r, false)?
+  }
+  let reserved = match value {
+    '(' | ')' | '[' | ']' | '{' | '}' | '/' | '-' | '|' => true
+    _ => is_double_punctuator(value) && next_unit(r) == value
+  }
+  if reserved { fail PatternError { message: "invalid character in character class" } }
+  r.position += 1
+  value
+}
+
+priv fn parse_set_operand(mut r: PatternParser) -> u32 fails { PatternError } {
+  if unit(r) == '[' { return parse_set(mut r)? }
+  if unit(r) == '\\' {
+    if next_unit(r) == 'q' { return parse_set_strings(mut r)? }
+    let shorthand = parse_class_escape(mut r)?
+    if shorthand is .Some(id) { return id }
+  }
+  let value = parse_set_character(mut r)?
+  add_regex(mut r, RegexNode { kind: .Range, a: value, b: value })
+}
+
+priv fn parse_set_strings(mut r: PatternParser) -> u32 fails { PatternError } {
+  r.position += 2
+  if !eat_unit(mut r, '{') { fail PatternError { message: "invalid escape" } }
+  let strings: Vec<u32> = []
+  while true {
+    let characters: Vec<u32> = []
+    while unit(r) != '|' && unit(r) != '}' { characters.push(parse_set_character(mut r)?) }
+    strings.push(add_regex_list(mut r, characters))
+    if eat_unit(mut r, '}') { break }
+    r.position += 1
+  }
+  let a = add_regex_list(mut r, strings)
+  add_regex(mut r, RegexNode { kind: .Strings, a })
+}
+
+priv fn check_regex(mut p: Parser, token: Token) {
+  let message = try {
+    let flags = parse_regex_flags(p.atoms.text(token.raw))?
+    let _ = parse_pattern(p.atoms.text(token.atom), flags)?
+    ""
+  } catch {
+    PatternError { message } => message
+  }
+  if !message.is_empty() { report(mut p, token.start, token.end, "invalid regular expression: $message") }
+}

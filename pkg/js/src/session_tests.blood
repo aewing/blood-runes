@@ -1,0 +1,45 @@
+namespace runes.js
+
+test "pieces of a component share one tree" {
+  let source = "<script>let a = 1; export { missing }</script><p>{(a + 1) /* one */ } {#each a as { b, c = 2 }}"
+  let s = Session.new(source, false)
+  let script = s.program(8, 37)?
+  assert s.node(script).span.start == 8 && s.node(script).span.end == 37
+  let sum = s.expression(50)?
+  assert s.node(sum.node).span.start == 51 && s.node(sum.node).span.end == 56
+  let list = s.expression(77)?
+  let item = s.pattern(82)?
+  assert s.node(list.node).kind == .Identifier && s.node(item.node).kind == .ObjectPattern
+  let tree = s.finish()
+  assert tree.comments.len() == 1
+  assert tree.node(tree.node(sum.node).a).a == tree.node(list.node).a
+}
+
+test "a piece that does not parse" {
+  let s = Session.new("{a +}", false)
+  let at = try {
+    s.expression(1)?
+    0
+  } catch {
+    Error { span, .. } => span.start
+  }
+  assert at == 4
+  assert (try { s.expression(1)?.end } catch { Error { .. } => 99 }) == 99
+}
+
+test "nodes the template parser makes" {
+  let s = Session.new("{@const name = 1}{let }<a bind:value>", false)
+  let id = s.identifier(8, 12)
+  let init = s.expression(15)?
+  let constant = s.constant(id, init.node, 16, Span { start: 2, end: 16 })
+  let loose = s.loose_declaration(.Let, 18, 22)
+  let bound = s.named_identifier(Span { start: 31, end: 36 }, 31, 36)
+  let empty = s.empty_identifier(3, 9)
+  let tree = s.finish()
+  let declarator = tree.node(tree.list(tree.node(constant).a)[0])
+  assert declarator.a == id && declarator.b == init.node
+  assert declarator.span.start == 8 && declarator.span.end == 16
+  let placeholder = tree.node(tree.list(tree.node(loose).a)[0])
+  assert placeholder.span.start == 22 && tree.text(tree.node(placeholder.a).a).len() == 0
+  assert tree.text(tree.node(bound).a).eq("value") && tree.text(tree.node(empty).a).len() == 0
+}

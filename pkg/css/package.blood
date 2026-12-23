@@ -1,0 +1,10 @@
+/// Stylesheets: parser, analysis and scoped output, after Svelte's `<style>` handling.
+Package {
+    name: "runes.css"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+    ]
+}

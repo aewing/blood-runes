@@ -1,0 +1,108 @@
+namespace runes.js
+
+priv const REPLACEMENT: u32 = 0xfffd
+
+@derive(Copy)
+pub struct Scalar {
+  pub value: u32
+  pub width: u64
+}
+
+priv fn in_table(table: [u32], value: u32) -> bool {
+  let low: u64 = 0
+  let high = table.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if table[middle] <= value { low = middle + 1 } else { high = middle }
+  }
+  low % 2 == 1
+}
+
+pub fn is_identifier_start(value: u32) -> bool {
+  if value < 128 {
+    is_ascii_start(value.to_u8())
+  } else {
+    in_table(ID_START, value)
+  }
+}
+
+pub fn is_identifier_part(value: u32) -> bool {
+  if value < 128 {
+    is_ascii_part(value.to_u8())
+  } else {
+    value == 0x200c || value == 0x200d || in_table(ID_CONTINUE, value)
+  }
+}
+
+@inline
+priv fn is_ascii_start(byte: u8) -> bool {
+  let lower = byte | 0x20
+  lower >= 'a' && lower <= 'z' || byte == '_' || byte == '$'
+}
+
+@inline
+priv fn is_ascii_part(byte: u8) -> bool { is_ascii_start(byte) || is_digit(byte) }
+
+@inline
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+pub fn is_space(value: u32) -> bool {
+  match value {
+    0x09 | 0x0b | 0x0c | 0x20 | 0xa0 | 0x1680 | 0x202f | 0x205f | 0x3000 | 0xfeff => true
+    _ => value >= 0x2000 && value <= 0x200a
+  }
+}
+
+pub fn is_line_terminator(value: u32) -> bool {
+  value == 0x0a || value == 0x0d || value == 0x2028 || value == 0x2029
+}
+
+priv fn hex_value(byte: u8) -> u32 {
+  if is_digit(byte) { return (byte - '0').to_u32() }
+  let lower = byte | 0x20
+  if lower >= 'a' && lower <= 'f' { (lower - 'a').to_u32() + 10 } else { 255 }
+}
+
+@overflow(wrap)
+pub fn decode(bytes: [u8], at: u64) -> Scalar {
+  let lead = bytes[at]
+  if lead < 0x80 { return Scalar { value: lead.to_u32(), width: 1 } }
+  let count: u64 = if lead >= 0xf0 && lead < 0xf8 { 3 } else if lead >= 0xe0 && lead < 0xf0 { 2 } else if lead >= 0xc0 && lead < 0xe0 { 1 } else { 0 }
+  if count == 0 || at + count >= bytes.len() { return Scalar { value: REPLACEMENT, width: 1 } }
+  let mask: u32 = if count == 3 { 0x07 } else if count == 2 { 0x0f } else { 0x1f }
+  let value = lead.to_u32() & mask
+  for i in 1..=count {
+    let byte = bytes[at + i]
+    if byte & 0xc0 != 0x80 { return Scalar { value: REPLACEMENT, width: 1 } }
+    value = (value << 6) | (byte & 0x3f).to_u32()
+  }
+  Scalar { value, width: count + 1 }
+}
+
+@overflow(wrap)
+pub fn push_scalar(mut bytes: Vec<u8>, value: u32) {
+  let scalar = value
+  if value >= 0xdc00 && value <= 0xdfff {
+    let length = bytes.len()
+    if length >= 3 && bytes[length - 3] == 0xed && bytes[length - 2] >= 0xa0 && bytes[length - 2] < 0xb0 {
+      let high = 0xd000 | ((bytes[length - 2] & 0x3f).to_u32() << 6) | (bytes[length - 1] & 0x3f).to_u32()
+      bytes.truncate(length - 3)
+      scalar = 0x10000 + ((high - 0xd800) << 10) + (value - 0xdc00)
+    }
+  }
+  if scalar < 0x80 {
+    bytes.push(scalar.to_u8())
+  } else if scalar < 0x800 {
+    bytes.push((0xc0 | (scalar >> 6)).to_u8())
+    bytes.push((0x80 | (scalar & 0x3f)).to_u8())
+  } else if scalar < 0x10000 {
+    bytes.push((0xe0 | (scalar >> 12)).to_u8())
+    bytes.push((0x80 | ((scalar >> 6) & 0x3f)).to_u8())
+    bytes.push((0x80 | (scalar & 0x3f)).to_u8())
+  } else {
+    bytes.push((0xf0 | (scalar >> 18)).to_u8())
+    bytes.push((0x80 | ((scalar >> 12) & 0x3f)).to_u8())
+    bytes.push((0x80 | ((scalar >> 6) & 0x3f)).to_u8())
+    bytes.push((0x80 | (scalar & 0x3f)).to_u8())
+  }
+}

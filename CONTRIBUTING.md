@@ -1,0 +1,70 @@
+# Working on Blood Runes
+
+Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/compiler` 5.63.0 to Blood, runes mode only, and the official compiler decides what is right. Same tree, same messages and positions, same output bytes.
+
+## Setup
+
+- Blood 0.0.19 on the PATH: `export PATH="$HOME/.blood/bin:$PATH"`.
+- A checkout of Svelte at tag `svelte@5.63.0` with its dependencies installed. The comparison scripts take the path of its `packages/svelte` folder as their first argument.
+
+## Commands
+
+```bash
+blood check runes.js            # type-check one package
+blood test runes.js             # its tests; add -k NAME for one
+blood lint                      # before finishing
+blood show SYMBOL --sig         # look up a definition, in our code or std
+blood map --sig std.text        # signatures of a namespace
+blood guide language            # also: std, ownership, effects, packages
+node tests/printer.mjs SVELTE DIR...   # our parser and printer against acorn and esrap
+```
+
+`tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the built command in `out/runes` instead. A new phase needs one `match` arm in `pkg/cli/src/main.blood` and one comparison script in `tests/`.
+
+## Look before writing
+
+Blood and its standard library already have much of what a compiler needs. Two checks are part of the work:
+
+- **Before a new module**, read `blood guide std`, list the modules with `blood map --sig std`, and search them for what the module needs. Write a helper by hand only when nothing there fits, and say why in its comment.
+- **At every milestone**, go back over what was written and ask whether Blood has a better way: a library function, a language feature, or a better shape for the data.
+
+Already found, and easy to miss:
+
+| Need | Use |
+|---|---|
+| Write JSON | `std.json.Writer`, or `@derive(std.Json)` when the shape matches |
+| Search bytes | `std.bytes.find`, `find_byte`, `find_byte2`, `find_byte3`, and `ByteSet.find_first` |
+| ASCII classes and case | `std.text.is_ascii_alpha`, `is_ascii_alnum`, `std.bytes.eq_ignore_ascii_case` |
+| Append a code point | `Vec.push_scalar` |
+| Search sorted data | `std.slice.partition_point`, `binary_search_by` |
+| Sets of node ids | `std.BitSet`, `std.IdSet`, and `std.Worklist` for walks |
+| Encode numbers, hashes | `std.enc`, `std.hash`, `std.crypto` |
+
+`std.text.is_whitespace` is not JavaScript's white space: it has U+0085 and lacks U+FEFF.
+
+## How the code is written
+
+- **Port the behaviour, not the objects.** Trees are flat `Vec`s of small `Copy` nodes with `u32` ids, and id `0` (`NONE`) means "nothing". Never change a source tree after parsing. Facts about nodes go in tables.
+- **Keep Svelte's structure visible.** One Blood file per Svelte file or small group, with the same function names where that reads well, so a change upstream is easy to find here.
+- **Every gap is explicit.** Something not ported yet must fail with an error that names it. It must never produce wrong output quietly.
+- **Text is UTF-8 bytes.** Positions are byte offsets. They become UTF-16 only on output, so watch every place where Svelte measures a string's `length`.
+- **Comments** say what the code can't. No names of people, no dates, no history.
+- Two-space indentation, `priv` for everything another package doesn't need, tests next to the code in `*_tests.blood`.
+
+## Blood, for people new to it
+
+- No imports. Write the full path, such as `runes.js.Tree`. A package that uses another lists it in `deps` in `package.blood`.
+- Parameters borrow. `mut` and `move` are repeated at the call: `advance(mut p)`. `let` is always mutable.
+- `x.to_u64()`, not a cast. `.len()` is a call. Indexing takes `u64`.
+- `if x is .Some(v)`, `let .Some(v) = x else { return }`, `match` must cover every case.
+- `Vec.get` and `Map.get` copy the value. Use `v[i]` or `get_view` to look without copying.
+- `fn f() -> T fails { E }`, `fail`, `?`, `??`, `try { } catch { E { .. } => v }`.
+- Closures can't be stored or returned, and a closure parameter can't name its own failures. Use an `enum` and a `match` instead.
+- In strings `$x` and `${e}` insert values, and `$$` is a dollar sign.
+- `'x'` is a byte. Compare a byte slice to text with `slice.eq("text")`.
+- `///` must sit directly on a definition. Use `//` for a note at the top of a file.
+- A function whose last line is a call returns that call's value. Write `let _ = f()` to drop it.
+
+## Memory
+
+A build of everything can need a few gigabytes. Prefer `blood check` and targeted `blood test`. Don't run two builds at once.

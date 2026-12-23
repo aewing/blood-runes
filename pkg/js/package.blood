@@ -1,0 +1,6 @@
+/// JavaScript syntax: lexer, parser, scopes and printer over one flat tree.
+Package {
+    name: "runes.js"
+    src: "src"
+    caps: []
+}

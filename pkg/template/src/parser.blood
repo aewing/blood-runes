@@ -1,0 +1,503 @@
+namespace runes.template
+
+pub struct ParseOptions {
+  /// Treat scripts and expressions as TypeScript without `lang="ts"`.
+  pub typescript: bool = false
+  /// Keep going after unfinished code, for editors.
+  pub loose: bool = false
+  /// Keep TypeScript's type nodes, for the public `parse`.
+  pub keep_types: bool = false
+}
+
+/// An element that a later tag closed for it, such as `<p>` before `<div>`.
+@derive(Copy)
+priv struct AutoClosed {
+  name: runes.js.Span
+  reason: runes.js.Span
+  depth: u64 = 0
+}
+
+priv struct Parser {
+  js: runes.js.Session
+  source: Vec<u8>
+  index: u64 = 0
+  typescript: bool
+  loose: bool
+  nodes: Vec<Node>
+  lists: Vec<u32>
+  text: Vec<u8> = []
+  /// Open elements and blocks. The first entry is `NONE`, for the component itself.
+  stack: Vec<u32>
+  /// The fragment that takes new nodes, for each open element or block.
+  fragments: Vec<u32>
+  auto_closed: AutoClosed
+  /// One bit for each meta tag that may appear once.
+  meta_tags: u8 = 0
+  root: u32
+  /// The bracket around the expression being read, for loose mode.
+  open: u8 = '{'
+  instance: u32 = NONE
+  module: u32 = NONE
+  style: u32 = NONE
+  css: Option<runes.css.Tree> = .None
+  warnings: Vec<runes.diagnostics.Diagnostic> = []
+}
+
+/// Parses a component. When plain JavaScript fails but TypeScript would not, the error says so.
+/// Positions do not count a byte order mark at the start.
+pub fn parse(text: [u8], options: ParseOptions) -> Component fails { runes.diagnostics.Diagnostic } {
+  let source = runes.css.without_bom(text)
+  let typescript = options.typescript || find_language(source).eq("ts")
+  try { parse_as(source, options, typescript)? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      let javascript = code == "js_parse_error"
+      if typescript || options.loose || !javascript && code != "expected_token" || !is_typescript(source, options) {
+        fail runes.diagnostics.Diagnostic { code, message, start, end }
+      }
+      let reason = if javascript { first_line(message) } else { "Unexpected token" }
+      fail runes.diagnostics.errors.js_parse_error(start, start, "$reason (did you forget to add `lang=\"ts\"`?)")
+    }
+  }
+}
+
+priv fn first_line(text: [u8]) -> str {
+  std.text.from_utf8_lossy(text[0..find(text, "\n", 0) ?? text.len()])
+}
+
+/// Whether a component that is not marked as TypeScript parses as such, and uses types.
+priv fn is_typescript(source: [u8], options: ParseOptions) -> bool {
+  let c = try { parse_as(source, ParseOptions { keep_types: options.keep_types }, true)? } catch {
+    runes.diagnostics.Diagnostic { .. } => { return false }
+  }
+  c.saw_typescript && !c.saw_type_cast
+}
+
+priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool) -> Component fails { runes.diagnostics.Diagnostic } {
+  let length = trimmed_length(source)
+  let nowhere = runes.js.Span { start: 0, end: 0 }
+  let p = Parser {
+    js: runes.js.Session.new(source[0..length], typescript),
+    source: source[0..length].to_vec(),
+    typescript,
+    loose: options.loose,
+    nodes: [Node { start: 0, data: .None }],
+    lists: [0],
+    stack: [NONE],
+    fragments: [],
+    auto_closed: AutoClosed { name: nowhere, reason: nowhere },
+    root: NONE,
+  }
+  p.root = new_fragment(mut p, false)
+  p.fragments.push(p.root)
+  while p.index < p.source.len() {
+    if matches(p, "<") {
+      parse_element(mut p)?
+    } else if matches(p, "{") {
+      parse_tag(mut p)?
+    } else {
+      parse_text(mut p)
+    }
+  }
+  if p.stack.len() > 1 {
+    let id = p.stack[p.stack.len() - 1]
+    let current = node_at(p, id)
+    if p.loose {
+      p.nodes[id.to_u64()].end = p.source.len().to_u32()
+    } else if current.data is .Element(element) && element.kind == .Regular {
+      fail runes.diagnostics.errors.element_unclosed(current.start, current.start + 1, text_of(p, element.name))
+    } else {
+      fail runes.diagnostics.errors.block_unclosed(current.start, current.start + 1)
+    }
+  }
+  let raw = take_options(mut p)
+  let units = runes.js.utf16_offsets(source[length..])
+  let tail = units[units.len() - 1]
+  let saw_typescript = p.js.saw_typescript()
+  let saw_type_cast = p.js.saw_type_cast()
+  let Parser { js, nodes, lists, text, root, instance, module, style, css, warnings, .. } = move p
+  let c = Component {
+    js: js.finish(),
+    nodes,
+    lists,
+    text,
+    fragment: root,
+    instance,
+    module,
+    style,
+    css,
+    options: Options { node: raw },
+    typescript,
+    saw_typescript,
+    saw_type_cast,
+    tail,
+    warnings,
+  }
+  if raw != NONE {
+    c.options = read_options(c, raw)?
+    if c.node(raw).data is .Element(element) && c.node(element.fragment).data is .Fragment(content) && content.first != NONE {
+      let start = c.node(content.first).start
+      let end = c.node(content.last).end
+      fail runes.diagnostics.errors.svelte_meta_invalid_content(start, end, std.text.from_utf8_lossy(c.slice(element.name)))
+    }
+  }
+  c
+}
+
+/// Takes `<svelte:options>` out of the top fragment.
+priv fn take_options(mut p: Parser) -> u32 {
+  let .Fragment(root) = node_at(p, p.root).data else { return NONE }
+  let previous = NONE
+  let id = root.first
+  while id != NONE {
+    let node = node_at(p, id)
+    if node.data is .Element(element) && element.kind == .SvelteOptions {
+      if previous == NONE { root.first = node.next } else { p.nodes[previous.to_u64()].next = node.next }
+      if root.last == id { root.last = previous }
+      p.nodes[p.root.to_u64()].data = .Fragment(root)
+      p.nodes[id.to_u64()].next = NONE
+      return id
+    }
+    previous = id
+    id = node.next
+  }
+  NONE
+}
+
+/// The length without the white space at the end, as `trimEnd` leaves it.
+priv fn trimmed_length(source: [u8]) -> u64 {
+  let end = source.len()
+  while end > 0 {
+    let at = end - 1
+    while at > 0 && source[at] & 0xc0 == 0x80 { at -= 1 }
+    if !is_white_space(runes.js.decode(source, at).value) { break }
+    end = at
+  }
+  end
+}
+
+/// The language of the first script that names one. A `lang` in a comment does not count.
+priv fn find_language(source: [u8]) -> [u8] {
+  let i = 0u64
+  while i < source.len() {
+    if source[i] == '<' {
+      if source[i..].starts_with("<!--") {
+        if find(source, "-->", i + 4) is .Some(end) {
+          i = end + 3
+          continue
+        }
+      } else if source[i..].starts_with("<script") && i + 7 < source.len() && is_white_space_at(source, i + 7) {
+        let end = i + 8
+        while end < source.len() && source[end] != '>' { end += 1 }
+        let at = end
+        while at > i + 8 {
+          at -= 1
+          if read_language(source, at) is .Some(value) { return source[value.start.to_u64()..value.end.to_u64()] }
+        }
+        // A `>` inside quotes does not end the tag.
+        at = i + 7
+        while at < source.len() {
+          while at < source.len() && is_white_space_at(source, at) { at += 1 }
+          if read_language(source, at) is .Some(value) { return source[value.start.to_u64()..value.end.to_u64()] }
+          let next = skip_attribute(source, at)
+          if next == at { break }
+          at = next
+        }
+      }
+    }
+    i += 1
+  }
+  source[0..0]
+}
+
+/// Skips `name=value ` and the white space after it. Stays in place at anything else.
+priv fn skip_attribute(source: [u8], from: u64) -> u64 {
+  let i = from
+  while i < source.len() && !(source[i] is '=' | '>' | '\'' | '"' | '/') { i += 1 }
+  if i == from || i >= source.len() || source[i] != '=' { return from }
+  i += 1
+  if i >= source.len() { return from }
+  let quote = source[i]
+  if quote == '"' || quote == '\'' {
+    i += 1
+    while i < source.len() && source[i] != quote { i += 1 }
+    i += 1
+  } else {
+    while i < source.len() && source[i] != '>' && !is_white_space_at(source, i) { i += 1 }
+  }
+  if i >= source.len() || !is_white_space_at(source, i) { return from }
+  i
+}
+
+priv fn read_language(source: [u8], at: u64) -> Option<runes.js.Span> {
+  if at >= source.len() || !source[at..].starts_with("lang=") { return .None }
+  let start = at + 5
+  if start >= source.len() { return .None }
+  let quote = source[start]
+  let quoted = quote == '"' || quote == '\''
+  if quoted { start += 1 }
+  let end = start
+  while end < source.len() && !(source[end] is '"' | '\'' | ' ' | '>') { end += 1 }
+  if end == start || quoted && (end >= source.len() || source[end] != quote) { return .None }
+  let close = end
+  while close < source.len() && source[close] != '>' { close += 1 }
+  if close >= source.len() { return .None }
+  .Some(runes.js.Span { start: start.to_u32(), end: end.to_u32() })
+}
+
+/// What `\s` matches in JavaScript. `std.text.is_whitespace` differs in U+0085 and U+FEFF.
+pub fn is_white_space(value: u32) -> bool { runes.js.is_space(value) || runes.js.is_line_terminator(value) }
+
+priv fn is_white_space_at(source: [u8], at: u64) -> bool {
+  let byte = source[at]
+  if byte < 0x80 { return std.text.is_ascii_space(byte) }
+  is_white_space(runes.js.decode(source, at).value)
+}
+
+priv fn find(source: [u8], text: str, from: u64) -> Option<u64> {
+  if from >= source.len() { return .None }
+  let at = std.bytes.find(source, from, source.len(), text)
+  if at == source.len() { .None } else { .Some(at) }
+}
+
+priv fn at(p: Parser) -> u32 { p.index.to_u32() }
+
+priv fn matches(p: Parser, text: str) -> bool {
+  p.index < p.source.len() && p.source.view_of()[p.index..].starts_with(text)
+}
+
+priv fn byte_at(p: Parser, index: u64) -> u8 { if index < p.source.len() { p.source[index] } else { 0 } }
+
+priv fn eat(mut p: Parser, text: str) -> bool {
+  if !matches(p, text) { return false }
+  p.index += text.len()
+  true
+}
+
+priv fn expect(mut p: Parser, text: str) fails { runes.diagnostics.Diagnostic } {
+  if !eat(mut p, text) { fail runes.diagnostics.errors.expected_token(at(p), at(p), text) }
+}
+
+priv fn skip_white_space(mut p: Parser) {
+  while p.index < p.source.len() {
+    let byte = p.source[p.index]
+    if byte < 0x80 {
+      if !std.text.is_ascii_space(byte) { return }
+      p.index += 1
+    } else {
+      let scalar = runes.js.decode(p.source, p.index)
+      if !is_white_space(scalar.value) { return }
+      p.index += scalar.width
+    }
+  }
+}
+
+priv fn require_white_space(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  if p.index >= p.source.len() || !is_white_space_at(p.source, p.index) {
+    fail runes.diagnostics.errors.expected_whitespace(at(p), at(p))
+  }
+  skip_white_space(mut p)
+}
+
+priv fn slice(p: Parser, span: runes.js.Span) -> [u8] { p.source.view_of()[span.start.to_u64()..span.end.to_u64()] }
+
+priv fn text_of(p: Parser, span: runes.js.Span) -> str { std.text.from_utf8_lossy(slice(p, span)) }
+
+/// Moves past `text`, or to the end of the source without it. Returns what came before it.
+priv fn read_until(mut p: Parser, text: str) -> runes.js.Span fails { runes.diagnostics.Diagnostic } {
+  if p.index >= p.source.len() { fail unexpected_end(p) }
+  let start = at(p)
+  p.index = find(p.source, text, p.index) ?? p.source.len()
+  runes.js.Span { start, end: at(p) }
+}
+
+priv fn unexpected_end(p: Parser) -> runes.diagnostics.Diagnostic {
+  let end = p.source.len().to_u32()
+  runes.diagnostics.errors.unexpected_eof(end, end)
+}
+
+/// Reads an identifier, which is empty when there is none.
+priv fn read_identifier(mut p: Parser) -> runes.js.Span fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  let first = true
+  while p.index < p.source.len() {
+    let scalar = runes.js.decode(p.source, p.index)
+    let part = if first { runes.js.is_identifier_start(scalar.value) } else { runes.js.is_identifier_part(scalar.value) }
+    if !part { break }
+    p.index += scalar.width
+    first = false
+  }
+  let span = runes.js.Span { start, end: at(p) }
+  if is_reserved(slice(p, span)) {
+    fail runes.diagnostics.errors.unexpected_reserved_word(start, start, text_of(p, span))
+  }
+  span
+}
+
+priv const RESERVED: [str; 48] = [
+  "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum",
+  "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
+  "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true",
+  "try", "typeof", "var", "void", "while", "with", "yield",
+]
+
+pub fn is_reserved(name: [u8]) -> bool { name.len() >= 2 && name.len() <= 10 && contains(RESERVED, name) }
+
+// Building the tree
+
+priv fn node_at(p: Parser, id: u32) -> Node { p.nodes[id.to_u64()] }
+
+priv fn current_node(p: Parser) -> Node { node_at(p, p.stack[p.stack.len() - 1]) }
+
+priv fn add_node(mut p: Parser, node: Node) -> u32 {
+  p.nodes.push(node)
+  (p.nodes.len() - 1).to_u32()
+}
+
+priv fn new_fragment(mut p: Parser, transparent: bool) -> u32 {
+  let start = at(p)
+  add_node(mut p, Node { start, data: .Fragment(Fragment { transparent }) })
+}
+
+/// Adds a node to the open fragment.
+priv fn append(mut p: Parser, node: Node) -> u32 {
+  let parent = p.fragments[p.fragments.len() - 1]
+  let id = add_node(mut p, node)
+  p.nodes[id.to_u64()].parent = parent
+  let .Fragment(fragment) = node_at(p, parent).data else { return id }
+  if fragment.last == NONE { fragment.first = id } else { p.nodes[fragment.last.to_u64()].next = id }
+  fragment.last = id
+  p.nodes[parent.to_u64()].data = .Fragment(fragment)
+  id
+}
+
+/// Links nodes to each other under a parent. Returns the first.
+priv fn chain(mut p: Parser, ids: [u32], parent: u32) -> u32 {
+  for i in 0..ids.len() {
+    p.nodes[ids[i].to_u64()].parent = parent
+    if i > 0 { p.nodes[ids[i - 1].to_u64()].next = ids[i] }
+  }
+  if ids.is_empty() { NONE } else { ids[0] }
+}
+
+/// Fills a fragment with nodes that were read before it.
+priv fn fill(mut p: Parser, fragment: u32, ids: [u32]) {
+  let first = chain(mut p, ids, fragment)
+  let last = if ids.is_empty() { NONE } else { ids[ids.len() - 1] }
+  p.nodes[fragment.to_u64()].data = .Fragment(Fragment { first, last, transparent: true })
+}
+
+priv fn add_list(mut p: Parser, items: [u32]) -> u32 {
+  if items.is_empty() { return 0 }
+  let id = p.lists.len().to_u32()
+  p.lists.push(items.len().to_u32())
+  for item in items { p.lists.push(item) }
+  id
+}
+
+priv fn open_block(mut p: Parser, id: u32, fragment: u32) {
+  p.nodes[fragment.to_u64()].parent = id
+  p.stack.push(id)
+  p.fragments.push(fragment)
+}
+
+/// Lets the current block go on in another fragment, as after `{:else}`.
+priv fn swap_fragment(mut p: Parser, fragment: u32) {
+  p.nodes[fragment.to_u64()].parent = p.stack[p.stack.len() - 1]
+  p.fragments.truncate(p.fragments.len() - 1)
+  p.fragments.push(fragment)
+}
+
+/// Closes the current element or block.
+priv fn close_block(mut p: Parser) {
+  let id = p.fragments[p.fragments.len() - 1]
+  p.fragments.truncate(p.fragments.len() - 1)
+  p.stack.truncate(p.stack.len() - 1)
+  let .Fragment(fragment) = node_at(p, id).data else { return }
+  if !fragment.transparent { return }
+  let child = fragment.first
+  while child != NONE {
+    let node = node_at(p, child)
+    if node.data is .DeclarationTag { .. } {
+      p.nodes[id.to_u64()].data = .Fragment(Fragment { transparent: false, ..fragment })
+      return
+    }
+    child = node.next
+  }
+}
+
+// JavaScript inside the template
+
+/// `whole` is for a script, which can't run into the end of the component.
+priv fn js_error(p: Parser, start: u32, message: str, whole: bool) -> runes.diagnostics.Diagnostic {
+  if !whole && start.to_u64() >= p.source.len() { return unexpected_end(p) }
+  runes.diagnostics.errors.js_parse_error(start, start, message)
+}
+
+/// Reads an expression inside brackets that `open` started.
+priv fn read_expression(mut p: Parser, open: u8) -> u32 fails { runes.diagnostics.Diagnostic } {
+  p.open = open
+  let parsed = read_piece(mut p, .Expression)?
+  p.open = '{'
+  p.index = parsed.end.to_u64()
+  parsed.node
+}
+
+/// In loose mode, an empty name stands for an expression that does not parse.
+priv fn loose_expression(mut p: Parser) -> Option<u32> {
+  if !p.loose { return .None }
+  let .Some(end) = find_matching_bracket(p.source, p.index, p.open) else { return .None }
+  if end == 0 { return .None }
+  let start = at(p)
+  p.index = end
+  .Some(p.js.empty_identifier(start, end.to_u32()))
+}
+
+priv fn expected(p: Parser, token: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.errors.expected_token(at(p), at(p), token)
+}
+
+/// Reads a piece of JavaScript with one of the session's functions.
+@derive(Copy)
+priv enum Piece {
+  Expression
+  Each
+  Pattern
+  Parameters
+  TypeAnnotation
+  TypeParameters
+}
+
+priv fn read_piece(mut p: Parser, piece: Piece) -> runes.js.Parsed fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  try {
+    match piece {
+      .Expression => p.js.expression(start)?
+      .Each => p.js.each_expression(start)?
+      .Pattern => p.js.pattern(start)?
+      .Parameters => p.js.parameters(start)?
+      .TypeAnnotation => p.js.type_annotation(start)?
+      .TypeParameters => p.js.type_parameters(start)?
+    }
+  } catch {
+    runes.js.Error { span, message } => {
+      if piece is .Expression | .Each && loose_expression(mut p) is .Some(node) { return runes.js.Parsed { node, end: at(p) } }
+      fail js_error(p, span.start, message, false)
+    }
+  }
+}
+
+priv fn parse_text(mut p: Parser) {
+  let start = p.index
+  p.index = std.bytes.find_byte2(p.source, start, p.source.len(), '<', '{')
+  let node = text_node(mut p, start.to_u32(), at(p), false)
+  let _ = append(mut p, node)
+}
+
+priv fn text_node(mut p: Parser, start: u32, end: u32, attribute: bool) -> Node {
+  let raw = slice(p, runes.js.Span { start, end })
+  if std.bytes.find_byte_opt(raw, '&') is .None { return Node { start, end, data: .Text(Text {}) } }
+  let decoded = decode_references(raw, attribute)
+  let from = p.text.len().to_u32()
+  p.text.push_bytes(decoded)
+  Node { start, end, data: .Text(Text { decoded: .Some(runes.js.Span { start: from, end: p.text.len().to_u32() }) }) }
+}

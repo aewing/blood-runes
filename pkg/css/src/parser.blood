@@ -1,0 +1,665 @@
+// Port of `1-parse/read/style.js`. The functions have the names they have there.
+namespace runes.css
+
+priv const MAX_DEPTH: u32 = 1000
+
+/// The characters that matter while reading a value.
+priv const VALUE_STOPS: std.bytes.ByteSet = std.bytes.ByteSet.of("\\\"'();{}/")
+
+priv struct Parser {
+  source: view [u8]
+  size: u64
+  /// Where parsing stops, which is before `source` ends if the component has trailing whitespace.
+  length: u64
+  /// Can be one past `length` after a backslash at the end.
+  index: u64
+  loose: bool
+  depth: u32 = 0
+  nodes: Vec<Node>
+  lists: Vec<u32> = [0]
+  pending: Vec<u32> = []
+  texts: Vec<Text>
+  extra: Vec<u8> = []
+  comments: Vec<Comment> = []
+}
+
+priv fn new_parser(source: [u8], length: u64, index: u64, loose: bool) -> Parser {
+  Parser {
+    source,
+    size: source.len(),
+    length,
+    index,
+    loose,
+    nodes: [Node { kind: .None, start: 0, end: 0 }],
+    texts: [Text { start: 0, end: 0, extra: false }],
+  }
+}
+
+/// Reads the `<style>` element that begins at `start` and has its content at `content`. `source` is
+/// the whole component. The tree's `end()` is the position after `</style>`. `loose` is the `loose`
+/// option of Svelte's `parse`.
+pub fn parse_style(source: [u8], start: u32, content: u32, loose: bool) -> Tree fails { runes.diagnostics.Diagnostic } {
+  let from = content.to_u64()
+  let p = new_parser(source, trim_end(source, from, source.len()), from, loose)
+  let children = read_body(mut p, true)?
+  let content_end = p.index
+  expect(mut p, "</style")?
+  let close = skip_space(p.source[..p.length], p.index)
+  if close < p.length && p.source[close] == '>' { p.index = close + 1 }
+  finish(move p, start, content, content_end, children)
+}
+
+/// Reads a bare stylesheet, like Svelte's `parseCss`. The source must not begin with a byte order
+/// mark, see `without_bom`.
+pub fn parse_stylesheet(source: [u8]) -> Tree fails { runes.diagnostics.Diagnostic } {
+  let p = new_parser(source, source.len(), 0, false)
+  let children = read_body(mut p, false)?
+  finish(move p, 0, 0, source.len(), children)
+}
+
+priv fn finish(move p: Parser, start: u32, content_start: u32, content_end: u64, children: u32) -> Tree {
+  let root = push_node(mut p, Node { kind: .StyleSheet, start, end: 0, a: children })
+  let Parser { nodes, lists, texts, extra, comments, .. } = move p
+  Tree { nodes, lists, texts, extra, comments, root, content_start, content_end: content_end.to_u32() }
+}
+
+// Helpers that Svelte has on its `Parser` class.
+
+/// The position to report, which stays inside the source.
+priv fn here(p: Parser) -> u32 {
+  std.num.min(p.index, p.size).to_u32()
+}
+
+priv fn peek(p: Parser, ahead: u64) -> u8 { if p.index + ahead < p.length { p.source[p.index + ahead] } else { 0 } }
+
+priv fn matches(p: Parser, token: str) -> bool { p.index < p.length && p.source[p.index..p.length].starts_with(token) }
+
+priv fn eat(mut p: Parser, token: str) -> bool {
+  if !matches(p, token) { return false }
+  p.index += token.len()
+  true
+}
+
+priv fn expect(mut p: Parser, token: str) fails { runes.diagnostics.Diagnostic } {
+  if !eat(mut p, token) { fail runes.diagnostics.errors.expected_token(here(p), here(p), token) }
+}
+
+priv fn allow_whitespace(mut p: Parser) { if p.index < p.length { p.index = skip_space(p.source[..p.length], p.index) } }
+
+priv fn unexpected_eof(p: Parser) -> runes.diagnostics.Diagnostic {
+  let at = p.length.to_u32()
+  runes.diagnostics.errors.unexpected_eof(at, at)
+}
+
+/// An error for input that Svelte has no message for.
+priv fn unsupported(message: str, at: u32) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.Diagnostic { code: "css_unsupported", message: message.clone(), start: at, end: at }
+}
+
+/// Counts levels of nesting, because the parser and everything after it is recursive.
+priv fn enter(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  p.depth += 1
+  if p.depth > MAX_DEPTH { fail unsupported("This stylesheet is nested too deeply", here(p)) }
+}
+
+// Building the tree.
+
+priv fn push_node(mut p: Parser, node: Node) -> u32 {
+  let id = p.nodes.len().to_u32()
+  p.nodes.push(Node { end: std.num.min(p.index, p.length).to_u32(), ..node })
+  id
+}
+
+/// Makes a list of the pending ids from `base` on.
+priv fn take_list(mut p: Parser, base: u64) -> u32 {
+  let id = p.lists.len().to_u32()
+  p.lists.push((p.pending.len() - base).to_u32())
+  for i in base..p.pending.len() { p.lists.push(p.pending[i]) }
+  p.pending.truncate(base)
+  id
+}
+
+priv fn push_text(mut p: Parser, start: u64, end: u64, extra: bool) -> u32 {
+  let id = p.texts.len().to_u32()
+  p.texts.push(Text { start: start.to_u32(), end: end.to_u32(), extra })
+  id
+}
+
+/// The text from `start` to here.
+priv fn text_from(mut p: Parser, start: u64) -> u32 {
+  let end = p.index
+  push_text(mut p, start, end, false)
+}
+
+/// Adds the source from `start` to here to `extra`.
+priv fn copy_source(mut p: Parser, start: u64) {
+  let end = std.num.min(p.index, p.length)
+  if start >= end { return }
+  // taken out while it is written, because the source is borrowed from `p` as well
+  let extra = std.mem.take(mut p.extra)
+  extra.push_bytes(p.source[start..end])
+  p.extra = move extra
+}
+
+// The parser itself.
+
+priv fn read_body(mut p: Parser, in_style: bool) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let base = p.pending.len()
+  loop {
+    allow_comment_or_whitespace(mut p, true, true)?
+    if in_style && matches(p, "</style") || p.index >= p.length { break }
+    let child = if peek(p, 0) == '@' { read_at_rule(mut p)? } else { read_rule(mut p)? }
+    p.pending.push(child)
+  }
+  take_list(mut p, base)
+}
+
+priv fn read_at_rule(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let start = p.index.to_u32()
+  expect(mut p, "@")?
+  let name = read_identifier(mut p)?
+  let prelude = read_value(mut p, true)?
+  let block = NONE
+  if peek(p, 0) == '{' {
+    block = read_block(mut p)?
+  } else {
+    expect(mut p, ";")?
+  }
+  push_node(mut p, Node { kind: .Atrule, start, end: 0, a: name, b: prelude, c: block })
+}
+
+priv fn read_rule(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let start = p.index.to_u32()
+  let prelude = read_selector_list(mut p, false)?
+  let block = read_block(mut p)?
+  push_node(mut p, Node { kind: .Rule, start, end: 0, a: prelude, b: block })
+}
+
+/// Whether the selector list that is being read ends here.
+priv fn at_list_end(p: Parser, inside_pseudo_class: bool) -> bool {
+  peek(p, 0) == if inside_pseudo_class { ')' } else { '{' }
+}
+
+priv fn read_selector_list(mut p: Parser, inside_pseudo_class: bool) -> u32 fails { runes.diagnostics.Diagnostic } {
+  enter(mut p)?
+  let base = p.pending.len()
+  allow_comment_or_whitespace(mut p, true, false)?
+  let start = p.index.to_u32()
+  while p.index < p.length {
+    let selector = read_selector(mut p, inside_pseudo_class)?
+    p.pending.push(selector)
+    let end = p.index
+    allow_comment_or_whitespace(mut p, true, false)?
+    if at_list_end(p, inside_pseudo_class) {
+      let children = take_list(mut p, base)
+      let id = push_node(mut p, Node { kind: .SelectorList, start, end: 0, a: children })
+      p.nodes[id.to_u64()].end = end.to_u32()
+      p.depth -= 1
+      return id
+    }
+    expect(mut p, ",")?
+    allow_comment_or_whitespace(mut p, true, false)?
+  }
+  fail unexpected_eof(p)
+}
+
+priv fn read_selector(mut p: Parser, inside_pseudo_class: bool) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let list_start = p.index.to_u32()
+  let base = p.pending.len()
+  // the relative selector that is being read
+  let start = list_start
+  let combinator = NONE
+  let selectors = base
+  while p.index < p.length {
+    let selector = read_simple_selector(mut p, inside_pseudo_class)?
+    if selector != NONE { p.pending.push(selector) }
+
+    let index = p.index
+    allow_comment_or_whitespace(mut p, false, false)?
+    let ends = peek(p, 0) == ',' || at_list_end(p, inside_pseudo_class)
+    // rewind, so the selector list sees the comments
+    p.index = index
+    if ends {
+      push_relative_selector(mut p, start, combinator, selectors)
+      let children = take_list(mut p, base)
+      return push_node(mut p, Node { kind: .ComplexSelector, start: list_start, end: 0, a: children })
+    }
+
+    let next = read_combinator(mut p)
+    if next != NONE {
+      if p.pending.len() > selectors {
+        let after = p.index
+        p.index = index
+        push_relative_selector(mut p, start, combinator, selectors)
+        p.index = after
+      }
+      start = p.nodes[next.to_u64()].start
+      combinator = next
+      selectors = p.pending.len()
+      allow_whitespace(mut p)
+      if peek(p, 0) == ',' || at_list_end(p, inside_pseudo_class) {
+        fail runes.diagnostics.errors.css_selector_invalid(here(p), here(p))
+      }
+    }
+  }
+  fail unexpected_eof(p)
+}
+
+priv fn push_relative_selector(mut p: Parser, start: u32, combinator: u32, selectors: u64) {
+  let children = take_list(mut p, selectors)
+  let id = push_node(mut p, Node { kind: .RelativeSelector, start, end: 0, a: children, b: combinator })
+  p.pending.push(id)
+}
+
+/// Returns `NONE` before a combinator.
+priv fn read_simple_selector(mut p: Parser, inside_pseudo_class: bool) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let start = p.index.to_u32()
+  let node = Node { kind: .NestingSelector, start, end: 0 }
+  if eat(mut p, "&") {
+    return push_node(mut p, node)
+  }
+  if eat(mut p, "*") {
+    node.kind = .TypeSelector
+    node.a = text_from(mut p, start.to_u64())
+    read_namespaced_name(mut p, mut node)?
+  } else if eat(mut p, "#") {
+    node.kind = .IdSelector
+    node.a = read_identifier(mut p)?
+  } else if eat(mut p, ".") {
+    node.kind = .ClassSelector
+    node.a = read_identifier(mut p)?
+  } else if eat(mut p, "::") {
+    node.kind = .PseudoElementSelector
+    node.a = read_identifier(mut p)?
+    node.b = read_arguments(mut p)?
+  } else if eat(mut p, ":") {
+    node.kind = .PseudoClassSelector
+    node.a = read_identifier(mut p)?
+    node.op = pseudo_class(p, node.a)
+    node.b = read_arguments(mut p)?
+  } else if eat(mut p, "[") {
+    node.kind = .AttributeSelector
+    allow_whitespace(mut p)
+    node.a = read_identifier(mut p)?
+    allow_whitespace(mut p)
+    node.op = read_matcher(mut p)
+    if node.op != .None {
+      allow_whitespace(mut p)
+      node.b = read_attribute_value(mut p)?
+    }
+    allow_whitespace(mut p)
+    let flags = p.index
+    while std.text.is_ascii_alpha(peek(p, 0)) { p.index += 1 }
+    if p.index > flags { node.c = text_from(mut p, flags) }
+    allow_whitespace(mut p)
+    expect(mut p, "]")?
+  } else {
+    // before the combinators, or the `+` in `+2n-1` would be one
+    let nth = if inside_pseudo_class { match_nth_of(p) } else { 0 }
+    let width = if nth > 0 { nth } else { match_percentage(p) }
+    if width > 0 {
+      node.kind = if nth > 0 { .Nth } else { .Percentage }
+      p.index += width
+      node.a = text_from(mut p, start.to_u64())
+    } else if match_combinator(p) != .None {
+      return NONE
+    } else {
+      node.kind = .TypeSelector
+      node.a = read_identifier(mut p)?
+      read_namespaced_name(mut p, mut node)?
+    }
+  }
+  push_node(mut p, node)
+}
+
+/// After a name, reads `|name`, which makes the first name a namespace.
+priv fn read_namespaced_name(mut p: Parser, mut node: Node) fails { runes.diagnostics.Diagnostic } {
+  if !eat(mut p, "|") { return }
+  node.b = node.a
+  let start = p.index
+  node.a = if eat(mut p, "*") { text_from(mut p, start) } else { read_identifier(mut p)? }
+}
+
+priv fn read_arguments(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  if !eat(mut p, "(") { return NONE }
+  let args = read_selector_list(mut p, true)?
+  expect(mut p, ")")?
+  args
+}
+
+priv fn pseudo_class(p: Parser, name: u32) -> Op {
+  let text = p.texts[name.to_u64()]
+  let start = text.start.to_u64()
+  let end = text.end.to_u64()
+  let name = if text.extra { p.extra.view_of()[start..end] } else { p.source[start..end] }
+  if name.eq("global") { .Global }
+  else if name.eq("is") { .Is }
+  else if name.eq("where") { .Where }
+  else if name.eq("has") { .Has }
+  else if name.eq("not") { .Not }
+  else if name.eq("root") { .Root }
+  else if name.eq("host") { .Host }
+  else { .None }
+}
+
+priv fn read_matcher(mut p: Parser) -> Op {
+  if eat(mut p, "=") { return .Equals }
+  let op: Op = match peek(p, 0) {
+    '~' => .Includes
+    '|' => .DashMatch
+    '^' => .Prefix
+    '$' => .Suffix
+    '*' => .Substring
+    _ => .None
+  }
+  if op == .None || peek(p, 1) != '=' { return .None }
+  p.index += 2
+  op
+}
+
+/// How many digits there are `ahead` of here.
+priv fn count_digits(p: Parser, ahead: u64) -> u64 {
+  let count = 0u64
+  while std.text.is_ascii_digit(peek(p, ahead + count)) { count += 1 }
+  count
+}
+
+priv fn count_space(p: Parser, ahead: u64) -> u64 {
+  let from = p.index + ahead
+  if from >= p.length { 0 } else { skip_space(p.source[..p.length], from) - from }
+}
+
+/// The width of a percentage here, or 0.
+priv fn match_percentage(p: Parser) -> u64 {
+  let width = count_digits(p, 0)
+  if width == 0 { return 0 }
+  if peek(p, width) == '.' {
+    let fraction = count_digits(p, width + 1)
+    if fraction > 0 { width += 1 + fraction }
+  }
+  if peek(p, width) == '%' { width + 1 } else { 0 }
+}
+
+/// The width of `even`, `odd` or `an+b` here, with a following `of`, or 0.
+///
+/// `of` needs whitespace before it, or it would be part of the number's unit. It needs none after it
+/// when the next character can't be part of a name.
+priv fn match_nth_of(p: Parser) -> u64 {
+  if matches(p, "even") { return match_nth_end(p, 4) }
+  if matches(p, "odd") { return match_nth_end(p, 3) }
+  let sign = if peek(p, 0) == '+' || peek(p, 0) == '-' { 1u64 } else { 0u64 }
+  let digits = count_digits(p, sign)
+  let width = sign + digits
+  if peek(p, width) | 0x20 != 'n' {
+    return if digits > 0 { match_nth_end(p, width) } else { 0 }
+  }
+  width += 1
+  let operator = width + count_space(p, width)
+  if peek(p, operator) == '+' || peek(p, operator) == '-' {
+    let number = operator + 1 + count_space(p, operator + 1)
+    let count = count_digits(p, number)
+    if count > 0 { width = number + count }
+  }
+  match_nth_end(p, width)
+}
+
+priv fn match_nth_end(p: Parser, width: u64) -> u64 {
+  let space = count_space(p, width)
+  let next = peek(p, width + space)
+  if next == ',' || next == ')' { return width }
+  let of = width + space
+  if space == 0 || next != 'o' || peek(p, of + 1) != 'f' { return 0 }
+  let after = count_space(p, of + 2)
+  if after > 0 { return of + 2 + after }
+  match peek(p, of + 2) {
+    '.' | '#' | '[' | '*' | ':' | '&' => of + 2
+    _ => 0
+  }
+}
+
+priv fn match_combinator(p: Parser) -> Op {
+  match peek(p, 0) {
+    '+' => .NextSibling
+    '~' => .LaterSibling
+    '>' => .Child
+    '|' if peek(p, 1) == '|' => .Column
+    _ => .None
+  }
+}
+
+/// Returns `NONE` if there is no combinator here.
+priv fn read_combinator(mut p: Parser) -> u32 {
+  let start = p.index
+  allow_whitespace(mut p)
+  let index = p.index
+  let op = match_combinator(p)
+  if op != .None {
+    p.index += if op == .Column { 2 } else { 1 }
+    let id = push_node(mut p, Node { kind: .Combinator, op, start: index.to_u32(), end: 0 })
+    allow_whitespace(mut p)
+    return id
+  }
+  if p.index == start { return NONE }
+  push_node(mut p, Node { kind: .Combinator, op: .Descendant, start: start.to_u32(), end: 0 })
+}
+
+priv fn read_block(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  enter(mut p)?
+  let start = p.index.to_u32()
+  let base = p.pending.len()
+  expect(mut p, "{")?
+  while p.index < p.length {
+    allow_comment_or_whitespace(mut p, true, false)?
+    if peek(p, 0) == '}' { break }
+    let item = read_block_item(mut p)?
+    p.pending.push(item)
+  }
+  expect(mut p, "}")?
+  p.depth -= 1
+  let children = take_list(mut p, base)
+  push_node(mut p, Node { kind: .Block, start, end: 0, a: children })
+}
+
+priv fn read_block_item(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  if peek(p, 0) == '@' { return read_at_rule(mut p)? }
+  // read ahead to see whether this is a declaration or a nested rule
+  let start = p.index
+  let _ = read_value(mut p, false)?
+  let is_rule = peek(p, 0) == '{'
+  p.index = start
+  if is_rule { read_rule(mut p)? } else { read_declaration(mut p)? }
+}
+
+priv fn read_declaration(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let start = p.index
+  while p.index < p.length && p.source[p.index] != ':' && space_at(p.source, p.index) == 0 { p.index += 1 }
+  let is_custom = p.source[start..p.index].starts_with("--")
+  let property = text_from(mut p, start)
+  allow_whitespace(mut p)
+  let _ = eat(mut p, ":")
+  let index = p.index
+  allow_whitespace(mut p)
+  let value = read_value(mut p, true)?
+  let text = p.texts[value.to_u64()]
+  if text.start == text.end && !is_custom {
+    fail runes.diagnostics.errors.css_empty_declaration(start.to_u32(), index.to_u32())
+  }
+  let id = push_node(mut p, Node { kind: .Declaration, start: start.to_u32(), end: 0, a: property, b: value })
+  if peek(p, 0) != '}' { expect(mut p, ";")? }
+  id
+}
+
+/// Reads up to `;`, `{` or `}` and gives the text without comments. With `keep` off it only moves,
+/// and returns `NONE`.
+priv fn read_value(mut p: Parser, keep: bool) -> u32 fails { runes.diagnostics.Diagnostic } {
+  // The text is the source from `start`. After a comment it is in `extra` from `base`, and then
+  // the source from `start`.
+  let start = p.index
+  let base = p.extra.len()
+  let in_extra = false
+  let first_comment = p.comments.len()
+  let in_url = false
+  let quote_mark: u8 = 0
+  while p.index < p.length {
+    p.index = VALUE_STOPS.find_first(p.source[..p.length], p.index) ?? p.length
+    let byte = peek(p, 0)
+    let plain = in_url || quote_mark != 0
+    match byte {
+      // the next character is plain text, whatever it is
+      '\\' => p.index += 1
+      '"' | '\'' => quote_mark = if quote_mark == 0 { byte } else if quote_mark == byte { 0 } else { quote_mark }
+      ')' => in_url = false
+      '(' => {
+        if in_extra {
+          copy_source(mut p, start)
+          start = p.index
+          if ends_with_url(p.extra.view_of()[base..]) { in_url = true }
+        } else if ends_with_url(p.source[start..p.index]) {
+          in_url = true
+        }
+      }
+      ';' | '{' | '}' if !plain => {
+        if keep { return finish_value(mut p, start, base, in_extra, first_comment) }
+        p.extra.truncate(base)
+        return NONE
+      }
+      '/' if !plain && peek(p, 1) == '*' => {
+        copy_source(mut p, start)
+        in_extra = true
+        let comment = read_comment(mut p)?
+        if keep { p.comments.push(Comment { at: p.extra.len().to_u32(), ..comment }) }
+        start = p.index
+        continue
+      }
+      _ => {}
+    }
+    p.index += 1
+  }
+  fail unexpected_eof(p)
+}
+
+priv fn finish_value(mut p: Parser, start: u64, base: u64, in_extra: bool, first_comment: u64) -> u32 {
+  if !in_extra {
+    let from = skip_space(p.source[..p.index], start)
+    return push_text(mut p, from, trim_end(p.source, from, p.index), false)
+  }
+  copy_source(mut p, start)
+  let from = skip_space(p.extra, base)
+  let end = trim_end(p.extra, from, p.extra.len())
+  let value = push_text(mut p, from, end, true)
+  for i in first_comment..p.comments.len() {
+    p.comments[i].value = value
+    if p.comments[i].at < from.to_u32() { p.comments[i].at = from.to_u32() }
+  }
+  value
+}
+
+priv fn ends_with_url(text: [u8]) -> bool {
+  let end = text.len()
+  end >= 3 && std.bytes.eq_ignore_ascii_case(text, end - 3, end, "url")
+}
+
+/// Reads a value that may be quoted, such as `foo`, `'foo bar'` or `"foo bar"`.
+priv fn read_attribute_value(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let quote_mark = peek(p, 0)
+  let quoted = quote_mark == '"' || quote_mark == '\''
+  if quoted { p.index += 1 }
+  let start = p.index
+  let escaped = false
+  while p.index < p.length {
+    let byte = p.source[p.index]
+    let closes = if quoted { byte == quote_mark } else { byte == ']' || space_at(p.source, p.index) > 0 }
+    if escaped {
+      escaped = false
+    } else if byte == '\\' {
+      escaped = true
+    } else if closes {
+      let from = skip_space(p.source[..p.index], start)
+      let value = push_text(mut p, from, trim_end(p.source, from, p.index), false)
+      if quoted { p.index += 1 }
+      return value
+    }
+    p.index += 1
+  }
+  fail unexpected_eof(p)
+}
+
+/// Reads a name and decodes the escapes that stand for a code point. Other escapes stay as they are.
+priv fn read_identifier(mut p: Parser) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let start = p.index
+  if std.text.is_ascii_digit(peek(p, if peek(p, 0) == '-' { 1 } else { 0 })) {
+    fail runes.diagnostics.errors.css_expected_identifier(here(p), here(p))
+  }
+  let base = p.extra.len()
+  let in_extra = false
+  // the part of the name from here is not in `extra` yet
+  let from = start
+  while p.index < p.length {
+    let byte = p.source[p.index]
+    if byte == '\\' {
+      let digits = 0u64
+      while digits < 6 && std.enc.hex_nibble(peek(p, digits + 1)) is .Some(_) { digits += 1 }
+      if digits == 0 {
+        // the character after the backslash, whatever it is
+        p.index += 1 + if p.index + 1 < p.length { runes.js.decode(p.source, p.index + 1).width } else { 1 }
+      } else {
+        if !in_extra {
+          // keeps half a surrogate pair at the end of an older text from joining with this one
+          p.extra.push(0)
+          base += 1
+          in_extra = true
+        }
+        copy_source(mut p, from)
+        read_escape(mut p, digits)?
+        from = p.index
+      }
+    } else if std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_' {
+      p.index += 1
+    } else {
+      let scalar = runes.js.decode(p.source, p.index)
+      if scalar.value < 160 { break }
+      p.index += scalar.width
+    }
+  }
+  if p.index == start { fail runes.diagnostics.errors.css_expected_identifier(here(p), here(p)) }
+  if !in_extra { return text_from(mut p, start) }
+  copy_source(mut p, from)
+  push_text(mut p, base, p.extra.len(), true)
+}
+
+/// Decodes a backslash and `digits` hexadecimal digits. A decoded backslash stays escaped.
+priv fn read_escape(mut p: Parser, digits: u64) fails { runes.diagnostics.Diagnostic } {
+  let code = 0u32
+  for i in 1..=digits { code = code << 4 | (std.enc.hex_nibble(peek(p, i)) ?? 0).to_u32() }
+  // JavaScript has no character for this, so Svelte stops with an internal error
+  if code > 0x10_ffff { fail unsupported("Invalid code point $code", here(p)) }
+  p.index += 1 + digits
+  p.index += if matches(p, "\r\n") { 2 } else if p.index < p.length { space_at(p.source, p.index) } else { 0 }
+  // a backslash stays escaped, and `push_scalar` joins the halves of a surrogate pair
+  if code == '\\' { p.extra.push('\\') }
+  runes.js.push_scalar(mut p.extra, code)
+}
+
+priv fn allow_comment_or_whitespace(mut p: Parser, keep: bool, top_level: bool) fails { runes.diagnostics.Diagnostic } {
+  allow_whitespace(mut p)
+  loop {
+    if matches(p, "/*") {
+      let comment = read_comment(mut p)?
+      if keep { p.comments.push(comment) }
+    } else if top_level && (eat(mut p, "<!--") || eat(mut p, "-->")) {
+      // these are no comments in CSS, but tokens that are ignored at the top level
+    } else {
+      break
+    }
+    allow_whitespace(mut p)
+  }
+}
+
+priv fn read_comment(mut p: Parser) -> Comment fails { runes.diagnostics.Diagnostic } {
+  let start = p.index.to_u32()
+  expect(mut p, "/*")?
+  if p.index >= p.length && !p.loose { fail unexpected_eof(p) }
+  p.index = std.bytes.find(p.source, p.index, p.length, "*/")
+  expect(mut p, "*/")?
+  Comment { start, end: p.index.to_u32() }
+}

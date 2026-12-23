@@ -1,0 +1,215 @@
+namespace runes.js
+
+@derive(Copy)
+priv struct Frame {
+  context: Context
+  positions: Positions
+  label_base: u64
+}
+
+priv fn enter_function(mut p: Parser, context: Context) -> Frame {
+  let frame = Frame { context: p.context, positions: take_positions(mut p), label_base: p.label_base }
+  p.context = context
+  p.label_base = p.labels.len()
+  enter_scope(mut p, true)
+  frame
+}
+
+priv fn leave_function(mut p: Parser, frame: Frame) {
+  exit_scope(mut p)
+  p.labels.truncate(p.label_base)
+  p.label_base = frame.label_base
+  p.context = frame.context
+  put_positions(mut p, frame.positions)
+}
+
+priv fn function_context(p: Parser, generator: bool, asynchronous: bool) -> Context {
+  Context {
+    strict: p.context.strict,
+    module: p.context.module,
+    function: true,
+    generator,
+    asynchronous,
+    new_target: true,
+  }
+}
+
+priv fn function_flags(generator: bool, asynchronous: bool) -> u16 {
+  (if generator { FLAG_GENERATOR } else { 0 }) | (if asynchronous { FLAG_ASYNC } else { 0 })
+}
+
+priv fn parse_function_expression(mut p: Parser, start: u32, asynchronous: bool) -> u32 fails { Bail } {
+  advance(mut p)?
+  let generator = eat(mut p, .Star)?
+  let context = function_context(p, generator, asynchronous)
+  let id = if at(p, .LeftParen) {
+    NONE
+  } else {
+    let outer = p.context
+    p.context = context
+    let id = parse_binding_identifier(mut p)?
+    p.context = outer
+    id
+  }
+  parse_function_rest(mut p, .FunctionExpression, start, id, function_flags(generator, asynchronous), context)?
+}
+
+priv fn parse_function_declaration(mut p: Parser, start: u32, asynchronous: bool, optional: bool, plain: bool) -> u32 fails { Bail } {
+  expect(mut p, .Function)?
+  let generator = at(p, .Star)
+  if generator {
+    if plain { report_token(mut p, "generator cannot be declared here") }
+    advance(mut p)?
+  }
+  let id = if optional && at(p, .LeftParen) {
+    NONE
+  } else {
+    let id = parse_binding_identifier(mut p)?
+    let simple = !p.context.strict && !generator && !asynchronous
+    let binding: Binding = if simple { .Function } else if functions_are_vars(p) { .Var } else { .Lexical }
+    let name = node_at(p, id)
+    declare(mut p, name.a, binding, name.span)
+    id
+  }
+  let context = function_context(p, generator, asynchronous)
+  parse_function_rest(mut p, .FunctionDeclaration, start, id, function_flags(generator, asynchronous), context)?
+}
+
+priv fn parse_function_rest(mut p: Parser, kind: NodeKind, start: u32, id: u32, flags: u16, context: Context) -> u32 fails { Bail } {
+  let frame = enter_function(mut p, context)
+  let b = parse_parameters(mut p)?
+  check_parameter_expressions(mut p)
+  let c = parse_function_body(mut p, id, b, flags & FLAG_METHOD != 0)?
+  let strict: u16 = if p.context.strict { FLAG_STRICT } else { 0 }
+  leave_function(mut p, frame)
+  let span = since(p, start)
+  push_node(mut p, Node { kind, flags: flags | strict, span, a: id, b, c })
+}
+
+priv fn parse_parameters(mut p: Parser) -> u32 fails { Bail } {
+  expect(mut p, .LeftParen)?
+  let mark = p.pending.len()
+  while !at(p, .RightParen) {
+    let rest = at(p, .Ellipsis)
+    let id = if rest { parse_rest(mut p, false)? } else { parse_binding_element(mut p)? }
+    p.pending.push(id)
+    if rest || !eat(mut p, .Comma)? { break }
+  }
+  expect(mut p, .RightParen)?
+  take_list(mut p, mark)
+}
+
+priv fn is_simple(p: Parser, parameters: u32) -> bool {
+  for i in 0..list_length(p, parameters) {
+    if node_at(p, list_item(p, parameters, i)).kind != .Identifier { return false }
+  }
+  true
+}
+
+priv fn declare_parameters(mut p: Parser, names: Vec<u32>) -> u32 {
+  let scope = p.scopes[p.scopes.len() - 1].id
+  let duplicate = NONE
+  for name in names {
+    let node = node_at(p, name)
+    if bound_in(p, scope, node.a) != 0 && duplicate == NONE { duplicate = name }
+    declare(mut p, node.a, .Parameter, node.span)
+  }
+  duplicate
+}
+
+priv fn parameter_names(p: Parser, parameters: u32) -> Vec<u32> {
+  let names: Vec<u32> = []
+  for i in 0..list_length(p, parameters) { collect_names(p, list_item(p, parameters, i), mut names) }
+  names
+}
+
+priv fn check_parameters(mut p: Parser, names: Vec<u32>, duplicate: u32, unique: bool, was_strict: bool) {
+  if duplicate != NONE && (unique || p.context.strict) { report_node(mut p, duplicate, "duplicate parameter name") }
+  if !p.context.strict { return }
+  for name in names {
+    check_strict_name(mut p, name, was_strict)
+  }
+}
+
+priv fn check_strict_name(mut p: Parser, id: u32, was_strict: bool) {
+  let node = node_at(p, id)
+  check_binding_name(mut p, id)
+  if !was_strict && node.a != ATOM_AWAIT { check_identifier(mut p, node.a, node.span) }
+}
+
+priv fn parse_function_body(mut p: Parser, id: u32, parameters: u32, unique: bool) -> u32 fails { Bail } {
+  let start = p.token.start
+  let simple = is_simple(p, parameters)
+  let names = parameter_names(p, parameters)
+  let duplicate = declare_parameters(mut p, names)
+  let was_strict = p.context.strict
+  expect(mut p, .LeftBrace)?
+  let mark = p.pending.len()
+  parse_directives(mut p, simple)?
+  check_parameters(mut p, names, duplicate, unique || !simple, was_strict)
+  if p.context.strict && id != NONE { check_strict_name(mut p, id, was_strict) }
+  parse_statement_list(mut p)
+  expect(mut p, .RightBrace)?
+  let a = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Block, span, a })
+}
+
+priv fn parse_directives(mut p: Parser, simple: bool) fails { Bail } {
+  let octal = NO_POSITION
+  while at(p, .String) {
+    let token = p.token
+    let id = parse_statement(mut p, .List)?
+    p.pending.push(id)
+    let node = node_at(p, id)
+    if node.kind != .ExpressionStatement { return }
+    let expression = node_at(p, node.a)
+    if expression.kind != .String || expression.has(FLAG_PARENTHESIZED) { return }
+    p.nodes[id.to_u64()].flags |= FLAG_DIRECTIVE
+    if token.flags & TOKEN_OCTAL != 0 && octal == NO_POSITION { octal = token.start }
+    if p.source.view_of()[token.start.to_u64() + 1..token.end.to_u64() - 1].eq("use strict") {
+      p.context.strict = true
+      if !simple { report(mut p, token.start, token.end, "`use strict` is not allowed with non-simple parameters") }
+      if octal != NO_POSITION { report(mut p, octal, octal + 1, "legacy octal is not allowed in strict mode") }
+    }
+  }
+}
+
+priv fn parse_arrow(mut p: Parser, start: u32, parameters: u32, asynchronous: bool, no_in: bool) -> u32 fails { Bail } {
+  advance(mut p)?
+  let frame = enter_function(mut p, Context { function: true, generator: false, asynchronous, static_block: false, ..p.context })
+  let expression = !at(p, .LeftBrace)
+  let c = if expression {
+    let names = parameter_names(p, parameters)
+    let duplicate = declare_parameters(mut p, names)
+    check_parameters(mut p, names, duplicate, true, true)
+    parse_assign(mut p, no_in)?
+  } else {
+    parse_function_body(mut p, NONE, parameters, true)?
+  }
+  let strict: u16 = if p.context.strict { FLAG_STRICT } else { 0 }
+  let await_name_at = p.await_name_at
+  leave_function(mut p, frame)
+  if p.await_name_at == NO_POSITION { p.await_name_at = await_name_at }
+  let flags = strict | function_flags(false, asynchronous) | (if expression { FLAG_EXPRESSION } else { 0 })
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Arrow, flags, span, b: parameters, c })
+}
+
+priv fn parse_method(mut p: Parser, modifiers: Modifiers, constructor: bool, derived: bool) -> u32 fails { Bail } {
+  let start = p.token.start
+  let context = Context {
+    super_property: true,
+    super_call: constructor && derived,
+    ..function_context(p, modifiers.generator, modifiers.asynchronous)
+  }
+  let flags = FLAG_METHOD | function_flags(modifiers.generator, modifiers.asynchronous) | (if derived { FLAG_DERIVED } else { 0 })
+  let id = parse_function_rest(mut p, .FunctionExpression, start, NONE, flags, context)?
+  let parameters = node_at(p, id).b
+  let count = list_length(p, parameters)
+  if modifiers.op == .Get && count != 0 { report_node(mut p, id, "getter cannot have parameters") }
+  if modifiers.op == .Set && (count != 1 || node_at(p, list_item(p, parameters, 0)).kind == .Rest) {
+    report_node(mut p, id, "setter must have exactly one parameter")
+  }
+  id
+}

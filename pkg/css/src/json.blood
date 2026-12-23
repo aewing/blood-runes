@@ -1,0 +1,221 @@
+// The public syntax tree, with the keys in the order that Svelte has them.
+namespace runes.css
+
+priv struct Input {
+  tree: view Tree
+  source: view [u8]
+  offsets: view [u32]
+  /// `parseCss` leaves the empty analysis fields in its result, and `parse` removes them.
+  metadata: bool
+}
+
+/// Writes the `StyleSheet` node of `parse(source, { modern: true })`. `offsets` has the UTF-16 offset
+/// of every byte. The attributes of the `<style>` tag and the HTML comment before it belong to the
+/// template, so the callbacks write their values.
+pub fn Tree.write_json(
+  tree: Tree,
+  source: [u8],
+  mut w: std.json.Writer,
+  offsets: [u32],
+  attributes: (mut std.json.Writer) -> (),
+  comment: (mut std.json.Writer) -> (),
+) {
+  let input = Input { tree, source, offsets, metadata: false }
+  let root = tree.node(tree.root)
+  w.begin_object()
+  w.field_str("type", "StyleSheet")
+  write_span(input, mut w, root.start, root.end)
+  w.key("attributes")
+  attributes(mut w)
+  write_children(input, mut w, "children", root.a)
+  write_comments(input, mut w)
+  w.key("content")
+  w.begin_object()
+  write_span(input, mut w, tree.content_start, tree.content_end)
+  write_text(mut w, "styles", source[tree.content_start.to_u64()..tree.content_end.to_u64()])
+  w.key("comment")
+  comment(mut w)
+  w.end_object()
+  w.end_object()
+}
+
+/// Writes the `StyleSheetFile` node that `parseCss` returns.
+pub fn Tree.write_file_json(tree: Tree, source: [u8], mut w: std.json.Writer, offsets: [u32]) {
+  let input = Input { tree, source, offsets, metadata: true }
+  let root = tree.node(tree.root)
+  w.begin_object()
+  w.field_str("type", "StyleSheetFile")
+  write_span(input, mut w, root.start, root.end)
+  write_children(input, mut w, "children", root.a)
+  write_comments(input, mut w)
+  w.end_object()
+}
+
+priv fn write_span(input: Input, mut w: std.json.Writer, start: u32, end: u32) {
+  w.field_u64("start", input.offsets[start.to_u64()].to_u64())
+  w.field_u64("end", input.offsets[end.to_u64()].to_u64())
+}
+
+priv fn write_text(mut w: std.json.Writer, key: str, text: [u8]) {
+  w.key(key)
+  try { w.str(text.to_str()?) } catch { std.Malformed { .. } => write_broken_text(mut w, text) }
+}
+
+/// Writes text that has half a surrogate pair from an escape, which only a JSON escape can express.
+@cold
+priv fn write_broken_text(mut w: std.json.Writer, text: [u8]) {
+  let json = std.bytes.Bytes.new()
+  json.push_byte('"')
+  let from: u64 = 0
+  for i in 0..text.len() {
+    if text[i] != 0xed || text[i + 1] < 0xa0 { continue }
+    push_unquoted(mut json, text[from..i])
+    json.push_str("\\u")
+    json.push_hex(0xd000 | (text[i + 1] & 0x3f).to_u64() << 6 | (text[i + 2] & 0x3f).to_u64(), 4, .Lower)
+    from = i + 3
+  }
+  push_unquoted(mut json, text[from..])
+  json.push_byte('"')
+  w.raw(std.text.from_utf8_lossy(json)) ?? w.null()
+}
+
+priv fn push_unquoted(mut json: std.bytes.Bytes, text: [u8]) {
+  let quoted = std.bytes.Bytes.new()
+  std.json.push_str(mut quoted, std.text.from_utf8_lossy(text))
+  json.push_bytes(quoted.view_of()[1..quoted.len() - 1])
+}
+
+priv fn write_name(input: Input, mut w: std.json.Writer, key: str, id: u32) {
+  if id == NONE { w.field_null(key) } else { write_text(mut w, key, input.tree.text(input.source, id)) }
+}
+
+priv fn write_child(input: Input, mut w: std.json.Writer, key: str, id: u32) {
+  w.key(key)
+  if id == NONE { w.null() } else { write_node(input, mut w, id) }
+}
+
+priv fn write_children(input: Input, mut w: std.json.Writer, key: str, list: u32) {
+  w.key(key)
+  w.begin_array()
+  for id in input.tree.list(list) { write_node(input, mut w, id) }
+  w.end_array()
+}
+
+priv fn write_comments(input: Input, mut w: std.json.Writer) {
+  w.key("comments")
+  w.begin_array()
+  for comment in input.tree.comments {
+    w.begin_object()
+    w.field_str("type", "CSSComment")
+    write_text(mut w, "value", input.source[comment.start.to_u64() + 2..comment.end.to_u64() - 2])
+    write_span(input, mut w, comment.start, comment.end)
+    if comment.value != NONE {
+      let value = input.tree.texts[comment.value.to_u64()]
+      w.field_u64("position", utf16_length(input.tree.extra[value.start.to_u64()..comment.at.to_u64()]))
+    }
+    w.end_object()
+  }
+  w.end_array()
+}
+
+priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
+  let node = input.tree.node(id)
+  w.begin_object()
+  w.field("type", node.kind)
+  match node.kind {
+    .Rule => {
+      write_child(input, mut w, "prelude", node.a)
+      write_child(input, mut w, "block", node.b)
+      write_span(input, mut w, node.start, node.end)
+      if input.metadata {
+        w.key("metadata")
+        w.begin_object()
+        w.field_null("parent_rule")
+        w.field_bool("has_local_selectors", false)
+        w.field_bool("has_global_selectors", false)
+        w.field_bool("is_global_block", false)
+        w.end_object()
+      }
+    }
+    .Atrule => {
+      write_span(input, mut w, node.start, node.end)
+      write_name(input, mut w, "name", node.a)
+      write_name(input, mut w, "prelude", node.b)
+      write_child(input, mut w, "block", node.c)
+    }
+    .Block | .SelectorList => {
+      write_span(input, mut w, node.start, node.end)
+      write_children(input, mut w, "children", node.a)
+    }
+    .Declaration => {
+      write_span(input, mut w, node.start, node.end)
+      write_name(input, mut w, "property", node.a)
+      write_name(input, mut w, "value", node.b)
+    }
+    .ComplexSelector => {
+      write_span(input, mut w, node.start, node.end)
+      write_children(input, mut w, "children", node.a)
+      if input.metadata {
+        w.key("metadata")
+        w.begin_object()
+        w.field_null("rule")
+        w.field_bool("is_global", false)
+        w.field_bool("used", false)
+        w.end_object()
+      }
+    }
+    .RelativeSelector => {
+      write_child(input, mut w, "combinator", node.b)
+      write_children(input, mut w, "selectors", node.a)
+      write_span(input, mut w, node.start, node.end)
+      if input.metadata {
+        w.key("metadata")
+        w.begin_object()
+        w.field_bool("is_global", false)
+        w.field_bool("is_global_like", false)
+        w.field_bool("scoped", false)
+        w.end_object()
+      }
+    }
+    .Combinator => {
+      w.field_str("name", node.op.text())
+      write_span(input, mut w, node.start, node.end)
+    }
+    .TypeSelector => {
+      write_name(input, mut w, "name", node.a)
+      if node.b != NONE { write_name(input, mut w, "namespace", node.b) }
+      write_span(input, mut w, node.start, node.end)
+    }
+    .IdSelector | .ClassSelector => {
+      write_name(input, mut w, "name", node.a)
+      write_span(input, mut w, node.start, node.end)
+    }
+    .PseudoElementSelector => {
+      write_name(input, mut w, "name", node.a)
+      write_span(input, mut w, node.start, node.end)
+      if node.b != NONE { write_child(input, mut w, "args", node.b) }
+    }
+    .PseudoClassSelector => {
+      write_name(input, mut w, "name", node.a)
+      write_child(input, mut w, "args", node.b)
+      write_span(input, mut w, node.start, node.end)
+    }
+    .AttributeSelector => {
+      write_span(input, mut w, node.start, node.end)
+      write_name(input, mut w, "name", node.a)
+      if node.op == .None { w.field_null("matcher") } else { w.field_str("matcher", node.op.text()) }
+      write_name(input, mut w, "value", node.b)
+      write_name(input, mut w, "flags", node.c)
+    }
+    .Percentage | .Nth => {
+      write_name(input, mut w, "value", node.a)
+      write_span(input, mut w, node.start, node.end)
+    }
+    .NestingSelector => {
+      w.field_str("name", "&")
+      write_span(input, mut w, node.start, node.end)
+    }
+    .None | .StyleSheet => {}
+  }
+  w.end_object()
+}

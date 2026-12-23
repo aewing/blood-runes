@@ -1,0 +1,80 @@
+namespace runes.js
+
+priv fn describe_scopes(source: str, options: Options) -> str {
+  let tree = parse(source, options).tree
+  let result = analyze(tree)
+  let text = ""
+  for i in 1..result.scopes.len() {
+    let scope = result.scopes[i]
+    let part = "${scope.kind}"
+    let id = scope.first
+    while id != 0 {
+      let variable = result.variables[id.to_u64()]
+      let name = std.text.from_utf8_lossy(tree.text(variable.name))
+      let captured = if variable.captured { "*" } else { "" }
+      part.push(" $name:${variable.kind}$captured")
+      id = variable.next
+    }
+    if !text.is_empty() { text.push("; ") }
+    text.push(part)
+  }
+  text.replace("ScopeKind.", "").replace("VariableKind.", "")
+}
+
+priv fn describe_uses(source: str, name: str) -> str {
+  let tree = parse(source, Options {}).tree
+  let result = analyze(tree)
+  let text = ""
+  for i in 0..tree.nodes.len() {
+    let node = tree.nodes[i]
+    if node.kind != .Identifier || !tree.text(node.a).eq(name) || !result.references.contains(i.to_u32()) { continue }
+    let found = result.references.get(i.to_u32()) ?? Resolution {}
+    let kind = result.variables[found.variable.to_u64()].kind
+    if !text.is_empty() { text.push(" ") }
+    text.push("${node.span.start}:$kind${if found.dynamic { "?" } else { "" }}")
+  }
+  text.replace("ScopeKind.", "").replace("VariableKind.", "")
+}
+
+test "scopes and captures" {
+  let cases = [
+    ("var a; let b; const c = 1", "Script a:Var b:Let c:Const"),
+    ("function f(a) { return () => a }", "Script f:Function; Function a:Parameter*; Function"),
+    ("(function f() { f; () => f })", "Script; FunctionName f:FunctionName*; Function; Function"),
+    ("function f(a = 1) { var a }", "Script f:Function; Function a:Parameter; Body a:Var"),
+    ("{ var a; let b }", "Script a:Var; Block b:Let"),
+    ("for (let i of i) { () => i }", "Script; For i:Let*; Block; Function"),
+    ("try {} catch (e) { var e }", "Script e:Var; Block; Catch e:Catch; Block"),
+    ("function f() { () => arguments }", "Script f:Function; Function arguments:Arguments*; Function"),
+    ("class A { b = A; static { var c } }", "Script A:Class; Class A:ClassName*; Initializer; Initializer c:Var"),
+    ("function f(a) { eval('') }", "Script f:Function*; Function a:Parameter* arguments:Arguments*"),
+    ("{ function f() {} }", "Script f:Var; Block f:BlockFunction; Function"),
+    ("let f; { function f() {} }", "Script f:Let; Block f:BlockFunction; Function"),
+    ("'use strict'; { function f() {} }", "Script; Block f:BlockFunction; Function"),
+    ("function g(f) { { function f() {} } }", "Script g:Function; Function f:Parameter; Block f:BlockFunction; Function"),
+  ]
+  for case in cases {
+    assert describe_scopes(case.0, Options {}) == case.1
+  }
+  assert describe_scopes("import a, { b as c } from 'd'; export { a }", Options { kind: .Module }) == "Module a:Import c:Import"
+}
+
+test "name resolution" {
+  let cases = [
+    ("a; ({ a: 1 }).a", "0:None"),
+    ("with (a) a", "6:None 9:None?"),
+    ("let a; function f() { eval(''); a }", "4:Let 32:Let?"),
+    ("let a; function f() { 'use strict'; eval(''); a }", "4:Let 46:Let"),
+    ("let a; eval?.(''); a", "4:Let 19:Let"),
+    ("try {} catch (a) { var a = 1 }", "14:Catch 23:Catch"),
+  ]
+  for case in cases {
+    assert describe_uses(case.0, "a") == case.1
+  }
+}
+
+test "functions record how they use this" {
+  let result = analyze(parse("function f() { () => this }", Options {}).tree)
+  assert result.scopes[2].flags == SCOPE_THIS | SCOPE_THIS_CAPTURED
+  assert result.scopes[3].flags == SCOPE_ARROW
+}

@@ -1,0 +1,8 @@
+/// The WebAssembly module behind the npm package: bytes in, bytes out, no host imports.
+Package {
+    name: "runes.wasm"
+    src: "src"
+    entry: "runes.wasm.root"
+    caps: []
+    ffi: Ffi { symbols: ["runes_*"] }
+}

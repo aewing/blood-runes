@@ -1,0 +1,267 @@
+namespace runes.js
+
+priv fn is_well_formed(text: [u8]) -> bool {
+  for i in 1..std.num.max(text.len(), 1) {
+    if text[i - 1] == 0xed && text[i] >= 0xa0 { return false }
+  }
+  true
+}
+
+priv fn parse_module_name(mut p: Parser) -> u32 fails { Bail } {
+  if !at(p, .String) { return parse_property_identifier(mut p)? }
+  let atom = p.token.atom
+  if !is_well_formed(p.atoms.text(atom)) { report_token(mut p, "module export name must be well-formed unicode") }
+  parse_literal(mut p)?
+}
+
+priv fn parse_module_source(mut p: Parser) -> u32 fails { Bail } {
+  if !at(p, .String) {
+    let found = describe_token(p)
+    report_token(mut p, "expected a module specifier, found $found")
+    fail Bail {}
+  }
+  parse_literal(mut p)?
+}
+
+priv fn parse_attributes(mut p: Parser) -> u32 fails { Bail } {
+  if !eat(mut p, .With)? { return 0 }
+  expect(mut p, .LeftBrace)?
+  let mark = p.pending.len()
+  let seen: Vec<u32> = []
+  while !at(p, .RightBrace) {
+    let start = p.token.start
+    let a = if at(p, .String) { parse_literal(mut p)? } else { parse_property_identifier(mut p)? }
+    let atom = node_at(p, a).a
+    if seen.contains(atom) { report_node(mut p, a, "duplicate import attribute") }
+    seen.push(atom)
+    expect(mut p, .Colon)?
+    if !at(p, .String) {
+      report_token(mut p, "import attribute must be a string")
+      fail Bail {}
+    }
+    let b = parse_literal(mut p)?
+    let span = since(p, start)
+    let id = push_node(mut p, Node { kind: .ImportAttribute, span, a, b })
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? { break }
+  }
+  expect(mut p, .RightBrace)?
+  take_list(mut p, mark)
+}
+
+priv fn parse_import_binding(mut p: Parser) -> u32 fails { Bail } {
+  let id = parse_binding_identifier(mut p)?
+  declare_pattern(mut p, id, .Lexical)
+  id
+}
+
+priv fn parse_import(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.token.start
+  let mark = p.pending.len()
+  advance(mut p)?
+  if !at(p, .String) {
+    parse_import_clause(mut p)?
+    expect_name(mut p, ATOM_FROM)?
+  }
+  let a = take_list(mut p, mark)
+  let b = parse_module_source(mut p)?
+  let c = parse_attributes(mut p)?
+  semicolon(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Import, span, a, b, c })
+}
+
+priv fn parse_import_clause(mut p: Parser) fails { Bail } {
+  if at(p, .Identifier) {
+    let start = p.token.start
+    let a = parse_import_binding(mut p)?
+    let span = since(p, start)
+    let id = push_node(mut p, Node { kind: .ImportDefault, span, a })
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? { return }
+  }
+  let start = p.token.start
+  if eat(mut p, .Star)? {
+    expect_name(mut p, ATOM_AS)?
+    let a = parse_import_binding(mut p)?
+    let span = since(p, start)
+    let id = push_node(mut p, Node { kind: .ImportNamespace, span, a })
+    p.pending.push(id)
+    return
+  }
+  expect(mut p, .LeftBrace)?
+  while !at(p, .RightBrace) {
+    let id = parse_import_specifier(mut p)?
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? { break }
+  }
+  expect(mut p, .RightBrace)?
+}
+
+priv fn parse_import_specifier(mut p: Parser) -> u32 fails { Bail } {
+  let token = p.token
+  let a = parse_module_name(mut p)?
+  let b = if eat_name(mut p, ATOM_AS)? {
+    parse_import_binding(mut p)?
+  } else {
+    if token.kind != .Identifier {
+      report(mut p, token.start, token.end, "import must be renamed to a valid binding with `as`")
+      fail Bail {}
+    }
+    check_identifier(mut p, token.atom, Span { start: token.start, end: token.end })
+    let id = push_node(mut p, node_at(p, a))
+    declare_pattern(mut p, id, .Lexical)
+    id
+  }
+  let span = since(p, token.start)
+  push_node(mut p, Node { kind: .ImportSpecifier, span, a, b })
+}
+
+priv fn add_export(mut p: Parser, atom: u32, span: Span) {
+  if p.exports.contains(atom) {
+    let name = std.text.from_utf8_lossy(p.atoms.text(atom))
+    report(mut p, span.start, span.end, "`$name` has already been exported")
+  }
+  p.exports.insert(atom, true)
+}
+
+priv fn finish_exports(mut p: Parser) {
+  let unresolved = std.mem.take(mut p.unresolved_exports)
+  // A component script may export snippets, which its template declares.
+  if p.component { return }
+  for name in unresolved {
+    if bound_in(p, 1, name.atom) == 0 {
+      let text = std.text.from_utf8_lossy(p.atoms.text(name.atom))
+      report(mut p, name.span.start, name.span.end, "exported name `$text` is not defined")
+    }
+  }
+}
+
+priv fn parse_export(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.token.start
+  advance(mut p)?
+  match p.token.kind {
+    .Star => parse_export_all(mut p, start)?
+    .Default => parse_export_default(mut p, start)?
+    .LeftBrace => parse_export_list(mut p, start)?
+    _ => parse_export_declaration(mut p, start)?
+  }
+}
+
+priv fn parse_export_all(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  advance(mut p)?
+  let a = if eat_name(mut p, ATOM_AS)? {
+    let id = parse_module_name(mut p)?
+    let node = node_at(p, id)
+    add_export(mut p, node.a, node.span)
+    id
+  } else {
+    NONE
+  }
+  expect_name(mut p, ATOM_FROM)?
+  let b = parse_module_source(mut p)?
+  let c = parse_attributes(mut p)?
+  semicolon(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExportAll, span, a, b, c })
+}
+
+priv fn parse_export_default(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let token = p.token
+  add_export(mut p, token.atom, Span { start: token.start, end: token.end })
+  advance(mut p)?
+  let inner = p.token.start
+  let a = match p.token.kind {
+    .Function => parse_function_declaration(mut p, inner, false, true, false)?
+    .Class => parse_class(mut p, inner, .ClassDeclaration, true)?
+    _ => {
+      let next = if at_name(p, ATOM_ASYNC) { peek(mut p) } else { p.token }
+      if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
+        advance(mut p)?
+        parse_function_declaration(mut p, inner, true, true, false)?
+      } else {
+        let value = parse_assign(mut p, false)?
+        semicolon(mut p)?
+        value
+      }
+    }
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExportDefault, span, a })
+}
+
+priv fn parse_export_list(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  advance(mut p)?
+  let mark = p.pending.len()
+  let locals: Vec<Token> = []
+  while !at(p, .RightBrace) {
+    let token = p.token
+    let a = parse_module_name(mut p)?
+    let b = if eat_name(mut p, ATOM_AS)? { parse_module_name(mut p)? } else { push_node(mut p, node_at(p, a)) }
+    let exported = node_at(p, b)
+    add_export(mut p, exported.a, exported.span)
+    locals.push(token)
+    let span = since(p, token.start)
+    let id = push_node(mut p, Node { kind: .ExportSpecifier, span, a, b })
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? { break }
+  }
+  expect(mut p, .RightBrace)?
+  let b = take_list(mut p, mark)
+  let source = if eat_name(mut p, ATOM_FROM)? { parse_module_source(mut p)? } else { NONE }
+  if source == NONE {
+    for token in locals {
+      let span = Span { start: token.start, end: token.end }
+      if token.kind != .Identifier {
+        report(mut p, span.start, span.end, "expected a local name to export")
+      } else {
+        check_identifier(mut p, token.atom, span)
+        p.unresolved_exports.push(NameUse { atom: token.atom, span })
+      }
+    }
+  }
+  let attributes = if source == NONE { 0 } else { parse_attributes(mut p)? }
+  semicolon(mut p)?
+  let c = export_source(mut p, source, attributes)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExportNamed, span, b, c })
+}
+
+priv fn export_source(mut p: Parser, source: u32, attributes: u32) -> u32 {
+  if source == NONE { return 0 }
+  let mark = p.pending.len()
+  p.pending.push(source)
+  p.pending.push(attributes)
+  take_list(mut p, mark)
+}
+
+priv fn parse_export_declaration(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let declares = match p.token.kind {
+    .Var | .Const | .Function | .Class => true
+    .Identifier => at_name(p, ATOM_LET) || at_name(p, ATOM_ASYNC)
+    _ => false
+  }
+  if !declares {
+    unexpected(mut p)
+    fail Bail {}
+  }
+  let a = parse_statement_at(mut p, .List)?
+  let node = node_at(p, a)
+  match node.kind {
+    .FunctionDeclaration | .ClassDeclaration => {
+      let name = node_at(p, node.a)
+      add_export(mut p, name.a, name.span)
+    }
+    .VariableDeclaration => {
+      let names: Vec<u32> = []
+      for i in 0..list_length(p, node.a) { collect_names(p, node_at(p, list_item(p, node.a, i)).a, mut names) }
+      for name in names {
+        let node = node_at(p, name)
+        add_export(mut p, node.a, node.span)
+      }
+    }
+    _ => report_node(mut p, a, "expected a declaration after `export`")
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExportNamed, span, a })
+}

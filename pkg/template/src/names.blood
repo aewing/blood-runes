@@ -1,0 +1,99 @@
+namespace runes.template
+
+// Which names elements, components and attributes may have.
+
+priv const VOID_ELEMENTS: [str; 16] = [
+  "area", "base", "br", "col", "command", "embed", "hr", "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
+]
+
+pub fn is_void(name: [u8]) -> bool { contains(VOID_ELEMENTS, name) || std.bytes.eq_ignore_ascii_case(name, 0, name.len(), "!doctype") }
+
+priv fn contains(words: [str], name: [u8]) -> bool { std.slice.any(words) { word => name.eq(word) } }
+
+/// `!DOCTYPE`, `svelte:head` and other names with a colon, HTML elements and custom elements.
+pub fn is_element_name(name: [u8]) -> bool {
+  if name.len() < 2 { return name.len() == 1 && std.text.is_ascii_alpha(name[0]) }
+  if name[0] == '!' {
+    return std.slice.all(name[1..]) { byte => std.text.is_ascii_alpha(byte) }
+  }
+  if !std.text.is_ascii_alpha(name[0]) { return false }
+  let i = 1u64
+  while i < name.len() && std.text.is_ascii_alnum(name[i]) { i += 1 }
+  if i == name.len() { return true }
+  if name[i] == ':' {
+    let last = name.len() - 1
+    if i + 2 > last || !std.text.is_ascii_alpha(name[i + 1]) || !std.text.is_ascii_alnum(name[last]) { return false }
+    return std.slice.all(name[i + 1..last]) { byte => std.text.is_ascii_alnum(byte) || byte == '-' }
+  }
+  if name[i] != '-' { return false }
+  while i < name.len() {
+    let scalar = runes.js.decode(name, i)
+    let upper = scalar.value >= 'A' && scalar.value <= 'Z'
+    if !upper && !is_custom_element_part(scalar.value) { return false }
+    i += scalar.width
+  }
+  true
+}
+
+/// The characters that HTML allows in the name of a custom element.
+pub fn is_custom_element_part(value: u32) -> bool {
+  if value < 0x80 {
+    return value >= 'a' && value <= 'z' || value >= '0' && value <= '9' || value == '-' || value == '.' || value == '_'
+  }
+  value == 0xb7 || value >= 0xc0 && value <= 0xd6 || value >= 0xd8 && value <= 0xf6 || value >= 0xf8 && value <= 0x37d
+    || value >= 0x37f && value <= 0x1fff || value == 0x200c || value == 0x200d || value == 0x203f || value == 0x2040
+    || value >= 0x2070 && value <= 0x218f || value >= 0x2c00 && value <= 0x2fef || value >= 0x3001 && value <= 0xd7ff
+    || value >= 0xf900 && value <= 0xfdcf || value >= 0xfdf0 && value <= 0xfffd || value >= 0x10000 && value <= 0xeffff
+}
+
+/// A capitalised name, or any name with dots, such as `Button` and `form.Field`.
+pub fn is_component_name(name: [u8]) -> bool {
+  if name.is_empty() { return false }
+  let first = runes.js.decode(name, 0)
+  let upper = is_uppercase(first.value)
+  if !upper && (first.value == '$' || first.value == '_' || !runes.js.is_identifier_start(first.value)) { return false }
+  let i = first.width
+  let dots = 0u64
+  let after_dot = false
+  while i < name.len() {
+    let scalar = runes.js.decode(name, i)
+    if scalar.value == '.' {
+      if after_dot && !upper { return false }
+      after_dot = true
+      dots += 1
+    } else {
+      if !runes.js.is_identifier_part(scalar.value) { return false }
+      after_dot = false
+    }
+    i += scalar.width
+  }
+  upper || dots > 0 && !after_dot
+}
+
+/// Whether a code point is in `\p{Lu}`. The standard library has no such property.
+priv fn is_uppercase(value: u32) -> bool {
+  if value < 0x80 { return value >= 'A' && value <= 'Z' }
+  std.slice.partition_point(UPPERCASE) { bound => bound <= value } % 2 == 1
+}
+
+/// Whether an open element ends by itself when an element with the name `next` starts.
+pub fn closes_before(current: [u8], next: [u8]) -> bool {
+  match std.text.from_utf8_lossy(current) {
+    "li" => next.eq("li")
+    "dt" | "dd" => contains(["dt", "dd"], next)
+    "p" => contains(PARAGRAPH_ENDS, next)
+    "rt" | "rp" => contains(["rt", "rp"], next)
+    "optgroup" => next.eq("optgroup")
+    "option" => contains(["option", "optgroup"], next)
+    "thead" | "tbody" => contains(["tbody", "tfoot"], next)
+    "tfoot" => next.eq("tbody")
+    "tr" => contains(["tr", "tbody"], next)
+    "td" | "th" => contains(["td", "th", "tr"], next)
+    _ => false
+  }
+}
+
+priv const PARAGRAPH_ENDS: [str; 27] = [
+  "address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+  "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul",
+]

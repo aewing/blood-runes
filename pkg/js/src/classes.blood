@@ -1,0 +1,189 @@
+namespace runes.js
+
+priv const PRIVATE_OTHER: u8 = 1
+priv const PRIVATE_GET: u8 = 2
+priv const PRIVATE_SET: u8 = 4
+priv const PRIVATE_STATIC: u8 = 8
+
+priv fn parse_private_name(mut p: Parser) -> u32 fails { Bail } {
+  let token = p.token
+  let span = Span { start: token.start, end: token.end }
+  advance(mut p)?
+  let count = p.private_scopes.len()
+  if count == 0 {
+    report_undeclared_private(mut p, token.atom, span)
+  } else {
+    p.private_scopes[count - 1].used.push(NameUse { atom: token.atom, span })
+  }
+  push_node(mut p, Node { kind: .PrivateName, span, a: token.atom })
+}
+
+priv fn report_undeclared_private(mut p: Parser, atom: u32, span: Span) {
+  let name = std.text.from_utf8_lossy(p.atoms.text(atom))
+  report(mut p, span.start, span.end, "private name `#$name` is not declared")
+}
+
+priv fn declare_private(mut p: Parser, key: Node, op: Op, static_: bool) {
+  let index = p.private_scopes.len() - 1
+  let previous = p.private_scopes[index].declared.get(key.a) ?? 0
+  let kind = match op {
+    .Get => PRIVATE_GET
+    .Set => PRIVATE_SET
+    _ => PRIVATE_OTHER
+  }
+  let placement: u8 = if static_ { PRIVATE_STATIC } else { 0 }
+  let pair = previous == (PRIVATE_GET | placement) && kind == PRIVATE_SET || previous == (PRIVATE_SET | placement) && kind == PRIVATE_GET
+  if previous != 0 && !pair {
+    let name = std.text.from_utf8_lossy(p.atoms.text(key.a))
+    report(mut p, key.span.start, key.span.end, "private name `#$name` has already been declared")
+  }
+  if key.a == ATOM_CONSTRUCTOR {
+    report(mut p, key.span.start, key.span.end, "`#constructor` is not a valid private name")
+  }
+  p.private_scopes[index].declared.insert(key.a, previous | kind | placement)
+}
+
+priv fn resolve_private_names(mut p: Parser) {
+  let scope = p.private_scopes.pop() ?? PrivateScope { declared: Map.new(), used: [] }
+  let count = p.private_scopes.len()
+  for name in scope.used {
+    if scope.declared.contains(name.atom) { continue }
+    if count == 0 {
+      report_undeclared_private(mut p, name.atom, name.span)
+    } else {
+      p.private_scopes[count - 1].used.push(name)
+    }
+  }
+}
+
+priv fn parse_class(mut p: Parser, start: u32, kind: NodeKind, optional: bool) -> u32 fails { Bail } {
+  let strict = p.context.strict
+  p.context.strict = true
+  advance(mut p)?
+  let a = if at(p, .Identifier) {
+    let id = parse_binding_identifier(mut p)?
+    check_binding_name(mut p, id)
+    if kind == .ClassDeclaration {
+      let name = node_at(p, id)
+      declare(mut p, name.a, .Lexical, name.span)
+    }
+    id
+  } else {
+    if kind == .ClassDeclaration && !optional {
+      unexpected(mut p)
+      fail Bail {}
+    }
+    NONE
+  }
+  let b = if eat(mut p, .Extends)? {
+    let base = p.token.start
+    p.arrow_at = NO_POSITION
+    let saved = p.cover
+    p.cover = Cover {}
+    let heritage = parse_primary(mut p)?
+    let heritage = parse_subscripts(mut p, base, heritage, false)?
+    settle(mut p)
+    p.cover = saved
+    heritage
+  } else {
+    NONE
+  }
+  p.private_scopes.push(PrivateScope { declared: Map.new(), used: [] })
+  let c = parse_class_body(mut p, b != NONE)?
+  resolve_private_names(mut p)
+  p.context.strict = strict
+  let span = since(p, start)
+  push_node(mut p, Node { kind, flags: FLAG_STRICT, span, a, b, c })
+}
+
+priv fn parse_class_body(mut p: Parser, derived: bool) -> u32 fails { Bail } {
+  let start = p.token.start
+  expect(mut p, .LeftBrace)?
+  let mark = p.pending.len()
+  let constructor = false
+  while !at(p, .RightBrace) {
+    if eat(mut p, .Semicolon)? { continue }
+    let id = parse_class_member(mut p, derived)?
+    p.pending.push(id)
+    if node_at(p, id).op == .Constructor {
+      if constructor { report_node(mut p, id, "class cannot have more than one constructor") }
+      constructor = true
+    }
+  }
+  advance(mut p)?
+  let a = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ClassBody, span, a })
+}
+
+priv fn parse_class_member(mut p: Parser, derived: bool) -> u32 fails { Bail } {
+  let start = p.token.start
+  let static_ = at_name(p, ATOM_STATIC) && match peek(mut p).kind {
+    .LeftParen | .Equal | .Semicolon | .RightBrace | .End => false
+    _ => true
+  }
+  if static_ {
+    advance(mut p)?
+    if at(p, .LeftBrace) { return parse_static_block(mut p, start)? }
+  }
+  let modifiers = parse_modifiers(mut p, true)?
+  let token = p.token
+  let private = token.kind == .PrivateName
+  let a = if private { parse_private_key(mut p)? } else { parse_property_key(mut p)? }
+  let computed = token.kind == .LeftBracket
+  let method = modifiers.op != .Init || modifiers.asynchronous || modifiers.generator || at(p, .LeftParen)
+  let key = node_at(p, a)
+  let name = if computed || private { ATOM_EMPTY } else { key_atom(p, a) }
+  if private { declare_private(mut p, key, if method { modifiers.op } else { .Init }, static_) }
+  let flags = (if static_ { FLAG_STATIC } else { 0 }) | (if computed { FLAG_COMPUTED } else { 0 })
+  if static_ && name == ATOM_PROTOTYPE { report_node(mut p, a, "static member cannot be named `prototype`") }
+  if !method {
+    if name == ATOM_CONSTRUCTOR { report_node(mut p, a, "field cannot be named `constructor`") }
+    return parse_field(mut p, start, flags, a)?
+  }
+  let constructor = !static_ && name == ATOM_CONSTRUCTOR
+  if constructor && (modifiers.op != .Init || modifiers.asynchronous || modifiers.generator) {
+    report_node(mut p, a, "constructor cannot be an accessor, a generator or async")
+  }
+  let b = parse_method(mut p, modifiers, constructor, derived)?
+  let op = if constructor { Op.Constructor } else if modifiers.op == .Init { Op.Method } else { modifiers.op }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Method, op, flags, span, a, b })
+}
+
+priv fn parse_private_key(mut p: Parser) -> u32 fails { Bail } {
+  let token = p.token
+  advance(mut p)?
+  push_node(mut p, Node { kind: .PrivateName, span: Span { start: token.start, end: token.end }, a: token.atom })
+}
+
+priv fn parse_field(mut p: Parser, start: u32, flags: u16, a: u32) -> u32 fails { Bail } {
+  let b = if at(p, .Equal) {
+    let context = Context { new_target: true, super_property: true, field_initializer: true, ..initializer_context(p) }
+    let frame = enter_function(mut p, context)
+    advance(mut p)?
+    let value = parse_assign(mut p, false)?
+    leave_function(mut p, frame)
+    value
+  } else {
+    NONE
+  }
+  semicolon(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Field, flags, span, a, b })
+}
+
+priv fn initializer_context(p: Parser) -> Context { Context { strict: true, module: p.context.module } }
+
+priv fn parse_static_block(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  advance(mut p)?
+  let context = Context { new_target: true, super_property: true, static_block: true, field_initializer: true, ..initializer_context(p) }
+  let frame = enter_function(mut p, context)
+  let mark = p.pending.len()
+  parse_statement_list(mut p)
+  leave_function(mut p, frame)
+  expect(mut p, .RightBrace)?
+  let a = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .StaticBlock, span, a })
+}

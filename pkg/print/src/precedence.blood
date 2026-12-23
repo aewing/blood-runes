@@ -1,0 +1,130 @@
+namespace runes.print
+
+// Which operands need parentheses, by esrap's rules.
+
+priv const LEVEL_CONDITIONAL: u8 = 4
+priv const LEVEL_UNARY: u8 = 15
+priv const LEVEL_UPDATE: u8 = 16
+priv const LEVEL_AWAIT: u8 = 17
+priv const LEVEL_CALL: u8 = 19
+priv const LEVEL_OTHER: u8 = 255
+
+priv fn level(kind: runes.js.NodeKind) -> u8 {
+  match kind {
+    .ArrayPattern | .ObjectPattern | .Array | .TaggedTemplate | .This | .Identifier | .Template => 20
+    .Super | .Sequence => 20
+    .Member | .Index | .MetaProperty | .Call | .Chain | .ImportCall | .New => LEVEL_CALL
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => 18
+    .Await | .ClassExpression | .FunctionExpression | .Object => LEVEL_AWAIT
+    .Update => LEVEL_UPDATE
+    .Unary => LEVEL_UNARY
+    .Binary => 14
+    .Logical => 12
+    .Conditional => LEVEL_CONDITIONAL
+    .Arrow | .Assign => 3
+    .Yield => 2
+    .Rest => 1
+    _ => LEVEL_OTHER
+  }
+}
+
+priv fn operator_level(op: runes.js.Op) -> u8 {
+  match op {
+    .Or => 2
+    .And => 3
+    .Coalesce => 4
+    .BitOr => 5
+    .BitXor => 6
+    .BitAnd => 7
+    .Equal | .NotEqual | .StrictEqual | .StrictNotEqual => 8
+    .Less | .Greater | .LessEqual | .GreaterEqual | .In | .Instanceof => 9
+    .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => 10
+    .Add | .Subtract => 11
+    .Multiply | .Remainder | .Divide => 12
+    .Exponent => 13
+    _ => 0
+  }
+}
+
+priv fn kind_of(tree: runes.js.Tree, id: u32) -> runes.js.NodeKind { tree.node(id).kind }
+
+priv fn operand_wraps(tree: runes.js.Tree, id: u32, parent: runes.js.Node, right: bool) -> bool {
+  let node = tree.node(id)
+  if node.kind == .PrivateName { return false }
+  if node.kind == .Logical && parent.kind == .Logical && (parent.op == .Coalesce) != (node.op == .Coalesce) { return true }
+  if !right && parent.op == .Exponent && (node.kind == .Unary || node.kind == .Await) { return true }
+  let own = level(node.kind)
+  let outer = level(parent.kind)
+  if own != outer { return own < outer }
+  if node.op == .Exponent && parent.op == .Exponent { return !right }
+  if right { operator_level(node.op) <= operator_level(parent.op) } else { operator_level(node.op) < operator_level(parent.op) }
+}
+
+priv fn arrow_body_wraps(tree: runes.js.Tree, id: u32) -> bool {
+  let node = tree.node(id)
+  match node.kind {
+    .Object => true
+    .Assign => kind_of(tree, node.a) == .ObjectPattern
+    .Binary | .Logical => !operand_wraps(tree, node.a, node, false) && arrow_body_wraps(tree, node.a)
+    .Conditional => level(kind_of(tree, node.a)) > LEVEL_CONDITIONAL && arrow_body_wraps(tree, node.a)
+    _ => false
+  }
+}
+
+/// Whether a statement starting with this expression would read as a block, function or class.
+priv fn leads_with_keyword(tree: runes.js.Tree, expression: u32) -> bool {
+  let id = expression
+  while true {
+    let node = tree.node(id)
+    match node.kind {
+      .Object | .ObjectPattern | .FunctionExpression | .ClassExpression => return true
+      .Binary | .Logical => if operand_wraps(tree, node.a, node, false) { return false }
+      .Assign => {}
+      .Conditional => if level(kind_of(tree, node.a)) <= LEVEL_CONDITIONAL { return false }
+      .Member | .Index | .Call | .TaggedTemplate => if level(kind_of(tree, node.a)) < LEVEL_CALL { return false }
+      .Update => if node.has(runes.js.FLAG_PREFIX) { return false }
+      _ => return false
+    }
+    id = node.a
+  }
+  false
+}
+
+priv fn ends_with_unmatched_if(tree: runes.js.Tree, id: u32) -> bool {
+  let node = tree.node(id)
+  match node.kind {
+    .If => node.c == runes.js.NONE || ends_with_unmatched_if(tree, node.c)
+    .For | .ForIn | .ForOf => ends_with_unmatched_if(tree, node.c)
+    .Labeled | .While | .With => ends_with_unmatched_if(tree, node.b)
+    _ => false
+  }
+}
+
+priv fn contains_in(tree: runes.js.Tree, id: u32) -> bool {
+  let node = tree.node(id)
+  match node.kind {
+    .Binary | .Logical => {
+      node.op == .In
+        || !operand_wraps(tree, node.a, node, false) && contains_in(tree, node.a)
+        || !operand_wraps(tree, node.b, node, true) && contains_in(tree, node.b)
+    }
+    .Conditional => {
+      level(kind_of(tree, node.a)) > LEVEL_CONDITIONAL && contains_in(tree, node.a) || contains_in(tree, node.c)
+    }
+    .Assign => contains_in(tree, node.b)
+    .Arrow => !arrow_body_wraps(tree, node.c) && contains_in(tree, node.c)
+    .Yield => node.a != runes.js.NONE && contains_in(tree, node.a)
+    _ => false
+  }
+}
+
+priv fn has_call(tree: runes.js.Tree, callee: u32) -> bool {
+  let id = callee
+  while true {
+    let node = tree.node(id)
+    if node.kind == .Call { return true }
+    if node.kind != .Member && node.kind != .Index { return false }
+    id = node.a
+  }
+  false
+}

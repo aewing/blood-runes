@@ -1,0 +1,221 @@
+namespace runes.print
+
+// Places the comments of the source around the printed nodes. A comment belongs to the first
+// printed node that starts after it, or trails the node before it when both share a line.
+
+priv fn line_of(w: Printer, at: u32) -> u64 {
+  let low = 0u64
+  let high = w.lines.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if w.lines[middle] <= at { low = middle + 1 } else { high = middle }
+  }
+  low
+}
+
+priv fn find_lines(source: Vec<u8>) -> Vec<u32> {
+  let lines: Vec<u32> = [0]
+  for i in 0..source.len() {
+    if source[i] == '\n' { lines.push((i + 1).to_u32()) }
+  }
+  lines
+}
+
+/// A type comment that turns the parentheses after it into a cast: `* @type {` at a line's start.
+priv fn is_type_comment(tree: runes.js.Tree, comment: runes.js.Comment) -> bool {
+  if !comment.block { return false }
+  let text = tree.slice(comment.span)
+  if text.len() < 5 || text[2] != '*' { return false }
+  let i = 2u64
+  let start = true
+  while i < text.len() {
+    let byte = text[i]
+    if byte == '\n' {
+      start = true
+    } else if start && byte == '*' {
+      start = false
+      let at = skip_blank(text, i + 1)
+      if text[at..].starts_with("@type") {
+        let brace = skip_blank(text, at + 5)
+        if brace < text.len() && text[brace] == '{' { return true }
+      }
+    } else if byte != ' ' && byte != '\t' && byte != '\r' {
+      start = false
+    }
+    i += 1
+  }
+  false
+}
+
+priv fn skip_blank(text: [u8], from: u64) -> u64 {
+  let i = from
+  while i < text.len() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n') { i += 1 }
+  i
+}
+
+/// Writes a comment, without the indentation its first line had in the source.
+priv fn write_comment(tree: runes.js.Tree, mut w: Printer, comment: runes.js.Comment) {
+  let text = tree.slice(comment.span)
+  if !comment.block {
+    // A hashbang is a line comment to acorn.
+    write(mut w, "//")
+    write(mut w, text[2..])
+    return
+  }
+  let source = tree.source.view_of()
+  let line = comment.span.start.to_u64()
+  while line > 0 && source[line - 1] != '\n' { line -= 1 }
+  let end = line
+  while source[end] == ' ' || source[end] == '\t' { end += 1 }
+  let indentation = source[line..end]
+  let from = 0u64
+  let several = false
+  while true {
+    let to = from
+    while to < text.len() && text[to] != '\n' { to += 1 }
+    if from > 0 {
+      several = true
+      layout(mut w, NEWLINE)
+      if text[from..to].starts_with(indentation) { from += indentation.len() }
+      if from == to { layout(mut w, EMPTY) }
+      write(mut w, text[from..to])
+    } else if to < text.len() && indentation.len() > 0 && text[2..to].starts_with(indentation) {
+      write(mut w, text[0..2])
+      write(mut w, text[2 + indentation.len()..to])
+    } else {
+      write(mut w, text[0..to])
+    }
+    if to >= text.len() { break }
+    from = to + 1
+  }
+  if several { layout(mut w, NEWLINE) }
+}
+
+/// Moves to the first comment inside a block. Blocks the compiler made have none.
+priv fn enter_comments(tree: runes.js.Tree, mut w: Printer, start: u32) {
+  if tree.comments.is_empty() { return }
+  if start == NOWHERE {
+    w.comment = tree.comments.len()
+    return
+  }
+  let low = 0u64
+  let high = tree.comments.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if tree.comments[middle].span.start < start { low = middle + 1 } else { high = middle }
+  }
+  w.comment = low
+}
+
+priv fn trailing_comments(tree: runes.js.Tree, mut w: Printer, previous: u32, next: u32) {
+  if previous == NOWHERE { return }
+  while w.comment < tree.comments.len() {
+    let comment = tree.comments[w.comment]
+    if line_of(w, comment.span.start) != line_of(w, previous) { return }
+    if next != NOWHERE && next < comment.span.end { return }
+    layout(mut w, SPACE)
+    write_comment(tree, mut w, comment)
+    w.comment += 1
+    if !comment.block {
+      layout(mut w, NEWLINE)
+      return
+    }
+  }
+}
+
+/// Writes the comments before `to`. Returns how many opened a cast that the caller must close.
+priv fn comments_until(tree: runes.js.Tree, mut w: Printer, from: u32, to: u32, pad: bool, expression: bool) -> u64 {
+  let casts = 0u64
+  if to == NOWHERE { return casts }
+  let first = true
+  while w.comment < tree.comments.len() {
+    let comment = tree.comments[w.comment]
+    if comment.span.start >= to { break }
+    if first && from != NOWHERE && line_of(w, comment.span.start) > line_of(w, from) { layout(mut w, MARGIN | NEWLINE) }
+    first = false
+    write_comment(tree, mut w, comment)
+    let cast = expression && is_type_comment(tree, comment)
+    if cast {
+      write(mut w, " (")
+      casts += 1
+    }
+    if !comment.block || line_of(w, comment.span.end) < line_of(w, to) {
+      layout(mut w, NEWLINE)
+    } else if pad && !cast {
+      layout(mut w, SPACE)
+    }
+    w.comment += 1
+  }
+  casts
+}
+
+priv fn has_leading_comment(tree: runes.js.Tree, w: Printer, start: u32) -> bool {
+  start != NOWHERE && w.comment < tree.comments.len() && tree.comments[w.comment].span.start < start
+}
+
+priv fn has_leading_cast(tree: runes.js.Tree, w: Printer, id: u32) -> bool {
+  let start = tree.node(id).span.start
+  if start == NOWHERE || !can_cast(tree, w, id) { return false }
+  for i in w.comment..tree.comments.len() {
+    let comment = tree.comments[i]
+    if comment.span.start >= start { return false }
+    if is_type_comment(tree, comment) { return true }
+  }
+  false
+}
+
+/// Whether parentheses after a type comment would be a cast here, not an annotation.
+priv fn can_cast(tree: runes.js.Tree, w: Printer, id: u32) -> bool {
+  if !w.casts { return false }
+  let node = tree.node(id)
+  if level(node.kind) == LEVEL_OTHER || w.bindings.contains(id) { return false }
+  if node.kind is .ArrayPattern | .ObjectPattern | .Rest | .Super { return false }
+  if w.parent == runes.js.NONE { return true }
+  let parent = tree.node(w.parent)
+  match parent.kind {
+    .ClassDeclaration | .ClassExpression => id != parent.a
+    .Member => id != parent.b && !in_optional_chain(tree, id)
+    .Index => id == parent.b || !in_optional_chain(tree, id)
+    .Call => id != parent.a || !in_optional_chain(tree, id)
+    .Property | .Method | .Field => id != parent.a || parent.has(runes.js.FLAG_COMPUTED)
+    .MetaProperty | .Import | .ImportDefault | .ImportNamespace | .ImportSpecifier | .ImportAttribute => false
+    .ExportAll | .ExportNamed | .ExportSpecifier => false
+    .Labeled | .Break | .Continue => id != parent.a
+    .TaggedTemplate => id != parent.b
+    _ => true
+  }
+}
+
+priv fn in_optional_chain(tree: runes.js.Tree, start: u32) -> bool {
+  let id = start
+  while true {
+    let node = tree.node(id)
+    if !(node.kind is .Member | .Index | .Call) { return false }
+    if node.has(runes.js.FLAG_OPTIONAL) { return true }
+    id = node.a
+  }
+  false
+}
+
+/// Remembers the names a pattern binds, which type comments annotate rather than cast.
+priv fn track_binding(tree: runes.js.Tree, mut w: Printer, id: u32) {
+  if !w.casts || id == runes.js.NONE { return }
+  w.bindings.insert(id, true)
+  let node = tree.node(id)
+  match node.kind {
+    .AssignPattern | .Rest => track_binding(tree, mut w, node.a)
+    .ArrayPattern => track_bindings(tree, mut w, node.a)
+    .ObjectPattern => {
+      for property in tree.list(node.a) {
+        let child = tree.node(property)
+        track_binding(tree, mut w, if child.kind == .Property { child.b } else { property })
+      }
+    }
+    _ => {}
+  }
+}
+
+priv fn track_bindings(tree: runes.js.Tree, mut w: Printer, list: u32) {
+  if !w.casts { return }
+  for id in tree.list(list) { track_binding(tree, mut w, id) }
+}

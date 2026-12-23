@@ -1,0 +1,18 @@
+namespace runes.js
+
+test "interning is stable across growth" {
+  let atoms = Atoms.new()
+  let first = atoms.intern(b"foo")
+  for i in 0..2000 {
+    let _ = atoms.intern("bar${i}")
+  }
+  assert atoms.intern(b"foo") == first
+  assert atoms.text(first).eq(b"foo")
+}
+
+test "known atoms match their constants" {
+  let atoms = Atoms.new()
+  assert atoms.intern(b"") == ATOM_EMPTY
+  assert atoms.intern(b"break") == ATOM_BREAK
+  assert atoms.intern(b"undefined") == ATOM_UNDEFINED
+}

@@ -1,0 +1,72 @@
+namespace runes.js
+
+@derive(Copy)
+priv struct Infix {
+  op: Op
+  precedence: u8
+}
+
+priv fn infix(kind: TokenKind) -> Infix {
+  match kind {
+    .StarStar => Infix { op: .Exponent, precedence: 11 }
+    .Star => Infix { op: .Multiply, precedence: 10 }
+    .Slash => Infix { op: .Divide, precedence: 10 }
+    .Percent => Infix { op: .Remainder, precedence: 10 }
+    .Plus => Infix { op: .Add, precedence: 9 }
+    .Minus => Infix { op: .Subtract, precedence: 9 }
+    .LessLess => Infix { op: .ShiftLeft, precedence: 8 }
+    .GreaterGreater => Infix { op: .ShiftRight, precedence: 8 }
+    .GreaterGreaterGreater => Infix { op: .ShiftRightUnsigned, precedence: 8 }
+    .Less => Infix { op: .Less, precedence: 7 }
+    .LessEqual => Infix { op: .LessEqual, precedence: 7 }
+    .Greater => Infix { op: .Greater, precedence: 7 }
+    .GreaterEqual => Infix { op: .GreaterEqual, precedence: 7 }
+    .In => Infix { op: .In, precedence: 7 }
+    .Instanceof => Infix { op: .Instanceof, precedence: 7 }
+    .EqualEqual => Infix { op: .Equal, precedence: 6 }
+    .BangEqual => Infix { op: .NotEqual, precedence: 6 }
+    .EqualEqualEqual => Infix { op: .StrictEqual, precedence: 6 }
+    .BangEqualEqual => Infix { op: .StrictNotEqual, precedence: 6 }
+    .Ampersand => Infix { op: .BitAnd, precedence: 5 }
+    .Caret => Infix { op: .BitXor, precedence: 4 }
+    .Pipe => Infix { op: .BitOr, precedence: 3 }
+    .AmpersandAmpersand => Infix { op: .And, precedence: 2 }
+    .PipePipe => Infix { op: .Or, precedence: 1 }
+    .QuestionQuestion => Infix { op: .Coalesce, precedence: 1 }
+    _ => Infix { op: .None, precedence: 0 }
+  }
+}
+
+priv fn compound_assignment(kind: TokenKind) -> Op {
+  match kind {
+    .PlusEqual => .Add
+    .MinusEqual => .Subtract
+    .StarEqual => .Multiply
+    .SlashEqual => .Divide
+    .PercentEqual => .Remainder
+    .StarStarEqual => .Exponent
+    .LessLessEqual => .ShiftLeft
+    .GreaterGreaterEqual => .ShiftRight
+    .GreaterGreaterGreaterEqual => .ShiftRightUnsigned
+    .AmpersandEqual => .BitAnd
+    .PipeEqual => .BitOr
+    .CaretEqual => .BitXor
+    .AmpersandAmpersandEqual => .And
+    .PipePipeEqual => .Or
+    .QuestionQuestionEqual => .Coalesce
+    _ => .None
+  }
+}
+
+priv fn prefix_operator(kind: TokenKind) -> Op {
+  match kind {
+    .Bang => .Not
+    .Tilde => .BitNot
+    .Plus => .Plus
+    .Minus => .Minus
+    .Typeof => .Typeof
+    .Void => .Void
+    .Delete => .Delete
+    _ => .None
+  }
+}

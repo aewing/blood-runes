@@ -1,0 +1,13 @@
+/// The native command line. For now it runs one phase over many files, for the comparison tests.
+Package {
+    name: "runes.cli"
+    src: "src"
+    entry: "runes.cli.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.print", source: .Path { path: "../print" } }
+        Dep { name: "runes.template", source: .Path { path: "../template" } }
+        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+    ]
+}

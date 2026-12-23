@@ -1,0 +1,11 @@
+/// Svelte's template syntax: a component's source to one flat tree, with its scripts and expressions.
+Package {
+    name: "runes.template"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.css", source: .Path { path: "../css" } }
+        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+    ]
+}

@@ -1,0 +1,226 @@
+namespace runes.js
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum NodeKind {
+  None
+  Program
+  Block
+  Empty
+  ExpressionStatement
+  If
+  For
+  ForIn
+  ForOf
+  While
+  DoWhile
+  Continue
+  Break
+  Return
+  With
+  Switch
+  SwitchCase
+  Labeled
+  Throw
+  Try
+  CatchClause
+  Debugger
+  VariableDeclaration
+  Declarator
+  FunctionDeclaration
+  ClassDeclaration
+  Import
+  ImportSpecifier
+  ImportDefault
+  ImportNamespace
+  ImportAttribute
+  ExportNamed
+  ExportSpecifier
+  ExportDefault
+  ExportAll
+  Identifier
+  PrivateName
+  Null
+  Boolean
+  Number
+  String
+  BigInt
+  Regex
+  This
+  Super
+  Template
+  TemplateElement
+  TaggedTemplate
+  Array
+  Object
+  Property
+  Spread
+  FunctionExpression
+  Arrow
+  ClassExpression
+  ClassBody
+  Method
+  Field
+  StaticBlock
+  Unary
+  Update
+  Binary
+  Logical
+  Assign
+  Conditional
+  Sequence
+  Yield
+  Await
+  Member
+  Index
+  Call
+  New
+  Chain
+  ImportCall
+  MetaProperty
+  ArrayPattern
+  ObjectPattern
+  AssignPattern
+  Rest
+  Error
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Op {
+  None
+  Add
+  Subtract
+  Multiply
+  Divide
+  Remainder
+  Exponent
+  ShiftLeft
+  ShiftRight
+  ShiftRightUnsigned
+  BitAnd
+  BitOr
+  BitXor
+  And
+  Or
+  Coalesce
+  Equal
+  NotEqual
+  StrictEqual
+  StrictNotEqual
+  Less
+  LessEqual
+  Greater
+  GreaterEqual
+  In
+  Instanceof
+  Not
+  BitNot
+  Plus
+  Minus
+  Typeof
+  Void
+  Delete
+  Increment
+  Decrement
+  Init
+  Get
+  Set
+  Method
+  Constructor
+  Var
+  Let
+  Const
+  Using
+  AwaitUsing
+  NewTarget
+  ImportMeta
+}
+
+pub const FLAG_PARENTHESIZED: u16 = 1
+pub const FLAG_COMPUTED: u16 = 2
+pub const FLAG_SHORTHAND: u16 = 4
+pub const FLAG_STATIC: u16 = 8
+pub const FLAG_ASYNC: u16 = 16
+pub const FLAG_GENERATOR: u16 = 32
+pub const FLAG_EXPRESSION: u16 = 64
+pub const FLAG_STRICT: u16 = 128
+pub const FLAG_OPTIONAL: u16 = 256
+pub const FLAG_PREFIX: u16 = 512
+pub const FLAG_DELEGATE: u16 = 512
+pub const FLAG_AWAIT: u16 = 512
+pub const FLAG_TRUE: u16 = 512
+pub const FLAG_TAIL: u16 = 512
+pub const FLAG_UNCOOKED: u16 = 1024
+pub const FLAG_DIRECTIVE: u16 = 512
+pub const FLAG_MODULE: u16 = 512
+pub const FLAG_TRAILING_COMMA: u16 = 1024
+pub const FLAG_METHOD: u16 = 1024
+pub const FLAG_DERIVED: u16 = 2048
+
+/// A node the template parser made, which has no `loc` in Svelte's own tree.
+pub const FLAG_BARE: u16 = 4096
+
+// `b` of an identifier the template parser made. It decides which keys the JSON has, and their order.
+priv const MADE_READ: u32 = 1
+priv const MADE_LOOSE: u32 = 2
+priv const MADE_DECLARED: u32 = 3
+priv const MADE_DIRECTIVE: u32 = 4
+
+pub const NONE: u32 = 0
+
+@derive(Copy, Eq, Show)
+pub struct Span {
+  pub start: u32
+  pub end: u32
+}
+
+@derive(Copy)
+pub struct Node {
+  pub kind: NodeKind
+  pub op: Op = Op.None
+  pub flags: u16 = 0
+  pub span: Span
+  pub a: u32 = 0
+  pub b: u32 = 0
+  pub c: u32 = 0
+}
+
+@derive(Copy)
+pub struct Comment {
+  pub span: Span
+  pub block: bool
+  /// Whether the text keeps the indentation of its lines.
+  pub verbatim: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Error {
+  pub span: Span
+  pub message: str
+}
+
+pub struct Tree {
+  pub source: Vec<u8>
+  pub nodes: Vec<Node>
+  pub extra: Vec<u32>
+  pub numbers: Vec<f64>
+  pub atoms: Atoms
+  pub comments: Vec<Comment>
+  pub root: u32
+}
+
+pub fn Node.has(node: Node, flag: u16) -> bool { node.flags & flag != 0 }
+
+pub fn Tree.node(tree: Tree, id: u32) -> Node { tree.nodes[id.to_u64()] }
+
+pub fn Tree.list(tree: Tree, id: u32) -> [u32] {
+  let start = id.to_u64()
+  tree.extra[start + 1..start + 1 + tree.extra[start].to_u64()]
+}
+
+pub fn Tree.text(tree: Tree, atom: u32) -> [u8] { tree.atoms.text(atom) }
+
+pub fn Tree.slice(tree: Tree, span: Span) -> [u8] {
+  tree.source[span.start.to_u64()..span.end.to_u64()]
+}

@@ -1,0 +1,413 @@
+// Port of `2-analyze/css/css-analyze.js`, `css-warn.js` and the selector parts of `utils.js`.
+namespace runes.css
+
+/// What is known about a stylesheet. The sets hold ids of nodes.
+pub struct Analysis {
+  /// Complex selectors that stay in the output. `analyze` puts in those that need no element, and
+  /// pruning adds the ones that match one.
+  pub used: std.BitSet
+  /// Relative selectors that get the component's class. Pruning fills this.
+  pub scoped: std.BitSet
+  /// Relative and complex selectors that are `:global(...)` or `:global` as a whole.
+  pub global: std.BitSet
+  /// Relative selectors that can't be scoped, such as `:host` or anything after `:global`.
+  pub global_like: std.BitSet
+  /// Rules with `:global` in their selector, such as `:global {...}` or `.a :global {...}`.
+  pub global_blocks: std.BitSet
+  /// Rules with a global complex selector, and rules with one that is not global.
+  pub with_global: std.BitSet
+  pub with_local: std.BitSet
+  /// By node: the parent rule of a rule, and the rule that a complex selector belongs to.
+  pub rules: Vec<u32>
+  /// The preludes of the `@keyframes` that get a prefix.
+  pub keyframes: Vec<u32>
+  /// Whether the component changes anything outside itself.
+  pub has_global: bool
+}
+
+priv struct Sheet {
+  tree: view Tree
+  source: view [u8]
+}
+
+/// Finds what is global in a stylesheet, and reports `:global` and `&` in places where they can't be.
+pub fn analyze(tree: Tree, source: [u8]) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  let count = tree.nodes.len()
+  let a = Analysis {
+    used: std.BitSet.with_capacity(count),
+    scoped: std.BitSet.with_capacity(count),
+    global: std.BitSet.with_capacity(count),
+    global_like: std.BitSet.with_capacity(count),
+    global_blocks: std.BitSet.with_capacity(count),
+    with_global: std.BitSet.with_capacity(count),
+    with_local: std.BitSet.with_capacity(count),
+    rules: Vec.filled(count, NONE),
+    keyframes: [],
+    has_global: false,
+  }
+  analyze_items(Sheet { tree, source }, mut a, tree.children(tree.root), NONE)?
+  a
+}
+
+pub fn Analysis.parent_rule(a: Analysis, rule: u32) -> u32 { a.rules[rule.to_u64()] }
+
+/// Whether `rule` or a rule around it is a global block.
+pub fn Analysis.in_global_block(a: Analysis, rule: u32) -> bool {
+  let id = rule
+  while id != NONE {
+    if a.global_blocks.get(id.to_u64()) { return true }
+    id = a.parent_rule(id)
+  }
+  false
+}
+
+/// Whether nothing around `rule`, and not the rule itself, limits it to this component.
+priv fn is_unscoped(a: Analysis, rule: u32) -> bool {
+  let id = rule
+  while id != NONE {
+    if !a.with_global.get(id.to_u64()) { return false }
+    id = a.parent_rule(id)
+  }
+  true
+}
+
+priv fn is_keyframes(s: Sheet, atrule: Node) -> bool {
+  without_vendor_prefix(s.tree.text(s.source, atrule.a)).eq("keyframes")
+}
+
+/// The selector list in the parentheses of a pseudo-class or pseudo-element.
+priv fn arguments(tree: Tree, selector: Node) -> u32 {
+  if selector.kind is .PseudoClassSelector | .PseudoElementSelector { selector.b } else { NONE }
+}
+
+/// `:global(...)` or `:global`.
+priv fn is_global_selector(node: Node) -> bool { node.kind == .PseudoClassSelector && node.op == .Global }
+
+/// Whether this is `:global(...)` or `:global`, with nothing next to it that is scoped.
+pub fn is_global(tree: Tree, relative_selector: u32) -> bool {
+  let selectors = tree.children(relative_selector)
+  let first = tree.node(selectors[0])
+  if !is_global_selector(first) { return false }
+  // Only these keep the whole selector global. `:global(button).x` is still scoped because of `.x`.
+  first.b == NONE || std.slice.all(selectors) { id =>
+    is_unscoped_pseudo_class(tree, id) || tree.node(id).kind == .PseudoElementSelector
+  }
+}
+
+/// Like `is_global`, but it does not matter if there are pseudo-classes that are scoped, as in
+/// `:global(x):has(y)`.
+pub fn is_outer_global(tree: Tree, relative_selector: u32) -> bool {
+  let selectors = tree.children(relative_selector)
+  let first = tree.node(selectors[0])
+  is_global_selector(first) && (first.b == NONE || std.slice.all(selectors) { id =>
+    tree.node(id).kind is .PseudoClassSelector | .PseudoElementSelector
+  })
+}
+
+/// Whether this is a pseudo-class that can't be scoped, or is not.
+pub fn is_unscoped_pseudo_class(tree: Tree, id: u32) -> bool {
+  let node = tree.node(id)
+  if node.kind != .PseudoClassSelector { return false }
+  if node.b == NONE { return true }
+  let selectors = tree.children(node.b)
+  let plain = match node.op {
+    .Has | .Is | .Where => false
+    // `:not` inverts the result, so a single selector in it stays unscoped. In `:not(.x .y)` both
+    // are scoped.
+    .Not => std.slice.all(selectors) { id => tree.children(id).len() == 1 }
+    _ => true
+  }
+  plain || std.slice.all(selectors) { id => std.slice.all(tree.children(id)) { id => is_global(tree, id) } }
+}
+
+/// Marks the complex selectors inside a simple selector as used, and with `deep` those inside them.
+priv fn mark_used(tree: Tree, mut a: Analysis, id: u32, deep: bool) {
+  let node = tree.node(id)
+  if node.kind == .ComplexSelector {
+    a.used.set(id.to_u64())
+    if !deep { return }
+  }
+  if node.kind is .SelectorList | .ComplexSelector | .RelativeSelector {
+    for child in tree.list(node.a) { mark_used(tree, mut a, child, deep) }
+  } else if arguments(tree, node) != NONE {
+    mark_used(tree, mut a, node.b, deep)
+  }
+}
+
+// `rule` is the rule around the node that is visited, or `NONE`.
+
+priv fn analyze_items(s: Sheet, mut a: Analysis, items: [u32], rule: u32) fails { runes.diagnostics.Diagnostic } {
+  for id in items {
+    let node = s.tree.node(id)
+    if node.kind == .Rule {
+      analyze_rule(s, mut a, id, rule)?
+    } else if node.kind == .Atrule {
+      if is_keyframes(s, node) {
+        if s.tree.text(s.source, node.b).starts_with("-global-") {
+          if is_unscoped(a, rule) { a.has_global = true }
+        } else if !a.in_global_block(rule) {
+          a.keyframes.push(node.b)
+        }
+      }
+      if node.c != NONE { analyze_items(s, mut a, s.tree.children(node.c), rule)? }
+    }
+  }
+}
+
+priv fn analyze_rule(s: Sheet, mut a: Analysis, id: u32, parent: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = s.tree.node(id)
+  a.rules[id.to_u64()] = parent
+  find_global_block(s.tree, mut a, id)?
+
+  // the selectors first, because the rest needs to know which are global
+  analyze_selector_list(s, mut a, node.a, id, false)?
+  for selector in s.tree.children(node.a) {
+    if a.global.get(selector.to_u64()) { a.with_global.set(id.to_u64()) } else { a.with_local.set(id.to_u64()) }
+  }
+
+  // A rule that is all `:global(...)` and has declarations changes things outside the component.
+  // With only nested rules in it, those decide.
+  if a.with_global.get(id.to_u64()) && first_declaration(s.tree, node) != NONE && is_unscoped(a, parent) {
+    a.has_global = true
+  }
+  analyze_items(s, mut a, s.tree.children(node.b), id)?
+}
+
+priv fn first_declaration(tree: Tree, rule: Node) -> u32 {
+  for id in tree.children(rule.b) {
+    if tree.node(id).kind == .Declaration { return id }
+  }
+  NONE
+}
+
+/// Checks the uses of `:global` without parentheses. `:global x, :global y` is allowed, because
+/// preprocessors make it out of `:global { x, y {...} }`.
+priv fn find_global_block(tree: Tree, mut a: Analysis, rule: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = tree.node(rule)
+  let prelude = tree.node(node.a)
+  let list = tree.list(prelude.a)
+  for complex_selector in list {
+    let is_global_block = false
+    let relative_selectors = tree.children(complex_selector)
+    for i in 0..relative_selectors.len() {
+      let child = tree.node(relative_selectors[i])
+      let selectors = tree.list(child.a)
+      // everything after `:global` is unscoped
+      if is_global_block { a.global_like.set(relative_selectors[i].to_u64()) }
+
+      let found = std.slice.find_index(selectors) { id =>
+        let selector = tree.node(id)
+        is_global_selector(selector) && selector.b == NONE
+      }
+      let .Some(at) = found else { continue }
+      if at != 0 {
+        let selector = tree.node(selectors[at])
+        fail runes.diagnostics.errors.css_global_block_invalid_modifier(selector.start, selector.end)
+      }
+      if selectors.len() > 1 && i == 0 && a.parent_rule(rule) == NONE {
+        let selector = tree.node(selectors[1])
+        fail runes.diagnostics.errors.css_global_block_invalid_modifier_start(selector.start, selector.end)
+      }
+      a.global_blocks.set(rule.to_u64())
+      is_global_block = true
+      for selector in selectors[1..] { mark_used(tree, mut a, selector, false) }
+
+      if child.b != NONE && tree.node(child.b).op != .Descendant {
+        fail runes.diagnostics.errors.css_global_block_invalid_combinator(child.start, child.end, tree.node(child.b).op.text())
+      }
+      // just `:global`, and not `:global x`
+      if relative_selectors.len() == 1 && selectors.len() == 1 {
+        // `:global, :global x { z {...} }` would become `x { z {...} }`, where `x` limits `z`
+        if list.len() > 1 { fail runes.diagnostics.errors.css_global_block_invalid_list(prelude.start, prelude.end) }
+        // `foo :global { color: red }` is valid
+        let declaration = first_declaration(tree, node)
+        if declaration != NONE {
+          let declaration = tree.node(declaration)
+          fail runes.diagnostics.errors.css_global_block_invalid_declaration(declaration.start, declaration.end)
+        }
+      }
+    }
+    if a.global_blocks.get(rule.to_u64()) && !is_global_block {
+      fail runes.diagnostics.errors.css_global_block_invalid_list(prelude.start, prelude.end)
+    }
+  }
+}
+
+/// `nested` means that the list is in the parentheses of a pseudo-class.
+priv fn analyze_selector_list(s: Sheet, mut a: Analysis, list: u32, rule: u32, nested: bool) fails { runes.diagnostics.Diagnostic } {
+  for id in s.tree.children(list) {
+    let children = s.tree.children(id)
+    for i in 0..children.len() { analyze_relative_selector(s, mut a, children[i], rule, i == 0 && !nested)? }
+    check_global(s.tree, children, nested)?
+
+    a.rules[id.to_u64()] = rule
+    if std.slice.all(children, { child => a.global.get(child.to_u64()) || a.global_like.get(child.to_u64()) }) {
+      a.global.set(id.to_u64())
+      a.used.set(id.to_u64())
+    }
+    if is_global_through_parent(s.tree, a, children, rule) { a.used.set(id.to_u64()) }
+  }
+}
+
+/// Whether this is `&:hover` or the like in a rule such as `:global(.foo)`, which makes it used.
+priv fn is_global_through_parent(tree: Tree, a: Analysis, children: [u32], rule: u32) -> bool {
+  let parent = a.parent_rule(rule)
+  if parent == NONE { return false }
+  let selectors = tree.children(children[0])
+  if tree.node(selectors[0]).kind != .NestingSelector { return false }
+  if selectors.len() > 1 && tree.node(selectors[1]).kind == .PseudoClassSelector && !is_unscoped_pseudo_class(tree, selectors[1]) {
+    return false
+  }
+  std.slice.any(tree.children(tree.node(parent).a)) { selector =>
+    let children = tree.children(selector)
+    children.len() == 1 && a.global.get(children[0].to_u64())
+  }
+}
+
+/// Checks the places of `:global` in a complex selector.
+priv fn check_global(tree: Tree, children: [u32], nested: bool) fails { runes.diagnostics.Diagnostic } {
+  if std.slice.find_index(children, { id => is_global(tree, id) }) is .Some(at) {
+    let global = tree.node(tree.children(children[at])[0])
+    if nested && global.b == NONE {
+      fail runes.diagnostics.errors.css_global_block_invalid_placement(global.start, global.end)
+    }
+    // `:global(...)` can't be in the middle, but several in sequence are fine
+    if global.b != NONE && at != 0 && at != children.len() - 1 && !std.slice.all(children[at + 1..], { id => is_global(tree, id) }) {
+      fail runes.diagnostics.errors.css_global_invalid_placement(global.start, global.end)
+    }
+  }
+
+  // what is left without `:global()` has to be valid CSS
+  for child in children {
+    let selectors = tree.children(child)
+    for i in 0..selectors.len() {
+      let selector = tree.node(selectors[i])
+      if !is_global_selector(selector) { continue }
+      // `:global(element)` has to come first in a compound selector
+      if i != 0 && selector.b != NONE {
+        let first = tree.children(tree.children(tree.children(selector.b)[0])[0])[0]
+        if tree.node(first).kind == .TypeSelector {
+          fail runes.diagnostics.errors.css_global_invalid_selector_list(selector.start, selector.end)
+        }
+      }
+      // `:global(.class)element` would become `.classelement`
+      if i + 1 < selectors.len() {
+        let next = tree.node(selectors[i + 1])
+        if next.kind == .TypeSelector { fail runes.diagnostics.errors.css_type_selector_invalid_placement(next.start, next.end) }
+      }
+      // several selectors are only fine if `:global(...)` stands alone
+      if selector.b != NONE && tree.children(selector.b).len() > 1 && (children.len() > 1 || selectors.len() > 1) {
+        fail runes.diagnostics.errors.css_global_invalid_selector(selector.start, selector.end)
+      }
+    }
+  }
+}
+
+/// `leads` means that this is the first part of a selector that is directly in a rule.
+priv fn analyze_relative_selector(s: Sheet, mut a: Analysis, id: u32, rule: u32, leads: bool) fails { runes.diagnostics.Diagnostic } {
+  let node = s.tree.node(id)
+  let selectors = s.tree.list(node.a)
+  if node.b != NONE && leads && a.parent_rule(rule) == NONE {
+    let combinator = s.tree.node(node.b)
+    fail runes.diagnostics.errors.css_selector_invalid(combinator.start, combinator.end)
+  }
+  if is_global(s.tree, id) { a.global.set(id.to_u64()) }
+  if is_global_like(s, selectors) { a.global_like.set(id.to_u64()) }
+  if a.global.get(id.to_u64()) || a.global_like.get(id.to_u64()) {
+    // so that nested selectors like `:root:not(.x)` don't count as unused
+    for selector in selectors { mark_used(s.tree, mut a, selector, true) }
+  }
+  for id in selectors {
+    let selector = s.tree.node(id)
+    if selector.kind == .NestingSelector {
+      check_nesting_selector(s.tree, a, id, rule)?
+    } else if selector.kind == .PseudoClassSelector && selector.b != NONE {
+      analyze_selector_list(s, mut a, selector.b, rule, true)?
+    }
+  }
+}
+
+priv fn is_global_like(s: Sheet, selectors: [u32]) -> bool {
+  let first = s.tree.node(selectors[0])
+  let is_special = if first.kind == .PseudoClassSelector { first.op == .Host } else {
+    first.kind == .PseudoElementSelector && is_view_transition(s.tree.text(s.source, first.a))
+  }
+  if is_special && std.slice.all(selectors, { id => s.tree.node(id).kind is .PseudoClassSelector | .PseudoElementSelector }) {
+    return true
+  }
+  // In `:root.y:has(.x)`, `.y` is unscoped but `.x` should be scoped.
+  has_pseudo_class(s.tree, selectors, .Root) && !has_pseudo_class(s.tree, selectors, .Has)
+}
+
+priv fn has_pseudo_class(tree: Tree, selectors: [u32], op: Op) -> bool {
+  std.slice.any(selectors) { id =>
+    let node = tree.node(id)
+    node.kind == .PseudoClassSelector && node.op == op
+  }
+}
+
+priv fn is_view_transition(name: [u8]) -> bool {
+  name.eq("view-transition") || name.eq("view-transition-group") || name.eq("view-transition-old")
+    || name.eq("view-transition-new") || name.eq("view-transition-image-pair")
+}
+
+priv fn check_nesting_selector(tree: Tree, a: Analysis, id: u32, rule: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = tree.node(id)
+  let parent = a.parent_rule(rule)
+  if parent == NONE {
+    // outside a nested rule it can only come first inside a lone `:global(...)`
+    let list = tree.children(tree.node(rule).a)
+    let selectors = tree.children(tree.children(list[0])[0])
+    let global = tree.node(selectors[0])
+    if list.len() > 1 || selectors.len() > 1 || !is_global_selector(global) || global.b == NONE
+      || tree.children(tree.children(tree.children(global.b)[0])[0])[0] != id {
+      fail runes.diagnostics.errors.css_nesting_selector_invalid_placement(node.start, node.end)
+    }
+    return
+  }
+  // `:global { &.foo {...} }`
+  let children = tree.children(tree.children(tree.node(parent).a)[0])
+  if a.global_blocks.get(parent.to_u64()) && a.parent_rule(parent) == NONE && children.len() == 1 && tree.children(children[0]).len() == 1 {
+    fail runes.diagnostics.errors.css_global_block_invalid_modifier_start(node.start, node.end)
+  }
+}
+
+/// The warnings about unused selectors, once pruning has filled `used`.
+pub fn warn_unused(tree: Tree, source: [u8], a: Analysis) -> Vec<runes.diagnostics.Diagnostic> {
+  let warnings: Vec<runes.diagnostics.Diagnostic> = []
+  warn_items(Sheet { tree, source }, a, tree.children(tree.root), mut warnings)
+  warnings
+}
+
+priv fn warn_items(s: Sheet, a: Analysis, items: [u32], mut warnings: Vec<runes.diagnostics.Diagnostic>) {
+  for id in items {
+    let node = s.tree.node(id)
+    if node.kind == .Rule {
+      warn_selectors(s, a, node.a, true, mut warnings)
+      if !a.global_blocks.get(id.to_u64()) { warn_items(s, a, s.tree.children(node.b), mut warnings) }
+    } else if node.kind == .Atrule && node.c != NONE && !is_keyframes(s, node) {
+      warn_items(s, a, s.tree.children(node.c), mut warnings)
+    }
+  }
+}
+
+/// `outer_used` is whether the selector around the list is used, so that `.unused:is(.unused)`
+/// gives one warning.
+priv fn warn_selectors(s: Sheet, a: Analysis, list: u32, outer_used: bool, mut warnings: Vec<runes.diagnostics.Diagnostic>) {
+  for id in s.tree.children(list) {
+    let node = s.tree.node(id)
+    let used = a.used.get(id.to_u64())
+    if !used && outer_used {
+      let text = std.text.from_utf8_lossy(s.source[node.start.to_u64()..node.end.to_u64()])
+      warnings.push(runes.diagnostics.warnings.css_unused_selector(node.start, node.end, text))
+    }
+    for relative_selector in s.tree.list(node.a) {
+      for selector in s.tree.children(relative_selector) {
+        let selector = s.tree.node(selector)
+        if selector.kind == .PseudoClassSelector && selector.op is .Is | .Where && selector.b != NONE {
+          warn_selectors(s, a, selector.b, used, mut warnings)
+        }
+      }
+    }
+  }
+}

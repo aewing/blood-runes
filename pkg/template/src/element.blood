@@ -1,0 +1,656 @@
+namespace runes.template
+
+// Everything that starts with `<`, as in Svelte's state/element.js.
+
+/// Meta tags in the order Svelte lists them. The first five may appear once, at the top level.
+priv const META_TAGS: [str; 10] = [
+  "svelte:head", "svelte:options", "svelte:window", "svelte:document", "svelte:body", "svelte:element", "svelte:component", "svelte:self",
+  "svelte:fragment", "svelte:boundary",
+]
+
+priv const ROOT_META_TAGS: u64 = 5
+
+priv const META_KINDS: [ElementKind; 10] = [
+  .SvelteHead, .SvelteOptions, .SvelteWindow, .SvelteDocument, .SvelteBody, .SvelteElement, .SvelteComponent, .SvelteSelf, .SvelteFragment,
+  .SvelteBoundary,
+]
+
+priv fn meta_tag(name: [u8]) -> Option<u64> {
+  for i in 0..META_TAGS.len() {
+    if name.eq(META_TAGS[i]) { return .Some(i) }
+  }
+  .None
+}
+
+/// Reads up to white space, `/` or `>`, and in an attribute also up to a quote or `=`.
+priv fn read_tag_name(mut p: Parser, attribute: bool) -> runes.js.Span fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  if p.index >= p.source.len() && !p.loose { fail unexpected_end(p) }
+  while p.index < p.source.len() {
+    let byte = p.source[p.index]
+    if byte == '/' || byte == '>' || attribute && (byte == '"' || byte == '\'' || byte == '=') || is_white_space_at(p.source, p.index) { break }
+    p.index += if byte < 0x80 { 1 } else { runes.js.decode(p.source, p.index).width }
+  }
+  runes.js.Span { start, end: at(p) }
+}
+
+priv fn parse_element(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  p.index += 1
+  if eat(mut p, "!--") {
+    let data = read_until(mut p, "-->")?
+    expect(mut p, "-->")?
+    let end = at(p)
+    let _ = append(mut p, Node { start, end, data: .Comment(data) })
+    return
+  }
+  if eat(mut p, "/") { return parse_closing_tag(mut p, start)? }
+
+  let name = read_tag_name(mut p, false)?
+  let meta = meta_tag(slice(p, name))
+  if meta is .None && slice(p, name).starts_with("svelte:") {
+    fail runes.diagnostics.errors.svelte_meta_invalid_tag(name.start, name.end, meta_tag_list())
+  }
+  let component = is_component_name(slice(p, name)) || p.loose && byte_at(p, name.end.to_u64() - 1) == '.' && name.end > name.start
+  if !component && !is_element_name(slice(p, name)) { fail runes.diagnostics.errors.tag_invalid_name(name.start, name.end) }
+  if meta is .Some(index) && index < ROOT_META_TAGS {
+    let bit = 1u8 << index.to_u8()
+    if p.meta_tags & bit != 0 { fail runes.diagnostics.errors.svelte_meta_duplicate(start, start, text_of(p, name)) }
+    if p.stack.len() > 1 { fail runes.diagnostics.errors.svelte_meta_invalid_placement(start, start, text_of(p, name)) }
+    p.meta_tags |= bit
+  }
+  let kind = if meta is .Some(index) {
+    META_KINDS[index]
+  } else if component {
+    ElementKind.Component
+  } else if slice(p, name).eq("title") && in_head(p) {
+    ElementKind.Title
+  } else if slice(p, name).eq("slot") && !in_shadow_root(p) {
+    ElementKind.Slot
+  } else {
+    ElementKind.Regular
+  }
+  skip_white_space(mut p)
+
+  let parent = current_node(p)
+  if parent.data is .Element(open) && open.kind == .Regular && closes_before(slice(p, open.name), slice(p, name)) {
+    warn_implicitly_closed(mut p, parent.start, open, start, "<${text_of(p, name)}>")
+    let id = p.stack[p.stack.len() - 1]
+    p.nodes[id.to_u64()].end = start
+    close_block(mut p)
+    p.auto_closed = AutoClosed { name: open.name, reason: name, depth: p.stack.len() }
+  }
+
+  let top = p.stack.len() == 1
+  if top && slice(p, name).eq("script") { return parse_script(mut p, start)? }
+  if top && slice(p, name).eq("style") { return parse_style(mut p, start)? }
+
+  let attributes = read_attributes(mut p, false)?
+  let this = if kind == .SvelteComponent || kind == .SvelteElement {
+    read_this(mut p, mut attributes, kind, start)?
+  } else {
+    This.None
+  }
+  let fragment = new_fragment(mut p, true)
+  let element = Element { kind, name, fragment, this }
+  let id = append(mut p, Node { start, data: .Element(element) })
+  p.nodes[fragment.to_u64()].parent = id
+
+  let self_closing = eat(mut p, "/") || is_void(slice(p, name))
+  let closed = eat(mut p, ">")
+  if !closed {
+    if !p.loose { fail expected(p, ">") }
+    let last = if attributes.is_empty() { NONE } else { attributes[attributes.len() - 1] }
+    if node_at(p, last).data is .Attribute(attribute) && slice(p, attribute.name).eq("<") {
+      // The `<` of the next element was taken for an attribute.
+      p.index = attribute.name.start.to_u64()
+      attributes.truncate(attributes.len() - 1)
+    } else {
+      let before = byte_at(p, p.index - 1)
+      let next = byte_at(p, p.index)
+      if before == '/' && p.index >= 2 && byte_at(p, p.index - 2) == '{' {
+        p.index -= 2
+      } else if before == '{' && (next == '#' || next == '@' || next == ':') {
+        p.index -= 1
+      } else {
+        skip_white_space(mut p)
+      }
+    }
+  }
+  element.attributes = chain(mut p, attributes, id)
+  p.nodes[id.to_u64()].data = .Element(element)
+
+  if !self_closing && closed {
+    if slice(p, name).eq("textarea") {
+      let parts = read_sequence(mut p, .Textarea, "inside <textarea>")?
+      fill(mut p, fragment, parts)
+      if textarea_end(p) is .Some(end) { p.index = end }
+    } else if slice(p, name).eq("script") || slice(p, name).eq("style") {
+      let from = at(p)
+      let close = "</${text_of(p, name)}>"
+      p.index = find(p.source, close, p.index) ?? p.source.len()
+      let end = at(p)
+      let content = add_node(mut p, Node { start: from, end, data: .Text(Text {}) })
+      fill(mut p, fragment, [content])
+      expect(mut p, close)?
+    } else {
+      open_block(mut p, id, fragment)
+      return
+    }
+  }
+  p.nodes[id.to_u64()].end = at(p)
+}
+
+/// Takes the `this` attribute of `<svelte:component>` or `<svelte:element>` out of the attributes.
+priv fn read_this(mut p: Parser, mut attributes: Vec<u32>, kind: ElementKind, start: u32) -> This fails { runes.diagnostics.Diagnostic } {
+  for i in 0..attributes.len() {
+    let node = node_at(p, attributes[i])
+    let .Attribute(attribute) = node.data else { continue }
+    if !slice(p, attribute.name).eq("this") { continue }
+    let _ = attributes.remove(i) ?? NONE
+    if single_expression(p, attribute.value) is .Some(expression) { return .Expression(expression) }
+    if kind == .SvelteComponent { fail runes.diagnostics.errors.svelte_component_invalid_this(node.start, node.start) }
+    let .Parts(first) = attribute.value else { fail runes.diagnostics.errors.svelte_element_missing_this(node.start, node.end) }
+    // Only the first part counts, so `this="h{n}"` gives `<h>`, as in Svelte.
+    p.warnings.push(runes.diagnostics.warnings.svelte_element_invalid_this(node.start, node.end))
+    return if node_at(p, first).data is .ExpressionTag { expression } { This.Expression(expression) } else { This.Text(first) }
+  }
+  if kind == .SvelteComponent { fail runes.diagnostics.errors.svelte_component_missing_this(start, start) }
+  fail runes.diagnostics.errors.svelte_element_missing_this(start, start)
+}
+
+/// The expression of an attribute that holds nothing else, with or without quotes.
+priv fn single_expression(p: Parser, value: Value) -> Option<u32> {
+  let id = match value {
+    .True => NONE
+    .Expression(id) => id
+    .Parts(id) => id
+  }
+  let node = node_at(p, id)
+  if node.data is .ExpressionTag { expression } && node.next == NONE { .Some(expression) } else { .None }
+}
+
+priv fn meta_tag_list() -> str {
+  let list = ""
+  for i in 0..META_TAGS.len() {
+    if i > 0 { list.push(if i + 1 == META_TAGS.len() { " or " } else { ", " }) }
+    list.push(META_TAGS[i])
+  }
+  list
+}
+
+priv fn warn_implicitly_closed(mut p: Parser, start: u32, element: Element, next: u32, tag: str) {
+  let first = if node_at(p, element.fragment).data is .Fragment(fragment) { fragment.first } else { NONE }
+  let end = if first == NONE { next } else { node_at(p, first).start }
+  p.warnings.push(runes.diagnostics.warnings.element_implicitly_closed(start, end, tag, "</${text_of(p, element.name)}>"))
+}
+
+priv fn parse_closing_tag(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  let name = read_tag_name(mut p, false)?
+  skip_white_space(mut p)
+  expect(mut p, ">")?
+  if is_void(slice(p, name)) { fail runes.diagnostics.errors.void_element_invalid_content(start, start) }
+  let auto_closed = p.auto_closed.depth > 0 && same_text(p, p.auto_closed.name, name)
+  loop {
+    let id = p.stack[p.stack.len() - 1]
+    let parent = node_at(p, id)
+    let regular = false
+    if parent.data is .Element(element) {
+      if same_text(p, element.name, name) || p.loose && take_unfinished_tag(mut p, id, element, name) { break }
+      regular = element.kind == .Regular
+      if regular && !auto_closed { warn_implicitly_closed(mut p, parent.start, element, start, "</${text_of(p, name)}>") }
+    }
+    if !regular && (!p.loose || p.stack.len() == 1) {
+      if auto_closed {
+        fail runes.diagnostics.errors.element_invalid_closing_tag_autoclosed(start, start, text_of(p, name), text_of(p, p.auto_closed.reason))
+      }
+      fail runes.diagnostics.errors.element_invalid_closing_tag(start, start, text_of(p, name))
+    }
+    p.nodes[id.to_u64()].end = start
+    close_block(mut p)
+  }
+  let id = p.stack[p.stack.len() - 1]
+  p.nodes[id.to_u64()].end = at(p)
+  close_block(mut p)
+  if p.stack.len() < p.auto_closed.depth { p.auto_closed.depth = 0 }
+}
+
+priv fn same_text(p: Parser, a: runes.js.Span, b: runes.js.Span) -> bool { slice(p, a).eq(slice(p, b)) }
+
+/// In loose mode, `<div <b></b>` has an attribute `<b`. Goes back to it, so it becomes an element.
+priv fn take_unfinished_tag(mut p: Parser, id: u32, element: Element, name: runes.js.Span) -> bool {
+  if !element.kind.is_element() || element.attributes == NONE { return false }
+  let previous = NONE
+  let last = element.attributes
+  while node_at(p, last).next != NONE {
+    previous = last
+    last = node_at(p, last).next
+  }
+  let .Attribute(attribute) = node_at(p, last).data else { return false }
+  let span = attribute.name
+  if byte_at(p, span.start.to_u64()) != '<' || !same_text(p, runes.js.Span { start: span.start + 1, end: span.end }, name) { return false }
+  p.index = span.start.to_u64()
+  if previous == NONE {
+    p.nodes[id.to_u64()].data = .Element(Element { attributes: NONE, ..element })
+  } else {
+    p.nodes[previous.to_u64()].next = NONE
+  }
+  true
+}
+
+priv fn in_head(p: Parser) -> bool {
+  let i = p.stack.len()
+  while i > 0 {
+    i -= 1
+    if node_at(p, p.stack[i]).data is .Element(element) {
+      if element.kind == .SvelteHead { return true }
+      if element.kind is .Regular | .Component { return false }
+    }
+  }
+  false
+}
+
+/// Whether an open element is a template for a shadow root, where `<slot>` is a real element.
+priv fn in_shadow_root(p: Parser) -> bool {
+  for id in p.stack {
+    let .Element(element) = node_at(p, id).data else { continue }
+    if element.kind != .Regular { continue }
+    let next = element.attributes
+    while next != NONE {
+      let node = node_at(p, next)
+      if node.data is .Attribute(attribute) && slice(p, attribute.name).eq("shadowrootmode") { return true }
+      next = node.next
+    }
+  }
+  false
+}
+
+// Scripts and styles at the top level
+
+/// The HTML comments right before a position, with only white space between them, in order.
+priv fn comments_before(p: Parser, start: u32, only_last: bool) -> Vec<u32> {
+  let ids: Vec<u32> = []
+  let .Fragment(root) = node_at(p, p.root).data else { return ids }
+  let id = root.first
+  while id != NONE {
+    ids.push(id)
+    id = node_at(p, id).next
+  }
+  let found: Vec<u32> = []
+  let next = start
+  while ids.try_pop() is .Some(id) {
+    let node = node_at(p, id)
+    if node.end != next { break }
+    next = node.start
+    match node.data {
+      .Comment(_) => {
+        found.push(id)
+        if only_last { break }
+      }
+      .Text(text) => if !is_blank(p, node, text) { break }
+      _ => break
+    }
+  }
+  found.reverse()
+  found
+}
+
+/// Whether nothing is left of a text once JavaScript's `trim` has run on it.
+priv fn is_blank(p: Parser, node: Node, text: Text) -> bool { trimmed_length(text_data(p, node, text)) == 0 }
+
+priv fn text_data(p: Parser, node: Node, text: Text) -> [u8] {
+  if text.decoded is .Some(span) { p.text.view_of()[span.start.to_u64()..span.end.to_u64()] } else { slice(p, node.span()) }
+}
+
+priv fn parse_script(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  let attributes = read_attributes(mut p, true)?
+  expect(mut p, ">")?
+  let comments = comments_before(p, start, false)
+  let from = at(p)
+  let end = p.source.len()
+  let after = end
+  let i = p.index
+  while i < p.source.len() {
+    if closing_script_end(p, i) is .Some(position) {
+      end = i
+      after = position
+      break
+    }
+    i += 1
+  }
+  if end == p.source.len() {
+    let length = p.source.len().to_u32()
+    if p.index >= p.source.len() { fail unexpected_end(p) }
+    fail runes.diagnostics.errors.element_unclosed(length, length, "script")
+  }
+  let program = try { p.js.program(from, end.to_u32())? } catch { runes.js.Error { span, message } => { fail js_error(p, span.start, message, true) } }
+  p.index = after
+  let module = false
+  for id in attributes {
+    let node = node_at(p, id)
+    let .Attribute(attribute) = node.data else { continue }
+    let name = slice(p, attribute.name).to_vec()
+    if contains(["server", "client", "worker", "test", "default"], name) {
+      fail runes.diagnostics.errors.script_reserved_attribute(node.start, node.end, text_of(p, attribute.name))
+    }
+    if !contains(["context", "generics", "lang", "module"], name) {
+      p.warnings.push(runes.diagnostics.warnings.script_unknown_attribute(node.start, node.end))
+    }
+    if name.view_of().eq("module") {
+      if attribute.value is .Parts(_) { fail runes.diagnostics.errors.script_invalid_attribute_value(node.start, node.end, "module") }
+      module = true
+    }
+    if name.view_of().eq("context") {
+      let valid = attribute.value is .Parts(first) && node_at(p, first).data is .Text(text)
+        && text_data(p, node_at(p, first), text).eq("module")
+      if !valid { fail runes.diagnostics.errors.script_invalid_context(node.start, node.end) }
+      module = true
+    }
+  }
+  if module && p.module != NONE || !module && p.instance != NONE {
+    fail runes.diagnostics.errors.script_duplicate(start, start)
+  }
+  let list = add_list(mut p, comments)
+  let end = at(p)
+  let id = add_node(mut p, Node { start, end, data: .None })
+  let first = chain(mut p, attributes, id)
+  p.nodes[id.to_u64()].data = .Script(Script { module, program, attributes: first, comments: list })
+  if module { p.module = id } else { p.instance = id }
+}
+
+/// The position after `</script>`, which may have white space before the `>`.
+priv fn closing_script_end(p: Parser, from: u64) -> Option<u64> {
+  if p.source[from] != '<' || !p.source.view_of()[from..].starts_with("</script") { return .None }
+  let i = from + 8
+  while i < p.source.len() && is_white_space_at(p.source, i) { i += runes.js.decode(p.source, i).width }
+  if byte_at(p, i) == '>' { .Some(i + 1) } else { .None }
+}
+
+priv fn parse_style(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnostic } {
+  let attributes = read_attributes(mut p, true)?
+  expect(mut p, ">")?
+  let comments = comments_before(p, start, true)
+  let sheet = runes.css.parse_style(p.source, start, at(p), p.loose)?
+  p.index = sheet.end().to_u64()
+  if p.style != NONE { fail runes.diagnostics.errors.style_duplicate(start, start) }
+  let end = at(p)
+  let id = add_node(mut p, Node { start, end, data: .None })
+  let first = chain(mut p, attributes, id)
+  p.nodes[id.to_u64()].data = .Style(Style { attributes: first, comment: if comments.is_empty() { NONE } else { comments[0] } })
+  p.style = id
+  p.css = .Some(sheet)
+}
+
+// Attributes
+
+/// `bind:value` and `value` are the same name, but `class:value` and `style:value` are others.
+@derive(Copy, Eq)
+priv enum NameGroup { Attribute, Class, Style }
+
+priv fn read_attributes(mut p: Parser, static: bool) -> Vec<u32> fails { runes.diagnostics.Diagnostic } {
+  let ids: Vec<u32> = []
+  let used: Vec<(NameGroup, runes.js.Span)> = []
+  loop {
+    let read = if static { read_static_attribute(mut p)? } else { read_attribute(mut p)? }
+    let .Some(node) = read else { return ids }
+    let named: Option<(NameGroup, runes.js.Span)> = match node.data {
+      .Attribute(attribute) => .Some((NameGroup.Attribute, attribute.name))
+      .StyleDirective(directive) => .Some((NameGroup.Style, directive.name))
+      .Directive(directive) if directive.kind == .Bind => .Some((NameGroup.Attribute, directive.name))
+      .Directive(directive) if directive.kind == .Class => .Some((NameGroup.Class, directive.name))
+      _ => .None
+    }
+    if named is .Some(pair) {
+      if used.any({ other => other.0 == pair.0 && same_text(p, other.1, pair.1) }) {
+        fail runes.diagnostics.errors.attribute_duplicate(node.start, node.end)
+      }
+      if !slice(p, pair.1).eq("this") { used.push(pair) }
+    }
+    ids.push(add_node(mut p, node))
+    skip_white_space(mut p)
+  }
+}
+
+/// An attribute of a script or style, where braces mean nothing.
+priv fn read_static_attribute(mut p: Parser) -> Option<Node> fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  let name = read_tag_name(mut p, true)?
+  if name.end == name.start { return .None }
+  let value = Value.True
+  if eat(mut p, "=") {
+    skip_white_space(mut p)
+    let length = static_value(p).to_u32()
+    if length == 0 { fail runes.diagnostics.errors.expected_attribute_value(at(p), at(p)) }
+    let quoted = byte_at(p, p.index) is '"' | '\''
+    p.index += length.to_u64()
+    let end = at(p)
+    let text = if !quoted {
+      text_node(mut p, end - length, end, true)
+    } else if length < 2 {
+      Node { start: end - 1, end: end - 1, data: .Text(Text {}) }
+    } else {
+      text_node(mut p, end - length + 1, end - 1, true)
+    }
+    value = .Parts(add_node(mut p, text))
+  }
+  if byte_at(p, p.index) is '"' | '\'' { fail expected(p, "=") }
+  .Some(Node { start, end: at(p), data: .Attribute(Attribute { name, value }) })
+}
+
+/// The length of a quoted or plain value, with its quotes.
+priv fn static_value(p: Parser) -> u64 {
+  let quote = byte_at(p, p.index)
+  if quote == '"' || quote == '\'' {
+    let end = std.bytes.find_byte(p.source, p.index + 1, p.source.len(), quote)
+    if end < p.source.len() { return end + 1 - p.index }
+  }
+  let i = p.index
+  while i < p.source.len() && p.source[i] != '>' && !is_white_space_at(p.source, i) { i += runes.js.decode(p.source, i).width }
+  i - p.index
+}
+
+/// Skips a comment between attributes and keeps it with the comments of the JavaScript.
+priv fn read_comment(mut p: Parser) -> bool fails { runes.diagnostics.Diagnostic } {
+  let start = at(p)
+  let block = matches(p, "/*")
+  if !block && !matches(p, "//") { return false }
+  p.index += 2
+  let _ = read_until(mut p, if block { "*/" } else { "\n" })?
+  if block { let _ = eat(mut p, "*/") }
+  p.js.add_comment(runes.js.Comment { span: runes.js.Span { start, end: at(p) }, block })
+  true
+}
+
+priv fn read_attribute(mut p: Parser) -> Option<Node> fails { runes.diagnostics.Diagnostic } {
+  while read_comment(mut p)? { skip_white_space(mut p) }
+  let start = at(p)
+  if eat(mut p, "{") { return read_brace_attribute(mut p, start)? }
+  let tag = read_tag_name(mut p, true)?
+  if tag.end == tag.start { return .None }
+  let end = tag.end
+  skip_white_space(mut p)
+  let value = Value.True
+  if eat(mut p, "=") {
+    skip_white_space(mut p)
+    if matches(p, "/>") {
+      let slash = at(p)
+      p.index += 1
+      value = .Parts(add_node(mut p, Node { start: slash, end: slash + 1, data: .Text(Text {}) }))
+    } else {
+      value = read_attribute_value(mut p)?
+    }
+    end = at(p)
+  } else if byte_at(p, p.index) is '"' | '\'' {
+    fail expected(p, "=")
+  }
+
+  let colon = std.bytes.find_byte(p.source, tag.start.to_u64(), tag.end.to_u64(), ':').to_u32()
+  let prefix = std.text.from_utf8_lossy(slice(p, runes.js.Span { start: tag.start, end: colon }))
+  let style = prefix == "style"
+  let kind: DirectiveKind = match prefix {
+    "animate" => .Animate
+    "bind" => .Bind
+    "class" => .Class
+    "in" => .In
+    "let" => .Let
+    "on" => .On
+    "out" => .Out
+    "transition" => .Transition
+    "use" | "style" => .Use
+    _ => return .Some(Node { start, end, data: .Attribute(Attribute { name: tag, value }) })
+  }
+  if colon == tag.end { return .Some(Node { start, end, data: .Attribute(Attribute { name: tag, value }) }) }
+
+  // The name, and then the modifiers after each `|`.
+  let bounds: Vec<u32> = []
+  let from = colon + 1
+  loop {
+    let bar = std.bytes.find_byte(p.source, from.to_u64(), tag.end.to_u64(), '|').to_u32()
+    bounds.push(from)
+    bounds.push(bar)
+    if bar == tag.end { break }
+    from = bar + 1
+  }
+  let name = runes.js.Span { start: bounds[0], end: bounds[1] }
+  let modifiers = add_list(mut p, bounds[2..])
+  if name.end == name.start { fail runes.diagnostics.errors.directive_missing_name(start, colon + 1, text_of(p, tag)) }
+  if style { return .Some(Node { start, end, data: .StyleDirective(StyleDirective { name, modifiers, value }) }) }
+  let directive = Directive { kind, name, modifiers, expression: NONE }
+  if value is .True {
+    if kind is .Bind | .Class {
+      directive.shorthand = true
+      directive.expression = p.js.named_identifier(name, colon + 1, end)
+    }
+  } else if single_expression(p, value) is .Some(expression) {
+    directive.expression = expression
+  } else {
+    let first = match value {
+      .Expression(id) | .Parts(id) => node_at(p, id).start
+      .True => start
+    }
+    fail runes.diagnostics.errors.directive_invalid_value(first, first)
+  }
+  .Some(Node { start, end, data: .Directive(directive) })
+}
+
+/// `{@attach}`, `{...spread}` or `{name}`.
+priv fn read_brace_attribute(mut p: Parser, start: u32) -> Option<Node> fails { runes.diagnostics.Diagnostic } {
+  skip_white_space(mut p)
+  let attach = eat(mut p, "@attach")
+  if attach { require_white_space(mut p)? }
+  if attach || eat(mut p, "...") {
+    let expression = read_expression(mut p, '{')?
+    close_brace(mut p)?
+    let data = if attach { Data.AttachTag { expression } } else { Data.SpreadAttribute { expression } }
+    return .Some(Node { start, end: at(p), data })
+  }
+  let name = read_identifier(mut p)?
+  if name.end == name.start {
+    if p.loose && byte_at(p, p.index) is '#' | '/' | '@' | ':' { return .None }
+    if !p.loose || !matches(p, "}") { fail runes.diagnostics.errors.attribute_empty_shorthand(start, start) }
+  }
+  close_brace(mut p)?
+  let expression = p.js.identifier(name.start, name.end)
+  let value = add_node(mut p, Node { start: name.start, end: name.end, data: .ExpressionTag { expression } })
+  .Some(Node { start, end: at(p), data: .Attribute(Attribute { name, value: .Expression(value), shorthand: true }) })
+}
+
+/// Where a mix of text and expressions ends.
+@derive(Copy, Eq)
+priv enum SequenceEnd {
+  Single
+  Double
+  Unquoted
+  Textarea
+}
+
+priv fn read_attribute_value(mut p: Parser) -> Value fails { runes.diagnostics.Diagnostic } {
+  let until = if eat(mut p, "'") { SequenceEnd.Single } else if eat(mut p, "\"") { SequenceEnd.Double } else { SequenceEnd.Unquoted }
+  let quote = match until {
+    .Single => "'"
+    .Double => "\""
+    _ => ""
+  }
+  let quoted = quote.len() > 0
+  if quoted && eat(mut p, quote) {
+    let end = at(p) - 1
+    return .Parts(add_node(mut p, Node { start: end, end, data: .Text(Text {}) }))
+  }
+  let parts = try { read_sequence(mut p, until, "in attribute value")? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      // `<Child value={{ a: 1} />` fails inside a regular expression that is not one.
+      if code == "js_parse_error" && start != runes.diagnostics.NOWHERE && start > 0 && matches_at(p, start - 1, "/>") {
+        fail runes.diagnostics.errors.expected_token(start, start, if quoted { quote } else { "}" })
+      }
+      fail runes.diagnostics.Diagnostic { code, message, start, end }
+    }
+  }
+  if parts.is_empty() && !quoted { fail runes.diagnostics.errors.expected_attribute_value(at(p), at(p)) }
+  if quoted { p.index += 1 }
+  let first = chain(mut p, parts, NONE)
+  if !quoted && parts.len() == 1 && node_at(p, first).data is .ExpressionTag { .. } { .Expression(first) } else { .Parts(first) }
+}
+
+priv fn at_sequence_end(p: Parser, until: SequenceEnd) -> bool {
+  let byte = p.source[p.index]
+  match until {
+    .Single => byte == '\''
+    .Double => byte == '"'
+    .Unquoted => (byte is '"' | '\'' | '=' | '<' | '>' | '`') || matches(p, "/>") || is_white_space_at(p.source, p.index)
+    .Textarea => byte == '<' && textarea_end(p) is .Some(_)
+  }
+}
+
+/// The position after `</textarea>` when it is next, in any case and with anything after a space.
+priv fn textarea_end(p: Parser) -> Option<u64> {
+  let i = p.index + 10
+  if i >= p.source.len() || !std.bytes.eq_ignore_ascii_case(p.source, p.index, i, "</textarea") { return .None }
+  if p.source[i] != '>' && !is_white_space_at(p.source, i) { return .None }
+  let end = std.bytes.find_byte(p.source, i, p.source.len(), '>')
+  if end < p.source.len() { .Some(end + 1) } else { .None }
+}
+
+priv fn read_sequence(mut p: Parser, until: SequenceEnd, location: str) -> Vec<u32> fails { runes.diagnostics.Diagnostic } {
+  let parts: Vec<u32> = []
+  let from = at(p)
+  while p.index < p.source.len() {
+    if at_sequence_end(p, until) {
+      add_text(mut p, mut parts, from, at(p))
+      return parts
+    }
+    if p.source[p.index] != '{' {
+      p.index += 1
+      continue
+    }
+    let start = at(p)
+    p.index += 1
+    let sign = byte_at(p, p.index)
+    if sign == '#' || sign == '@' {
+      p.index += 1
+      let name = read_lowercase(mut p)
+      if sign == '#' { fail runes.diagnostics.errors.block_invalid_placement(start, start, name, location) }
+      fail runes.diagnostics.errors.tag_invalid_placement(start, start, name, location)
+    }
+    add_text(mut p, mut parts, from, start)
+    skip_white_space(mut p)
+    let expression = read_expression(mut p, '{')?
+    close_brace(mut p)?
+    let end = at(p)
+    parts.push(add_node(mut p, Node { start, end, data: .ExpressionTag { expression } }))
+    from = end
+  }
+  if !p.loose { fail unexpected_end(p) }
+  parts
+}
+
+priv fn add_text(mut p: Parser, mut parts: Vec<u32>, start: u32, end: u32) {
+  if end <= start { return }
+  let node = text_node(mut p, start, end, true)
+  parts.push(add_node(mut p, node))
+}
+
+priv fn read_lowercase(mut p: Parser) -> str {
+  let start = at(p)
+  while byte_at(p, p.index) >= 'a' && byte_at(p, p.index) <= 'z' { p.index += 1 }
+  text_of(p, runes.js.Span { start, end: at(p) })
+}

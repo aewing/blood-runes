@@ -1,0 +1,250 @@
+namespace runes.js
+
+pub struct Atoms {
+  priv bytes: Vec<u8>
+  priv starts: Vec<u32>
+  priv hashes: Vec<u32>
+  priv table: Vec<u32>
+}
+
+priv const VACANT: u32 = 0xffff_ffff
+
+pub const ATOM_EMPTY: u32 = 0
+pub const ATOM_BREAK: u32 = 1
+pub const ATOM_CASE: u32 = 2
+pub const ATOM_CATCH: u32 = 3
+pub const ATOM_CLASS: u32 = 4
+pub const ATOM_CONST: u32 = 5
+pub const ATOM_CONTINUE: u32 = 6
+pub const ATOM_DEBUGGER: u32 = 7
+pub const ATOM_DEFAULT: u32 = 8
+pub const ATOM_DELETE: u32 = 9
+pub const ATOM_DO: u32 = 10
+pub const ATOM_ELSE: u32 = 11
+pub const ATOM_ENUM: u32 = 12
+pub const ATOM_EXPORT: u32 = 13
+pub const ATOM_EXTENDS: u32 = 14
+pub const ATOM_FALSE: u32 = 15
+pub const ATOM_FINALLY: u32 = 16
+pub const ATOM_FOR: u32 = 17
+pub const ATOM_FUNCTION: u32 = 18
+pub const ATOM_IF: u32 = 19
+pub const ATOM_IMPORT: u32 = 20
+pub const ATOM_IN: u32 = 21
+pub const ATOM_INSTANCEOF: u32 = 22
+pub const ATOM_NEW: u32 = 23
+pub const ATOM_NULL: u32 = 24
+pub const ATOM_RETURN: u32 = 25
+pub const ATOM_SUPER: u32 = 26
+pub const ATOM_SWITCH: u32 = 27
+pub const ATOM_THIS: u32 = 28
+pub const ATOM_THROW: u32 = 29
+pub const ATOM_TRUE: u32 = 30
+pub const ATOM_TRY: u32 = 31
+pub const ATOM_TYPEOF: u32 = 32
+pub const ATOM_VAR: u32 = 33
+pub const ATOM_VOID: u32 = 34
+pub const ATOM_WHILE: u32 = 35
+pub const ATOM_WITH: u32 = 36
+pub const ATOM_IMPLEMENTS: u32 = 37
+pub const ATOM_INTERFACE: u32 = 38
+pub const ATOM_LET: u32 = 39
+pub const ATOM_PACKAGE: u32 = 40
+pub const ATOM_PRIVATE: u32 = 41
+pub const ATOM_PROTECTED: u32 = 42
+pub const ATOM_PUBLIC: u32 = 43
+pub const ATOM_STATIC: u32 = 44
+pub const ATOM_YIELD: u32 = 45
+pub const ATOM_AWAIT: u32 = 46
+pub const ATOM_ASYNC: u32 = 47
+pub const ATOM_OF: u32 = 48
+pub const ATOM_GET: u32 = 49
+pub const ATOM_SET: u32 = 50
+pub const ATOM_AS: u32 = 51
+pub const ATOM_FROM: u32 = 52
+pub const ATOM_TARGET: u32 = 53
+pub const ATOM_META: u32 = 54
+pub const ATOM_CONSTRUCTOR: u32 = 55
+pub const ATOM_PROTOTYPE: u32 = 56
+pub const ATOM_PROTO: u32 = 57
+pub const ATOM_EVAL: u32 = 58
+pub const ATOM_ARGUMENTS: u32 = 59
+pub const ATOM_USING: u32 = 60
+pub const ATOM_ACCESSOR: u32 = 61
+pub const ATOM_TYPE: u32 = 62
+pub const ATOM_DECLARE: u32 = 63
+pub const ATOM_NAMESPACE: u32 = 64
+pub const ATOM_MODULE: u32 = 65
+pub const ATOM_ABSTRACT: u32 = 66
+pub const ATOM_READONLY: u32 = 67
+pub const ATOM_GLOBAL: u32 = 68
+pub const ATOM_OVERRIDE: u32 = 69
+pub const ATOM_IS: u32 = 70
+pub const ATOM_ASSERTS: u32 = 71
+pub const ATOM_INFER: u32 = 72
+pub const ATOM_KEYOF: u32 = 73
+pub const ATOM_UNIQUE: u32 = 74
+pub const ATOM_SATISFIES: u32 = 75
+pub const ATOM_OUT: u32 = 76
+pub const ATOM_REQUIRE: u32 = 77
+pub const ATOM_ANY: u32 = 78
+pub const ATOM_UNKNOWN: u32 = 79
+pub const ATOM_NEVER: u32 = 80
+pub const ATOM_OBJECT: u32 = 81
+pub const ATOM_STRING: u32 = 82
+pub const ATOM_NUMBER: u32 = 83
+pub const ATOM_BOOLEAN: u32 = 84
+pub const ATOM_SYMBOL: u32 = 85
+pub const ATOM_BIGINT: u32 = 86
+pub const ATOM_UNDEFINED: u32 = 87
+
+priv const KNOWN: [str; 88] = [
+  "",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "implements",
+  "interface",
+  "let",
+  "package",
+  "private",
+  "protected",
+  "public",
+  "static",
+  "yield",
+  "await",
+  "async",
+  "of",
+  "get",
+  "set",
+  "as",
+  "from",
+  "target",
+  "meta",
+  "constructor",
+  "prototype",
+  "__proto__",
+  "eval",
+  "arguments",
+  "using",
+  "accessor",
+  "type",
+  "declare",
+  "namespace",
+  "module",
+  "abstract",
+  "readonly",
+  "global",
+  "override",
+  "is",
+  "asserts",
+  "infer",
+  "keyof",
+  "unique",
+  "satisfies",
+  "out",
+  "require",
+  "any",
+  "unknown",
+  "never",
+  "object",
+  "string",
+  "number",
+  "boolean",
+  "symbol",
+  "bigint",
+  "undefined",
+]
+
+@overflow(wrap)
+priv fn hash_atom(text: [u8]) -> u32 {
+  let hash: u32 = 2166136261
+  for byte in text {
+    hash = (hash ^ byte.to_u32()) * 16777619
+  }
+  hash ^ (hash >> 15)
+}
+
+pub fn Atoms.new() -> Atoms {
+  let atoms = Atoms { bytes: [], starts: [0], hashes: [], table: Vec.filled(1024, VACANT) }
+  for name in KNOWN {
+    let _ = atoms.intern(name)
+  }
+  atoms
+}
+
+pub fn Atoms.len(atoms: Atoms) -> u64 { atoms.hashes.len() }
+
+pub fn Atoms.text(atoms: Atoms, atom: u32) -> [u8] {
+  let index = atom.to_u64()
+  atoms.bytes[atoms.starts[index].to_u64()..atoms.starts[index + 1].to_u64()]
+}
+
+pub fn Atoms.intern(mut atoms: Atoms, text: [u8]) -> u32 {
+  let hash = hash_atom(text)
+  let mask = atoms.table.len() - 1
+  let slot = hash.to_u64() & mask
+  while atoms.table[slot] != VACANT {
+    let atom = atoms.table[slot]
+    if atoms.hashes[atom.to_u64()] == hash && atoms.text(atom).eq(text) {
+      return atom
+    }
+    slot = (slot + 1) & mask
+  }
+  let atom = atoms.hashes.len().to_u32()
+  atoms.table[slot] = atom
+  atoms.hashes.push(hash)
+  atoms.bytes.push_bytes(text)
+  atoms.starts.push(atoms.bytes.len().to_u32())
+  if atoms.hashes.len() * 2 > atoms.table.len() {
+    atoms.grow()
+  }
+  atom
+}
+
+priv fn Atoms.grow(mut atoms: Atoms) {
+  let size = atoms.table.len() * 2
+  let mask = size - 1
+  let table = Vec.filled(size, VACANT)
+  for atom in 0..atoms.hashes.len() {
+    let slot = atoms.hashes[atom].to_u64() & mask
+    while table[slot] != VACANT {
+      slot = (slot + 1) & mask
+    }
+    table[slot] = atom.to_u32()
+  }
+  atoms.table = table
+}

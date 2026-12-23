@@ -1,0 +1,17 @@
+namespace runes.diagnostics
+
+/// An error or a warning. Positions are byte offsets into the component, or `NOWHERE` when the
+/// problem is not in the source, such as a wrong compiler option.
+pub struct Diagnostic {
+  pub code: str
+  pub message: str
+  pub start: u32
+  pub end: u32
+}
+
+pub const NOWHERE: u32 = 0xffff_ffff
+
+/// Adds the link that Svelte puts under every message.
+pub fn Diagnostic.new(code: str, message: str, start: u32, end: u32) -> Diagnostic {
+  Diagnostic { code: code.clone(), message: "$message\nhttps://svelte.dev/e/$code", start, end }
+}

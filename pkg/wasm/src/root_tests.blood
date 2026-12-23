@@ -1,0 +1,9 @@
+namespace runes.wasm
+
+test "a result can be sized, copied out and freed" {
+    let handle = runes_echo("héllo")
+    let out: [u8; 12] = [0; 12]
+    assert runes_len(handle) == 12
+    runes_take(handle, mut out)
+    assert std.text.from_utf8_slice(out)? == "blood:héllo"
+}

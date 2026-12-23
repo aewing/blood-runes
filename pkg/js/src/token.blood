@@ -1,0 +1,275 @@
+namespace runes.js
+
+@repr(u8)
+@derive(Copy, Eq)
+pub enum TokenKind {
+  End
+  Identifier
+  PrivateName
+  EscapedKeyword
+  Number
+  BigInt
+  String
+  Template
+  Regex
+  JsxText
+  LeftParen
+  RightParen
+  LeftBrace
+  RightBrace
+  LeftBracket
+  RightBracket
+  Semicolon
+  Comma
+  Dot
+  Ellipsis
+  Colon
+  Question
+  QuestionDot
+  Arrow
+  At
+  Plus
+  Minus
+  Star
+  Slash
+  Percent
+  StarStar
+  PlusPlus
+  MinusMinus
+  Ampersand
+  Pipe
+  Caret
+  Tilde
+  Bang
+  AmpersandAmpersand
+  PipePipe
+  QuestionQuestion
+  Less
+  LessEqual
+  Greater
+  GreaterEqual
+  LessLess
+  GreaterGreater
+  GreaterGreaterGreater
+  Equal
+  EqualEqual
+  EqualEqualEqual
+  BangEqual
+  BangEqualEqual
+  PlusEqual
+  MinusEqual
+  StarEqual
+  SlashEqual
+  PercentEqual
+  StarStarEqual
+  LessLessEqual
+  GreaterGreaterEqual
+  GreaterGreaterGreaterEqual
+  AmpersandEqual
+  PipeEqual
+  CaretEqual
+  AmpersandAmpersandEqual
+  PipePipeEqual
+  QuestionQuestionEqual
+  Break
+  Case
+  Catch
+  Class
+  Const
+  Continue
+  Debugger
+  Default
+  Delete
+  Do
+  Else
+  Enum
+  Export
+  Extends
+  False
+  Finally
+  For
+  Function
+  If
+  Import
+  In
+  Instanceof
+  New
+  Null
+  Return
+  Super
+  Switch
+  This
+  Throw
+  True
+  Try
+  Typeof
+  Var
+  Void
+  While
+  With
+}
+
+priv const KEYWORDS: [TokenKind; 36] = [
+  TokenKind.Break,
+  TokenKind.Case,
+  TokenKind.Catch,
+  TokenKind.Class,
+  TokenKind.Const,
+  TokenKind.Continue,
+  TokenKind.Debugger,
+  TokenKind.Default,
+  TokenKind.Delete,
+  TokenKind.Do,
+  TokenKind.Else,
+  TokenKind.Enum,
+  TokenKind.Export,
+  TokenKind.Extends,
+  TokenKind.False,
+  TokenKind.Finally,
+  TokenKind.For,
+  TokenKind.Function,
+  TokenKind.If,
+  TokenKind.Import,
+  TokenKind.In,
+  TokenKind.Instanceof,
+  TokenKind.New,
+  TokenKind.Null,
+  TokenKind.Return,
+  TokenKind.Super,
+  TokenKind.Switch,
+  TokenKind.This,
+  TokenKind.Throw,
+  TokenKind.True,
+  TokenKind.Try,
+  TokenKind.Typeof,
+  TokenKind.Var,
+  TokenKind.Void,
+  TokenKind.While,
+  TokenKind.With,
+]
+
+priv const TOKEN_NEWLINE: u8 = 1
+priv const TOKEN_ESCAPED: u8 = 2
+priv const TOKEN_OCTAL: u8 = 4
+priv const TOKEN_UNCOOKED: u8 = 8
+priv const TOKEN_TAIL: u8 = 16
+
+@derive(Copy)
+priv struct Token {
+  kind: TokenKind
+  flags: u8 = 0
+  start: u32
+  end: u32
+  atom: u32 = 0
+  raw: u32 = 0
+  number: f64 = 0.0
+}
+
+pub fn TokenKind.describe(kind: TokenKind) -> str {
+  match kind {
+    .End => "end of input"
+    .Identifier => "identifier"
+    .PrivateName => "private name"
+    .EscapedKeyword => "escaped keyword"
+    .Number => "number"
+    .BigInt => "bigint"
+    .String => "string"
+    .Template => "template"
+    .Regex => "regular expression"
+    .JsxText => "text"
+    .LeftParen => "`(`"
+    .RightParen => "`)`"
+    .LeftBrace => "`{`"
+    .RightBrace => "`}`"
+    .LeftBracket => "`[`"
+    .RightBracket => "`]`"
+    .Semicolon => "`;`"
+    .Comma => "`,`"
+    .Dot => "`.`"
+    .Ellipsis => "`...`"
+    .Colon => "`:`"
+    .Question => "`?`"
+    .QuestionDot => "`?.`"
+    .Arrow => "`=>`"
+    .At => "`@`"
+    .Plus => "`+`"
+    .Minus => "`-`"
+    .Star => "`*`"
+    .Slash => "`/`"
+    .Percent => "`%`"
+    .StarStar => "`**`"
+    .PlusPlus => "`++`"
+    .MinusMinus => "`--`"
+    .Ampersand => "`&`"
+    .Pipe => "`|`"
+    .Caret => "`^`"
+    .Tilde => "`~`"
+    .Bang => "`!`"
+    .AmpersandAmpersand => "`&&`"
+    .PipePipe => "`||`"
+    .QuestionQuestion => "`??`"
+    .Less => "`<`"
+    .LessEqual => "`<=`"
+    .Greater => "`>`"
+    .GreaterEqual => "`>=`"
+    .LessLess => "`<<`"
+    .GreaterGreater => "`>>`"
+    .GreaterGreaterGreater => "`>>>`"
+    .Equal => "`=`"
+    .EqualEqual => "`==`"
+    .EqualEqualEqual => "`===`"
+    .BangEqual => "`!=`"
+    .BangEqualEqual => "`!==`"
+    .PlusEqual => "`+=`"
+    .MinusEqual => "`-=`"
+    .StarEqual => "`*=`"
+    .SlashEqual => "`/=`"
+    .PercentEqual => "`%=`"
+    .StarStarEqual => "`**=`"
+    .LessLessEqual => "`<<=`"
+    .GreaterGreaterEqual => "`>>=`"
+    .GreaterGreaterGreaterEqual => "`>>>=`"
+    .AmpersandEqual => "`&=`"
+    .PipeEqual => "`|=`"
+    .CaretEqual => "`^=`"
+    .AmpersandAmpersandEqual => "`&&=`"
+    .PipePipeEqual => "`||=`"
+    .QuestionQuestionEqual => "`??=`"
+    .Break => "`break`"
+    .Case => "`case`"
+    .Catch => "`catch`"
+    .Class => "`class`"
+    .Const => "`const`"
+    .Continue => "`continue`"
+    .Debugger => "`debugger`"
+    .Default => "`default`"
+    .Delete => "`delete`"
+    .Do => "`do`"
+    .Else => "`else`"
+    .Enum => "`enum`"
+    .Export => "`export`"
+    .Extends => "`extends`"
+    .False => "`false`"
+    .Finally => "`finally`"
+    .For => "`for`"
+    .Function => "`function`"
+    .If => "`if`"
+    .Import => "`import`"
+    .In => "`in`"
+    .Instanceof => "`instanceof`"
+    .New => "`new`"
+    .Null => "`null`"
+    .Return => "`return`"
+    .Super => "`super`"
+    .Switch => "`switch`"
+    .This => "`this`"
+    .Throw => "`throw`"
+    .True => "`true`"
+    .Try => "`try`"
+    .Typeof => "`typeof`"
+    .Var => "`var`"
+    .Void => "`void`"
+    .While => "`while`"
+    .With => "`with`"
+  }
+}

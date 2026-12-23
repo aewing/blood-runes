@@ -1,0 +1,58 @@
+namespace runes.cli
+
+/// `runes PHASE LIST OUT FIRST` runs a phase on every file named in LIST, one path to a line. The
+/// result for a file goes to OUT/N, counting from FIRST. A file that does not parse gives OUT/N.error.
+pub fn main() -> u8 {
+  provide { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() != 4 {
+      std.sys.Stdio.eprintln("usage: runes PHASE LIST OUT FIRST")
+      return 64
+    }
+    try {
+      run(args[0], args[1], args[2], std.num.parse_u64(args[3])?)?
+      0
+    } catch {
+      std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => {
+        std.sys.Stdio.eprintln("runes: a file could not be read or written")
+        1
+      }
+    }
+  }
+}
+
+priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+  let paths = std.sys.Fs.read_text(list)?
+  let index = first
+  for path in paths.split("\n") {
+    if path.len() == 0 { continue }
+    let source = std.sys.Fs.read(path)?
+    match phase {
+      "print" => {
+        let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module })
+        if parsed.errors.len() > 0 {
+          let error = parsed.errors[0]
+          std.sys.write_text("$out/$index.error", "${error.span.start}: ${error.message}")?
+        } else {
+          std.sys.Fs.write("$out/$index", runes.print.print(parsed.tree))?
+        }
+      }
+      "template" | "template-outline" => {
+        let result: Option<runes.template.Component> = try { .Some(runes.template.parse(source, runes.template.ParseOptions { keep_types: true, loose: path.contains("/loose-") })?) } catch {
+          runes.diagnostics.Diagnostic { code, message, start, end } => {
+            std.sys.write_text("$out/$index.error", "$code\n$start\n$end\n$message")?
+            .None
+          }
+        }
+        if result is .Some(component) {
+          std.sys.Fs.write("$out/$index", component.json(runes.template.JsonOptions { outline: phase == "template-outline" }))?
+          let warnings = ""
+          for warning in component.warnings { warnings.push("${warning.code} ${warning.start} ${warning.end}\n") }
+          if warnings.len() > 0 { std.sys.write_text("$out/$index.warnings", warnings)? }
+        }
+      }
+      _ => std.sys.Stdio.eprintln("runes: unknown phase $phase")
+    }
+    index += 1
+  }
+}

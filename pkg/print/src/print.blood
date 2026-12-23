@@ -1,0 +1,804 @@
+namespace runes.print
+
+/// Prints the tree the way esrap prints the same tree.
+pub fn print(tree: runes.js.Tree) -> Vec<u8> {
+  let w = Printer { bindings: Map.new() }
+  if tree.comments.len() > 0 {
+    w.lines = find_lines(tree.source)
+    for comment in tree.comments {
+      if is_type_comment(tree, comment) { w.casts = true }
+    }
+  }
+  visit(tree, mut w, tree.root)
+  render(w)
+}
+
+priv fn visit(tree: runes.js.Tree, mut w: Printer, id: u32) {
+  let node = tree.node(id)
+  let casts = 0u64
+  if has_leading_comment(tree, w, node.span.start) {
+    let cast = can_cast(tree, w, id)
+    casts = comments_until(tree, mut w, NOWHERE, node.span.start, true, cast)
+  }
+  let outer = w.parent
+  w.parent = id
+  print_node(tree, mut w, id, node)
+  w.parent = outer
+  for _ in 0..casts { write(mut w, ")") }
+}
+
+priv fn visit_wrapped(tree: runes.js.Tree, mut w: Printer, id: u32, wrapped: bool) {
+  if wrapped { write(mut w, "(") }
+  visit(tree, mut w, id)
+  if wrapped { write(mut w, ")") }
+}
+
+priv fn start_of(tree: runes.js.Tree, id: u32) -> u32 { if id == runes.js.NONE { NOWHERE } else { tree.node(id).span.start } }
+
+priv fn end_of(tree: runes.js.Tree, id: u32) -> u32 { if id == runes.js.NONE { NOWHERE } else { tree.node(id).span.end } }
+
+priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
+
+priv fn holds_collection(tree: runes.js.Tree, id: u32) -> bool {
+  if id == runes.js.NONE { return false }
+  let node = tree.node(id)
+  if node.kind != .Property { return false }
+  let value = tree.node(node.b)
+  if value.kind == .AssignPattern { value = tree.node(value.a) }
+  value.kind == .Object || value.kind == .Array
+}
+
+/// Prints items on one line, or one to a line when they are long or any of them spans lines.
+priv fn sequence(tree: runes.js.Tree, mut w: Printer, nodes: [u32], until: u32, pad: bool) {
+  let first = w.items.len()
+  let start = reserve(mut w)
+  let multiline = false
+  let length = 0u64
+  for i in 0..nodes.len() {
+    let id = nodes[i]
+    let last = i + 1 == nodes.len()
+    let slot = reserve(mut w)
+    let outer = open(mut w)
+    if id != runes.js.NONE { visit(tree, mut w, id) }
+    let own = w.part.multiline
+    if !last || id == runes.js.NONE { write(mut w, ",") }
+    trailing_comments(tree, mut w, end_of(tree, id), if last { until } else { start_of(tree, nodes[i + 1]) })
+    let part = close(mut w, outer)
+    length += part.length + (if i > 0 { 1 } else { 0 })
+    if part.multiline { multiline = true }
+    w.items.push(Item { slot, part, multiline: own })
+  }
+  if length > 60 { multiline = true }
+  if multiline { fill(mut w, start, INDENT | NEWLINE) } else if pad && length > 0 { fill(mut w, start, BLANK) }
+  for i in 0..nodes.len() {
+    let item = w.items[first + i]
+    if i > 0 {
+      let flags = 0u8
+      if w.items[first + i - 1].multiline && item.multiline
+        && !(holds_collection(tree, nodes[i - 1]) && holds_collection(tree, nodes[i])) {
+        flags = MARGIN
+      }
+      if nodes[i] != runes.js.NONE { flags |= if multiline { NEWLINE } else { BLANK } }
+      fill(mut w, item.slot, flags)
+    }
+    append(mut w, item.part)
+  }
+  w.items.truncate(first)
+  let end = if nodes.is_empty() { NOWHERE } else { end_of(tree, nodes[nodes.len() - 1]) }
+  comments_until(tree, mut w, end, until, false, false)
+  if multiline { layout(mut w, DEDENT | NEWLINE) } else if pad && length > 0 { write(mut w, " ") }
+}
+
+/// Prints statements or class members, with blank lines around those that span lines or change kind.
+priv fn body(tree: runes.js.Tree, mut w: Printer, nodes: [u32], span: runes.js.Span) {
+  enter_comments(tree, mut w, span.start)
+  let previous = runes.js.NodeKind.None
+  let previous_multiline = false
+  for i in 0..nodes.len() {
+    let node = tree.node(nodes[i])
+    if node.kind == .Empty { continue }
+    let slot = reserve(mut w)
+    let outer = open(mut w)
+    visit(tree, mut w, nodes[i])
+    let part = close(mut w, outer)
+    if previous != .None {
+      let apart = part.multiline || previous_multiline || node.kind != previous
+      fill(mut w, slot, if apart { MARGIN | NEWLINE } else { NEWLINE })
+    }
+    append(mut w, part)
+    let next = if i + 1 < nodes.len() { end_of(tree, nodes[i + 1]) } else { NOWHERE }
+    trailing_comments(tree, mut w, node.span.end, if next == NOWHERE { span.end } else { next })
+    previous = node.kind
+    previous_multiline = part.multiline
+  }
+  if span.start == NOWHERE { return }
+  if w.part.length > 0 { layout(mut w, NEWLINE) }
+  let end = if nodes.is_empty() { NOWHERE } else { end_of(tree, nodes[nodes.len() - 1]) }
+  let _ = comments_until(tree, mut w, end, span.end, false, false)
+}
+
+priv fn print_block(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, "{")
+  let slot = reserve(mut w)
+  let outer = open(mut w)
+  body(tree, mut w, tree.list(node.a), node.span)
+  let part = close(mut w, outer)
+  if part.length > 0 {
+    fill(mut w, slot, INDENT | NEWLINE)
+    append(mut w, part)
+    layout(mut w, DEDENT | NEWLINE)
+  }
+  write(mut w, "}")
+}
+
+/// Prints arguments on one line unless one before the last spans lines.
+priv fn print_arguments(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let nodes = tree.list(node.b)
+  write(mut w, "(")
+  let start = reserve(mut w)
+  let first = w.items.len()
+  let outer = open(mut w)
+  let last = NOWHERE
+  for i in 0..nodes.len() {
+    let argument = tree.node(nodes[i])
+    if i + 1 == nodes.len() {
+      last = nodes[i]
+      if has_leading_comment(tree, w, argument.span.start)
+        && line_of(w, tree.comments[w.comment].span.start) < line_of(w, argument.span.start) {
+        w.part.multiline = true
+      }
+      break
+    }
+    visit(tree, mut w, nodes[i])
+    write(mut w, ",")
+    trailing_comments(tree, mut w, argument.span.end, start_of(tree, nodes[i + 1]))
+    let slot = reserve(mut w)
+    if w.part.has_newline { w.part.multiline = true }
+    w.items.push(Item { slot, part: Part {}, multiline: false })
+  }
+  let leading = close(mut w, outer)
+  outer = open(mut w)
+  if last != NOWHERE {
+    visit(tree, mut w, last)
+    trailing_comments(tree, mut w, tree.node(last).span.end, node.span.end)
+  }
+  let final = close(mut w, outer)
+  w.part.length += leading.length + final.length
+  if leading.multiline || final.multiline { w.part.multiline = true }
+  if leading.multiline { w.breaks[start].flags = INDENT | NEWLINE }
+  for i in first..w.items.len() {
+    let slot = w.items[i].slot
+    w.breaks[slot].flags = if leading.multiline { NEWLINE } else { BLANK }
+    if !leading.multiline { w.part.length += 1 }
+  }
+  w.items.truncate(first)
+  if leading.multiline { layout(mut w, DEDENT | NEWLINE) }
+  write(mut w, ")")
+}
+
+priv fn print_declaration(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node, no_in: bool) {
+  if w.part.has_newline { w.part.multiline = true }
+  let nodes = tree.list(node.a)
+  let first = w.items.len()
+  let outer = open(mut w)
+  write(mut w, node.op.text())
+  write(mut w, " ")
+  let start = reserve(mut w)
+  for i in 0..nodes.len() {
+    if i > 0 {
+      write(mut w, ",")
+      let slot = reserve(mut w)
+      w.items.push(Item { slot, part: Part {}, multiline: false })
+    }
+    let declarator = tree.node(nodes[i])
+    print_declarator(tree, mut w, declarator, no_in)
+  }
+  let part = close(mut w, outer)
+  let several = nodes.len() > 1
+  let multiline = part.multiline || several && part.length + nodes.len() - 1 > 50
+  w.part.length += part.length
+  if multiline { w.part.multiline = true }
+  for i in first..w.items.len() {
+    let slot = w.items[i].slot
+    w.breaks[slot].flags = if multiline { NEWLINE } else { BLANK }
+    if !multiline { w.part.length += 1 }
+  }
+  w.items.truncate(first)
+  if multiline && several {
+    w.breaks[start].flags = INDENT
+    layout(mut w, DEDENT)
+  }
+}
+
+priv fn print_declarator(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node, no_in: bool) {
+  track_binding(tree, mut w, node.a)
+  visit(tree, mut w, node.a)
+  if node.b == runes.js.NONE { return }
+  write(mut w, " = ")
+  visit_wrapped(tree, mut w, node.b, no_in && contains_in(tree, node.b))
+}
+
+priv fn print_parameters(tree: runes.js.Tree, mut w: Printer, function: runes.js.Node) {
+  track_bindings(tree, mut w, function.b)
+  write(mut w, "(")
+  sequence(tree, mut w, tree.list(function.b), start_of(tree, function.c), false)
+  write(mut w, ")")
+}
+
+priv fn print_function(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  if node.has(runes.js.FLAG_ASYNC) { write(mut w, "async ") }
+  write(mut w, if node.has(runes.js.FLAG_GENERATOR) { "function* " } else { "function " })
+  if node.a != runes.js.NONE {
+    track_binding(tree, mut w, node.a)
+    visit(tree, mut w, node.a)
+  }
+  print_parameters(tree, mut w, node)
+  write(mut w, " ")
+  visit(tree, mut w, node.c)
+}
+
+/// Prints a key and function as `get key() {}`, for object and class members.
+priv fn print_method(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let function = tree.node(node.b)
+  if node.op == .Get || node.op == .Set {
+    write(mut w, node.op.text())
+    write(mut w, " ")
+  }
+  if function.has(runes.js.FLAG_ASYNC) { write(mut w, "async ") }
+  if function.has(runes.js.FLAG_GENERATOR) { write(mut w, "*") }
+  print_key(tree, mut w, node)
+  print_parameters(tree, mut w, function)
+  write(mut w, " ")
+  visit(tree, mut w, function.c)
+}
+
+priv fn print_key(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let computed = node.has(runes.js.FLAG_COMPUTED)
+  if computed { write(mut w, "[") }
+  visit(tree, mut w, node.a)
+  if computed { write(mut w, "]") }
+}
+
+priv fn print_property(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let key = tree.node(node.a)
+  let target = node.b
+  if tree.node(target).kind == .AssignPattern { target = tree.node(target).a }
+  let value = tree.node(target)
+  let named = !node.has(runes.js.FLAG_COMPUTED) && key.kind == .Identifier
+  let prototype = named && tree.text(key.a).eq("__proto__")
+  let short = node.has(runes.js.FLAG_SHORTHAND)
+  if named && node.op == .Init && value.kind == .Identifier && key.a == value.a
+    && (!prototype || short) && !has_leading_cast(tree, w, target) {
+    visit(tree, mut w, node.b)
+    return
+  }
+  let accessor = node.op == .Get || node.op == .Set
+  if tree.node(node.b).kind == .FunctionExpression && (node.has(runes.js.FLAG_METHOD) || accessor) {
+    print_method(tree, mut w, node)
+    return
+  }
+  if prototype && short {
+    write(mut w, "['__proto__']")
+  } else if short && key.kind == .Identifier {
+    write(mut w, tree.text(key.a))
+  } else {
+    print_key(tree, mut w, node)
+  }
+  write(mut w, ": ")
+  visit(tree, mut w, node.b)
+}
+
+priv fn print_class(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, "class ")
+  if node.a != runes.js.NONE {
+    visit(tree, mut w, node.a)
+    write(mut w, " ")
+  }
+  if node.b != runes.js.NONE {
+    write(mut w, "extends ")
+    visit_wrapped(tree, mut w, node.b, level(kind_of(tree, node.b)) < LEVEL_CALL)
+    write(mut w, " ")
+  }
+  visit(tree, mut w, node.c)
+}
+
+priv fn print_attributes(tree: runes.js.Tree, mut w: Printer, list: u32) {
+  if list == 0 { return }
+  let nodes = tree.list(list)
+  if nodes.is_empty() { return }
+  write(mut w, " with { ")
+  for i in 0..nodes.len() {
+    if i > 0 { write(mut w, ", ") }
+    let attribute = tree.node(nodes[i])
+    visit(tree, mut w, attribute.a)
+    write(mut w, ": ")
+    visit(tree, mut w, attribute.b)
+  }
+  write(mut w, " }")
+}
+
+priv fn print_import(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, "import ")
+  let namespace_ = runes.js.NONE
+  let default = runes.js.NONE
+  let named: Vec<u32> = []
+  for id in tree.list(node.a) {
+    match kind_of(tree, id) {
+      .ImportNamespace => namespace_ = id
+      .ImportDefault => default = id
+      _ => named.push(id)
+    }
+  }
+  if default != runes.js.NONE {
+    visit(tree, mut w, default)
+    if namespace_ != runes.js.NONE || named.len() > 0 { write(mut w, ", ") }
+  }
+  if namespace_ != runes.js.NONE { visit(tree, mut w, namespace_) }
+  if named.len() > 0 {
+    write(mut w, "{")
+    sequence(tree, mut w, named, start_of(tree, node.b), true)
+    write(mut w, "}")
+  }
+  if !tree.list(node.a).is_empty() { write(mut w, " from ") }
+  visit(tree, mut w, node.b)
+  print_attributes(tree, mut w, node.c)
+  write(mut w, ";")
+}
+
+priv fn print_export(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, "export ")
+  if node.a != runes.js.NONE {
+    comments_until(tree, mut w, NOWHERE, start_of(tree, node.a), true, false)
+    visit(tree, mut w, node.a)
+    return
+  }
+  let source = if node.c == 0 { runes.js.NONE } else { tree.list(node.c)[0] }
+  let until = start_of(tree, source)
+  write(mut w, "{")
+  sequence(tree, mut w, tree.list(node.b), if until == NOWHERE { node.span.end } else { until }, true)
+  write(mut w, "}")
+  if source != runes.js.NONE {
+    write(mut w, " from ")
+    visit(tree, mut w, source)
+    print_attributes(tree, mut w, tree.list(node.c)[1])
+  }
+  write(mut w, ";")
+}
+
+priv fn same_name(tree: runes.js.Tree, a: u32, b: u32) -> bool {
+  let left = tree.node(a)
+  let right = tree.node(b)
+  left.kind == right.kind && left.a == right.a
+}
+
+/// Writes a quoted string the way `esrap` quotes values that have no source text.
+pub fn quote(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = ['\'']
+  for byte in text {
+    match byte {
+      '\\' => out.push_bytes("\\\\")
+      '\'' => out.push_bytes("\\'")
+      '\n' => out.push_bytes("\\n")
+      '\r' => out.push_bytes("\\r")
+      _ => out.push(byte)
+    }
+  }
+  out.push('\'')
+  out
+}
+
+priv fn print_literal(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  if node.span.start != NOWHERE {
+    write(mut w, tree.slice(node.span))
+    return
+  }
+  match node.kind {
+    .Boolean => write(mut w, if node.has(runes.js.FLAG_TRUE) { "true" } else { "false" })
+    .Number => {
+      let value = tree.numbers[node.a.to_u64()]
+      write(mut w, "$value")
+    }
+    .String => write(mut w, quote(tree.text(node.a)))
+    .BigInt => {
+      write(mut w, tree.text(node.a))
+      write(mut w, "n")
+    }
+    _ => write(mut w, "null")
+  }
+}
+
+priv fn spans_lines(text: [u8]) -> bool {
+  for byte in text {
+    if byte == '\n' { return true }
+  }
+  false
+}
+
+priv fn print_template(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let quasis = tree.list(node.a)
+  let expressions = tree.list(node.b)
+  write(mut w, "`")
+  for i in 0..quasis.len() {
+    let raw = tree.text(tree.node(quasis[i]).b)
+    write(mut w, raw)
+    if i < expressions.len() {
+      write(mut w, "$${")
+      visit(tree, mut w, expressions[i])
+    }
+    write(mut w, if i < expressions.len() { "}" } else { "`" })
+    if spans_lines(raw) { w.part.multiline = true }
+  }
+}
+
+priv fn print_conditional(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  visit_wrapped(tree, mut w, node.a, level(kind_of(tree, node.a)) <= LEVEL_CONDITIONAL)
+  let before = reserve(mut w)
+  w.text.push_bytes("? ")
+  let outer = open(mut w)
+  visit(tree, mut w, node.b)
+  let consequent = close(mut w, outer)
+  let between = reserve(mut w)
+  w.text.push_bytes(": ")
+  outer = open(mut w)
+  visit(tree, mut w, node.c)
+  let alternate = close(mut w, outer)
+  let multiline = consequent.multiline || alternate.multiline || consequent.length + alternate.length > 50
+  fill(mut w, before, if multiline { INDENT | NEWLINE } else { BLANK })
+  fill(mut w, between, if multiline { NEWLINE } else { BLANK })
+  w.part.length += 4
+  append(mut w, consequent)
+  append(mut w, alternate)
+  if multiline {
+    w.part.multiline = true
+    layout(mut w, DEDENT)
+  }
+}
+
+priv fn print_switch(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, "switch (")
+  visit(tree, mut w, node.a)
+  write(mut w, ") {")
+  layout(mut w, INDENT)
+  let cases = tree.list(node.b)
+  for i in 0..cases.len() {
+    layout(mut w, if i > 0 { MARGIN | NEWLINE } else { NEWLINE })
+    visit(tree, mut w, cases[i])
+  }
+  layout(mut w, DEDENT | NEWLINE)
+  write(mut w, "}")
+}
+
+priv fn print_case(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  if node.a != runes.js.NONE {
+    write(mut w, "case ")
+    visit(tree, mut w, node.a)
+    write(mut w, ":")
+  } else {
+    write(mut w, "default:")
+  }
+  layout(mut w, INDENT)
+  for statement in tree.list(node.b) {
+    layout(mut w, NEWLINE)
+    visit(tree, mut w, statement)
+  }
+  layout(mut w, DEDENT)
+}
+
+priv fn print_if(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, "if (")
+  visit(tree, mut w, node.a)
+  write(mut w, ") ")
+  if node.c == runes.js.NONE {
+    visit(tree, mut w, node.b)
+    return
+  }
+  if ends_with_unmatched_if(tree, node.b) {
+    write(mut w, "{")
+    layout(mut w, INDENT | NEWLINE)
+    visit(tree, mut w, node.b)
+    layout(mut w, DEDENT | NEWLINE)
+    write(mut w, "}")
+  } else {
+    visit(tree, mut w, node.b)
+  }
+  layout(mut w, SPACE)
+  write(mut w, "else ")
+  visit(tree, mut w, node.c)
+}
+
+priv fn print_for(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let head = tree.list(node.a)
+  write(mut w, "for (")
+  if head[0] != runes.js.NONE {
+    let init = tree.node(head[0])
+    if init.kind == .VariableDeclaration {
+      print_declaration(tree, mut w, init, true)
+    } else {
+      visit_wrapped(tree, mut w, head[0], contains_in(tree, head[0]))
+    }
+  }
+  write(mut w, "; ")
+  if head[1] != runes.js.NONE { visit(tree, mut w, head[1]) }
+  write(mut w, "; ")
+  if head[2] != runes.js.NONE { visit(tree, mut w, head[2]) }
+  write(mut w, ") ")
+  visit(tree, mut w, node.c)
+}
+
+priv fn print_for_each(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  write(mut w, if node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT) { "for await (" } else { "for (" })
+  let left = tree.node(node.a)
+  if left.kind == .VariableDeclaration { print_declaration(tree, mut w, left, false) } else { visit(tree, mut w, node.a) }
+  write(mut w, if node.kind == .ForIn { " in " } else { " of " })
+  visit(tree, mut w, node.b)
+  write(mut w, ") ")
+  visit(tree, mut w, node.c)
+}
+
+priv fn print_unary(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) {
+  let argument = tree.node(node.a)
+  let operator = node.op.text()
+  write(mut w, operator)
+  let same = argument.kind == .Unary && argument.op == node.op
+    || argument.kind == .Update && argument.has(runes.js.FLAG_PREFIX)
+      && argument.op == (if node.op == .Plus { runes.js.Op.Increment } else { runes.js.Op.Decrement })
+  if operator.len() > 1 || (node.op == .Plus || node.op == .Minus) && same { write(mut w, " ") }
+  visit_wrapped(tree, mut w, node.a, level(argument.kind) < LEVEL_UNARY)
+}
+
+priv fn print_keyword(tree: runes.js.Tree, mut w: Printer, keyword: str, id: u32) {
+  write(mut w, keyword)
+  if id != runes.js.NONE {
+    write(mut w, " ")
+    visit(tree, mut w, id)
+  }
+}
+
+priv fn print_node(tree: runes.js.Tree, mut w: Printer, id: u32, node: runes.js.Node) {
+  match node.kind {
+    .None | .Error | .ImportAttribute => {}
+    .Program => body(tree, mut w, tree.list(node.a), node.span)
+    .Block | .ClassBody => print_block(tree, mut w, node)
+    .StaticBlock => {
+      write(mut w, "static {")
+      layout(mut w, INDENT | NEWLINE)
+      body(tree, mut w, tree.list(node.a), node.span)
+      layout(mut w, DEDENT | NEWLINE)
+      write(mut w, "}")
+    }
+    .Empty => write(mut w, ";")
+    .Debugger => write(mut w, "debugger;")
+    .ExpressionStatement => {
+      let text = kind_of(tree, node.a) == .String && !node.has(runes.js.FLAG_DIRECTIVE)
+      visit_wrapped(tree, mut w, node.a, text || leads_with_keyword(tree, node.a))
+      write(mut w, ";")
+    }
+    .If => print_if(tree, mut w, node)
+    .For => print_for(tree, mut w, node)
+    .ForIn | .ForOf => print_for_each(tree, mut w, node)
+    .While | .With => {
+      write(mut w, if node.kind == .While { "while (" } else { "with (" })
+      visit(tree, mut w, node.a)
+      write(mut w, ") ")
+      visit(tree, mut w, node.b)
+    }
+    .DoWhile => {
+      write(mut w, "do ")
+      visit(tree, mut w, node.a)
+      write(mut w, " while (")
+      visit(tree, mut w, node.b)
+      write(mut w, ");")
+    }
+    .Continue | .Break => {
+      print_keyword(tree, mut w, if node.kind == .Break { "break" } else { "continue" }, node.a)
+      write(mut w, ";")
+    }
+    .Return => {
+      let commented = node.a != runes.js.NONE && has_leading_comment(tree, w, start_of(tree, node.a))
+      write(mut w, "return")
+      if node.a != runes.js.NONE {
+        write(mut w, if commented { " (" } else { " " })
+        visit(tree, mut w, node.a)
+      }
+      write(mut w, if commented { ");" } else { ";" })
+    }
+    .Throw => {
+      print_keyword(tree, mut w, "throw", node.a)
+      write(mut w, ";")
+    }
+    .Switch => print_switch(tree, mut w, node)
+    .SwitchCase => print_case(tree, mut w, node)
+    .Labeled => {
+      visit(tree, mut w, node.a)
+      write(mut w, ": ")
+      visit(tree, mut w, node.b)
+    }
+    .Try => {
+      write(mut w, "try ")
+      visit(tree, mut w, node.a)
+      if node.b != runes.js.NONE {
+        write(mut w, " ")
+        visit(tree, mut w, node.b)
+      }
+      if node.c != runes.js.NONE {
+        write(mut w, " finally ")
+        visit(tree, mut w, node.c)
+      }
+    }
+    .CatchClause => {
+      write(mut w, "catch")
+      if node.a != runes.js.NONE {
+        track_binding(tree, mut w, node.a)
+        write(mut w, "(")
+        visit(tree, mut w, node.a)
+        write(mut w, ")")
+      }
+      write(mut w, " ")
+      visit(tree, mut w, node.b)
+    }
+    .VariableDeclaration => {
+      print_declaration(tree, mut w, node, false)
+      write(mut w, ";")
+    }
+    .Declarator => print_declarator(tree, mut w, node, false)
+    .FunctionDeclaration | .FunctionExpression => print_function(tree, mut w, node)
+    .ClassDeclaration | .ClassExpression => print_class(tree, mut w, node)
+    .Import => print_import(tree, mut w, node)
+    .ImportSpecifier => {
+      if !same_name(tree, node.a, node.b) {
+        visit(tree, mut w, node.a)
+        write(mut w, " as ")
+      }
+      visit(tree, mut w, node.b)
+    }
+    .ImportDefault => visit(tree, mut w, node.a)
+    .ImportNamespace => {
+      write(mut w, "* as ")
+      visit(tree, mut w, node.a)
+    }
+    .ExportNamed => print_export(tree, mut w, node)
+    .ExportSpecifier => {
+      visit(tree, mut w, node.a)
+      if !same_name(tree, node.a, node.b) {
+        write(mut w, " as ")
+        visit(tree, mut w, node.b)
+      }
+    }
+    .ExportDefault => {
+      write(mut w, "export default ")
+      comments_until(tree, mut w, NOWHERE, start_of(tree, node.a), true, false)
+      visit(tree, mut w, node.a)
+      if kind_of(tree, node.a) != .FunctionDeclaration { write(mut w, ";") }
+    }
+    .ExportAll => {
+      write(mut w, "export * ")
+      if node.a != runes.js.NONE {
+        write(mut w, "as ")
+        visit(tree, mut w, node.a)
+      }
+      write(mut w, " from ")
+      visit(tree, mut w, node.b)
+      print_attributes(tree, mut w, node.c)
+      write(mut w, ";")
+    }
+    .Identifier => write(mut w, tree.text(node.a))
+    .PrivateName => {
+      write(mut w, "#")
+      write(mut w, tree.text(node.a))
+    }
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => print_literal(tree, mut w, node)
+    .This => write(mut w, "this")
+    .Super => write(mut w, "super")
+    .Template => print_template(tree, mut w, node)
+    .TemplateElement => write(mut w, tree.text(node.b))
+    .TaggedTemplate => {
+      let tag = kind_of(tree, node.a)
+      visit_wrapped(tree, mut w, node.a, tag == .Chain || level(tag) < LEVEL_CALL)
+      visit(tree, mut w, node.b)
+    }
+    .Array | .ArrayPattern => {
+      write(mut w, "[")
+      sequence(tree, mut w, tree.list(node.a), node.span.end, false)
+      write(mut w, "]")
+    }
+    .Object | .ObjectPattern => {
+      write(mut w, "{")
+      sequence(tree, mut w, tree.list(node.a), node.span.end, true)
+      write(mut w, "}")
+    }
+    .Property => print_property(tree, mut w, node)
+    .Spread | .Rest => {
+      write(mut w, "...")
+      visit(tree, mut w, node.a)
+    }
+    .Arrow => {
+      if node.has(runes.js.FLAG_ASYNC) { write(mut w, "async ") }
+      print_parameters(tree, mut w, node)
+      write(mut w, " => ")
+      visit_wrapped(tree, mut w, node.c, arrow_body_wraps(tree, node.c))
+    }
+    .Method => {
+      if node.has(runes.js.FLAG_STATIC) { write(mut w, "static ") }
+      print_method(tree, mut w, node)
+    }
+    .Field => {
+      if node.has(runes.js.FLAG_STATIC) { write(mut w, "static ") }
+      print_key(tree, mut w, node)
+      if node.b != runes.js.NONE {
+        write(mut w, " = ")
+        visit(tree, mut w, node.b)
+      }
+      write(mut w, ";")
+      trailing_comments(tree, mut w, end_of(tree, if node.b != runes.js.NONE { node.b } else { node.a }), NOWHERE)
+    }
+    .Unary => print_unary(tree, mut w, node)
+    .Update => {
+      let prefix = node.has(runes.js.FLAG_PREFIX)
+      if prefix { write(mut w, node.op.text()) }
+      visit_wrapped(tree, mut w, node.a, level(kind_of(tree, node.a)) < LEVEL_UPDATE)
+      if !prefix { write(mut w, node.op.text()) }
+    }
+    .Binary | .Logical => {
+      visit_wrapped(tree, mut w, node.a, operand_wraps(tree, node.a, node, false))
+      write(mut w, " ")
+      write(mut w, node.op.text())
+      write(mut w, " ")
+      visit_wrapped(tree, mut w, node.b, operand_wraps(tree, node.b, node, true))
+    }
+    .Assign => {
+      visit(tree, mut w, node.a)
+      write(mut w, " ")
+      write(mut w, node.op.text())
+      write(mut w, "= ")
+      visit(tree, mut w, node.b)
+    }
+    .AssignPattern => {
+      visit(tree, mut w, node.a)
+      write(mut w, " = ")
+      visit(tree, mut w, node.b)
+    }
+    .Conditional => print_conditional(tree, mut w, node)
+    .Sequence => {
+      write(mut w, "(")
+      sequence(tree, mut w, tree.list(node.a), node.span.end, false)
+      write(mut w, ")")
+    }
+    .Yield => print_keyword(tree, mut w, if node.has(runes.js.FLAG_DELEGATE) { "yield*" } else { "yield" }, node.a)
+    .Await => {
+      write(mut w, "await ")
+      visit_wrapped(tree, mut w, node.a, level(kind_of(tree, node.a)) < LEVEL_AWAIT)
+    }
+    .Member | .Index => {
+      let object = kind_of(tree, node.a)
+      visit_wrapped(tree, mut w, node.a, object == .Chain || level(object) < LEVEL_CALL)
+      let optional = node.has(runes.js.FLAG_OPTIONAL)
+      if node.kind == .Index {
+        write(mut w, if optional { "?.[" } else { "[" })
+        visit(tree, mut w, node.b)
+        write(mut w, "]")
+      } else {
+        write(mut w, if optional { "?." } else { "." })
+        visit(tree, mut w, node.b)
+      }
+    }
+    .Call | .New => {
+      if node.kind == .New { write(mut w, "new ") }
+      let callee = kind_of(tree, node.a)
+      let wrapped = callee == .Chain || level(callee) < LEVEL_CALL || node.kind == .New && has_call(tree, node.a)
+      visit_wrapped(tree, mut w, node.a, wrapped)
+      if node.has(runes.js.FLAG_OPTIONAL) { write(mut w, "?.") }
+      print_arguments(tree, mut w, node)
+    }
+    .Chain => visit(tree, mut w, node.a)
+    .ImportCall => {
+      write(mut w, "import(")
+      visit(tree, mut w, node.a)
+      if node.b != runes.js.NONE {
+        write(mut w, ", ")
+        visit(tree, mut w, node.b)
+      }
+      write(mut w, ")")
+    }
+    .MetaProperty => write(mut w, if node.op == .NewTarget { "new.target" } else { "import.meta" })
+  }
+}
