@@ -6,8 +6,8 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["runes_*"] }
     deps: [
-        Dep { name: "runes.compiler", source: .Path { path: "../compiler" } }
-        Dep { name: "runes.preprocess", source: .Path { path: "../preprocess" } }
-        Dep { name: "runes.format", source: .Path { path: "../format" } }
+        Dep { name: "runes.compiler" }
+        Dep { name: "runes.preprocess" }
+        Dep { name: "runes.format" }
     ]
 }

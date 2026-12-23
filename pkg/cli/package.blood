@@ -5,7 +5,7 @@ Package {
     entry: "runes.cli.main"
     caps: [.Env, .Fs, .Stdio, .Scheduler]
     deps: [
-        Dep { name: "runes.compiler", source: .Path { path: "../compiler" } }
-        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
+        Dep { name: "runes.compiler" }
+        Dep { name: "runes.sourcemap" }
     ]
 }
