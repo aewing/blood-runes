@@ -87,7 +87,7 @@ pub fn Context.async_memos(c: Context, memoizer: u32) -> Vec<u32> {
 /// `let $0 = $.derived(…)` for each expression that does not wait.
 pub fn Context.memo_deriveds(mut c: Context, memoizer: u32) -> Vec<u32> {
   let out: Vec<u32> = []
-  for (id, expression) in c.memoizers[memoizer.to_u64()].sync.clone() { out.push(c.let_(id, c.call("$$.derived", [c.thunk(expression)]))) }
+  for (id, expression) in c.memoizers[memoizer.to_u64()].sync.clone() { out.push(c.let_(id, c.call(c.derived_name(), [c.thunk(expression)]))) }
   out
 }
 
@@ -164,7 +164,7 @@ pub fn Context.template_chunk(mut c: Context, parts: [u32], memo: Memo, s: State
     }
     if c.is_named(expression, "undefined") && c.binding(s.scope, c.name_of(expression)) == NONE { continue }
     let meta = c.meta(part)
-    let visited = c.visit(expression, s)
+    let visited = c.visit_expression(expression, meta, s)
     let value = c.apply_memo(memo, visited, meta)
     let evaluated = c.a.evaluate(s.scope, value)
     if c.waits(meta) { has_await = true }
@@ -195,7 +195,7 @@ pub fn Context.attribute_value(mut c: Context, value: runes.template.Value, memo
   if parts.len() != 1 { return c.template_chunk(parts, memo, s) }
   let .ExpressionTag { expression } = c.data(parts[0]) else { return (c.string(c.a.component.data(parts[0]).to_vec()), false) }
   let meta = c.meta(parts[0])
-  let visited = c.visit(expression, s)
+  let visited = c.visit_expression(expression, meta, s)
   let out = c.apply_memo(memo, visited, meta)
   (out, c.has_state(meta) || c.waits(meta))
 }

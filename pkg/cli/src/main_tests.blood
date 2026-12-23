@@ -54,6 +54,15 @@ test "without a folder for results it only reports" {
   }
 }
 
+test "components in the syntax of Svelte 4" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.write_text("Old.svelte", "<script>export let a</script>{a}")?
+    assert outcome("Old.svelte --out dist")?.code == 0
+    assert std.sys.Fs.read_text("dist/Old.svelte.js")?.contains("svelte/internal/flags/legacy")
+    assert outcome("Old.svelte --runes")?.shown.contains("legacy_export_invalid")
+  }
+}
+
 test "the results of an earlier run are no sources" {
   provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
     std.sys.write_text("state.svelte.js", "export const a = 1")?

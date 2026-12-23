@@ -14,6 +14,8 @@ pub struct Compiled {
   /// Whether the CSS has rules that also apply outside the component.
   pub has_global: bool = false
   pub warnings: Vec<Problem> = []
+  /// Whether it was compiled in runes mode, as all modules are.
+  pub runes: bool = true
   pub error: Option<Problem> = .None
   /// Why the map of the preprocessor can't be used.
   pub bad_map: Option<str> = .None
@@ -42,7 +44,7 @@ priv fn shown_file(request: Request, is_relative: bool) -> Option<str> {
   if shown == UNKNOWN_FILENAME { .None } else { .Some(shown) }
 }
 
-/// The result as JSON with the keys `js`, `css` and `warnings`, or `error` and `warnings`, or `badMap`. The
+/// The result as JSON with the keys `js`, `css`, `runes` and `warnings`, or `error` and `warnings`, or `badMap`. The
 /// source is not repeated in the maps.
 pub fn Compiled.json(c: Compiled) -> Vec<u8> {
   let w = std.json.Writer.new()
@@ -59,6 +61,7 @@ pub fn Compiled.json(c: Compiled) -> Vec<u8> {
       if c.js is .Some(file) { write_file(mut w, file, .None) } else { w.null() }
       w.key("css")
       if c.css is .Some(file) { write_file(mut w, file, .Some(c.has_global)) } else { w.null() }
+      w.field_bool("runes", c.runes)
     }
     w.key("warnings")
     w.begin_array()

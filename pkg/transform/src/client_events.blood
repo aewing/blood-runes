@@ -196,7 +196,7 @@ pub fn Context.client_transition(mut c: Context, id: u32, directive: runes.templ
 }
 
 pub fn Context.client_attachment(mut c: Context, id: u32, expression: u32, s: State) {
-  let statement = c.stmt(c.call("$$.attach", [s.node, c.thunk(c.visit(expression, s))]))
+  let statement = c.stmt(c.call("$$.attach", [s.node, c.thunk(c.visit_expression(expression, c.meta(id), s))]))
   c.collect(s.init, c.after_blockers(c.meta(id), statement))
   // Svelte visits it once more, which uses up names.
   let _ = c.visit(expression, s)
@@ -214,7 +214,7 @@ pub fn Context.client_bind(mut c: Context, id: u32, directive: runes.template.Di
     get = pair[0]
     set = pair[1]
   } else {
-    if c.dev() && c.kind(expression) is .Member | .Index && (name != "this" || c.is_in_block()) && !c.is_ignored(.Template(id), "binding_property_non_reactive") {
+    if c.dev() && !c.is_legacy() && c.kind(expression) is .Member | .Index && (name != "this" || c.is_in_block()) && !c.is_ignored(.Template(id), "binding_property_non_reactive") {
       c.validate_binding(id, directive, expression, s)
     }
     let raw = c.assign(.None, directive.expression, c.id("$$$$value"))

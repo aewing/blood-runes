@@ -1,6 +1,6 @@
 # Working on Blood Runes
 
-Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/compiler` 5.63.0 to Blood, runes mode only, and the official compiler decides what is right. Same tree, same messages and positions, same output bytes.
+Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/compiler` 5.63.0 to Blood, and the official compiler decides what is right. Same tree, same messages and positions, same output bytes.
 
 ## Setup
 
@@ -28,7 +28,7 @@ node tests/css-parse.mjs SVELTE         # the CSS parser
 node tests/css-output.mjs SVELTE        # scoped CSS, source maps and unused selectors
 node tests/css-prune.mjs SVELTE         # which selectors match an element
 node tests/values.mjs SVELTE            # constant values of random expressions
-node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out
+node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out. analysis-legacy lets each component show its mode, as client-legacy and server-legacy do below
 node tests/output.mjs SVELTE DIR... --phase client       # one set of options, natively, with a diff of what differs
 tools/build-wasm.sh                     # the npm package's compiler, which the next six need
 node tests/api.mjs SVELTE DIR... --seed 1       # whole results with random options: the quickest full check, a few seconds

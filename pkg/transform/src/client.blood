@@ -66,7 +66,7 @@ pub fn Context.exported_values(mut c: Context) -> Vec<u32> {
       let outside = c.a.scopes.bindings[binding.to_u64()].alias ?? name
       out.push(c.get(outside, [c.return_(c.call_of(c.name(name), []))]))
       let setter = c.set(outside, [c.stmt(c.call_of(c.name(name), [c.id("$$$$value")])), c.stmt(c.call("$$.flush", []))])
-      if c.a.scopes.bindings[binding.to_u64()].initial is .Js(initial) {
+      if !c.is_legacy() && c.a.scopes.bindings[binding.to_u64()].initial is .Js(initial) {
         // Without a value, the prop gets its default.
         let function = c.js(setter).b
         c.a.component.js.nodes[function.to_u64()].b = c.list([c.make(.AssignPattern, c.id("$$$$value"), initial)])
@@ -94,6 +94,7 @@ pub fn Context.own_props(c: Context) -> Vec<(u32, u32)> {
 
 /// Compiles a component for the browser. The result is the root of the JavaScript tree.
 pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
+  c.a.sort_constants()?
   c.hoisted.push(c.import_all("$$", "svelte/internal/client"))
   c.hoisted.append_copy(c.a.body.hoisted)
   let state = c.first_state()
@@ -111,22 +112,36 @@ pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagno
   // Everything from here on goes around those statements.
   let exported = c.exported_values()
   let (stores, setup) = c.store_getters()
-  let needs_context = c.dev() || c.a.needs_context || !exported.is_empty()
+  let reactive = c.ordered_statements()
+  let needs_context = c.dev() || c.a.needs_context || !reactive.is_empty() || !exported.is_empty()
   let body: Vec<u32> = []
   if c.a.uses_slots { body.push(c.const_(c.id("$$$$slots"), c.call("$$.sanitize_slots", [c.id("$$$$props")]))) }
+  body.append_copy(c.all_props())
   if needs_context {
     let name = if c.dev() { c.component_name() } else { NONE }
-    body.push(c.stmt(c.call("$$.push", [c.id("$$$$props"), c.boolean(true), name])))
+    body.push(c.stmt(c.call("$$.push", [c.id("$$$$props"), c.boolean(!c.is_legacy()), name])))
   }
   if c.a.style is .Some(_) && c.a.inject_styles { body.push(c.injected_style()?) }
   if c.validates_mutations { body.push(c.var_(c.id("$$$$ownership_validator"), c.call("$$.create_ownership_validator", [c.id("$$$$props")]))) }
   body.append_copy(stores)
   body.push(setup)
+  body.append_copy(c.implicit_declarations())
   for i in 0..c.a.binding_groups.len() { body.push(c.const_(c.name(c.a.binding_groups[i].name), c.array([]))) }
   body.append_copy(c.instance_snippets)
   body.append_copy(statements)
+  body.append_copy(reactive)
+  if !reactive.is_empty() { body.push(c.stmt(c.call("$$.legacy_pre_effect_reset", []))) }
   if !exported.is_empty() { body.push(c.var_(c.id("$$$$exports"), c.object(exported))) }
+  if c.is_legacy() && c.a.needs_context { body.push(c.stmt(c.call("$$.init", [c.true_if(c.a.legacy.immutable)]))) }
   body.append_copy(c.items(c.js(template).a))
+  if c.is_legacy() {
+    // `bind:name` on the component can then read its exports.
+    for i in 0..c.a.exports.len() {
+      let name = c.a.exports[i].name
+      let value = c.getter(c.name(name), c.instance)
+      body.push(c.stmt(c.call("$$.bind_prop", [c.id("$$$$props"), c.string_of(c.a.exports[i].alias ?? name), value])))
+    }
+  }
   let has_stores = !stores.is_empty()
   if needs_context {
     if exported.is_empty() { body.push(c.stmt(c.call("$$.pop", []))) } else {
@@ -139,7 +154,7 @@ pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagno
     body.push(c.stmt(c.call("$$$$cleanup", [])))
     if !exported.is_empty() { body.push(c.return_(c.id("$$$$pop"))) }
   }
-  let has_props = needs_context || c.a.needs_props || c.a.uses_slots || !c.a.slot_names.is_empty()
+  let has_props = needs_context || c.a.needs_props || c.a.legacy.uses_props || c.a.legacy.uses_rest_props || c.a.uses_slots || !c.a.slot_names.is_empty()
   let block = c.block(c.around_body(body, has_props))
   // The comments in the script then end up in the function.
   if instance_program != NONE { c.a.component.js.nodes[block.to_u64()].span = c.a.component.span(c.a.component.instance) }
@@ -147,7 +162,7 @@ pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagno
   if has_props { parameters.push(c.id("$$$$props")) }
   let component = c.function_declaration(c.component_name(), parameters, block)
   let imports: Vec<u32> = []
-  let rest: Vec<u32> = []
+  let rest = c.reactive_imports.clone()
   for statement in module { if c.kind(statement) == .Import { imports.push(statement) } else { rest.push(statement) } }
   for statement in c.hoisted.clone() { if c.kind(statement) == .Import { imports.push(statement) } else { rest.push(statement) } }
   let program = c.flags()
@@ -184,6 +199,7 @@ pub fn Context.flags(mut c: Context) -> Vec<u32> {
   if !(c.a.options.custom_renderer is .Default) { out.push(c.import_("svelte/internal/flags/custom-renderer")) }
   if c.options.disclose_version { out.push(c.import_("svelte/internal/disclose-version")) }
   if !c.a.traced.is_empty() { out.push(c.import_("svelte/internal/flags/tracing")) }
+  if c.is_legacy() { out.push(c.import_("svelte/internal/flags/legacy")) }
   if c.a.options.experimental_async { out.push(c.import_("svelte/internal/flags/async")) }
   out
 }

@@ -9,8 +9,8 @@ Only the tests use Svelte's compiler. The package doesn't contain it.
 | Every part by itself | Trees, scopes, analysis, printing and CSS, on Svelte's own files |
 | Whole results | Every component of Svelte's tests, with options picked at random |
 | Broken files | The same components with pieces taken out, doubled or replaced. Errors have to be the same too |
-| Svelte's own tests | Svelte's suites, in simulated and real browsers, with this compiler for everything in runes mode. Many of those tests are about legacy mode, and Svelte's compiler still does those |
-| Published libraries | Components from 65 npm packages, such as `bits-ui`, `layerchart` and `flowbite-svelte` |
+| Svelte's own tests | Svelte's suites, in simulated and real browsers, with this compiler in place of Svelte's |
+| Published libraries | Components from more than 70 npm packages, such as `bits-ui`, `layerchart` and `flowbite-svelte`. Eight of them are libraries in the syntax of Svelte 4 |
 | A whole app | A SvelteKit app: every file of its build, every module of its dev server, and what a browser shows while a component is edited and broken |
 | The command | Whole folders, compared file by file |
 

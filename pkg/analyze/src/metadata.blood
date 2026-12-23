@@ -109,7 +109,12 @@ pub struct Options {
   pub element_namespace: str = "html"
   pub experimental_async: bool = false
   pub custom_renderer: runes.template.CustomRenderer = .Default
-  /// The component can be one without runes, and its tree still has its types.
+  /// Whether components have runes. If nobody says so, each one shows it itself.
+  pub runes: Option<bool> = .None
+  /// These two only count in legacy mode.
+  pub accessors: bool = false
+  pub immutable: bool = false
+  /// It is for the migration: the tree still has its types, and Svelte's own crashes are errors.
   pub migrate: bool = false
 }
 

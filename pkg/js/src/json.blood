@@ -79,12 +79,15 @@ priv fn write_span(mut w: std.json.Writer, positions: Positions, span: Span) {
 
 /// Writes a `loc`. `character` is there when Svelte made it, and not acorn.
 pub fn write_loc(mut w: std.json.Writer, positions: Positions, span: Span, character: bool) {
+  if character { return write_places(mut w, positions.location(span.start), positions.location(span.end), true) }
+  write_places(mut w, positions.js_location(span.start, false), positions.js_location(span.end, true), false)
+}
+
+priv fn write_places(mut w: std.json.Writer, start: Location, end: Location, character: bool) {
   w.key("loc")
   w.begin_object()
-  for i in 0..2 {
-    let at = if i == 0 { span.start } else { span.end }
-    let location = if character { positions.location(at) } else { positions.js_location(at, i == 1) }
-    w.key(if i == 0 { "start" } else { "end" })
+  for (key, location) in [("start", start), ("end", end)] {
+    w.key(key)
     w.begin_object()
     w.field_u64("line", location.line.to_u64())
     w.field_u64("column", location.column.to_u64())
@@ -188,7 +191,8 @@ pub fn Tree.write_json(tree: Tree, mut w: std.json.Writer, positions: Positions,
     if !(node.kind is .VariableDeclaration | .Declarator && node.has(FLAG_BARE)) { write_span(mut w, positions, node.span) }
     if !node.has(FLAG_BARE) {
       let end = tree.mapped_end(id)
-      write_loc(mut w, positions, Span { start: node.span.start, end }, false)
+      let last = if end == node.span.end { positions.js_location(end, true) } else { positions.cut_location(end) }
+      write_places(mut w, positions.js_location(node.span.start, false), last, false)
     }
     write_fields(tree, mut w, positions, id, node)
     write_attached(tree, mut w, positions, "leadingComments", tree.leading_comments(id))

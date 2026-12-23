@@ -55,9 +55,9 @@ There is a playground on [the site](https://runes.vibes.dev/), which compiles in
 
 ## What works
 
-Every function of `svelte/compiler` is there, with every option except `runes: false`: client and server output, source maps, scoped CSS, TypeScript, custom elements, hot reload, all errors and warnings, `parse`, `print`, `preprocess` and `migrate`. The package has no Svelte compiler inside and never falls back to it.
+Every function of `svelte/compiler` is there, with every option: components with runes and in the syntax of Svelte 4, client and server output, source maps, scoped CSS, TypeScript, custom elements, hot reload, all errors and warnings, `parse`, `print`, `preprocess` and `migrate`. The package has no Svelte compiler inside and never falls back to it.
 
-Next come [legacy mode](DESIGN.md#legacy-mode), and components with `<script lang="blood">`.
+Next come components with `<script lang="blood">`.
 
 ## Licence
 

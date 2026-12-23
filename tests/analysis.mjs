@@ -1,8 +1,10 @@
 // Compares our analysis of components with Svelte's, or the first error of both. The phases after
 // `analysis` turn on an option: `dev`, `experimental.customRenderer` or `customElement`.
+// `analysis-legacy` and `analysis-legacy-dev` and so on let each component show if it has runes. The others
+// run with `runes: true`.
 // `module` compares JavaScript files, as for `.svelte.js`.
-// usage: node tests/analysis.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase scopes|analysis|analysis-dev|analysis-renderer|analysis-element|module] [--show N] [--sample N] [--known N]
-// Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file.
+// usage: node tests/analysis.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase scopes|analysis[-legacy][-dev|-renderer|-element]|module] [--show N] [--sample N] [--known N]
+// --sample takes every Nth file.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +16,7 @@ const option = (name, value) => {
 	return at < 0 ? value : args.splice(at, 2)[1];
 };
 const phase = option('--phase', 'scopes');
+const runes = phase.includes('-legacy') ? undefined : true;
 const show = +option('--show', 5);
 const sample = +option('--sample', 1);
 // The number of differences that are left for now.
@@ -207,10 +210,26 @@ function dump_analysis(root, a) {
 	nodes('sync', a.instance_body.sync);
 	nodes('declarations', a.instance_body.declarations);
 	a.instance_body.async.forEach((step, i) => nodes(`step ${i}${step.has_await ? ' await' : ''}`, step.nodes));
+	if (!a.runes) dump_legacy(a, lines, seen);
 	for (const { code, position, message } of state.warnings) {
 		lines.push(`warning ${code} ${position?.join(':') ?? '-'} ${message.replaceAll('\n', ' ')}`);
 	}
 	return lines;
+}
+
+function dump_legacy(a, lines, nodes) {
+	const flags = { 'maybe-runes': a.maybe_runes, 'uses-props': a.uses_props, 'uses-rest': a.uses_rest_props, accessors: a.accessors, immutable: a.immutable };
+	lines.push(['legacy', ...Object.keys(flags).filter((name) => flags[name])].join(' '));
+	const names = (bindings) => [...bindings].map((binding) => ` ${name_of(binding)}`).join('');
+	[...a.reactive_statements].forEach(([node, { assignments, dependencies }], i) => {
+		lines.push(`statement ${i} ${position(node)} sets${names(assignments)} needs${names(dependencies)}`);
+	});
+	for (const node of nodes) {
+		if (node.type === 'EachBlock' && node.metadata.transitive_deps.size) lines.push(`list ${label(node)} from${names(node.metadata.transitive_deps)}`);
+	}
+	for (const scope of new Set([a.module, a.instance, a.template].flatMap(({ scopes }) => [...scopes.values()]))) for (const binding of scope.declarations.values()) {
+		if (binding.legacy_indirect_bindings.size) lines.push(`changes of ${name_of(binding)} reach${names(binding.legacy_indirect_bindings)}`);
+	}
 }
 
 function analyze(source, filename) {
@@ -222,9 +241,9 @@ function analyze(source, filename) {
 			{ exports: [], slot_names: new Map(), css: {}, instance_body: { hoisted: [], sync: [], declarations: [], async: [] }, ...a, name: '', instance: nothing, template: nothing }
 		);
 	}
-	const customRenderer = phase === 'analysis-renderer' ? 'renderer' : undefined;
+	const customRenderer = phase.endsWith('-renderer') ? 'renderer' : undefined;
 	const options = validate_component_options(
-		{ filename, runes: true, dev: phase === 'analysis-dev', customElement: phase === 'analysis-element', experimental: { async: true, customRenderer } },
+		{ filename, runes, dev: phase.endsWith('-dev'), customElement: phase.endsWith('-element'), experimental: { async: true, customRenderer } },
 		''
 	);
 	const parsed = parse(source);
@@ -237,7 +256,7 @@ function analyze(source, filename) {
 	const analysis = analyze_component(root, source, {
 		...options,
 		...own,
-		runes: () => true,
+		runes: () => own.runes ?? runes,
 		customElementOptions: customElement,
 		css: 'css' in own ? () => own.css ?? 'external' : options.css
 	});

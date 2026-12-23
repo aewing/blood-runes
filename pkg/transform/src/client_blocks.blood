@@ -31,11 +31,14 @@ pub fn Context.after_blockers(mut c: Context, meta: u32, statement: u32) -> u32 
   c.stmt(c.call("$$.run_after_blockers", [blockers, c.thunk(c.block([statement]))]))
 }
 
-/// `$.derived(() => expression)`, with a name for messages in development.
+/// `$.derived(() => expression)`, or what legacy mode has for that, with a name for messages in development.
 pub fn Context.derived(mut c: Context, expression: u32, label: [u8]) -> u32 {
-  let call = c.call("$$.derived", [c.thunk(expression)])
+  let call = c.call(c.derived_name(), [c.thunk(expression)])
   if c.dev() && !label.is_empty() { c.call("$$.tag", [call, c.string(label)]) } else { call }
 }
+
+/// Legacy mode can't tell if an object has changed, so there it always counts as another value.
+pub fn Context.derived_name(c: Context) -> str { if c.is_legacy() { "$$.derived_safe_equal" } else { "$$.derived" } }
 
 /// `($$anchor) => { … }`
 pub fn Context.branch(mut c: Context, body: u32) -> u32 { c.arrow([c.anchor()], body, false) }
@@ -52,7 +55,7 @@ pub fn Context.declare_path(mut c: Context, path: PatternPath, each: Option<u32>
   let function = c.thunk(expression)
   let name = c.name_of(path.node)
   let transform: Transform = if memoized { .Get } else { .Call }
-  if each is .Some(block) && !path.is_intermediate { transform = .EachPath { each: block, memoized } }
+  if each is .Some(block) && !path.is_intermediate { transform = .EachPath { each: block, memoized, update: path.update } }
   c.set_transform(s.transform, name, transform)
   out.push(c.let_(path.node, if memoized { c.call("$$.derived_safe_equal", [function]) } else { function }))
   // Reading a variable before its declaration has to fail here and not later.
@@ -65,7 +68,7 @@ pub fn Context.declare_path(mut c: Context, path: PatternPath, each: Option<u32>
 pub fn Context.client_if(mut c: Context, id: u32, block: runes.template.IfBlock, s: State) {
   c.push_comment(s.template, "")
   let meta = c.meta(id)
-  let expression = c.visit(block.condition, s)
+  let expression = c.visit_expression(block.condition, meta, s)
   let statements: Vec<u32> = []
   let branches: Vec<u32> = [id]
   if c.a.flattened.lookup(id) is .Some(more) { branches.append_copy(more) }
@@ -79,7 +82,7 @@ pub fn Context.client_if(mut c: Context, id: u32, block: runes.template.IfBlock,
     let own = c.meta(branches[i])
     // `$.async` has the value of a condition with `await`.
     let condition = if c.awaits(own) { c.get_value(c.id("$$$$condition")) } else {
-      let value = c.visit(branch.condition, s)
+      let value = c.visit_expression(branch.condition, own, s)
       if c.has_call(own) {
         let derived = c.name(c.a.generate(s.scope, "d"))
         statements.push(c.var_(derived, c.call("$$.derived", [c.arrow([], value, false)])))
@@ -122,7 +125,7 @@ pub fn Context.client_each(mut c: Context, id: u32, block: runes.template.EachBl
   // The list is outside of the scope that the block makes.
   let outer = s
   outer.scope = parent
-  let collection = c.visit(block.expression, outer)
+  let collection = c.visit_expression(block.expression, meta, outer)
   let is_controlled = c.controlled.contains(id)
   if !is_controlled { c.push_comment(s.template, "") }
   let is_keyed = runes.analyze.is_keyed(c.a, block)
@@ -137,13 +140,13 @@ pub fn Context.client_each(mut c: Context, id: u32, block: runes.template.EachBl
   }
   let is_name = block.pattern != NONE && c.kind(block.pattern) == .Identifier
   let key_is_item = is_name && block.key != NONE && c.kind(block.key) == .Identifier && c.name_of(block.key) == c.name_of(block.pattern)
-  let item_reactive = reads_outside && (!key_is_item || store != NONE)
+  let item_reactive = reads_outside && (c.is_legacy() || !key_is_item || store != NONE)
   let index_reactive = is_keyed && block.index is .Some(_)
   let flags: u32 = 0
   if index_reactive { flags |= EACH_INDEX_REACTIVE }
   // A list that does not depend on state never gives an item another value.
   if item_reactive { flags |= EACH_ITEM_REACTIVE }
-  if store == NONE { flags |= EACH_ITEM_IMMUTABLE }
+  if store == NONE && !c.is_legacy() { flags |= EACH_ITEM_IMMUTABLE }
   if block.key != NONE && c.is_animated(block.body) { flags |= EACH_IS_ANIMATED }
   if is_controlled { flags |= EACH_IS_CONTROLLED }
   // If something in the block hides a name from outside, the list may only be there as a parameter.
@@ -159,18 +162,31 @@ pub fn Context.client_each(mut c: Context, id: u32, block: runes.template.EachBl
   let item = if is_name { block.pattern } else { c.id("$$$$item") }
   let invalidate = if store == NONE { NONE } else { c.call("$$.invalidate_store", [c.id("$$$$stores"), c.string_of(store)]) }
   let each = c.eaches.len().to_u32()
-  c.eaches.push(Each { index_reactive, item_reactive, uses_index: has_group, invalidate })
   let child = s
   child.transform = c.fork(s.transform)
   child.store_to_invalidate = store
+  c.eaches.push(Each { index_reactive, item_reactive, uses_index: has_group, invalidate, child })
   let key_state = s
   key_state.transform = c.fork(s.transform)
   if index_name is .Some(name) {
     c.set_transform(child.transform, name, .EachIndex { each })
     c.set_transform(key_state.transform, name, .EachKeyIndex { each })
   }
+  if c.is_legacy() {
+    let found = collection
+    let name = NONE
+    if collection_id != NONE {
+      name = c.name_of(collection_id)
+      c.set_transform(child.transform, name, .Call)
+      found = c.call_of(collection_id, [])
+    }
+    c.eaches[each.to_u64()].invalidate_list = c.invalidate_list(id, name, child)
+    c.eaches[each.to_u64()].place = c.index(found, if index_reactive { c.get_value(index) } else { index })
+  }
   let declarations: Vec<u32> = []
   if is_name {
+    let own = c.binding(s.scope, c.name_of(item))
+    c.eaches[each.to_u64()].is_reassigned = own != NONE && c.a.scopes.bindings[own.to_u64()].reassigned
     c.set_transform(child.transform, c.name_of(item), .EachItem { each })
     c.remove_transform(key_state.transform, c.name_of(item))
   } else if block.pattern != NONE {
@@ -222,7 +238,7 @@ pub fn Context.client_await_block(mut c: Context, id: u32, block: runes.template
   c.push_comment(s.template, "")
   let meta = c.meta(id)
   // The names in it have to be made before those in the branches.
-  let input = c.visit(block.expression, s)
+  let input = c.visit_expression(block.expression, meta, s)
   let expression = if c.awaits(meta) { c.async_arrow(input, []) } else { c.thunk(input) }
   let fulfilled = NONE
   let rejected = NONE
@@ -271,7 +287,7 @@ pub fn Context.await_branch(mut c: Context, pattern: u32, fragment: u32, s: Stat
 pub fn Context.client_key(mut c: Context, id: u32, key: u32, fragment: u32, s: State) {
   c.push_comment(s.template, "")
   let meta = c.meta(id)
-  let expression = c.visit(key, s)
+  let expression = c.visit_expression(key, meta, s)
   let value = c.thunk(if c.awaits(meta) { c.get_value(c.id("$$$$key")) } else { expression })
   let body = c.visit_template(fragment, s)
   let statement = c.with_place(c.call("$$.key", [s.node, value, c.branch(body)]), id, "key", NONE)
@@ -289,7 +305,7 @@ pub fn Context.client_html(mut c: Context, id: u32, html: u32, s: State) {
   let is_controlled = c.controlled.contains(id)
   if !is_controlled { c.push_comment(s.template, "") }
   let meta = c.meta(id)
-  let expression = c.visit(html, s)
+  let expression = c.visit_expression(html, meta, s)
   let value = if c.awaits(meta) { c.get_value(c.id("$$$$html")) } else { expression }
   let place = c.place_array(id, true)
   let statement = c.stmt(c.call("$$.html", [
@@ -308,12 +324,12 @@ pub fn Context.client_render(mut c: Context, id: u32, expression: u32, s: State)
   let metas = c.a.arguments_of.lookup(id) ?? []
   let items = c.items(call.b)
   for i in 0..items.len() {
-    let value = c.visit(items[i], s)
+    let value = c.visit_expression(items[i], metas[i], s)
     arguments.push(c.thunk(c.apply_memo(.Get(memoizer), value, metas[i])))
   }
   let _ = c.number_memos(memoizer)
   let statements = c.memo_deriveds(memoizer)
-  let snippet = c.visit(call.a, s)
+  let snippet = c.visit_expression(call.a, c.meta(id), s)
   let name = c.a.component.js.slice(c.js(call.a).span).to_vec()
   let extra = if c.dev() { c.object([c.init("snippetName", c.string(name))]) } else { NONE }
   if c.has_renderer() { snippet = c.call("$$.validate_snippet_renderer", [snippet]) }
@@ -399,7 +415,7 @@ pub fn Context.client_constant(mut c: Context, id: u32, declaration: u32, s: Sta
   let meta = c.meta(id)
   let declarator = c.js(c.items(c.js(declaration).a)[0])
   if c.kind(declarator.a) == .Identifier {
-    let init = c.visit(declarator.b, s)
+    let init = c.visit_expression(declarator.b, meta, s)
     let name = c.name_of(declarator.a)
     let signal = c.constant_signal(init, c.text(name).to_vec(), meta)
     c.set_transform(s.transform, name, .Get)
@@ -411,7 +427,7 @@ pub fn Context.client_constant(mut c: Context, id: u32, declaration: u32, s: Sta
   let inner = s
   inner.transform = c.fork(s.transform)
   for name in names { c.remove_transform(inner.transform, c.name_of(name)) }
-  let init = c.visit(declarator.b, inner)
+  let init = c.visit_expression(declarator.b, meta, inner)
   let block = if c.picks_names(declarator.a) { c.block([c.return_(init)]) } else {
     let pattern = c.visit(declarator.a, inner)
     let properties: Vec<u32> = []
@@ -500,6 +516,7 @@ pub fn Context.client_debug(mut c: Context, names: u32, s: State) {
     let binding = c.binding(s.scope, c.name_of(name))
     if binding != NONE && c.a.scopes.bindings[binding.to_u64()].blocker != NONE { blockers.push(c.a.scopes.bindings[binding.to_u64()].blocker) }
     let value = c.call("$$.snapshot", [c.visit(name, s)])
+    if c.is_legacy() { value = c.call("$$.untrack", [c.thunk(value)]) }
     properties.push(c.property(.Init, name, value, false))
   }
   let object = c.object(properties)

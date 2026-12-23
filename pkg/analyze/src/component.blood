@@ -27,8 +27,9 @@ priv fn prepare(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   apply_component_options(mut a)?
   a.find_scopes()?
   find_stores(mut a)?
+  check_injected_style(a)?
   name_component(mut a)?
-  if a.options.migrate { find_mode(mut a) }
+  find_mode(mut a)
 }
 
 /// The part after `begin`.
@@ -62,8 +63,12 @@ priv fn visit_all(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   let scope = a.scopes.template
   let state = State { section: .Template, scope, depth: a.scopes.depth(scope), slots }
   visit_fragment(mut a, a.component.fragment, state)?
-  warn_about_updates(mut a)
-  if a.legacy.active { order_statements(mut a)? }
+  if a.legacy.active {
+    warn_about_legacy(mut a)
+    order_statements(mut a)?
+  } else {
+    warn_about_updates(mut a)
+  }
   warn_about_context(mut a)
   check_module_exports(mut a)?
   if !a.custom_element {
@@ -147,13 +152,17 @@ priv fn apply_component_options(mut a: Analysis) fails { runes.diagnostics.Diagn
   let has_renderer = has_custom_renderer(a)
   let css = option_attribute(a, "css")
   if css != NONE { a.options.inject_css = a.component.options.css_injected }
-  if has_renderer && css != NONE {
-    let node = a.component.node(css)
-    fail runes.diagnostics.errors.incompatible_with_custom_renderer(node.start, node.end, "`css: 'injected'`")
-  }
   if a.component.options.element_namespace is .Some(name) { a.options.element_namespace = name.clone() }
   a.custom_element = a.options.custom_element || a.component.options.custom_element is .Some(_)
   a.inject_styles = a.options.inject_css && !has_renderer || a.custom_element
+}
+
+/// Styles are added to the document, which a component with another renderer is not in.
+priv fn check_injected_style(a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let css = option_attribute(a, "css")
+  if css == NONE || !has_custom_renderer(a) { return }
+  let node = a.component.node(css)
+  fail runes.diagnostics.errors.incompatible_with_custom_renderer(node.start, node.end, "`css: 'injected'`")
 }
 
 /// Fails for TypeScript that has a meaning when the program runs, such as an enum. Parsing takes out
@@ -245,7 +254,7 @@ priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
         let span = a.js(own[0]).span
         fail runes.diagnostics.errors.global_reference_invalid(span.start, span.end, name)
       }
-    } else if is_rune_name(name) {
+    } else if is_rune_name(name) && !refuses_runes(a) {
       for used in own {
         if kind_of(a, a.parent(.Js(used))) != .Call { continue }
         let span = a.js(used).span
@@ -400,6 +409,8 @@ priv fn is_read_by_template(a: Analysis, id: u32) -> bool {
   let root = Ref.None
   while !(node is .None) {
     if kind_of(a, node).is_function() { in_function = true }
+    // In legacy mode only what is read again and again counts.
+    if a.legacy.active && is_one_time_use(a, node, id) { return false }
     if node is .Template(t) {
       match a.data(t) {
         .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } => in_block = true
@@ -412,6 +423,21 @@ priv fn is_read_by_template(a: Analysis, id: u32) -> bool {
   }
   if root != .Template(a.component.fragment) { return false }
   if in_this { in_block } else { !in_function }
+}
+
+/// Whether a node around an identifier only reads or sets it now and then.
+priv fn is_one_time_use(a: Analysis, node: Ref, id: u32) -> bool {
+  match node {
+    .None => false
+    .Js(outer) => a.js(outer).kind == .Assign && a.js(outer).op == .None && a.js(outer).a == id
+    .Template(t) => match a.data(t) {
+      .DeclarationTag { .. } => true
+      .Directive(directive) => directive.kind == .On || directive.kind == .Bind && a.component.slice(directive.name).eq("this")
+      .Attribute(attribute) => a.component.slice(attribute.name).starts_with("on") && value_expression(a, attribute.value) != NONE
+        && !is_component(a, a.component.node(t).parent)
+      _ => false
+    }
+  }
 }
 
 /// `<script context="module">` is now `<script module>`.

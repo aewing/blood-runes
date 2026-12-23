@@ -19,6 +19,8 @@ pub struct Arguments {
   inject_css: bool,
   @cli.Command(help: "Make custom elements")
   custom_element: bool,
+  @cli.Command(help: "Compile every component in runes mode, also those that show no sign of it")
+  runes: bool,
   @cli.Command(long: "async", help: "Allow `await` in components (experimental.async)")
   is_async: bool,
   @cli.Command(help: "Add the code for hot module replacement")

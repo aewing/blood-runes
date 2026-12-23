@@ -13,7 +13,8 @@ pub fn Context.visit_on_server(mut c: Context, id: u32, s: State) -> u32 {
       if out == NONE { c.visit_children(id, s) } else { out }
     }
     .Update => c.server_update(id, s)
-    .VariableDeclaration => c.server_declaration(id, s)
+    .VariableDeclaration => if c.is_legacy() { c.server_legacy_declaration(id, s) } else { c.server_declaration(id, s) }
+    .Labeled => c.server_label(id, s)
     .ClassBody => c.server_class(id, s)
     .Field => c.server_field(id, s)
     .Call => c.server_call(id, s)
@@ -164,10 +165,11 @@ pub fn Context.server_call(mut c: Context, id: u32, s: State) -> u32 {
   }
 }
 
-/// A class field with `$state` has just the value.
+/// A class field with `$state` has just the value. In legacy mode, where a rune can only be in the module
+/// script, the call is replaced instead.
 pub fn Context.server_field(mut c: Context, id: u32, s: State) -> u32 {
   let node = c.js(id)
-  if node.has(runes.js.FLAG_STATIC) || c.kind(node.b) != .Call || !c.a.rune(s.scope, node.b).is_state() { return c.visit_children(id, s) }
+  if c.is_legacy() || node.has(runes.js.FLAG_STATIC) || c.kind(node.b) != .Call || !c.a.rune(s.scope, node.b).is_state() { return c.visit_children(id, s) }
   c.with_b(id, c.visit(c.first_argument(node.b), s))
 }
 

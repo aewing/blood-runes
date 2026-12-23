@@ -59,11 +59,11 @@ A component written in JavaScript holds JavaScript values and closures. Moving i
 
 ### Scope
 
-The goal is the whole Svelte 5 compiler. It always behaves like the official compiler with `runes: true`.
+The goal is the whole Svelte 5 compiler, for components with runes and for those in the syntax of Svelte 4.
 
 - **In scope:** the full template syntax, TypeScript, client and server output, `.svelte.js` and `.svelte.ts` modules, scoped CSS, warnings and errors, source maps, `dev` and `hmr` output.
 - **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `preprocess`, `migrate`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
-- **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`). Old syntax gives the errors the official compiler gives in runes mode.
+- **Legacy mode:** `export let`, `$:` and the rest of the syntax of Svelte 4, with [a design of its own](#legacy-mode).
 - **Nothing comes from Svelte's compiler:** it is not a dependency and there is no fallback to it. What we can't do is an error that says so. Only the tests use it, as the judge.
 - **Stays in JavaScript:** calling the user's functions, such as preprocessors. Finding the tags, replacing them and merging the maps is Blood.
 - **Target:** one pinned Svelte version at a time, starting with 5.63.0. The output imports `svelte/internal/client`, which is private and changes between releases, so the compiler and runtime versions must match.
@@ -72,7 +72,7 @@ The goal is the whole Svelte 5 compiler. It always behaves like the official com
 
 These rules decide how a file is compiled, so they have to match exactly:
 
-- **Runes mode:** always on. The official compiler puts a file that uses no runes in legacy mode unless told otherwise, so for those files our output matches its output with `runes: true`, not its default. `runes: false`, as an option or in `<svelte:options>`, is an error.
+- **Runes mode:** each component shows by itself if it has runes, unless an option says so. [Legacy mode](#which-mode-a-component-has) has the rule.
 - **Unknown options:** any other attribute on `<svelte:options>` is the error `svelte_options_unknown_attribute`.
 - **Script language:** only `lang="ts"` changes the parser. Every other value is parsed as JavaScript, with no warning.
 
@@ -126,7 +126,7 @@ pub struct Tree {
 | `runes.format` | The public `print`: whole trees of `parse`, or of a user, back into source |
 | `runes.preprocess` | Finds and replaces the tags that preprocessors get, for `preprocess` |
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
-| `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What it has to know about components without runes is in `legacy.blood` of `runes.analyze`, behind an option that only it uses. |
+| `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What the old syntax means comes from `legacy.blood` of `runes.analyze`, as for the compiler. |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
@@ -192,11 +192,11 @@ The official compiler is the judge at every stage.
 | Diagnostics | `validator` (356 samples), `compiler-errors` (183) | Same codes, messages and positions |
 | Code | `snapshot` (38), then real components | Same bytes |
 | CSS | `css` (192) | Same bytes |
-| Behaviour | `runtime-runes` (1,540), `server-side-rendering` (141), `hydration` (88) | Svelte's own tests pass with our compiler swapped in |
+| Behaviour | `runtime-runes` (1,540), `runtime-legacy` (1,212), `server-side-rendering` (141), `hydration` (88) | Svelte's own tests pass with our compiler swapped in |
 | Maps | `sourcemaps` (29) | Same mappings |
 | Robustness | Blood property tests and fuzzing | No input traps, and printed code parses back to the same tree |
 
-Counts are sample folders in Svelte's `main` branch. Both compilers run with `runes: true`. In Svelte's own suites, a component in legacy mode still goes to Svelte's compiler, and the run says how many did. There is no list of known failures: any difference fails CI, except the few on purpose that `tests/api.mjs` knows by name.
+Counts are sample folders in Svelte's `main` branch. Both compilers get the same options, with every way to set `runes`. Svelte's own suites run with our compiler alone. There is no list of known failures: any difference fails CI, except the few on purpose that `tests/api.mjs` knows by name.
 
 ## Stage 2: Blood components
 
@@ -241,7 +241,85 @@ The official compiler rejects options it doesn't know, and editor tools built on
 
 ## Legacy mode
 
-Legacy mode is considered only after the Svelte 5 compiler is at full parity. If it is added, it gets its own design, not a copy of how the official compiler does it. Open questions for that design: whether old syntax is compiled directly or first rewritten to runes, and how much of the old runtime behaviour has to be kept for components inside npm packages.
+Status: done. The components of the old libraries below and all of Svelte's suites give the same results as with Svelte's compiler.
+
+Svelte 5 still compiles the syntax of Svelte 4: `export let`, `$:`, `$$props`, and variables that are state because the template uses them. An app needs this even if its own code has none of it, because it compiles the components of its npm libraries too. carbon-components-svelte (407 components), svelte-ux (106), svelte-motion (41) and lucide-svelte (1,687) are legacy in every file.
+
+**We compile the old syntax directly, as Svelte does, with the same bytes as the goal.** We don't rewrite it to runes first.
+
+### Why not rewrite to runes
+
+We have `migrate`, so rewriting first looks cheap. It gives the wrong result. Svelte's own `migrate`, followed by its own compiler with `runes: true`, was put in the place of its compiler for the `runtime-legacy` suite:
+
+| | Samples that fail, of 1,212 |
+|---|---:|
+| Svelte's compiler | 0 |
+| Rewritten to runes | 668 |
+| Rewritten, and with `componentApi: 4` so that the tests can set props from outside | 186 |
+
+The 186 are partly syntax that a better rewriter could handle, and partly behaviour that runes don't have: `beforeUpdate` and `afterUpdate` are errors in runes mode, an `{#each}` item can't be assigned to, `$:` statements run before the template and in the order of their dependencies, and changing an object updates everything that reads the variable. The output could never have the same bytes either, so we would lose the check that finds most of our bugs.
+
+The runtime for it is there already: the output calls `$.mutable_source`, `$.legacy_pre_effect` and the like, which are in the `svelte` package.
+
+### Which mode a component has
+
+The same rule as Svelte's, for each component by itself. The first that applies decides:
+
+1. `<svelte:options runes={…}>`
+2. the `runes` option, which can be a function of the filename
+3. runes mode if the component uses a rune, or has an `await` outside of functions in the instance script or the template
+4. legacy mode
+
+Modules (`.svelte.js`) always have runes. `metadata.runes` in the result says what was chosen.
+
+A component that uses no runes and none of the old syntax is in legacy mode too. Its output imports `svelte/internal/flags/legacy`, and a plain `let` that is assigned to and used in the template is state. In the libraries of the benchmark that is 17 of 1,213 components. Up to version 0.1.0 those were in runes mode, and `runes: true` still does that. There is no option of our own for it: the promise is that `blood-runes` can replace `svelte/compiler` without surprises.
+
+There is a third state inside. Svelte calls a component `maybe_runes` if nothing in it is old syntax and nobody asked for legacy mode. Its expressions are then not wrapped in reads of all their dependencies. That is `Legacy.maybe_runes`.
+
+### Where it is
+
+`legacy.blood` in `runes.analyze` finds the mode and collects in `Legacy` what only this mode has: the `$:` statements in their order, what each `$:` variable and `{#each}` list is made from, what a `<select bind:value>` invalidates, and the first old syntax, for `legacy_mode_deprecated`. `runes.migrate` uses the same analysis.
+
+In `runes.transform`, a branch that Svelte has inside a function stays inside ours. Code that is only for legacy mode is in two files, `client_legacy.blood` and `server_legacy.blood`. The parts:
+
+| Old syntax | In the browser | On the server |
+|---|---|---|
+| `export let x = 1` | `$.prop(…)`, always with a getter | `$.fallback($$props['x'], 1)`, and `$.bind_props` at the end |
+| `let x` that is state | `$.mutable_source`, with `$.set` and `$.mutate` | a plain variable |
+| `$:` | `$.legacy_pre_effect(dependencies, body)` in sorted order, then `$.legacy_pre_effect_reset()` | labelled statements in sorted order |
+| `$$props`, `$$restProps` | `$$sanitized_props`, `$.legacy_rest_props` | `$.sanitize_props`, `$.rest_props` |
+| Calls and members in the template | the dependencies are read first, some with `$.deep_read_state` | nothing |
+| Changing an `{#each}` item | writes to the list and calls `$.invalidate_inner_signals` | nothing |
+| Changing an imported object | `$.reactive_import` | nothing |
+| Computed values | `$.derived_safe_equal` instead of `$.derived` | nothing |
+| `bind:` on a component | adds `$$legacy: true` | the same as in runes mode |
+| Lifecycle | `$.init()` before the template, `$.push($$props, false)` | nothing |
+| `accessors`, `immutable` | getters and setters on the component, sources that compare with `===` | nothing |
+
+`Context.is_legacy` is the one question that all branches ask. Dev and HMR output go through the same code.
+
+### How it is checked
+
+As with runes mode, there is no list of known failures.
+
+| Check | What it does for this mode | Pass means |
+|---|---|---|
+| `tests/analysis.mjs`, `tests/output.mjs` | The phases with `-legacy` in their name let each component show its mode | Same analysis and same bytes |
+| `tests/command.mjs` | Runs with and without `--runes` | Same bytes |
+| `tests/api.mjs` | Picks `runes` from unset, `true` and `false`, with random `accessors` and `immutable`, also for damaged files | Whole results are the same: code, maps, CSS, warnings, errors, `metadata` |
+| Svelte's suites | Never call Svelte's compiler | All tests pass |
+| Libraries | `tests/libraries/package.json` pins eight in the old syntax. The benchmark keeps its own list, so that its numbers stay comparable. | Whole results are the same with random options |
+
+### Risks
+
+| Risk | Response |
+|---|---|
+| The default changes the output of components that version 0.1.0 compiled | It is what Svelte does. Say so in the release notes, and name `runes: true`. |
+| A change for legacy mode breaks runes mode | The checks of runes mode stay as they are |
+| Order matters more: `$:` statements, dependencies and invalidations are written in the order in which Svelte's sets were filled | Lists that keep insertion order, never sets of ids. Byte comparison finds the rest. |
+| Svelte has oddities that apps can depend on. An object imported by the instance script updates the template when it changes, but not if the `import` follows `<script>` without white space. | Copy them, with a comment that says so |
+| Svelte's samples are small and libraries are not | The libraries above are part of the checks, not a one-time test |
+| Legacy mode goes away in a later Svelte | `legacy.blood` and the two files in `runes.transform` go with it. Branches on the mode are easy to find, because they all ask the same question. |
 
 ## Build order
 
@@ -257,7 +335,7 @@ Each step ends with something that runs.
 7. **Blood components.** Stage 2.
 8. **Template languages.** Stage 3.
 
-[Legacy mode](#legacy-mode) can follow any time after step 6.
+[Legacy mode](#legacy-mode) came after step 6.
 
 Each phase is ported in full before the next one starts. A phase is done when its row in [the checks](#how-we-know-its-right) passes, not when one example works.
 
@@ -296,7 +374,8 @@ Newer versions can't be known in advance. Of the last 23 releases, 21 changed fi
 | Byte-identical output | Output that behaves the same | A text diff finds bugs that behaviour tests miss |
 | Start from `ichor`'s parser, copied in | A new JavaScript parser | It already handles nearly all of the language, and CC0 allows it. TypeScript, Svelte, CSS, analysis and output are all new work. |
 | Copy it in | A Git dependency | It is new, changes quickly and needs TypeScript added throughout |
-| Runes only until parity | Legacy mode too | The target is Svelte 5. Legacy syntax appeared in 1 of 400 sampled components |
+| Runes first, then legacy mode | Both at once | Legacy syntax appeared in 1 of 400 sampled components of apps, but the libraries that apps use still have it |
+| Compile the old syntax directly | Rewrite it to runes first | [Rewriting changes what components do](#why-not-rewrite-to-runes), and can't give the same bytes |
 | Whole phases | One component through every phase | Each phase can be checked against the official compiler on its own |
 | WebAssembly package | Native addon per platform | One file for every platform |
 

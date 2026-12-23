@@ -21,6 +21,10 @@ pub struct Request {
   pub css_output_filename: Option<str> = .None
   pub output_filename: Option<str> = .None
   pub custom_element: bool = false
+  /// Without it, each component shows by itself if it has runes.
+  pub runes: Option<bool> = .None
+  pub accessors: bool = false
+  pub immutable: bool = false
   /// `compatibility.componentApi` is 4.
   pub legacy_api: bool = false
   pub namespace_name: Option<str> = .None
@@ -42,6 +46,9 @@ pub fn Request.analysis(r: Request) -> runes.analyze.Options {
     name: r.name.clone(),
     dev: r.dev,
     typescript: r.typescript,
+    runes: r.runes,
+    accessors: r.accessors,
+    immutable: r.immutable,
     server: r.generate == "server",
     custom_element: r.custom_element,
     inject_css: r.inject_css,
