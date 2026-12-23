@@ -29,19 +29,16 @@ jobs:
         working-directory: site
       - run: npm run build
         working-directory: site
-        env:
-          BASE_PATH: /${{ github.event.repository.name }}
       - run: npx playwright install --with-deps chromium
         working-directory: site
       - run: npm test
         working-directory: site
-        env:
-          BASE_PATH: /${{ github.event.repository.name }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/build
 
-  # Needs Pages to be on: Settings, Pages, Source, "GitHub Actions".
+  # Needs Pages to be on (Settings, Pages, Source, "GitHub Actions") with a custom domain, because the
+  # pages expect to be at the top of their address.
   deploy:
     if: github.ref == 'refs/heads/master'
     needs: build

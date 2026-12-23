@@ -11,7 +11,7 @@
 		"vite",
 		"sveltekit"
 	],
-	"homepage": "https://aewing.github.io/blood-runes/",
+	"homepage": "https://runes.vibes.dev/",
 	"bugs": "https://github.com/aewing/blood-runes/issues",
 	"license": "MIT",
 	"repository": {

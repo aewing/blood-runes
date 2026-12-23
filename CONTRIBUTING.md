@@ -79,7 +79,7 @@ Lines are counted in two ways. Svelte only counts `\n`, and acorn also counts a 
 
 ## Blood, for people new to it
 
-- No imports. Write the full path, such as `runes.js.Tree`. A package that uses another lists it in `deps` in `package.blood`.
+- No imports. Write the full path, such as `runes.js.Tree`. A package that uses another lists it in `deps` in `package.blood`, by name and without a path: Blood refuses paths in a package that is installed from GitHub.
 - Parameters borrow. `mut` and `move` are repeated at the call: `advance(mut p)`. `let` is always mutable.
 - `x.to_u64()`, not a cast. `.len()` is a call. Indexing takes `u64`.
 - `if x is .Some(v)`, `let .Some(v) = x else { return }`, `match` must cover every case.
