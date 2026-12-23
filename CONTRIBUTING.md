@@ -8,7 +8,7 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
-Clang has to be version 21 or newer, and `wasm-ld` at least as new as Clang.
+Clang has to be version 16 or newer. For WebAssembly, `tools/build-wasm.sh` gets a Clang and a linker of its own into `~/.cache/blood-runes`.
 
 ## Commands
 
@@ -110,7 +110,24 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 ## Releasing
 
-Change `version` in `npm/package.json`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the package, makes a GitHub release with it, and publishes it on npm. It does nothing when the version has a release already.
+Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm package and the `runes` command for every platform, makes a GitHub release with them, and publishes the package on npm. It does nothing when the version has a release already.
+
+The builds are in [`build.yml`](.github/workflows/build.yml), which also runs for every pull request. Only the last job of the release may write, and it runs nothing from the repository.
+
+### Checking a release
+
+The module in the npm package can be built again on any machine that Blood supports. These two have to print the same:
+
+```bash
+git checkout vVERSION && tools/build-wasm.sh && shasum -a 256 npm/dist/runes.wasm
+npm pack blood-runes@VERSION && tar -xOf blood-runes-VERSION.tgz package/dist/runes.wasm | shasum -a 256
+```
+
+This works for versions after 0.1.0, which was built before Clang was pinned.
+
+`gh attestation verify FILE --repo aewing/blood-runes` tells whether a file of the GitHub release was made by the workflow, and from which commit. `npm audit signatures` does it for the npm package in a project.
+
+### npm
 
 npm accepts the workflow without a token, as a trusted publisher. That can only be set up for a package that exists, so the first version is published by hand:
 

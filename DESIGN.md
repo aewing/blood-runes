@@ -149,6 +149,25 @@ A Blood trap can leave the module in an unknown state. The wrapper then throws a
 
 WebAssembly is the main build because one file covers every platform, `compile()` must be synchronous, and Blood's Windows support is experimental. A native Node addon can come later if measurements justify it.
 
+### Releases
+
+A release has the npm package, and the `runes` command for Linux x64, Linux arm64 and macOS arm64.
+
+**The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Two things were in the way:
+
+- Clang and the linker were those of the machine, and every version makes another module. They are pinned by checksum now.
+- Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `npm/tools/wasm-ld` numbers them instead.
+
+`build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
+
+**The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed (see the pull request that added this for the numbers). On Linux it is built with glibc 2.28.
+
+| Not done | Why |
+|---|---|
+| A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
+| Windows | Blood 0.0.19 has no compiler for it to download |
+| `npx` | It takes a package per platform and one for the command, each published by hand the first time and then released together with the others. Putting them into `blood-runes` would add 3 MB for everybody who only uses the Vite plugin. People with npm have the compiler already, so the command is for those without Node. |
+
 ### Using it
 
 ```js
@@ -280,7 +299,7 @@ Blood 0.0.19 on Linux arm64 (Apple M1 Max, 16 KB pages), Clang 23.1.5, Node 26 a
 | Can a struct field hold a function? | A bare `fn`, yes. Calling one works when the list is read by index, but the ownership checker refuses it inside `for x in list`. Closures are refused, as documented. |
 | What does a trap look like to JavaScript? | A `WebAssembly.RuntimeError`, with a code readable from the module's memory |
 
-**The linker must be as new as Clang.** WebAssembly release builds always use link-time optimisation, and an older `wasm-ld` can't read newer Clang's output. `npm/tools/wasm-ld` finds a suitable one on the PATH or inside an installed Rust toolchain.
+**The linker must be as new as Clang.** WebAssembly release builds always use link-time optimisation, and an older `wasm-ld` can't read newer Clang's output. `tools/build-wasm.sh` always uses the pair of one pinned [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), so the versions on the machine don't matter.
 
 The `build` and `test` scripts in `npm/package.json` need Blood on the PATH.
 

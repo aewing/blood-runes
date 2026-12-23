@@ -87,21 +87,9 @@ jobs:
       - run: mkdir -p out && blood build runes.phases.main --release -o out/phases
       - run: ${{ matrix.run }}
 
-  # The native command on whole folders.
-  command:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
-      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
-      - run: cd "$SVELTE/tests" && node "$GITHUB_WORKSPACE/tests/command.mjs" "$SVELTE" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
+  # What a release has: the npm package, and the native command on whole folders for every platform.
+  build:
+    uses: ./.github/workflows/build.yml
 
   # Whole results of the npm package: code, source maps, CSS, warnings and errors, with random options.
   package:
