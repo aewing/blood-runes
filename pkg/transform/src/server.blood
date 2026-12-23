@@ -3,7 +3,7 @@ namespace runes.transform
 // The module that a component or a `.svelte.js` file becomes for the server.
 
 /// Compiles a component for the server. The result is the root of the JavaScript tree.
-pub fn Context.server_component(mut c: Context) fails { runes.diagnostics.Diagnostic } {
+pub fn Context.server_component(mut c: Context) fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
   if c.has_renderer() {
     // Only the browser has the renderer, so there is nothing to render here.
     let nothing = c.function_declaration(c.component_name(), [], c.block([]))

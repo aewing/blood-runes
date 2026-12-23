@@ -6,7 +6,7 @@
 	"type": "module",
 	"exports": "./src/index.js",
 	"scripts": {
-		"build": "mkdir -p ../out && BLOOD_WASM_LD=\"$PWD/tools/wasm-ld\" blood build runes.wasm --target wasm32-unknown-unknown --emit cdylib -o ../out/runes.wasm",
-		"test": "node --test test/"
+		"build": "../tools/build-wasm.sh",
+		"test": "node --import ./test/hooks.mjs --test test/*.test.js"
 	}
 }

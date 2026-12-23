@@ -1,0 +1,16 @@
+/// The compiler as one call: source and options in, code, source maps, CSS and warnings out.
+Package {
+    name: "runes.compiler"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
+        Dep { name: "runes.css", source: .Path { path: "../css" } }
+        Dep { name: "runes.template", source: .Path { path: "../template" } }
+        Dep { name: "runes.analyze", source: .Path { path: "../analyze" } }
+        Dep { name: "runes.transform", source: .Path { path: "../transform" } }
+        Dep { name: "runes.print", source: .Path { path: "../print" } }
+        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+    ]
+}

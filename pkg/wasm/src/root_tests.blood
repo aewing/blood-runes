@@ -1,9 +1,22 @@
 namespace runes.wasm
 
-test "a result can be sized, copied out and freed" {
-    let handle = runes_echo("héllo")
-    let out: [u8; 12] = [0; 12]
-    assert runes_len(handle) == 12
+test "compiles in one call" {
+    let handle = runes_compile("<p>hi</p>", "{\"generate\":\"client\"}")
+    assert !runes_asks(handle)
+    let out: Vec<u8> = []
+    for _ in 0..runes_len(handle) { out.push(0) }
     runes_take(handle, mut out)
-    assert std.text.from_utf8_slice(out)? == "blood:héllo"
+    runes_drop(handle)
+    assert std.text.from_utf8_lossy(out).contains("<p>hi</p>")
+}
+
+test "asks for the class of the style" {
+    let handle = runes_compile("<p>hi</p><style>p { color: red }</style>", "{\"generate\":\"client\",\"askCssHash\":true}")
+    assert runes_asks(handle)
+    let next = runes_resume(handle, "my-class")
+    let out: Vec<u8> = []
+    for _ in 0..runes_len(next) { out.push(0) }
+    runes_take(next, mut out)
+    runes_drop(next)
+    assert std.text.from_utf8_lossy(out).contains("p.my-class")
 }

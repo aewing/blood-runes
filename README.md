@@ -2,7 +2,7 @@
 
 A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.com/anomalyco/blood). The goal is the same JavaScript and CSS as the official compiler, byte for byte, from one WebAssembly module that plugs into existing Vite and SvelteKit apps.
 
-**It compiles components for the browser, but there is no package to install yet.** Don't use it in an app.
+**The compiler works, but there is no package on npm yet**, and it has not been tried in many real apps.
 
 | Part | State |
 |---|---|
@@ -14,13 +14,15 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 | Analysis | Works for components and modules. Same scopes, runes checks, errors and warnings as Svelte on its own test components. |
 | Client output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
 | Server output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
-| JavaScript source maps | Same mappings as Svelte. Merging them with the map of a preprocessor is in progress. |
+| Source maps | Same maps as Svelte for JavaScript and CSS, also merged with those of preprocessors. |
+| Package | `compile`, `compileModule`, `parse` and `parseCss` with the options, results and errors of `svelte/compiler`. `print`, `migrate`, `preprocess` and the Svelte 4 form of the tree still come from Svelte. |
+| Svelte's own tests | They pass with this compiler in place of Svelte's. |
 
-The target is Svelte 5.63.0 in runes mode. Components in the older syntax will get a clear error. After the compiler come components with `<script lang="blood">` and other template languages.
+The target is Svelte 5.63.0 in runes mode. Components in the older syntax get an error, or go to Svelte's own compiler when `fallback` is on. After the compiler come components with `<script lang="blood">` and other template languages.
 
 ## How it is checked
 
-The official compiler decides what is right. Scripts in [`tests`](tests) run both compilers over the same files and compare trees, errors, positions and output.
+The official compiler decides what is right. Scripts in [`tests`](tests) run both compilers over the same files and compare trees, errors, positions and output. Svelte's own tests then run the code that this compiler makes.
 
 [DESIGN.md](DESIGN.md) explains the plan, and [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and commands.
 

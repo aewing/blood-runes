@@ -16,6 +16,8 @@ pub struct Options {
   pub css_hash: str = ""
   /// The name of the CSS file, for its source map.
   pub css_output_filename: str = ""
+  /// The map of a preprocessor, as JSON.
+  pub sourcemap: Option<str> = .None
 }
 
 @repr(u8)
@@ -197,7 +199,7 @@ pub fn Context.new(move a: runes.analyze.Analysis, move options: Options) -> Con
 }
 
 /// A path without the folder it is in, if that is where it is.
-priv fn relative_path(filename: str, root: str) -> str {
+pub fn relative_path(filename: str, root: str) -> str {
   let path = filename.replace("\\", "/")
   let folder = root.replace("\\", "/")
   if folder.is_empty() || !path.starts_with(folder) { return path }

@@ -98,6 +98,7 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         | "server" | "server-dev" | "server-sync" | "server-element" | "server-renderer" | "server-options" | "server-module" => {
         let result = try { compile(source, path, phase)? } catch {
           runes.diagnostics.Diagnostic { code, message, start, end } => runes.print.Printed { code: std.bytes.of_str("error $code $start $end $message\n"), mappings: [] }
+          runes.sourcemap.BadMap { message } => runes.print.Printed { code: std.bytes.of_str("error bad_map $message\n"), mappings: [] }
         }
         std.sys.Fs.write("$out/$index", result.code)?
         std.sys.Fs.write("$out/$index.map", result.mappings)?
@@ -256,7 +257,7 @@ priv fn nodes_at(tree: runes.css.Tree, kind: runes.css.Kind, positions: str) -> 
 
 /// The JavaScript of a component or a module, for the browser or the server. The phases differ in
 /// their options, and `client-options` has all of those together that only change the output.
-priv fn compile(source: [u8], path: str, phase: str) -> runes.print.Printed fails { runes.diagnostics.Diagnostic } {
+priv fn compile(source: [u8], path: str, phase: str) -> runes.print.Printed fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
   let several = phase.ends_with("-options")
   let options = runes.analyze.Options {
     filename: .Some(path.clone()),

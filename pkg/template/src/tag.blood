@@ -167,7 +167,7 @@ priv fn parse_each(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnost
     let from = p.index
     block.pattern = read_pattern(mut p)?
     expect(mut p, "}")?
-    block.expression = p.js.empty_identifier(p.js.node(block.expression).span.start, (from - 4).to_u32())
+    block.expression = p.js.cut_identifier(p.js.node(block.expression).span.start, (from - 4).to_u32())
   }
   block.body = new_fragment(mut p, false)
   let id = append(mut p, Node { start, data: .EachBlock(block) })
@@ -206,7 +206,7 @@ priv fn parse_await(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnos
     if !p.loose || width == 0 { fail expected(p, "}") }
     let pattern = read_pattern(mut p)?
     expect(mut p, "}")?
-    block.expression = p.js.empty_identifier(p.js.node(block.expression).span.start, (from - width).to_u32())
+    block.expression = p.js.cut_identifier(p.js.node(block.expression).span.start, (from - width).to_u32())
     if width == 6 {
       block.value = pattern
       clause = .Then

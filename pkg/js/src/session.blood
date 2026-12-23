@@ -220,6 +220,11 @@ pub fn Session.empty_identifier(mut s: Session, start: u32, end: u32) -> u32 {
   made_identifier(mut s, Span { start, end: start }, start, end, FLAG_BARE, MADE_LOOSE)
 }
 
+/// Adds the nameless identifier that takes the place of an expression which took in too much, in loose mode.
+pub fn Session.cut_identifier(mut s: Session, start: u32, end: u32) -> u32 {
+  made_identifier(mut s, Span { start, end: start }, start, end, FLAG_BARE, MADE_CUT)
+}
+
 /// Adds an identifier with the text at `name` but a place of its own, as `bind:value` has.
 pub fn Session.named_identifier(mut s: Session, name: Span, start: u32, end: u32) -> u32 {
   made_identifier(mut s, name, start, end, FLAG_BARE, MADE_DIRECTIVE)

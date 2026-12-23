@@ -1,0 +1,126 @@
+namespace runes.compiler
+
+/// A component that waits for the class that scopes its style.
+pub struct Pending {
+  priv source: Vec<u8>
+  priv request: Request
+  priv analysis: runes.analyze.Analysis
+  /// What `cssHash` gets, as JSON.
+  pub question: Vec<u8>
+}
+
+/// JSON with `js`, `css` and `warnings`, or with `error`. The source is not repeated in the maps.
+pub enum Step {
+  Done(Vec<u8>)
+  Asking(Pending)
+}
+
+/// Something went wrong that is not in the component.
+pub enum Stop {
+  At { diagnostic: runes.diagnostics.Diagnostic, file: Option<str> }
+  /// The map of the preprocessor can't be read.
+  Map(str)
+}
+
+/// Compiles a component.
+pub fn compile(text: [u8], move request: Request) -> Step {
+  let source = runes.css.without_bom(text)
+  let early: Vec<runes.diagnostics.Diagnostic> = []
+  let analysis = try {
+    let component = runes.template.parse_with_early(source, runes.template.ParseOptions {}, mut early)?
+    runes.analyze.begin(move component, request.analysis(), mut early)?
+  } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      return .Done(write_error(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, early, .None))
+    }
+  }
+  let mode = analysis.component.options.runes
+  if request.leave_legacy && !(mode ?? (request.runes || analysis.uses_runes)) { return .Done(std.bytes.of_str("{\"legacy\":true}")) }
+  if mode == .Some(false) { return .Done(write_error(source, request, no_legacy_mode(analysis), analysis.warnings, .None)) }
+  if request.ask_css_hash && analysis.component.css is .Some(css) {
+    let w = std.json.Writer.new()
+    w.object { mut w => w.field_object("needsHash") { mut w =>
+      w.field_str("css", std.text.from_utf8_lossy(source[css.content_start.to_u64()..css.content_end.to_u64()]))
+      w.field_str("filename", shown_file(request, true) ?? UNKNOWN_FILENAME)
+      w.field_str("name", analysis.file_name)
+    } }
+    return .Asking(Pending { source: source.to_vec(), request: move request, question: std.bytes.Bytes.into_vec(move w.finish_bytes()), analysis: move analysis })
+  }
+  .Done(finish(source, request, move analysis, ""))
+}
+
+priv fn no_legacy_mode(a: runes.analyze.Analysis) -> runes.diagnostics.Diagnostic {
+  let node = a.component.node(a.component.options.node)
+  let message = "Blood Runes has no legacy mode. Remove `runes={false}`, or turn on the `fallback` option to compile this component with Svelte"
+  runes.diagnostics.Diagnostic { code: "legacy_mode_unsupported", message, start: node.start, end: node.end }
+}
+
+/// Goes on with a component, now that the class for its style is known.
+pub fn resume(move pending: Pending, css_hash: str) -> Vec<u8> {
+  let Pending { source, request, analysis, .. } = move pending
+  finish(source, request, move analysis, css_hash)
+}
+
+/// Compiles a `.svelte.js` or `.svelte.ts` module.
+pub fn compile_module(text: [u8], request: Request) -> Vec<u8> {
+  let source = runes.css.without_bom(text)
+  let analysis = try { runes.analyze.begin_module(source, request.analysis())? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      return write_error(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+    }
+  }
+  let count = analysis.warnings.len()
+  let warnings: Vec<runes.diagnostics.Diagnostic> = []
+  try {
+    let analysis = runes.analyze.finish_module(move analysis, mut warnings)?
+    warnings = analysis.warnings.clone()
+    let output = Output { early: count, warnings: warnings.clone() }
+    if request.generate != "none" {
+      let c = runes.transform.transform_module(move analysis, request.output(source, ""))
+      let printed = c.print(true)
+      output.js = .Some(File { code: printed.code.clone(), map: map_of(request, printed.mappings, false) })
+    }
+    write_output(source, request, output)
+  } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, warnings, .Some(count))
+  }
+}
+
+priv fn finish(source: [u8], request: Request, move analysis: runes.analyze.Analysis, css_hash: str) -> Vec<u8> {
+  // Svelte takes the root folder off the file name only now, and warnings keep the name they got.
+  let count = analysis.warnings.len()
+  let warnings: Vec<runes.diagnostics.Diagnostic> = []
+  try {
+    let analysis = runes.analyze.finish(move analysis, mut warnings)?
+    warnings = analysis.warnings.clone()
+    let output = Output { early: count, warnings: warnings.clone() }
+    if request.generate != "none" {
+      let has_css = analysis.component.css is .Some(_) && !analysis.inject_styles
+      let c = runes.transform.transform_component(move analysis, request.output(source, css_hash))?
+      let printed = c.print(false)
+      let map = map_of(request, printed.mappings, true)
+      if request.sourcemap is .Some(preprocessor) { map.merge(preprocessor, request.filename ?? UNKNOWN_FILENAME)? }
+      output.js = .Some(File { code: printed.code.clone(), map })
+      if has_css {
+        if c.stylesheet()? is .Some(css) {
+          output.css = .Some(File { code: css.code.clone(), map: css.map })
+          output.has_global = css.has_global
+        }
+      }
+    }
+    write_output(source, request, output)
+  } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, request, runes.diagnostics.Diagnostic { code, message, start, end }, warnings, .Some(count))
+    runes.sourcemap.BadMap { message } => write_bad_map(message)
+  }
+}
+
+priv fn map_of(request: Request, mappings: Vec<u8>, is_component: bool) -> runes.sourcemap.SourceMap {
+  let filename = request.filename ?? UNKNOWN_FILENAME
+  let output = if is_component { request.output_filename ?? "" } else { "" }
+  runes.sourcemap.SourceMap {
+    sources: [if output.is_empty() { runes.sourcemap.file_name(filename) } else { runes.sourcemap.relative_path(output, filename) }],
+    content: [],
+    mappings: mappings.clone(),
+  }
+}

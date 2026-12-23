@@ -8,7 +8,7 @@ Blood Runes is Svelte 5 written in [Blood](https://github.com/anomalyco/blood). 
 
 The compiler is the core and comes first. It has an exact definition of correct (the official compiler's output), it is useful by itself, and the later stages need its parser and analysis.
 
-Status: the parsers, the printer, CSS, analysis, client output, server output and source maps work. The package for npm has not started, and the Blood snippets below are sketches. [README.md](README.md) has the state of each part.
+Status: the compiler works, and passes Svelte's own tests through the npm wrapper. The package is not published, and the Blood snippets below are sketches. [README.md](README.md) has the state of each part.
 
 ## What the research found
 
@@ -62,7 +62,7 @@ A component written in JavaScript holds JavaScript values and closures. Moving i
 The goal is the whole Svelte 5 compiler. It always behaves like the official compiler with `runes: true`.
 
 - **In scope:** the full template syntax, TypeScript, client and server output, `.svelte.js` and `.svelte.ts` modules, scoped CSS, warnings and errors, source maps, `dev` and `hmr` output.
-- **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `print`, `walk` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
+- **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
 - **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`) and `migrate`. Old syntax gives the errors the official compiler gives in runes mode, or goes to the official compiler when fallback is on.
 - **Stays in JavaScript:** `preprocess` is re-exported from `svelte/compiler`. It only runs the user's JavaScript plugins, so there is nothing in it to port.
 - **Target:** one pinned Svelte version at a time, starting with 5.63.0. The output imports `svelte/internal/client`, which is private and changes between releases, so the compiler and runtime versions must match.
@@ -123,6 +123,7 @@ pub struct Tree {
 | `runes.transform` | Client and server transforms |
 | `runes.print` | `esrap`-compatible printer, source maps |
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
+| `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `npm/` | JavaScript wrapper with the `svelte/compiler` API |
@@ -136,7 +137,7 @@ One call per file: source and options go in as UTF-8, and one buffer comes out h
 Some Svelte options are functions. The wrapper keeps them on the JavaScript side:
 
 - `runes`, `css`, `customElement` and `customRenderer` only need the filename, so the wrapper calls them first and passes the answers in.
-- `cssHash` needs the CSS text, so compile returns that text, and the wrapper calls again with the hash. The default hash is built in.
+- `cssHash` needs the CSS text, so the call stops there and asks, and a second call goes on with the answer. The default hash is built in.
 - `warningFilter` runs on the returned warnings.
 
 A Blood trap can leave the module in an unknown state. The wrapper then throws an internal compiler error that names the file, discards the instance and starts a new one.

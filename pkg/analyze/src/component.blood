@@ -5,12 +5,52 @@ namespace runes.analyze
 
 /// Finds out everything that the output needs to know about a component.
 pub fn analyze(move component: runes.template.Component, move options: Options) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  let early: Vec<runes.diagnostics.Diagnostic> = []
+  finish(move begin(move component, move options, mut early)?, mut early)?
+}
+
+/// The first part, up to where Svelte asks for the class of the style. If it fails, `early` has the
+/// warnings from before the error.
+pub fn begin(move component: runes.template.Component, move options: Options, mut early: Vec<runes.diagnostics.Diagnostic>) -> Analysis fails { runes.diagnostics.Diagnostic } {
   let a = Analysis.new(move component, move options)
-  apply_component_options(mut a)?
   a.warnings.append_cloned(a.component.warnings)
+  try { prepare(mut a)? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      early = a.warnings.clone()
+      fail runes.diagnostics.Diagnostic { code, message, start, end }
+    }
+  }
+  a
+}
+
+priv fn prepare(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  apply_component_options(mut a)?
   a.find_scopes()?
   find_stores(mut a)?
+  a.uses_runes = uses_runes(a)
   name_component(mut a)?
+}
+
+priv fn uses_runes(a: Analysis) -> bool {
+  for atom in a.scopes.scopes[a.scopes.module.to_u64()].references.keys() { if is_rune_name(a.name(atom)) { return true } }
+  for script in [a.component.module, a.component.instance] {
+    if program(a, script) is .Js(root) && has_await(a, root) { return true }
+  }
+  false
+}
+
+/// The part after `begin`.
+pub fn finish(move a: Analysis, mut early: Vec<runes.diagnostics.Diagnostic>) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  try { visit_all(mut a)? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      early = a.warnings.clone()
+      fail runes.diagnostics.Diagnostic { code, message, start, end }
+    }
+  }
+  a
+}
+
+priv fn visit_all(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   warn_about_options(mut a)
   find_blockers(mut a)
   for (name, is_rest) in [("$$$$props", false), ("$$$$restProps", true)] {
@@ -46,11 +86,16 @@ pub fn analyze(move component: runes.template.Component, move options: Options) 
   if a.uses_render_tags && (a.uses_slots || !a.custom_element && a.slot_names.len() > 0) { fail slot_conflict(a) }
   analyze_style(mut a)?
   finish_elements(mut a)
-  a
 }
 
 /// Finds out everything about a `.svelte.js` module.
 pub fn analyze_module(source: [u8], move options: Options) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  let early: Vec<runes.diagnostics.Diagnostic> = []
+  finish_module(move begin_module(source, move options)?, mut early)?
+}
+
+/// The first part, where errors have the full file name.
+pub fn begin_module(source: [u8], move options: Options) -> Analysis fails { runes.diagnostics.Diagnostic } {
   let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module })
   if parsed.errors.len() > 0 {
     let at = parsed.errors[0].span.start
@@ -71,8 +116,20 @@ pub fn analyze_module(source: [u8], move options: Options) -> Analysis fails { r
       fail runes.diagnostics.errors.store_invalid_subscription_module(first.start, first.end)
     }
   }
+  a
+}
+
+/// The part after `begin_module`.
+pub fn finish_module(move a: Analysis, mut early: Vec<runes.diagnostics.Diagnostic>) -> Analysis fails { runes.diagnostics.Diagnostic } {
   attach_ignores(mut a)
-  visit_js(mut a, root, State { section: .File, scope, depth: 0 })?
+  let root = a.component.js.root
+  let scope = a.scopes.module
+  try { visit_js(mut a, root, State { section: .File, scope, depth: 0 })? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      early = a.warnings.clone()
+      fail runes.diagnostics.Diagnostic { code, message, start, end }
+    }
+  }
   a
 }
 

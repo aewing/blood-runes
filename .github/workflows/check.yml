@@ -36,7 +36,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # --known is how many differences are left for now. More than that fails, and it only goes down.
           - name: template
             run: node tests/template.mjs "$SVELTE" "$SVELTE/tests"
           - name: damaged templates
@@ -65,34 +64,9 @@ jobs:
             run: node tests/values.mjs "$SVELTE"
           - name: printer
             run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
-          - name: client output
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client
-          - name: client output in dev mode
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev
-          - name: client output without async
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-sync
-          - name: client output of custom elements
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-element
-          - name: client output with a custom renderer
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-renderer
-          - name: client output with all options
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-options
-          - name: client output of modules
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase client-module
-          - name: server output
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server
-          - name: server output in dev mode
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-dev
-          - name: server output without async
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-sync
-          - name: server output of custom elements
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-element
-          - name: server output with a custom renderer
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-renderer
-          - name: server output with all options
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-options
-          - name: server output of modules
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase server-module
+          # The results of the npm package are compared in the job below. This is the native build.
+          - name: native output
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev && node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server
           - name: css
             run: node tests/css-parse.mjs "$SVELTE"
           - name: css output
@@ -112,3 +86,43 @@ jobs:
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
       - run: ${{ matrix.run }}
+
+  # Whole results of the npm package: code, source maps, CSS, warnings and errors, with random options.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - run: node --import ./npm/test/hooks.mjs --test npm/test/*.test.js
+      - run: for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
+      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
+
+  # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
+  suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        fragments: [html, tree]
+    env:
+      FRAGMENTS: ${{ matrix.fragments }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - run: npx playwright install --with-deps chromium
+        working-directory: ../svelte
+      - run: node tests/suites/run.mjs "$GITHUB_WORKSPACE/../svelte"

@@ -1,0 +1,220 @@
+// Compares everything that the npm package gives for a file with what Svelte gives: code, source maps,
+// CSS, warnings and errors. Each file gets options that are picked at random, but the same every time.
+// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE)... [--sample N] [--seed N] [--show N] [--modules]
+// Build npm/dist/runes.wasm first. Several workers share the files.
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+
+const args = isMainThread ? process.argv.slice(2) : workerData.args;
+const option = (name, value) => {
+	const at = args.indexOf(name);
+	return at < 0 ? value : args.splice(at, 2)[1];
+};
+
+if (isMainThread) {
+	const all = [...args];
+	const show = +option('--show', 3);
+	const workers = Math.min(4, Math.max(1, Math.floor((os.freemem() + 6e9) / 3e9)));
+	const count = {};
+	const shown = [];
+	await Promise.all(
+		Array.from({ length: workers }, (_, part) => {
+			const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { args: all, part, workers } });
+			worker.on('message', ({ result, text, has }) => {
+				for (const name of [result, ...has]) count[name] = (count[name] ?? 0) + 1;
+				if (text) shown.push(text);
+			});
+			return new Promise((done, fail) => worker.on('exit', done).on('error', fail));
+		})
+	);
+	for (const text of shown.slice(0, show)) console.log(text);
+	console.log(count);
+	if (count.different) process.exitCode = 1;
+} else {
+	option('--show');
+	const sample = +option('--sample', 1);
+	const seed = +option('--seed', 1);
+	const modules = args.includes('--modules') && !!args.splice(args.indexOf('--modules'), 1);
+	const [svelte, ...inputs] = args;
+	const official = pathToFileURL(path.resolve(svelte, 'src/compiler/index.js')).href;
+	registerHooks({
+		resolve: (name, context, next) => (name === 'svelte/compiler' ? { url: official, shortCircuit: true } : next(name, context))
+	});
+	const theirs = await import(official);
+	const ours = await import('../npm/src/index.js');
+
+	let files = [];
+	for (const input of inputs) {
+		if (!fs.statSync(input).isDirectory()) files.push(path.resolve(input));
+		else for (const entry of fs.readdirSync(input, { withFileTypes: true, recursive: true })) {
+			if (entry.isFile() && entry.name.endsWith(modules ? '.js' : '.svelte')) files.push(path.resolve(entry.parentPath, entry.name));
+		}
+	}
+	// Svelte's own tests write there
+	files = files.filter((file) => !file.includes('/_output/')).sort().filter((_, i) => i % sample === 0);
+
+	/** Everything in a result, as text. */
+	const describe = (compile, source, options) => {
+		// an error comes after warnings too, and only the filter sees those
+		const early = [];
+		const { warningFilter = () => true, ...others } = options();
+		others.warningFilter = (warning) => {
+			early.push(`${warning}`);
+			return warningFilter(warning);
+		};
+		try {
+			const { js, css, warnings, metadata } = compile(source, others);
+			return JSON.stringify({ js, css, warnings: warnings.map((w) => ({ ...w, text: String(w), json: w })), metadata, url: [js?.map.toUrl(), css?.map.toUrl()] }, null, 1);
+		} catch (error) {
+			if (!error.code) return `crash ${error.stack || error}\n${error.cause?.stack}`;
+			return JSON.stringify({ error: { ...error }, name: error.name, text: String(error), json: error, early }, null, 1);
+		}
+	};
+
+	for (const [i, file] of files.entries()) {
+		if (i % workerData.workers !== workerData.part) continue;
+		const source = fs.readFileSync(file, 'utf8');
+		if (/<svelte:options[^>]* runes=\{false\}/.test(source)) continue;
+		const options = () => (modules ? module_options : component_options)(random(seed * 1e6 + i), file, source);
+		const expected = describe(modules ? theirs.compileModule : theirs.compile, source, options);
+		const actual = describe(modules ? ours.compileModule : ours.compile, source, options);
+		let result = expected.startsWith('{\n "error"') ? 'same error' : 'same';
+		let text;
+		if (expected.startsWith('crash') && !actual.startsWith('crash')) result = 'only Svelte crashes';
+		else if (expected !== actual) {
+			result = 'different';
+			const [a, b] = [expected, actual].map((all) => all.split('\n'));
+			let line = 0;
+			while (a[line] === b[line]) line++;
+			// long lines differ somewhere in the middle
+			let column = 0;
+			while (a[line]?.[column] !== undefined && a[line][column] === b[line]?.[column]) column++;
+			const around = (lines) => (lines[line] ?? '').slice(Math.max(0, column - 60), column + 200);
+			text = `--- ${file}\noptions: ${JSON.stringify(options()).slice(0, 700)}\nSvelte: ${around(a)}\nours:   ${around(b)}\n`;
+		}
+		const has = [];
+		if (result === 'same') {
+			const { js, css, warnings } = JSON.parse(expected);
+			if (js?.map.ignoreList) has.push('with a merged map');
+			if (css) has.push('with css');
+			if (css?.map.ignoreList) has.push('with a merged css map');
+			if (warnings.length) has.push('with warnings');
+		} else if (result === 'same error' && JSON.parse(expected).early.length) has.push('with warnings before the error');
+		parentPort.postMessage({ result, text, has });
+	}
+}
+
+/** Numbers from 0 to 1 that depend on the seed only. */
+function random(state) {
+	return () => {
+		state = (state + 0x6d2b79f5) | 0;
+		let t = Math.imul(state ^ (state >>> 15), 1 | state);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+function common_options(next, file) {
+	const pick = (...values) => values[Math.floor(next() * values.length)];
+	return {
+		pick,
+		common: {
+			filename: pick(file, file, path.relative(process.cwd(), file), path.basename(file), file.replaceAll('/', '\\'), undefined),
+			rootDir: pick(undefined, path.dirname(file), path.dirname(path.dirname(file)), '/nowhere'),
+			dev: pick(true, false, undefined),
+			generate: pick('client', 'client', 'server', 'server', undefined, false),
+			experimental: { async: pick(true, true, false) }
+		}
+	};
+}
+
+function module_options(next, file) {
+	return common_options(next, file).common;
+}
+
+function component_options(next, file, source) {
+	const { pick, common } = common_options(next, file);
+	const options = {
+		...common,
+		runes: true,
+		css: pick(undefined, 'external', 'injected', () => 'injected'),
+		cssHash: pick(undefined, undefined, ({ css, filename, name, hash }) => `x-${name.replace(/\W/g, '')}-${hash(css)}-${hash(filename)}`),
+		cssOutputFilename: pick(undefined, 'out/styles/a.css', path.join(path.dirname(file), 'a.css')),
+		outputFilename: pick(undefined, 'out/a.js', path.join(path.dirname(file), 'b/a.js')),
+		customElement: pick(undefined, undefined, undefined, true),
+		name: pick(undefined, undefined, 'Given', '$given'),
+		namespace: pick(undefined, undefined, 'html', 'svg', 'mathml'),
+		preserveComments: pick(undefined, true),
+		preserveWhitespace: pick(undefined, undefined, true),
+		fragments: pick(undefined, undefined, 'tree'),
+		hmr: pick(undefined, undefined, true),
+		discloseVersion: pick(undefined, false),
+		compatibility: pick(undefined, undefined, { componentApi: 4 }),
+		sourcemap: pick(undefined, () => random_map(next, file, source))
+	};
+	options.experimental.customRenderer = pick(undefined, undefined, undefined, undefined, true, 'my-renderer', ({ filename }) => (filename.length % 2 ? 'odd' : null));
+	if (options.experimental.customRenderer === undefined) delete options.experimental.customRenderer;
+	if (options.sourcemap) options.sourcemap = options.sourcemap();
+	if (next() < 0.1) options.warningFilter = ({ code }) => code.length % 2 === 0;
+	return options;
+}
+
+/**
+ * A map like that of a preprocessor, with all the odd things that such maps can have. The source `..` is
+ * left out, because Svelte's own `get_relative_path` can loop forever on it.
+ */
+function random_map(next, file, source) {
+	const pick = (...values) => values[Math.floor(next() * values.length)];
+	const names = pick([], ['alpha', 'beta', ''], ['one']);
+	const sources = pick(
+		[path.basename(file)], [path.basename(file)], [''], [null], ['./a.ts', '../b//c/../d.scss', 'webpack:///./src/x.js?y#z'],
+		['/root/../a.svelte', 'file:///C:/x/../y', '//host/a/./b', 'https://example.com', 'a/..', '?q'], [path.basename(file), null, 'x.scss']
+	);
+	const lines = source.split('\n').map((line) => {
+		if (next() < 0.1) return [];
+		const segments = [];
+		for (let column = 0; column <= line.length; column += Math.floor(next() * 9) + pick(0, 1)) {
+			if (next() < 0.1) segments.push([column]);
+			else {
+				segments.push([column, Math.floor(next() * sources.length), Math.floor(next() * 50), Math.floor(next() * 80)]);
+				if (names.length && next() < 0.3) segments.at(-1).push(Math.floor(next() * names.length));
+			}
+			if (segments.length > 60) break;
+		}
+		return segments;
+	});
+	const map = { version: 3, sources, names, mappings: next() < 0.2 ? lines : encode(lines) };
+	if (next() < 0.2) map.sourceRoot = pick('', 'root', '/abs/', 'https://example.com/base');
+	if (next() < 0.2) map.ignoreList = [0];
+	if (next() < 0.2) map.file = 'made.svelte';
+	return next() < 0.5 ? JSON.stringify(map) : map;
+}
+
+function encode(lines) {
+	const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const last = [0, 0, 0, 0, 0];
+	const number = (value) => {
+		let rest = value < 0 ? (-value << 1) | 1 : value << 1;
+		let out = '';
+		do {
+			const digit = rest & 31;
+			rest >>>= 5;
+			out += digits[rest ? digit | 32 : digit];
+		} while (rest);
+		return out;
+	};
+	return lines
+		.map((line) => {
+			last[0] = 0;
+			return line.map((segment) => segment.map((value, i) => {
+				const text = number(value - last[i]);
+				last[i] = value;
+				return text;
+			}).join('')).join(',');
+		})
+		.join(';');
+}

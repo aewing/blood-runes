@@ -1,0 +1,22 @@
+namespace runes.compiler
+
+/// The tree of a component as JSON, like Svelte's `parse` with `modern: true`.
+pub fn parse(text: [u8], loose: bool) -> Vec<u8> {
+  let source = runes.css.without_bom(text)
+  try { runes.template.parse(source, runes.template.ParseOptions { loose, keep_types: true })?.json(runes.template.JsonOptions {}) } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+  }
+}
+
+/// The tree of a stylesheet as JSON, like Svelte's `parseCss`.
+pub fn parse_css(text: [u8]) -> Vec<u8> {
+  let source = runes.css.without_bom(text)
+  try {
+    let tree = runes.css.parse_stylesheet(source)?
+    let w = std.json.Writer.new()
+    tree.write_file_json(source, mut w, runes.js.utf16_offsets(source))
+    std.bytes.Bytes.into_vec(move w.finish_bytes())
+  } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+  }
+}

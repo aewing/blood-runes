@@ -5,4 +5,7 @@ Package {
     entry: "runes.wasm.root"
     caps: []
     ffi: Ffi { symbols: ["runes_*"] }
+    deps: [
+        Dep { name: "runes.compiler", source: .Path { path: "../compiler" } }
+    ]
 }

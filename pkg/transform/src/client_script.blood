@@ -526,7 +526,10 @@ pub fn Context.client_class(mut c: Context, id: u32, s: State) -> u32 {
   let body: Vec<u32> = []
   for (_, field) in c.a.classes[i].private.entries() {
     if field.getter is .Some(getter) {
-      let member = c.member_of(c.this(), c.private_name(field.key))
+      // The name in the source, either of the field or in `this.#field = $state()`.
+      let own = c.js(field.node).a
+      if c.kind(field.node) == .Assign { own = c.js(own).b }
+      let member = c.member_of(c.this(), own)
       body.push(c.method(.Get, c.private_name(getter), [], [c.return_(c.get_value(member))], false))
     }
   }

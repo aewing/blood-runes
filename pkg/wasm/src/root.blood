@@ -1,29 +1,75 @@
 namespace runes.wasm
 
-/// Starts a job on UTF-8 `source` and returns a handle to its result.
-/// Read the result with `runes_len` and `runes_take`.
-@export("runes_echo")
-pub fn runes_echo(source: [u8]) -> u64 { std.hot.box_new(echo(source)) }
+// Each call takes UTF-8 and gives a handle to its answer. `runes_len` and `runes_take` read it.
+// Options and answers are JSON.
 
-/// The size in bytes of the result behind `handle`.
+/// Compiles a component. When `runes_asks` says so, the answer is a question about the class of the
+/// style, and `runes_resume` goes on.
+@export("runes_compile")
+pub fn runes_compile(source: [u8], options: [u8]) -> u64 {
+    let request = read(options) ?? return failed()
+    std.hot.box_new(runes.compiler.compile(source, move request))
+}
+
+@export("runes_compile_module")
+pub fn runes_compile_module(source: [u8], options: [u8]) -> u64 {
+    let request = read(options) ?? return failed()
+    done(runes.compiler.compile_module(source, request))
+}
+
+/// The tree of a component. `loose` is 1 to keep going after unfinished code.
+@export("runes_parse")
+pub fn runes_parse(source: [u8], loose: u32) -> u64 { done(runes.compiler.parse(source, loose == 1)) }
+
+@export("runes_parse_css")
+pub fn runes_parse_css(source: [u8]) -> u64 { done(runes.compiler.parse_css(source)) }
+
+/// Whether the answer behind `handle` is a question.
+@export("runes_asks")
+pub fn runes_asks(handle: u64) -> bool {
+    std.hot.with_box<runes.compiler.Step, bool>(handle) { step => step is .Asking(_) }
+}
+
+/// Goes on with the component behind `handle`, which is used up.
+@export("runes_resume")
+pub fn runes_resume(handle: u64, css_hash: [u8]) -> u64 {
+    match std.hot.box_into_inner<runes.compiler.Step>(handle) {
+        .Asking(pending) => done(runes.compiler.resume(move pending, std.text.from_utf8_lossy(css_hash)))
+        .Done(answer) => done(answer)
+    }
+}
+
+/// The size in bytes of the answer behind `handle`.
 @export("runes_len")
 pub fn runes_len(handle: u64) -> u32 {
-    std.hot.with_box<Vec<u8>, u32>(handle) { result => result.len().to_u32() }
+    std.hot.with_box<runes.compiler.Step, u32>(handle) { step => text_of(step).len().to_u32() }
 }
 
-/// Copies the result into `out`, which must hold `runes_len` bytes, and frees `handle`.
+/// Copies the answer into `out`, which must hold `runes_len` bytes.
 @export("runes_take")
 pub fn runes_take(handle: u64, mut out: [u8]) {
-    let result = std.hot.box_into_inner<Vec<u8>>(handle)
-    for i in 0..result.len() { out[i] = result[i] }
+    std.hot.with_box<runes.compiler.Step, ()>(handle) { step =>
+        let text = text_of(step)
+        for i in 0..text.len() { out[i] = text[i] }
+    }
 }
 
-/// Stands in for the compiler until there is one: proves text survives the trip both ways.
-priv fn echo(source: [u8]) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(source.len() + 6)
-    out.push_bytes("blood:")
-    out.push_bytes(source)
-    out
+@export("runes_drop")
+pub fn runes_drop(handle: u64) { std.hot.box_drop<runes.compiler.Step>(handle) }
+
+priv fn text_of(step: runes.compiler.Step) -> [u8] {
+    match step {
+        .Done(answer) => answer.view_of()
+        .Asking(pending) => pending.question.view_of()
+    }
+}
+
+priv fn done(move answer: Vec<u8>) -> u64 { std.hot.box_new(runes.compiler.Step.Done(move answer)) }
+
+priv fn failed() -> u64 { done(std.bytes.of_str("{\"badOptions\":true}")) }
+
+priv fn read(options: [u8]) -> Option<runes.compiler.Request> {
+    try { .Some(std.json.decode_bytes<runes.compiler.Request>(options)?) } catch { std.json.Bad => .None }
 }
 
 /// Keeps the exports reachable from the package's entry.

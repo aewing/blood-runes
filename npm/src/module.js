@@ -1,14 +1,14 @@
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
-/** Thrown when the WebAssembly module stops on a bug of its own, rather than on bad input. */
+/** Thrown when the compiler stops on a bug of its own, rather than on a mistake in the component. */
 export class InternalError extends Error {
 	name = 'InternalError';
 }
 
 /**
- * Runs text jobs on a compiled Blood module. A trap leaves an instance in an unknown state,
- * so the next job after one gets a fresh instance.
+ * Calls a compiled Blood module. A trap leaves an instance in an unknown state, so the next call
+ * after one gets a fresh instance.
  */
 export class BloodModule {
 	#module;
@@ -20,30 +20,42 @@ export class BloodModule {
 	}
 
 	/**
-	 * @param {string} name an export that takes UTF-8 text and returns a result handle
-	 * @param {string} input
-	 * @returns {string}
+	 * Runs an export that takes texts and numbers and gives a handle to JSON.
+	 * @param {string} name
+	 * @param {(string | number)[]} args
+	 * @param {(question: any) => string} [answer] what to answer when the compiler asks something
 	 */
-	run(name, input) {
-		const wasm = (this.#exports ??= this.#start());
+	call(name, args, answer) {
+		let wasm = (this.#exports ??= this.#start());
+		const run = (/** @type {() => any} */ job) => {
+			try {
+				return job();
+			} catch (error) {
+				this.#exports = undefined;
+				throw new InternalError(`${name} stopped unexpectedly`, { cause: error });
+			}
+		};
 
-		try {
-			const source = encoder.encode(input);
-			const source_at = this.#write(wasm, source);
-			const handle = wasm[name](source_at, source.length);
-			wasm.blood_free(source_at, source.length);
-
-			const size = wasm.runes_len(handle) >>> 0;
-			const result_at = this.#allocate(wasm, size);
-			wasm.runes_take(handle, result_at, size);
-			const result = decoder.decode(new Uint8Array(wasm.memory.buffer, result_at, size));
-			wasm.blood_free(result_at, size);
-
-			return result;
-		} catch (error) {
-			this.#exports = undefined;
-			throw new InternalError(`${name} stopped unexpectedly`, { cause: error });
+		let handle = run(() => this.#pass(wasm, name, args));
+		if (answer && run(() => wasm.runes_asks(handle))) {
+			const question = JSON.parse(run(() => this.#read(wasm, handle)));
+			let reply;
+			try {
+				// this runs code of the user, which can use the compiler too
+				reply = answer(question);
+			} catch (error) {
+				if (this.#exports === wasm) run(() => wasm.runes_drop(handle));
+				throw error;
+			}
+			handle = run(() => this.#pass(wasm, 'runes_resume', [handle, reply]));
 		}
+		return JSON.parse(
+			run(() => {
+				const text = this.#read(wasm, handle);
+				wasm.runes_drop(handle);
+				return text;
+			})
+		);
 	}
 
 	/** Bytes of memory the current instance holds. */
@@ -54,7 +66,31 @@ export class BloodModule {
 	#start() {
 		const { exports } = new WebAssembly.Instance(this.#module, {});
 		exports.__wasm_call_ctors?.();
-		return exports;
+		return /** @type {any} */ (exports);
+	}
+
+	#pass(wasm, name, args) {
+		const texts = [];
+		const passed = args.flatMap((value) => {
+			if (typeof value !== 'string') return [value];
+			const bytes = encode(value);
+			const at = this.#allocate(wasm, bytes.length);
+			new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
+			texts.push([at, bytes.length]);
+			return [at, bytes.length];
+		});
+		const handle = wasm[name](...passed);
+		for (const [at, size] of texts) wasm.blood_free(at, size);
+		return handle;
+	}
+
+	#read(wasm, handle) {
+		const size = wasm.runes_len(handle) >>> 0;
+		const at = this.#allocate(wasm, size);
+		wasm.runes_take(handle, at, size);
+		const text = decoder.decode(new Uint8Array(wasm.memory.buffer, at, size));
+		wasm.blood_free(at, size);
+		return text;
 	}
 
 	#allocate(wasm, size) {
@@ -63,10 +99,16 @@ export class BloodModule {
 		if (at === 0) throw new RangeError(`out of memory allocating ${size} bytes`);
 		return at;
 	}
+}
 
-	#write(wasm, bytes) {
-		const at = this.#allocate(wasm, bytes.length);
-		new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
-		return at;
+/** UTF-8, with lone surrogates kept as if it allowed them. `TextEncoder` would replace them. */
+function encode(text) {
+	if (text.isWellFormed?.() ?? true) return encoder.encode(text);
+	const bytes = [];
+	for (const character of text) {
+		const code = /** @type {number} */ (character.codePointAt(0));
+		if (code >= 0xd800 && code <= 0xdfff) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+		else bytes.push(...encoder.encode(character));
 	}
+	return Uint8Array.from(bytes);
 }

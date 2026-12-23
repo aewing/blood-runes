@@ -1,0 +1,68 @@
+namespace runes.compiler
+
+/// Svelte's compiler options, with their names and defaults. They are checked already, and those that
+/// can be functions hold what the function returned.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Request {
+  pub filename: Option<str> = .None
+  pub root_dir: Option<str> = .None
+  pub name: Option<str> = .None
+  pub dev: bool = false
+  /// `"client"`, `"server"`, or `"none"` to only look for errors and warnings.
+  pub generate: str
+  pub is_async: bool = false
+  /// Whether components can have a renderer of their own.
+  pub has_renderers: bool = false
+  pub custom_renderer: Option<str> = .None
+  pub inject_css: bool = false
+  /// The `runes` option is on.
+  pub runes: bool = false
+  /// Stop with `{"legacy": true}` at a component that Svelte compiles in legacy mode.
+  pub leave_legacy: bool = false
+  /// Stop where the class that scopes the style is needed. `resume` goes on with it.
+  pub ask_css_hash: bool = false
+  pub css_output_filename: Option<str> = .None
+  pub output_filename: Option<str> = .None
+  pub custom_element: bool = false
+  /// `compatibility.componentApi` is 4.
+  pub legacy_api: bool = false
+  pub namespace_name: Option<str> = .None
+  pub preserve_comments: bool = false
+  pub preserve_whitespace: bool = false
+  pub tree_fragments: bool = false
+  pub hmr: bool = false
+  pub hide_version: bool = false
+  /// The map of a preprocessor, as JSON.
+  pub sourcemap: Option<str> = .None
+}
+
+pub fn Request.analysis(r: Request) -> runes.analyze.Options {
+  runes.analyze.Options {
+    filename: if r.filename == .Some("(unknown)") { .None } else { r.filename.clone() },
+    root_dir: r.root_dir.clone(),
+    name: r.name.clone(),
+    dev: r.dev,
+    server: r.generate == "server",
+    custom_element: r.custom_element,
+    inject_css: r.inject_css,
+    element_namespace: (r.namespace_name ?? "html").clone(),
+    experimental_async: r.is_async,
+    custom_renderer: if r.custom_renderer is .Some(name) { .Module(name.clone()) } else if r.has_renderers { .Off } else { .Default },
+  }
+}
+
+pub fn Request.output(r: Request, source: [u8], css_hash: str) -> runes.transform.Options {
+  runes.transform.Options {
+    source: source.to_vec(),
+    legacy_api: r.legacy_api,
+    preserve_comments: r.preserve_comments,
+    preserve_whitespace: r.preserve_whitespace,
+    tree_fragments: r.tree_fragments,
+    hmr: r.hmr,
+    disclose_version: !r.hide_version,
+    css_hash: css_hash.clone(),
+    css_output_filename: (r.css_output_filename ?? "").clone(),
+    sourcemap: r.sourcemap.clone(),
+  }
+}

@@ -46,9 +46,15 @@ priv struct Parser {
 /// Parses a component. When plain JavaScript fails but TypeScript would not, the error says so.
 /// Positions do not count a byte order mark at the start.
 pub fn parse(text: [u8], options: ParseOptions) -> Component fails { runes.diagnostics.Diagnostic } {
+  let early: Vec<runes.diagnostics.Diagnostic> = []
+  parse_with_early(text, options, mut early)?
+}
+
+/// Like `parse`. If it fails, `early` has the warnings from before the error.
+pub fn parse_with_early(text: [u8], options: ParseOptions, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
   let source = runes.css.without_bom(text)
   let typescript = options.typescript || find_language(source).eq("ts")
-  try { parse_as(source, options, typescript)? } catch {
+  try { parse_as(source, options, typescript, mut early)? } catch {
     runes.diagnostics.Diagnostic { code, message, start, end } => {
       let javascript = code == "js_parse_error"
       if typescript || options.loose || !javascript && code != "expected_token" || !is_typescript(source, options) {
@@ -66,13 +72,14 @@ priv fn first_line(text: [u8]) -> str {
 
 /// Whether a component that is not marked as TypeScript parses as such, and uses types.
 priv fn is_typescript(source: [u8], options: ParseOptions) -> bool {
-  let c = try { parse_as(source, ParseOptions { keep_types: options.keep_types }, true)? } catch {
+  let early: Vec<runes.diagnostics.Diagnostic> = []
+  let c = try { parse_as(source, ParseOptions { keep_types: options.keep_types }, true, mut early)? } catch {
     runes.diagnostics.Diagnostic { .. } => { return false }
   }
   c.saw_typescript && !c.saw_type_cast
 }
 
-priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool) -> Component fails { runes.diagnostics.Diagnostic } {
+priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
   let length = trimmed_length(source)
   let nowhere = runes.js.Span { start: 0, end: 0 }
   let p = Parser {
@@ -89,24 +96,10 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool) -> Compo
   }
   p.root = new_fragment(mut p, false)
   p.fragments.push(p.root)
-  while p.index < p.source.len() {
-    if matches(p, "<") {
-      parse_element(mut p)?
-    } else if matches(p, "{") {
-      parse_tag(mut p)?
-    } else {
-      parse_text(mut p)
-    }
-  }
-  if p.stack.len() > 1 {
-    let id = p.stack[p.stack.len() - 1]
-    let current = node_at(p, id)
-    if p.loose {
-      p.nodes[id.to_u64()].end = p.source.len().to_u32()
-    } else if current.data is .Element(element) && element.kind == .Regular {
-      fail runes.diagnostics.errors.element_unclosed(current.start, current.start + 1, text_of(p, element.name))
-    } else {
-      fail runes.diagnostics.errors.block_unclosed(current.start, current.start + 1)
+  try { parse_all(mut p)? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end } => {
+      early = p.warnings.clone()
+      fail runes.diagnostics.Diagnostic { code, message, start, end }
     }
   }
   let raw = take_options(mut p)
@@ -132,6 +125,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool) -> Compo
     tail,
     warnings,
   }
+  early = c.warnings.clone()
   if raw != NONE {
     c.options = read_options(c, raw)?
     if c.node(raw).data is .Element(element) && c.node(element.fragment).data is .Fragment(content) && content.first != NONE {
@@ -141,6 +135,29 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool) -> Compo
     }
   }
   c
+}
+
+priv fn parse_all(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
+  while p.index < p.source.len() {
+    if matches(p, "<") {
+      parse_element(mut p)?
+    } else if matches(p, "{") {
+      parse_tag(mut p)?
+    } else {
+      parse_text(mut p)
+    }
+  }
+  if p.stack.len() > 1 {
+    let id = p.stack[p.stack.len() - 1]
+    let current = node_at(p, id)
+    if p.loose {
+      p.nodes[id.to_u64()].end = p.source.len().to_u32()
+    } else if current.data is .Element(element) && element.kind == .Regular {
+      fail runes.diagnostics.errors.element_unclosed(current.start, current.start + 1, text_of(p, element.name))
+    } else {
+      fail runes.diagnostics.errors.block_unclosed(current.start, current.start + 1)
+    }
+  }
 }
 
 /// Takes `<svelte:options>` out of the top fragment.

@@ -93,7 +93,7 @@ pub fn Context.own_props(c: Context) -> Vec<(u32, u32)> {
 }
 
 /// Compiles a component for the browser. The result is the root of the JavaScript tree.
-pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagnostic } {
+pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
   c.hoisted.push(c.import_all("$$", "svelte/internal/client"))
   c.hoisted.append_copy(c.a.body.hoisted)
   let state = c.first_state()
@@ -205,20 +205,35 @@ pub fn Context.store_getters(mut c: Context) -> (Vec<u32>, u32) {
 }
 
 /// `{ hash: 'svelte-xyz', code: '…' }`
-pub fn Context.style_object_of(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic } {
+pub fn Context.style_object_of(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
   let code: Vec<u8> = []
-  if c.a.component.css is .Some(tree) && c.a.style is .Some(style) {
-    let source = c.a.component.js.source
-    let output = runes.css.render(tree, source, style, runes.css.RenderOptions { hash: c.options.css_hash.clone(), inject: true, dev: c.a.options.dev })?
-    if c.a.options.dev { output.embed_source_map(output.source_map(c.options.source, c.a.options.filename ?? "", c.options.css_output_filename).to_json()) }
-    code = output.code.clone()
-  }
+  if c.stylesheet()? is .Some(style) { code = style.code.clone() }
   let hash = c.string(std.bytes.of_str(c.options.css_hash))
   c.object([c.init("hash", hash), c.init("code", c.string(code))])
 }
 
+/// The scoped CSS of a component.
+pub struct Stylesheet {
+  pub code: Vec<u8>
+  pub map: runes.sourcemap.SourceMap
+  /// Whether some of it is not scoped.
+  pub has_global: bool
+}
+
+pub fn Context.stylesheet(c: Context) -> Option<Stylesheet> fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
+  let .Some(tree) = c.a.component.css else { return .None }
+  let .Some(style) = c.a.style else { return .None }
+  let inject = c.a.inject_styles
+  let output = runes.css.render(tree, c.a.component.js.source, style, runes.css.RenderOptions { hash: c.options.css_hash.clone(), inject, dev: c.a.options.dev })?
+  let filename = c.a.options.filename ?? "(unknown)"
+  let map = output.source_map(c.options.source, filename, c.options.css_output_filename)
+  if c.options.sourcemap is .Some(preprocessor) { map.merge(preprocessor, filename)? }
+  if inject && c.a.options.dev { output.embed_source_map(map.to_json()) }
+  .Some(Stylesheet { code: output.code.clone(), map, has_global: c.a.css_has_global })
+}
+
 /// Declares the style at the top of the module, and returns the statement that adds it to the page.
-pub fn Context.injected_style(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic } {
+pub fn Context.injected_style(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic, runes.sourcemap.BadMap } {
   c.hoisted.push(c.const_(c.id("$$$$css"), c.style_object_of()?))
   c.stmt(c.call("$$.append_styles", [c.anchor(), c.id("$$$$css")]))
 }

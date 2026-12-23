@@ -1,0 +1,131 @@
+namespace runes.compiler
+
+priv const UNKNOWN_FILENAME: str = "(unknown)"
+
+priv struct File {
+  code: Vec<u8>
+  map: runes.sourcemap.SourceMap
+}
+
+priv struct Output {
+  js: Option<File> = .None
+  css: Option<File> = .None
+  has_global: bool = false
+  warnings: Vec<runes.diagnostics.Diagnostic>
+  /// How many of the warnings came before the file name lost its root folder.
+  early: u64
+}
+
+/// The file name in errors and warnings.
+priv fn shown_file(request: Request, is_relative: bool) -> Option<str> {
+  let filename = request.filename ?? return .None
+  let root = if is_relative { request.root_dir ?? "" } else { "" }
+  let shown = runes.transform.relative_path(filename, root)
+  if shown == UNKNOWN_FILENAME { .None } else { .Some(shown) }
+}
+
+priv fn write_output(source: [u8], request: Request, output: Output) -> Vec<u8> {
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    w.key("js")
+    if output.js is .Some(file) { write_file(mut w, file, .None) } else { w.null() }
+    w.key("css")
+    if output.css is .Some(file) { write_file(mut w, file, .Some(output.has_global)) } else { w.null() }
+    // Finding the positions takes time, and most components have no warnings.
+    let positions = runes.js.Positions.new(if output.warnings.is_empty() { "" } else { source })
+    write_warnings(mut w, source, positions, request, output.warnings, output.early)
+  }
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+priv fn write_file(mut w: std.json.Writer, file: File, has_global: Option<bool>) {
+  w.begin_object()
+  w.key("code")
+  runes.js.write_text(mut w, file.code)
+  w.field_object("map") { mut w =>
+    if file.map.file is .Some(name) { w.field_str("file", name) }
+    w.field_array("sources") { mut w => for source in file.map.sources { w.str(source) } }
+    w.field_array("names") { mut w => for name in file.map.names { w.str(name) } }
+    w.field_str("mappings", std.text.from_utf8_lossy(file.map.mappings))
+    if file.map.ignore_list is .Some(list) { w.field_array("ignoreList") { mut w => for item in list { w.u64(item) } } }
+  }
+  if has_global is .Some(value) { w.field_bool("hasGlobal", value) }
+  w.end_object()
+}
+
+/// An error with the warnings that came before it. Those from `renamed` on, and the error, have the
+/// file name without the root folder. There are none if it is `None`.
+priv fn write_error(source: [u8], request: Request, error: runes.diagnostics.Diagnostic, warnings: [runes.diagnostics.Diagnostic], renamed: Option<u64>) -> Vec<u8> {
+  let positions = runes.js.Positions.new(source)
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.key("error")
+  write_diagnostic(mut w, source, positions, error, shown_file(request, renamed is .Some(_)))
+  write_warnings(mut w, source, positions, request, warnings, renamed ?? warnings.len())
+  w.end_object()
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+priv fn write_warnings(mut w: std.json.Writer, source: [u8], positions: runes.js.Positions, request: Request, warnings: [runes.diagnostics.Diagnostic], renamed: u64) {
+  w.key("warnings")
+  w.begin_array()
+  for i in 0..warnings.len() { write_diagnostic(mut w, source, positions, warnings[i], shown_file(request, i >= renamed)) }
+  w.end_array()
+}
+
+priv fn write_bad_map(message: str) -> Vec<u8> {
+  let w = std.json.Writer.new()
+  w.object { mut w => w.field_str("badMap", message) }
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+/// An error or a warning, with the keys of Svelte's `CompileDiagnostic` in the same order.
+priv fn write_diagnostic(mut w: std.json.Writer, source: [u8], positions: runes.js.Positions, found: runes.diagnostics.Diagnostic, file: Option<str>) {
+  w.begin_object()
+  w.field_str("code", found.code)
+  w.field_str("message", found.message)
+  if file is .Some(name) { w.field_str("filename", name) }
+  if found.start != runes.diagnostics.NOWHERE {
+    let start = positions.location(found.start)
+    let end = positions.location(found.end)
+    let offsets: Vec<u32> = [start.character, end.character]
+    w.field("position", offsets)
+    for (key, place) in [("start", start), ("end", end)] {
+      w.field_object(key) { mut w =>
+        w.field_u64("line", place.line.to_u64())
+        w.field_u64("column", place.column.to_u64())
+        w.field_u64("character", place.character.to_u64())
+      }
+    }
+    w.field_str("frame", std.text.from_utf8_lossy(frame(source, start.line.to_u64() - 1, end.column.to_u64())))
+  }
+  w.end_object()
+}
+
+/// The lines around a problem, with a `^` under it.
+priv fn frame(source: [u8], line: u64, column: u64) -> Vec<u8> {
+  let lines = std.text.from_utf8_lossy(source).split("\n")
+  let first = if line > 2 { line - 2 } else { 0 }
+  let last = std.num.min(line + 3, lines.len())
+  let digits = "${last + 1}".len()
+  let out: Vec<u8> = []
+  for i in first..last {
+    if i > first { out.push('\n') }
+    let number = "${i + 1}"
+    for _ in number.len()..digits { out.push(' ') }
+    out.push_bytes(number)
+    out.push_bytes(": ")
+    let text = std.bytes.of_str(lines[i])
+    let tabs = 0u64
+    while tabs < text.len() && text[tabs] == '\t' { tabs += 1 }
+    for _ in 0..tabs { out.push_bytes("  ") }
+    out.push_bytes(text[tabs..])
+    if i != line { continue }
+    let units = runes.js.utf16_offsets(text)
+    let before = std.num.min(column, units[units.len() - 1].to_u64())
+    out.push('\n')
+    for _ in 0..digits + 2 + before + std.num.min(tabs, before) { out.push(' ') }
+    out.push('^')
+  }
+  out
+}

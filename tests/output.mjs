@@ -45,7 +45,7 @@ inputs.forEach(add);
 // Loose mode is for editors, and they don't compile. Files that ask for legacy mode are left out too.
 const is_wanted = (file) => {
 	const source = fs.readFileSync(file, 'utf8');
-	return !file.includes('/loose-') && !/<svelte:options[^>]* runes=\{false\}/.test(source) && !(javascript && /lang=["']?ts/.test(source));
+	return !file.includes('/loose-') && !file.includes('/_output/') && !/<svelte:options[^>]* runes=\{false\}/.test(source) && !(javascript && /lang=["']?ts/.test(source));
 };
 files = files.filter(is_wanted).sort().filter((_, i) => i % sample === 0);
 
