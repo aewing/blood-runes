@@ -1,6 +1,6 @@
 # Getting started
 
-The `svelte` package does two jobs. Its **compiler** turns `.svelte` files into JavaScript when you build your app, and its **runtime** is the code that JavaScript uses in the browser. Blood Runes replaces only the compiler, so your app still needs `svelte` for the runtime.
+Setup takes one package and one option in your Vite config. Blood Runes only replaces Svelte's compiler, which turns `.svelte` files into JavaScript when you build. Your app still needs the `svelte` package for its runtime, the code that your components use in the browser.
 
 ## Before you start
 

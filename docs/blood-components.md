@@ -4,7 +4,7 @@ You can write the script of a Svelte component in [Blood](https://github.com/ano
 
 **This is experimental, and Blood itself is pre-alpha.** Updates to either can break your component.
 
-The three examples below run live on this page, compiled by Blood Runes from the source next to them.
+The three examples below run live on this page, compiled by Blood Runes from the source shown with them.
 
 ## A counter
 

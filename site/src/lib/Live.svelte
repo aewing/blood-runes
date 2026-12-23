@@ -16,8 +16,10 @@
 <style>
 	figure {
 		container-type: inline-size;
-		margin: 0 0 1.25rem;
+		margin: 0 0 1.5rem;
 		border: 1px solid var(--edge);
+		border-radius: 6px;
+		overflow: hidden;
 	}
 
 	.running {

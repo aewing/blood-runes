@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
+import axe from 'axe-core';
 import { address, pages } from './src/lib/pages.js';
 
 let server, browser, page, start;
@@ -89,6 +90,40 @@ test('nothing moves while a page loads', async () => {
 		assert.ok(moved < 0.05, `${path}: ${moved}`);
 		await other.close();
 	}
+});
+
+test('axe finds no problem with accessibility', async () => {
+	const looks = [
+		{ colorScheme: 'light', viewport: { width: 1360, height: 900 } },
+		{ colorScheme: 'dark', viewport: { width: 1360, height: 900 } },
+		{ colorScheme: 'light', viewport: { width: 390, height: 844 } }
+	];
+	const found = await Promise.all(
+		looks.map(async (look) => {
+			const other = await browser.newPage(look);
+			const all = [];
+			for (const path of ['', ...pages.map(({ slug }) => `docs/${slug}/`), '404.html']) {
+				await other.goto(start + path, { waitUntil: 'networkidle' });
+				assert.equal(await other.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${path} is wider than the window`);
+				await other.evaluate(axe.source);
+				const { violations } = await other.evaluate(() => window.axe.run());
+				for (const { id, nodes } of violations) all.push(`${look.colorScheme} ${look.viewport.width} /${path}: ${id} ${nodes[0].target}`);
+			}
+			await other.close();
+			return all;
+		})
+	);
+	assert.deepEqual(found.flat(), []);
+});
+
+test('the menu marks the section that is being read', async () => {
+	await page.goto(`${start}docs/questions/`, { waitUntil: 'networkidle' });
+	const here = page.getByRole('navigation', { name: 'On this page' });
+	assert.equal(await here.locator('[aria-current]').count(), 0);
+	await here.getByRole('link', { name: 'Does it work for real apps?' }).click();
+	await here.locator('[aria-current]', { hasText: 'Does it work for real apps?' }).waitFor();
+	await page.keyboard.press('End');
+	await here.locator('[aria-current]', { hasText: 'Is this an official Svelte project?' }).waitFor();
 });
 
 test('code can be copied, and a phone gets a menu that opens', async () => {

@@ -15,6 +15,7 @@
 		"@sveltejs/adapter-static": "4.0.2",
 		"@sveltejs/kit": "3.7.0",
 		"@sveltejs/vite-plugin-svelte": "7.4.0",
+		"axe-core": "^4.14.1",
 		"blood-runes": "file:../npm",
 		"marked": "18.4.4",
 		"monaco-blood": "0.1.0",

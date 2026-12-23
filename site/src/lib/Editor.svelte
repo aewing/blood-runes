@@ -123,7 +123,7 @@
 {#if monaco}
 	<div class="monaco" {@attach attach}></div>
 {:else}
-	<div class="plain" class:coloured={value === first}>
+	<div class={['plain', { coloured: value === first }]}>
 		<div class="behind" aria-hidden="true" bind:this={behind}>{@html coloured}</div>
 		<textarea
 			aria-label={label}

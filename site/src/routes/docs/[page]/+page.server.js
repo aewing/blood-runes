@@ -64,5 +64,7 @@ export function load({ params }) {
 	if (!page || !source) error(404, 'There is no such page');
 	const html = marked.parse(source);
 	const sections = [...html.matchAll(/<h2 id="([^"]+)"><a [^>]+>(.*?)<\/a>/g)].map(([, id, title]) => ({ id, title }));
-	return { page, parts: parts_of(html), sections };
+	// the title and the first paragraph are above the rest
+	const [start, heading, lead] = html.match(/^<h1>(.*?)<\/h1>\s*<p>(.*?)<\/p>\s*/s) ?? error(500, `${params.page}.md has to start with a title and a paragraph`);
+	return { page, heading, lead, parts: parts_of(html.slice(start.length)), sections };
 }
