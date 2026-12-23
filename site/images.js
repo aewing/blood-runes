@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url));
 const font = (family, path) => `@font-face { font-family: ${family}; font-weight: 200 900; src: url(data:font/woff2;base64,${read(`node_modules/${path}`).toString('base64')}) }`;
-const [icon, logo] = ['../assets/icon.svg', '../assets/logo-dark.svg'].map((path) => read(path).toString());
+const [icon, logo, stone] = ['../assets/icon.svg', '../assets/logo.svg', 'src/lib/Stone.svelte'].map((path) => read(path).toString().match(/<svg.*<\/svg>/s)[0]);
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
 const page = await browser.newPage();
@@ -15,7 +15,7 @@ async function draw(name, width, height, content) {
 		${font('Grenze', '@fontsource/grenze/files/grenze-latin-600-normal.woff2')}
 		${font('Source', '@fontsource-variable/source-sans-3/files/source-sans-3-latin-wght-normal.woff2')}
 		* { margin: 0; box-sizing: border-box }
-		body { width: ${width}px; height: ${height}px; background: #1c1e22; color: #e6e8ed; overflow: hidden }
+		body { width: ${width}px; height: ${height}px; background: #131215; overflow: hidden }
 	</style>${content}`);
 	await page.evaluate(() => document.fonts.ready);
 	await page.screenshot({ path: new URL(`static/${name}`, import.meta.url).pathname });
@@ -26,14 +26,19 @@ await draw(
 	1200,
 	630,
 	`<style>
-		main { height: 100%; padding: 64px 72px; display: flex; flex-direction: column; justify-content: space-between }
-		.logo svg { height: 84px; margin-left: -6px; display: block }
-		h1 { font: 600 98px / 1 Grenze; width: 720px }
-		p { font: 400 33px / 1.35 Source; color: #a7acb8; width: 640px; text-wrap: balance }
-		.rune { position: absolute; right: 20px; top: 110px; width: 430px }
+		body { background: #a01803; color: #fff }
+		.logo { height: 116px; padding: 18px 66px; background: #fff }
+		.logo svg { height: 80px; display: block }
+		main { padding: 62px 72px 0; position: relative; z-index: 1 }
+		h1 { font: 600 92px / 1 Grenze; width: 640px }
+		p { font: 400 34px / 1.35 Source; width: 560px; margin-top: 32px; text-wrap: balance }
+		.stone { position: absolute; left: 716px; top: 104px; width: 620px }
+		.stone svg { overflow: visible }
+		.shadow { opacity: 0.22 }
 	</style>
-	<div class="rune">${icon}</div>
-	<main><div class="logo">${logo}</div><h1>The Svelte 5 compiler, written in Blood</h1><p>The same output, byte for byte, in about a quarter of the time.</p></main>`
+	<div class="stone">${stone}</div>
+	<div class="logo" style="position: relative">${logo}</div>
+	<main><h1>The Svelte 5 compiler, written in Blood</h1><p>The same output, byte for byte, in about a quarter of the time.</p></main>`
 );
 await draw('touch-icon.png', 180, 180, `<style>body { display: grid; place-items: center } svg { width: 150px; display: block }</style>${icon}`);
 await browser.close();
