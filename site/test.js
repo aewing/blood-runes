@@ -38,7 +38,7 @@ test('every link goes somewhere', async () => {
 			if (address.startsWith(start) && !seen.has(address)) open.push(address);
 		}
 	}
-	assert.equal(seen.size, 7);
+	assert.equal(seen.size, pages.length + 1);
 	assert.deepEqual(problems, []);
 });
 
@@ -66,6 +66,19 @@ test('every page says what it is', async () => {
 	assert.equal((await page.request.get(`${start}touch-icon.png`)).status(), 200);
 });
 
+test('the editor is only loaded for those who use it', async () => {
+	const loaded = [];
+	const note = (response) => loaded.push(response.url());
+	page.on('response', note);
+	await page.goto(start, { waitUntil: 'networkidle' });
+	const sizes = await Promise.all(loaded.map(async (url) => (await (await page.request.get(url)).body()).length));
+	assert.ok(sizes.reduce((a, b) => a + b, 0) < 600_000, `${sizes}`);
+	assert.equal(await page.locator('.monaco-editor').count(), 0);
+	await page.getByLabel('App.svelte').hover();
+	await page.locator('.monaco-editor .view-lines').waitFor();
+	page.off('response', note);
+});
+
 test('the example runs', async () => {
 	await page.goto(start, { waitUntil: 'networkidle' });
 	await page.getByLabel('Rune', { exact: true }).fill('law');
@@ -73,8 +86,15 @@ test('the example runs', async () => {
 	await page.getByText('3 runes').waitFor();
 });
 
+/** Waits for Monaco, which loads when the pointer gets there. */
+async function open() {
+	if (!(await page.locator('.monaco-editor').count())) await page.getByLabel('App.svelte').hover();
+	await page.locator('.monaco-editor .view-lines').waitFor();
+}
+
 /** Replaces what is in the editor. Pasting, unlike typing, leaves out the closing brackets that it adds. */
 async function write(text) {
+	await open();
 	await page.locator('.monaco-editor .view-lines').click();
 	await page.keyboard.press('ControlOrMeta+a');
 	await page.evaluate((text) => {
@@ -154,6 +174,7 @@ test('the editor has the colours of every language', async () => {
 
 test('Tab leaves the editor until something is typed', async () => {
 	await page.reload({ waitUntil: 'networkidle' });
+	await open();
 	const inside = () => page.evaluate(() => !!document.activeElement.closest('.monaco-editor'));
 	await page.locator('.monaco-editor .view-lines').click();
 	assert.equal(await inside(), true);
