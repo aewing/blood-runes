@@ -121,6 +121,11 @@ test('old syntax becomes new, and what goes wrong is printed', (t) => {
 	assert.match(migrate('<p>{a b}</p>', { filename: 'A.svelte' }).code, /^<!-- @migration-task .*-->\n<p>\{a b\}<\/p>$/s);
 	assert.equal(error.mock.calls[0].arguments[1].code, 'expected_token');
 	assert.match(log.mock.calls[0].arguments[0], /`A\.svelte`/);
+	// As in Svelte, only errors that come after parsing have the short name.
+	const filename = `${process.cwd()}/src/A.svelte`;
+	migrate('<p>{a b}</p>', { filename });
+	migrate('<input bind:value={a + 1}>', { filename });
+	assert.deepEqual(error.mock.calls.slice(1).map((call) => call.arguments[1].filename), [filename, 'src/A.svelte']);
 });
 
 test('works where a simulated browser has replaced the classes of Node', () => {

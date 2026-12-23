@@ -1,5 +1,6 @@
 import { call } from './compiler.js';
 import { CompileError } from './diagnostics.js';
+import { ROOT } from './options.js';
 
 /** The error that Svelte would have caught. */
 function error_from(failure) {
@@ -16,7 +17,7 @@ function error_from(failure) {
  * @returns {{ code: string }}
  */
 export function migrate(source, { filename, use_ts } = {}) {
-	const { code, hasTask, failure } = call('runes_migrate', [source, JSON.stringify({ filename, useTs: !!use_ts })]);
+	const { code, hasTask, failure } = call('runes_migrate', [source, JSON.stringify({ filename, rootDir: ROOT, useTs: !!use_ts })]);
 	if (failure) console.error('Error while migrating Svelte code', error_from(failure));
 	if (hasTask) {
 		const file = filename ? `\`${filename}\`` : "a file (unfortunately we don't know the name)";
