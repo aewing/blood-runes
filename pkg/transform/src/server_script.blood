@@ -13,7 +13,8 @@ pub fn Context.visit_on_server(mut c: Context, id: u32, s: State) -> u32 {
       if out == NONE { c.visit_children(id, s) } else { out }
     }
     .Update => c.server_update(id, s)
-    .VariableDeclaration => c.server_declaration(id, s)
+    .VariableDeclaration => if c.is_legacy() { c.server_legacy_declaration(id, s) } else { c.server_declaration(id, s) }
+    .Labeled => c.server_label(id, s)
     .ClassBody => c.server_class(id, s)
     .Field => c.server_field(id, s)
     .Call => c.server_call(id, s)

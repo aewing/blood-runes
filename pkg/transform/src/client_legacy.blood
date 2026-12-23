@@ -115,17 +115,18 @@ pub fn Context.implicit_declarations(mut c: Context) -> Vec<u32> {
   out
 }
 
+/// Whether a declarator has variables that are state, and whether it has props.
+pub fn Context.declared_signals(c: Context, declarator: u32) -> (bool, bool) {
+  let bindings = c.a.scopes.declarators.get_cloned(.Js(declarator)) ?? []
+  (bindings.any({ binding => c.binding_kind(binding) == .State }), bindings.any({ binding => c.binding_kind(binding) == .BindableProp }))
+}
+
 pub fn Context.client_legacy_declaration(mut c: Context, id: u32, s: State) -> u32 {
   let node = c.js(id)
   let out: Vec<u32> = []
   for declarator in c.items(node.a) {
     let d = c.js(declarator)
-    let has_state = false
-    let has_props = false
-    for binding in c.a.scopes.declarators.get_cloned(.Js(declarator)) ?? [] {
-      if c.binding_kind(binding) == .State { has_state = true }
-      if c.binding_kind(binding) == .BindableProp { has_props = true }
-    }
+    let (has_state, has_props) = c.declared_signals(declarator)
     if !has_state && !has_props {
       out.push(c.visit(declarator, s))
       continue
@@ -136,9 +137,10 @@ pub fn Context.client_legacy_declaration(mut c: Context, id: u32, s: State) -> u
       continue
     }
     // The names at the ends of the pattern are the props, whatever is around them.
+    let init = if has_props { NONE } else { c.visit(d.b, s) }
     let temporary = c.name(c.a.generate(s.scope, "tmp"))
     let parts = c.extract_paths(d.a, temporary)
-    out.push(c.declarator(temporary, c.visit(d.b, s)))
+    out.push(c.declarator(temporary, if has_props { c.visit(d.b, s) } else { init }))
     for (array, value) in parts.inserts {
       let name = c.a.generate(s.scope, "$$$$array")
       c.a.component.js.nodes[array.to_u64()].a = name

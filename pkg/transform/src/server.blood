@@ -40,7 +40,10 @@ pub fn Context.server_component(mut c: Context) fails { runes.diagnostics.Diagno
   // Hydration needs this to be first.
   if c.a.props_id != NONE { body.push(c.const_(c.a.props_id, c.call("$$.props_id", [c.renderer()]))) }
   if has_stores { body.push(c.var_(c.id("$$$$store_subs"), NONE)) }
+  let implicit = c.server_implicit_declarations()
+  if implicit != NONE { body.push(implicit) }
   body.append_copy(statements)
+  body.append_copy(c.ordered_statements())
   body.append_copy(template)
   if has_stores {
     let subscriptions = c.id("$$$$store_subs")
@@ -66,11 +69,12 @@ pub fn Context.server_component(mut c: Context) fails { runes.diagnostics.Diagno
     first.push(c.stmt(c.call("$$$$renderer.global.css.add", [c.id("$$$$css")])))
   }
   if c.a.uses_slots { first.push(c.const_(c.id("$$$$slots"), c.call("$$.sanitize_slots", [c.id("$$$$props")]))) }
+  first.append_copy(c.all_props())
   if !first.is_empty() {
     first.append_copy(c.items(c.js(block).a))
     c.a.component.js.nodes[block.to_u64()].a = c.list(first)
   }
-  let has_props = has_context || !props.is_empty() || c.a.needs_props || c.a.uses_slots || !c.a.slot_names.is_empty()
+  let has_props = has_context || !props.is_empty() || c.a.needs_props || c.a.legacy.uses_props || c.a.legacy.uses_rest_props || c.a.uses_slots || !c.a.slot_names.is_empty()
   let parameters: Vec<u32> = [c.renderer()]
   if has_props { parameters.push(c.id("$$$$props")) }
   let component = c.function_declaration(c.component_name(), parameters, block)

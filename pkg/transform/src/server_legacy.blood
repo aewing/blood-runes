@@ -1,0 +1,66 @@
+namespace runes.transform
+
+// Legacy mode, for the server. State and props are plain variables there, and `$:` statements run once.
+
+/// Keeps a `$:` statement for later, when all of them go to the end of the script in their order. Like
+/// Svelte, this leaves out one in the module script. Any other label stays.
+pub fn Context.server_label(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if !c.is_legacy() || !c.is_named(node.a, "$$") || !c.is_top_level(id) { return c.visit_children(id, s) }
+  // It stays a label, because there can be a `break $` in it.
+  let body = c.visit(node.b, s)
+  c.reactive_statements.insert(id, c.make(.Labeled, c.id("$$"), body))
+  c.empty()
+}
+
+/// `let` with the variables that `$:` statements declare by assigning to them, or `NONE`.
+pub fn Context.server_implicit_declarations(mut c: Context) -> u32 {
+  let out: Vec<u32> = []
+  for i in 0..c.a.legacy.statements.len() {
+    let body = c.js(c.js(c.a.legacy.statements[i].node).b)
+    if body.kind != .ExpressionStatement || c.kind(body.a) != .Assign { continue }
+    for name in c.a.component.js.identifiers(c.js(body.a).a) {
+      let binding = c.binding(c.a.scopes.instance, c.name_of(name))
+      if binding != NONE && c.binding_kind(binding) == .LegacyReactive { out.push(c.declarator(name, NONE)) }
+    }
+  }
+  if out.is_empty() { NONE } else { c.declaration(.Let, out) }
+}
+
+pub fn Context.server_legacy_declaration(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let out: Vec<u32> = []
+  for declarator in c.items(node.a) {
+    let d = c.js(declarator)
+    let (has_state, has_props) = c.declared_signals(declarator)
+    let is_name = c.kind(d.a) == .Identifier
+    if has_props && is_name { out.push(c.declarator(d.a, c.server_prop(d.a, c.visit(d.b, s), s))) } else if has_props {
+      // The names at the ends of the pattern are the props, whatever is around them.
+      let temporary = c.name(c.a.generate(s.scope, "tmp"))
+      let parts = c.extract_paths(d.a, temporary)
+      out.push(c.declarator(temporary, c.visit(d.b, s)))
+      for (array, value) in parts.inserts {
+        c.a.component.js.nodes[array.to_u64()].a = c.a.generate(s.scope, "$$$$array")
+        out.push(c.declarator(array, value))
+      }
+      for path in parts.paths { out.push(c.declarator(path.node, c.server_prop(path.node, path.expression, s))) }
+    } else if has_state && !is_name {
+      let value = c.visit(d.b, s)
+      let temporary = c.name(c.a.generate(s.scope, "tmp"))
+      let paths = c.extract_paths_in_order(d.a, temporary, s.scope)
+      out.push(c.declarator(temporary, value))
+      for path in paths { out.push(c.declarator(path.node, path.expression)) }
+    } else if has_state { out.push(c.declarator(d.a, c.visit(d.b, s))) } else { out.push(c.visit(declarator, s)) }
+  }
+  if out.is_empty() { return c.empty() }
+  c.with_a(id, c.list(out))
+}
+
+/// `$.fallback($$props['name'], value)`
+pub fn Context.server_prop(mut c: Context, identifier: u32, value: u32, s: State) -> u32 {
+  let name = c.name_of(identifier)
+  let binding = c.binding(s.scope, name)
+  let outside = if binding == NONE { name } else { c.a.scopes.bindings[binding.to_u64()].alias ?? name }
+  let prop = c.index(c.id("$$$$props"), c.string_of(outside))
+  if value == NONE { prop } else { c.fallback(prop, value) }
+}
