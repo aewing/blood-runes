@@ -2,9 +2,7 @@
 	/** @type {{ benchmark: typeof import('../../../bench/results.json') }} */
 	let { benchmark } = $props();
 	const { about, results, build } = $derived(benchmark);
-	const all = $derived({ ...results, whole: build.whole, compiling: build.compiling });
-
-	const rows = {
+	const names = {
 		whole: ['The whole Vite build', 'ms'],
 		compiling: ['Its compiling part', 'ms'],
 		client: ['Compile for the browser', 'ms'],
@@ -15,24 +13,24 @@
 		folder: ['Native command, all threads', 'ms'],
 		memory: ['Peak memory', 'MB']
 	};
+	const rows = $derived(Object.entries(names).map(([key, [label, unit]]) => ({ label, unit, ...{ ...results, whole: build.whole, compiling: build.compiling }[key] })));
 	const number = (/** @type {number} */ value) => Math.round(value).toLocaleString('en');
 </script>
 
 <p>
 	Each time is the median, with the fastest and slowest run below it.
 </p>
-<div class="table">
+<div class="table" role="region" aria-label="Results" tabindex="0">
 	<table>
-		<thead><tr><th></th><th>Svelte</th><th>Blood Runes</th><th>Improvement</th></tr></thead>
+		<thead><tr><th>What we timed</th><th>Svelte</th><th>Blood Runes</th><th>Improvement</th></tr></thead>
 		<tbody>
-			{#each Object.entries(rows) as [key, [label, unit]] (key)}
-				{@const { svelte, runes } = all[key]}
+			{#each rows as { label, unit, svelte, runes } (label)}
 				<tr>
 					<td>{label}</td>
 					{#each [svelte, runes] as { median, low, high }, i (i)}
 						<td class="number">{number(median)} {unit}<small>{number(low)} to {number(high)}</small></td>
 					{/each}
-					<td class="number">{(svelte.median / runes.median).toFixed(1)}×</td>
+					<td class="number times">{(svelte.median / runes.median).toFixed(1)}×</td>
 				</tr>
 			{/each}
 		</tbody>
@@ -46,6 +44,12 @@
 	.number {
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+
+	.times {
+		color: var(--blood);
+		font: 600 1.5rem / 1.2 var(--display);
+		font-variant-numeric: lining-nums;
 	}
 
 	small {

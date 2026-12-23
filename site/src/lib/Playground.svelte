@@ -171,9 +171,12 @@
 	.playground {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-		height: 36rem;
+		height: 32rem;
 		background: var(--raised);
 		border: 1px solid var(--edge);
+		border-radius: 8px;
+		box-shadow: var(--shadow);
+		overflow: hidden;
 	}
 
 	.editor,

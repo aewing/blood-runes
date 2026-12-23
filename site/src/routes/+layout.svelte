@@ -12,7 +12,7 @@
 </script>
 
 <a class="skip" href="#content">Skip to the content</a>
-<header>
+<header class="band">
 	<a class="logo" href={resolve('/')}>
 		<picture>
 			<source media="(prefers-color-scheme: dark)" srcset={dark} />
@@ -21,6 +21,7 @@
 	</a>
 	<nav aria-label="Site">
 		<a href={resolve('/docs/getting-started/')}>Docs</a>
+		<a href={resolve('/docs/questions/')}>Questions</a>
 		<a href={resolve('/docs/benchmarks/')}>Benchmarks</a>
 		<a href={repository}>GitHub</a>
 	</nav>
@@ -28,19 +29,13 @@
 
 {@render children()}
 
-<footer>
+<footer class="band">
 	<p>Open source under the MIT licence, and maintained by <a href="https://vibes.dev">VIBES DEV LLC</a>. Not an official project of <a href="https://svelte.dev">Svelte</a> or <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 </footer>
 
 <style>
-	header,
-	footer {
-		max-width: 76rem;
-		margin: 0 auto;
-		padding: 1.25rem 1.5rem;
-	}
-
 	header {
+		padding-block: 0.875rem;
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
@@ -59,7 +54,8 @@
 
 	nav {
 		display: flex;
-		gap: 1.5rem;
+		flex-wrap: wrap;
+		gap: 0 1.5rem;
 	}
 
 	nav a {
@@ -73,7 +69,10 @@
 	}
 
 	footer {
-		margin-top: 4rem;
+		margin-top: 5rem;
+		border-top: 1px solid var(--edge);
+		padding-block: 1.5rem;
+		font-size: 0.9375rem;
 		color: var(--ink-soft);
 	}
 

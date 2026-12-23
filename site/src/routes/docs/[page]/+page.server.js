@@ -35,7 +35,7 @@ const marked = new Marked({
 		code: ({ text, lang }) => copyable(text, lang),
 		table(token) {
 			const row = (cells, tag) => `<tr>${cells.map((cell) => `<${tag}>${this.parser.parseInline(cell.tokens)}</${tag}>`).join('')}</tr>`;
-			return `<div class="table"><table><thead>${row(token.header, 'th')}</thead><tbody>${token.rows.map((cells) => row(cells, 'td')).join('')}</tbody></table></div>\n`;
+			return `<div class="table" tabindex="0"><table><thead>${row(token.header, 'th')}</thead><tbody>${token.rows.map((cells) => row(cells, 'td')).join('')}</tbody></table></div>\n`;
 		},
 		link({ href, tokens }) {
 			// links between the documents also work on GitHub
@@ -64,5 +64,7 @@ export function load({ params }) {
 	if (!page || !source) error(404, 'There is no such page');
 	const html = marked.parse(source);
 	const sections = [...html.matchAll(/<h2 id="([^"]+)"><a [^>]+>(.*?)<\/a>/g)].map(([, id, title]) => ({ id, title }));
-	return { page, parts: parts_of(html), sections };
+	// the title and the first paragraph are above the rest
+	const [start, heading, lead] = html.match(/^<h1>(.*?)<\/h1>\s*<p>(.*?)<\/p>\s*/s) ?? error(500, `${params.page}.md has to start with a title and a paragraph`);
+	return { page, heading, lead, parts: parts_of(html.slice(start.length)), sections };
 }

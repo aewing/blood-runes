@@ -76,13 +76,13 @@ monaco.editor.defineTheme(
 	'stone-light',
 	theme(
 		'vs',
-		{ text: '25272c', comment: '66707b', keyword: 'a0111f', constant: '023b95', string: '032563', function: '622cbc', tag: '024c1a' },
+		{ text: '1d1b20', comment: '66707b', keyword: 'a0111f', constant: '023b95', string: '032563', function: '622cbc', tag: '024c1a' },
 		{
 			'editor.background': '#ffffff',
-			'editor.foreground': '#25272c',
-			'editorLineNumber.foreground': '#767b88',
-			'editorLineNumber.activeForeground': '#25272c',
-			'editor.lineHighlightBackground': '#f4f5f7',
+			'editor.foreground': '#1d1b20',
+			'editorLineNumber.foreground': '#74717e',
+			'editorLineNumber.activeForeground': '#1d1b20',
+			'editor.lineHighlightBackground': '#f6f5f8',
 			'editor.selectionBackground': '#f3cfc8',
 			'editorCursor.foreground': '#a81a04'
 		}
@@ -94,11 +94,11 @@ monaco.editor.defineTheme(
 		'vs-dark',
 		{ text: 'e1e4e8', comment: '9aa4af', keyword: 'f97583', constant: '79b8ff', string: '9ecbff', function: 'b392f0', tag: '85e89d' },
 		{
-			'editor.background': '#26292e',
-			'editor.foreground': '#e6e8ed',
+			'editor.background': '#1c1a1f',
+			'editor.foreground': '#ebe9ef',
 			'editorLineNumber.foreground': '#8b909c',
-			'editorLineNumber.activeForeground': '#e6e8ed',
-			'editor.lineHighlightBackground': '#2d3036',
+			'editorLineNumber.activeForeground': '#ebe9ef',
+			'editor.lineHighlightBackground': '#242228',
 			'editor.selectionBackground': '#6b2e22',
 			'editorCursor.foreground': '#ff7658'
 		}

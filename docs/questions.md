@@ -1,5 +1,7 @@
 # Questions
 
+Whether it is worth using, whether you can trust it, and who is behind it. If your question isn't here, [ask it on GitHub](https://github.com/aewing/blood-runes/issues).
+
 ## Why does this exist?
 
 For two reasons: to make Svelte apps build faster, and to find out whether Blood is ready for a program of this size. The compiler is about 50,000 lines of Blood. As a bonus, it lets you write [components with a script in Blood](blood-components.md), which is still experimental.

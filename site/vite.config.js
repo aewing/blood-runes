@@ -9,7 +9,7 @@ export default defineConfig({
 		// builds the examples of docs/blood-components.md
 		blood(),
 		// this site is compiled by the compiler that it is about
-		sveltekit({ compiler, adapter: adapter(), paths: { base: process.env.BASE_PATH ?? '' }, prerender: { entries: ['*'] } })
+		sveltekit({ compiler, adapter: adapter({ fallback: '404.html' }), paths: { base: process.env.BASE_PATH ?? '' }, prerender: { entries: ['*'] } })
 	],
 	optimizeDeps: { exclude: ['blood-runes'] },
 	// on the server it reads a file next to its code, so it can't be moved into a bundle

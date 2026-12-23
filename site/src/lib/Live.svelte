@@ -16,8 +16,10 @@
 <style>
 	figure {
 		container-type: inline-size;
-		margin: 0 0 1.25rem;
+		margin: 0 0 1.5rem;
 		border: 1px solid var(--edge);
+		border-radius: 6px;
+		overflow: hidden;
 	}
 
 	.running {
@@ -50,6 +52,13 @@
 		input[type='range'],
 		input[type='checkbox'] {
 			accent-color: var(--blood);
+			height: 1.5rem;
+		}
+
+		input[type='checkbox'] {
+			flex: none;
+			width: 1.5rem;
+			margin: 0;
 		}
 
 		.bars {

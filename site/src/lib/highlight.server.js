@@ -18,7 +18,9 @@ export function highlight(code, lang) {
 const colored = (code, lang) =>
 	highlighter.codeToHtml(code, {
 		lang: highlighter.getLoadedLanguages().includes(lang) ? lang : 'text',
-		themes: { light: 'github-light-high-contrast', dark: 'github-dark' }
+		themes: { light: 'github-light-high-contrast', dark: 'github-dark' },
+		// comments are too faint on our ground, and the editor has this colour too
+		colorReplacements: { 'github-dark': { '#6a737d': '#9aa4af' } }
 	});
 
 /** The same with a button, which needs `copy_buttons`. */

@@ -19,7 +19,8 @@ export function load() {
 	return {
 		example,
 		// what the playground shows until something is changed
-		first: { source: highlight(example, 'svelte'), js: highlight(js.code, 'js'), server: highlight(compiled('server').js.code, 'js'), css: highlight(css.code, 'css') },
+		// the text field over it takes the focus
+		first: { source: highlight(example, 'svelte').replace(' tabindex="0"', ''), js: highlight(js.code, 'js'), server: highlight(compiled('server').js.code, 'js'), css: highlight(css.code, 'css') },
 		install: copyable(`npm install -D blood-runes svelte@${peerDependencies.svelte}`, 'bash'),
 		config: copyable(config, 'js'),
 		version: peerDependencies.svelte,

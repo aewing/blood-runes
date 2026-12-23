@@ -4,7 +4,7 @@ You can write the script of a Svelte component in [Blood](https://github.com/ano
 
 **This is experimental, and Blood itself is pre-alpha.** Updates to either can break your component.
 
-The three examples below run live on this page, compiled by Blood Runes from the source next to them.
+The three examples below run live on this page, compiled by Blood Runes from the source shown with them.
 
 ## A counter
 
@@ -44,7 +44,7 @@ About 3.5 kB of the Blood version is JavaScript that all Blood components share.
 
 This is the time in milliseconds from an event until the page has changed, before the browser draws it:
 
-| | JavaScript | Blood |
+| Measured | JavaScript | Blood |
 |---|---:|---:|
 | Click on the counter | 0.006 | 0.010 |
 | Create the counter | 0.10 | 0.17 |
