@@ -14,9 +14,9 @@ export class BloodModule {
 	#module;
 	#exports;
 
-	/** @param {BufferSource} bytes */
-	constructor(bytes) {
-		this.#module = new WebAssembly.Module(bytes);
+	/** @param {WebAssembly.Module} module */
+	constructor(module) {
+		this.#module = module;
 	}
 
 	/**

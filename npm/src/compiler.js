@@ -1,13 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { load } from '#wasm';
 import { CompileError, CompileWarning } from './diagnostics.js';
 import { BloodModule, InternalError } from './module.js';
 import { validate_component_options, validate_module_options } from './options.js';
 import { css_map, js_map } from './source-map.js';
-
-// not with `new URL`, which is another class in tests that simulate a browser
-const wasm = join(dirname(fileURLToPath(import.meta.url)), '../dist/runes.wasm');
 
 /** @type {BloodModule | undefined} */
 let blood;
@@ -19,7 +14,7 @@ let blood;
  * @param {(warning: CompileWarning) => void} [warn]
  */
 export function call(name, args, answer, warn = () => {}) {
-	blood ??= new BloodModule(readFileSync(wasm));
+	blood ??= new BloodModule(load());
 	const text = blood.call(name, args, answer);
 	const result = JSON.parse(text);
 	if (text.includes('"regex":{') || text.includes('"bigint":"')) revive(result);

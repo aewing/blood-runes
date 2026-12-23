@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { compile, compileModule, InternalError, migrate, parse, parseCss, print } from '../src/index.js';
 import { BloodModule } from '../src/module.js';
+import { load } from '../src/wasm.js';
 
 const counter = '<script>let n = $state(0)</script><button onclick={() => n++}>{n}</button>';
 
@@ -70,7 +70,7 @@ test('deep nesting works, up to a point with a clear error', () => {
 });
 
 test('memory stays flat, and a failed call does not break the next', () => {
-	const blood = new BloodModule(readFileSync(new URL('../dist/runes.wasm', import.meta.url)));
+	const blood = new BloodModule(load());
 	const run = () => blood.call('runes_compile', [counter.repeat(1) + '<p>hello</p>'.repeat(500), '{"generate":"client"}']);
 	for (let i = 0; i < 50; i++) run();
 	const before = blood.memory;
