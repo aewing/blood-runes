@@ -1,8 +1,13 @@
-# Blood Runes
+<h1>
+	<picture>
+		<source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+		<img src="assets/logo.svg" alt="Blood Runes" width="460">
+	</picture>
+</h1>
 
 A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.com/anomalyco/blood). The goal is the same JavaScript and CSS as the official compiler, byte for byte, from one WebAssembly module that plugs into existing Vite and SvelteKit apps.
 
-**The compiler works, but there is no package on npm yet**, and it has not been tried in many real apps.
+**The compiler works, but there is no package on npm yet**, and it has not been tried in many real apps. On 1,213 components of published libraries it gives the same code as Svelte in [about a quarter of the time](docs/benchmarks.md).
 
 | Part | State |
 |---|---|
@@ -17,7 +22,7 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 | Source maps | Same maps as Svelte for JavaScript and CSS, also merged with those of preprocessors. |
 | Package | Everything that `svelte/compiler` exports, with the same options, results and errors. All of it is our own code: Svelte's compiler is neither used nor installed. |
 | Command | `runes` compiles whole folders, in parallel, without Node. |
-| Svelte's own tests | They pass with this compiler in place of Svelte's. |
+| Svelte's own tests | They pass with this compiler for every component in runes mode. The many tests about legacy mode still use Svelte's. |
 
 The target is Svelte 5.63.0 in runes mode. Components in the older syntax get an error, and `migrate` can rewrite them. Apps still need the `svelte` package, in the same version, for its runtime: the code that a component needs in the browser. After the compiler come components with `<script lang="blood">` and other template languages.
 
@@ -34,7 +39,7 @@ export default defineConfig({
 });
 ```
 
-With SvelteKit it is `sveltekit({ compiler })`. [npm/README.md](npm/README.md) lists what differs from Svelte's compiler.
+With SvelteKit it is `sveltekit({ compiler })`. [Getting started](docs/getting-started.md) has all the steps, and [What differs](docs/differences.md) lists the exceptions. The other pages in [`docs`](docs) are about the [API](docs/api.md), the [command](docs/command.md), the [checks](docs/checks.md) and the [benchmarks](docs/benchmarks.md).
 
 The command needs no app at all. Without `--out` it only shows errors and warnings:
 
@@ -45,7 +50,7 @@ out/runes src --out dist
 
 ## How it is checked
 
-The official compiler decides what is right. Scripts in [`tests`](tests) run both compilers over the same files and compare trees, errors, positions and output. Svelte's own tests then run the code that this compiler makes.
+The official compiler decides what is right. Scripts in [`tests`](tests) run both compilers over the same files and compare trees, errors, positions and output. Svelte's own tests then run the code that this compiler makes for components in runes mode.
 
 [DESIGN.md](DESIGN.md) explains the plan, and [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and commands.
 

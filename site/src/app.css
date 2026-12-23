@@ -1,0 +1,103 @@
+/* The colours come from the rune: three greys of stone, the light on its edge, and blood. */
+:root {
+	--ground: #eef0f3;
+	--raised: #ffffff;
+	--sunk: #e2e5ea;
+	--edge: #c6cad3;
+	--ink: #25272c;
+	--ink-soft: #555a66;
+	--blood: #a81a04;
+	--ember: #b85300;
+	--stone: #7b7f8c;
+	--bar-blood: #b0200a;
+	--code: 'Source Code Pro Variable', ui-monospace, monospace;
+	--display: 'Grenze', Georgia, serif;
+	color: var(--ink);
+	background: var(--ground);
+	font: 1.0625rem / 1.6 'Source Sans 3 Variable', system-ui, sans-serif;
+	scroll-padding-top: 1rem;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--ground: #1c1e22;
+		--raised: #26292e;
+		--sunk: #15171a;
+		--edge: #3f434b;
+		--ink: #e6e8ed;
+		--ink-soft: #a7acb8;
+		--blood: #ff7658;
+		--ember: #f09a4a;
+		--stone: #7d818e;
+		--bar-blood: #e0452b;
+	}
+	.shiki,
+	.shiki span {
+		color: var(--shiki-dark) !important;
+	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+}
+
+h1,
+h2,
+h3 {
+	font-family: var(--display);
+	font-weight: 600;
+	line-height: 1.1;
+	text-wrap: balance;
+	margin: 0;
+}
+
+a {
+	color: var(--blood);
+	text-underline-offset: 0.2em;
+	text-decoration-thickness: 1px;
+}
+
+a:hover {
+	text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+	outline: 3px solid var(--ember);
+	outline-offset: 2px;
+}
+
+code,
+pre,
+textarea {
+	font-family: var(--code);
+	font-size: 0.875rem;
+}
+
+.shiki {
+	background: none !important;
+	margin: 0;
+	tab-size: 2;
+}
+
+table {
+	border-collapse: collapse;
+	width: 100%;
+}
+
+th,
+td {
+	text-align: left;
+	vertical-align: top;
+	padding: 0.5rem 1rem 0.5rem 0;
+	border-bottom: 1px solid var(--edge);
+}
+
+th {
+	font-weight: 600;
+}

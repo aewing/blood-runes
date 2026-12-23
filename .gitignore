@@ -4,3 +4,5 @@ node_modules/
 npm/dist/
 npm/LICENSE
 npm/THIRD_PARTY_NOTICES.md
+site/.svelte-kit/
+site/build/

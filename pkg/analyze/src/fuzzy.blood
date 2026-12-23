@@ -39,7 +39,7 @@ pub fn fuzzy_match(name: [u8], names: [str]) -> Option<str> {
 
 /// The UTF-16 units of a name in lower case, because their number is what counts as its length.
 priv fn lower(text: [u8]) -> Vec<u32> {
-  let bytes = std.bytes.of_str(std.text.lower(std.text.from_utf8_lossy(text)))
+  let bytes = std.bytes.of_str(std.text.lower(runes.js.readable(text)))
   let out: Vec<u32> = []
   let i = 0u64
   while i < bytes.len() {

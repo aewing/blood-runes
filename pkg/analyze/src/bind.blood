@@ -8,7 +8,7 @@ pub fn bindable(name: [u8]) -> Option<u64> { std.slice.find_index(BINDABLE) { it
 priv fn visit_bind(mut a: Analysis, id: u32, directive: runes.template.Directive, s: State) fails { runes.diagnostics.Diagnostic } {
   let node = a.component.node(id)
   let here = Ref.Template(id)
-  let name = std.text.from_utf8_lossy(a.component.slice(directive.name))
+  let name = runes.js.readable(a.component.slice(directive.name))
   if element_of(a, node.parent) is .Some(element) && element.kind is .Regular | .SvelteElement | .SvelteWindow | .SvelteDocument | .SvelteBody {
     if name != "this" { check_renderer(a, id, "bind:")? }
     check_target(a, id, name, element)?
@@ -57,7 +57,7 @@ priv fn join_words(words: Vec<str>, separator: str) -> str {
 /// Fails if an element does not have what is bound.
 priv fn check_target(a: Analysis, id: u32, name: str, element: runes.template.Element) fails { runes.diagnostics.Diagnostic } {
   let node = a.component.node(id)
-  let parent = std.text.from_utf8_lossy(a.component.slice(element.name))
+  let parent = runes.js.readable(a.component.slice(element.name))
   let known = bindable(name) ?? {
     let names: Vec<str> = []
     for i in 0..BINDABLE.len() { names.push(BINDABLE[i].name.clone()) }
@@ -98,7 +98,7 @@ priv fn check_target(a: Analysis, id: u32, name: str, element: runes.template.El
         fail runes.diagnostics.errors.attribute_invalid_type(own.start, own.end)
       }
     } else {
-      let value = if text is .Some(part) { std.text.from_utf8_lossy(a.component.data(part)) } else { "" }
+      let value = if text is .Some(part) { runes.js.readable(a.component.data(part)) } else { "" }
       if name == "checked" && value != "checkbox" {
         let hint = if value == "radio" { " — for `<input type=\"radio\">`, use `bind:group`" } else { "" }
         fail runes.diagnostics.errors.bind_invalid_target(node.start, node.end, name, "`<input type=\"checkbox\">`$hint")
@@ -204,7 +204,7 @@ priv fn add_key_path(a: Analysis, id: u32, parent: u32, mut words: Vec<str>, mut
     return
   }
   if is_literal(node.kind) {
-    let text = std.text.from_utf8_lossy(a.literal(id).to_text())
+    let text = runes.js.readable(a.literal(id).to_text())
     if node.kind == .String { text = "\"$text\"" }
     words.push(if is_index { "[$text]" } else { text })
     return

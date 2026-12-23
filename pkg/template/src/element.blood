@@ -501,7 +501,7 @@ priv fn read_attribute(mut p: Parser) -> Option<Node> fails { runes.diagnostics.
   }
 
   let colon = std.bytes.find_byte(p.source, tag.start.to_u64(), tag.end.to_u64(), ':').to_u32()
-  let prefix = std.text.from_utf8_lossy(slice(p, runes.js.Span { start: tag.start, end: colon }))
+  let prefix = runes.js.readable(slice(p, runes.js.Span { start: tag.start, end: colon }))
   let style = prefix == "style"
   let kind: DirectiveKind = match prefix {
     "animate" => .Animate

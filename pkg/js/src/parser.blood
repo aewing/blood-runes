@@ -396,7 +396,7 @@ priv fn lookahead(mut p: Parser, count: u64) -> Token fails { Bail } {
 
 // Text
 
-priv fn atom_text(p: Parser, atom: u32) -> str { std.text.from_utf8_lossy(p.atoms.text(atom)) }
+priv fn atom_text(p: Parser, atom: u32) -> str { readable(p.atoms.text(atom)) }
 
 /// Whether this word stands at a position, not as the start of a longer one.
 priv fn word_at(p: Parser, start: u64, word: str) -> bool {

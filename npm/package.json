@@ -16,6 +16,13 @@
 			"default": "./src/index.js"
 		}
 	},
+	"imports": {
+		"#wasm": {
+			"node": "./src/wasm.js",
+			"browser": "./src/wasm.browser.js",
+			"default": "./src/wasm.js"
+		}
+	},
 	"files": [
 		"src",
 		"dist",

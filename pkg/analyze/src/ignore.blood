@@ -36,7 +36,7 @@ priv fn read_ignores(mut a: Analysis, offset: u32, text: [u8], mut out: Vec<str>
     }
     let start = i
     while i < text.len() && is_code_character(text[i]) { i += 1 }
-    let code = std.text.from_utf8_lossy(text[start..i])
+    let code = runes.js.readable(text[start..i])
     if runes.diagnostics.is_known_code(code) {
       out.push(code)
     } else {

@@ -166,7 +166,7 @@ priv fn decimal(s: [u8]) -> f64 {
 priv fn whole(digits: [u8], radix: u32) -> f64 {
   if digits.is_empty() { return std.f64.NAN }
   if radix == 10 { return runes.js.parse_decimal(digits) }
-  (std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(digits), radix) ?? return std.f64.NAN).to_f64()
+  (std.bigint.BigInt.parse_radix(runes.js.readable(digits), radix) ?? return std.f64.NAN).to_f64()
 }
 
 /// `Number.parseInt(text, radix)`
@@ -274,7 +274,7 @@ priv fn parse_big(text: [u8]) -> Option<std.bigint.BigInt> {
   let negative = s[0] == '-'
   let digits = if radix != 10 { s[2..] } else if negative || s[0] == '+' { s[1..] } else { s }
   if digits.is_empty() || digits_end(digits, 0, radix) != digits.len() { return .None }
-  let n = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(digits), radix) ?? return .None
+  let n = std.bigint.BigInt.parse_radix(runes.js.readable(digits), radix) ?? return .None
   .Some(if negative { n.neg() } else { n })
 }
 

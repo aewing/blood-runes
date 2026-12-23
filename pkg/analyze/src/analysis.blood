@@ -122,7 +122,7 @@ pub fn Analysis.data(a: Analysis, id: u32) -> runes.template.Data { a.component.
 /// The text of a name.
 pub fn Analysis.text(a: Analysis, atom: u32) -> [u8] { a.component.js.text(atom) }
 
-pub fn Analysis.name(a: Analysis, atom: u32) -> str { std.text.from_utf8_lossy(a.component.js.text(atom)) }
+pub fn Analysis.name(a: Analysis, atom: u32) -> str { runes.js.readable(a.component.js.text(atom)) }
 
 pub fn Analysis.intern(mut a: Analysis, text: [u8]) -> u32 { a.component.js.atoms.intern(text) }
 

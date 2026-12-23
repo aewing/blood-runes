@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 518 128" role="img" aria-label="Blood Runes">
+	<g>
+		<path fill="#6c6f7c" d="M42 15 80 14 102 25 117 42 121 62 114 85 98 101 78 113 53 113 33 104 18 88 8 66 8 49 16 34 28 23Z"/>
+		<path fill="#9da2ae" d="M42 15 80 14 102 25 64 37 37 54 17 81 8 66 8 49 16 34 28 23Z"/>
+		<path fill="#b9bdc7" d="M42 15 80 14 56 26 29 43 8 58 8 49 16 34 28 23Z"/>
+		<path fill="#4a4d52" d="M117 42 121 62 114 85 98 101 78 113 53 113 33 104 21 91 52 98 82 90 103 69Z"/>
+		<path fill="#393b40" d="M121 62 114 85 98 101 78 113 53 113 33 104 58 106 90 96 111 76Z"/>
+		<path fill="#987c99" d="M102 25 104 27 66 40 39 57 19 84 17 81 37 54 64 37Z"/>
+		<path fill="#040404" d="M75 53 87 67 85 83 74 91 63 90Z"/>
+		<path fill="#411808" d="M78 28 76 53 80 68 76 82 64 90 52 86 46 76Z"/>
+		<path fill="#8e1400" d="M78 28 71 55 72 68 65 79 53 82 46 76 47 64 56 52Z"/>
+		<path fill="#c0240a" d="M78 28 67 54 64 68 54 75 46 76 47 64 56 52Z"/>
+		<path fill="#d86604" d="M60 52 60 61 53 69 49 69 50 63Z"/>
+	</g>
+	<g fill="none" stroke="#a81a04" stroke-width="7" stroke-linejoin="bevel" stroke-linecap="square">
+		<path transform="translate(152 44)" d="M0 0V40L20 30 0 20 20 10Z"/>
+		<path transform="translate(187 44)" d="M0 0V40H18"/>
+		<path transform="translate(220 44)" d="M11 0 22 11V29L11 40 0 29V11Z"/>
+		<path transform="translate(257 44)" d="M11 0 22 11V29L11 40 0 29V11Z"/>
+		<path transform="translate(294 44)" d="M0 0 20 13V27L0 40Z"/>
+	</g>
+	<g fill="none" stroke="#4a4d52" stroke-width="7" stroke-linejoin="bevel" stroke-linecap="square">
+		<path transform="translate(343 44)" d="M0 40V0L20 10 0 20 20 40"/>
+		<path transform="translate(378 44)" d="M0 0V29L11 40 22 29V0"/>
+		<path transform="translate(415 44)" d="M0 40V0L22 40V0"/>
+		<path transform="translate(452 44)" d="M18 0H0V40H18M0 20H15"/>
+		<path transform="translate(485 44)" d="M21 9 11 0 0 10 21 30 10 40 0 31"/>
+	</g>
+</svg>

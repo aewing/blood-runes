@@ -480,7 +480,7 @@ priv fn add_state_field(mut a: Analysis, mut names: ClassNames, class: u32, node
     }
     public = .Name(name)
     let text = a.name(name)
-    if text.len() > 0 && text != "constructor" { private_name = std.text.from_utf8_lossy(clean_field_name(text)) }
+    if text.len() > 0 && text != "constructor" { private_name = runes.js.readable(clean_field_name(text)) }
   }
   if private_name.is_empty() {
     private_name = "_${names.next}"

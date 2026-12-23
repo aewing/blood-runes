@@ -8,6 +8,8 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
+Clang has to be version 21 or newer, and `wasm-ld` at least as new as Clang.
+
 ## Commands
 
 ```bash
@@ -36,6 +38,7 @@ node tests/command.mjs SVELTE DIR...            # the `runes` command. Build run
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
+node bench/run.mjs                      # the benchmark, see docs/benchmarks.md
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```
 
@@ -95,8 +98,12 @@ Lines are counted in two ways. Svelte only counts `\n`, and acorn also counts a 
 
 ## Checks on GitHub
 
-Every push runs the type checks, the tests and the full comparisons in [check.yml](.github/workflows/check.yml). Use it for the heavy runs, and keep to small targeted ones locally.
+Every pull request, and every push to `master`, runs the type checks, the tests and the full comparisons in [check.yml](.github/workflows/check.yml). Use it for the heavy runs, and keep to small targeted ones locally.
 
 ## Memory
 
 A build of everything can need a few gigabytes. Prefer `blood check` and targeted `blood test`. Don't run two builds at once.
+
+## The site
+
+`site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`.

@@ -177,7 +177,7 @@ The official compiler is the judge at every stage.
 | Maps | `sourcemaps` (29) | Same mappings |
 | Robustness | Blood property tests and fuzzing | No input traps, and printed code parses back to the same tree |
 
-Counts are sample folders in Svelte's `main` branch. Both compilers run with `runes: true`. Samples that only make sense in legacy mode are listed as skipped, with the reason. A committed results file records every known failure, and CI fails when a listed result changes in either direction.
+Counts are sample folders in Svelte's `main` branch. Both compilers run with `runes: true`. In Svelte's own suites, a component in legacy mode still goes to Svelte's compiler, and the run says how many did. There is no list of known failures: any difference fails CI, except the few on purpose that `tests/api.mjs` knows by name.
 
 ## Stage 2: Blood components
 

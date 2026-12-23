@@ -1,0 +1,101 @@
+{
+	"about": {
+		"date": "2026-12-23",
+		"machine": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads, linux x64",
+		"node": "v22.24.0",
+		"svelte": "5.63.0",
+		"files": 1213,
+		"lines": 76216,
+		"bytes": 2156075,
+		"left_out": 0,
+		"rounds": 9,
+		"warm_rounds": 5,
+		"wasm": 3662172
+	},
+	"results": {
+		"start": {
+			"svelte": {
+				"median": 89.7,
+				"low": 71,
+				"high": 109.4
+			},
+			"runes": {
+				"median": 39.2,
+				"low": 31.3,
+				"high": 43.8
+			}
+		},
+		"client": {
+			"svelte": {
+				"median": 3245.1,
+				"low": 2810.8,
+				"high": 3701.2
+			},
+			"runes": {
+				"median": 783.6,
+				"low": 671.9,
+				"high": 963.8
+			}
+		},
+		"memory": {
+			"svelte": {
+				"median": 182.3,
+				"low": 176.8,
+				"high": 183.2
+			},
+			"runes": {
+				"median": 109.4,
+				"low": 106.2,
+				"high": 116.9
+			}
+		},
+		"server": {
+			"svelte": {
+				"median": 2796,
+				"low": 2382.7,
+				"high": 3053.3
+			},
+			"runes": {
+				"median": 711.1,
+				"low": 637.1,
+				"high": 868
+			}
+		},
+		"warm": {
+			"svelte": {
+				"median": 2192.6,
+				"low": 2178.7,
+				"high": 2398.1
+			},
+			"runes": {
+				"median": 460,
+				"low": 396.6,
+				"high": 517.6
+			}
+		},
+		"folder": {
+			"svelte": {
+				"median": 3599.1,
+				"low": 3058.1,
+				"high": 3925.1
+			},
+			"runes": {
+				"median": 122.9,
+				"low": 87.3,
+				"high": 144.3
+			}
+		},
+		"one_thread": {
+			"runes": {
+				"median": 388.5,
+				"low": 328.7,
+				"high": 473.6
+			},
+			"svelte": {
+				"median": 3599.1,
+				"low": 3058.1,
+				"high": 3925.1
+			}
+		}
+	}
+}

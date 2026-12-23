@@ -78,7 +78,7 @@ priv fn is_uppercase(value: u32) -> bool {
 
 /// Whether an open element ends by itself when an element with the name `next` starts.
 pub fn closes_before(current: [u8], next: [u8]) -> bool {
-  match std.text.from_utf8_lossy(current) {
+  match runes.js.readable(current) {
     "li" => next.eq("li")
     "dt" | "dd" => contains(["dt", "dd"], next)
     "p" => contains(PARAGRAPH_ENDS, next)

@@ -69,7 +69,7 @@ pub fn parse_with_early(source: [u8], options: ParseOptions, mut early: Vec<rune
 }
 
 priv fn first_line(text: [u8]) -> str {
-  std.text.from_utf8_lossy(text[0..find(text, "\n", 0) ?? text.len()])
+  runes.js.readable(text[0..find(text, "\n", 0) ?? text.len()])
 }
 
 /// Whether a component that is not marked as TypeScript parses as such, and uses types.
@@ -135,7 +135,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut earl
     if c.node(raw).data is .Element(element) && c.node(element.fragment).data is .Fragment(content) && content.first != NONE {
       let start = c.node(content.first).start
       let end = c.node(content.last).end
-      fail runes.diagnostics.errors.svelte_meta_invalid_content(start, end, std.text.from_utf8_lossy(c.slice(element.name)))
+      fail runes.diagnostics.errors.svelte_meta_invalid_content(start, end, runes.js.readable(c.slice(element.name)))
     }
   }
   c
@@ -288,7 +288,7 @@ priv fn require_white_space(mut p: Parser) fails { runes.diagnostics.Diagnostic 
 
 priv fn slice(p: Parser, span: runes.js.Span) -> [u8] { p.source.view_of()[span.start.to_u64()..span.end.to_u64()] }
 
-priv fn text_of(p: Parser, span: runes.js.Span) -> str { std.text.from_utf8_lossy(slice(p, span)) }
+priv fn text_of(p: Parser, span: runes.js.Span) -> str { runes.js.readable(slice(p, span)) }
 
 /// Moves past `text`, or to the end of the source without it. Returns what came before it.
 priv fn read_until(mut p: Parser, text: str) -> runes.js.Span fails { runes.diagnostics.Diagnostic } {
