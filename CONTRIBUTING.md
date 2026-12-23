@@ -1,6 +1,6 @@
 # Working on Blood Runes
 
-Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/compiler` 5.63.0 to Blood, runes mode only, and the official compiler decides what is right. Same tree, same messages and positions, same output bytes.
+Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/compiler` 5.63.0 to Blood, and the official compiler decides what is right. Same tree, same messages and positions, same output bytes.
 
 ## Setup
 
@@ -8,7 +8,9 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
-Clang has to be version 21 or newer, and `wasm-ld` at least as new as Clang.
+Use Node 24 for the comparisons. After some thousands of errors, V8 in Node 22 hides the `message` of those of Svelte when they are copied, and that shows up as a difference.
+
+Clang has to be version 16 or newer. For WebAssembly, `tools/build-wasm.sh` gets a Clang and a linker of its own into `~/.cache/blood-runes`.
 
 ## Commands
 
@@ -26,20 +28,27 @@ node tests/css-parse.mjs SVELTE         # the CSS parser
 node tests/css-output.mjs SVELTE        # scoped CSS, source maps and unused selectors
 node tests/css-prune.mjs SVELTE         # which selectors match an element
 node tests/values.mjs SVELTE            # constant values of random expressions
-node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out
+node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out. analysis-legacy lets each component show its mode, as client-legacy and server-legacy do below
 node tests/output.mjs SVELTE DIR... --phase client       # one set of options, natively, with a diff of what differs
-tools/build-wasm.sh                     # the npm package's compiler, which the next five need
+tools/build-wasm.sh                     # the npm package's compiler, which the next six need
 node tests/api.mjs SVELTE DIR... --seed 1       # whole results with random options: the quickest full check, a few seconds
 node tests/api.mjs SVELTE DIR... --trees         # what `parse` gives. --modules is for `.svelte.js`, --damage breaks every file first
 node tests/preprocess.mjs SVELTE DIR... --random 1000 --seed 1   # `preprocess`, with random preprocessors
 node tests/migrate.mjs SVELTE DIR...            # `migrate`, also with --damage
 node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, parts of them and changed ones
+node tests/runtime.mjs SVELTE [OTHER]...        # the runtime has every function that our output calls
 node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
+node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
+node tests/app.mjs                      # a whole SvelteKit app with each compiler. `npm ci --prefix tests/app --ignore-scripts` first
+(cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
+node tests/blood-damage.mjs --seed 1    # broken components with Blood
+node tools/methods.mjs                  # after an upgrade of Blood: which of its methods change something
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
 node bench/run.mjs                      # the benchmarks, see docs/benchmarks.md
 node bench/build.mjs                    # the same for a whole Vite build
+node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```
 
@@ -109,11 +118,45 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 `site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`. `npm run images` draws the picture for shared links again.
 
-The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours but the compiler can't compile yet. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
+The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours. It can't run those, because `blood build` needs Clang and a linker to make WebAssembly.
+
+`docs/blood-components.md` has examples that run: a line that is only a link to a file in `docs/examples` becomes the component with its source. So `npm run build` needs Blood on the PATH, and Clang. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
+
+## Following a new Svelte release
+
+[`follow.yml`](.github/workflows/follow.yml) looks for new stable versions of Svelte 5 every day. Each one gets an issue that says whether our output is still the same, which files of Svelte's compiler changed, and what differs. A version whose issue is closed doesn't get another. To compare with any version without an issue, start the workflow by hand and name it. GitHub stops the schedule of a repository after 60 days without activity, and says so by email.
+
+To port version `X`, in a clean checkout:
+
+1. `tools/setup.sh DIR X`, then `node tools/follow.mjs report DIR`. That changes the version everywhere, builds, compares, and writes the same report to `out/follow.md`.
+2. Read what changed: `git -C DIR diff svelte@OLD HEAD -- packages/svelte/src/compiler`. Port every change in behaviour to the Blood file of the same name, also those that no test reaches. Look at the dependencies in the report too: `esrap` and `acorn` decide part of the output.
+3. Generate the lists again with `names.mjs`, `diagnostics.mjs` and `aria.mjs` in `tools`.
+4. Go on until all checks on GitHub pass, with the new version's own tests. Then run the benchmark again and [release](#releasing).
+
+The version comes from `peerDependencies` in `npm/package.json`. `node tools/svelte-version.mjs X` changes it and every copy, and without `X` it fails when one differs. CI runs that.
+
+The peer range stays one exact version, even when the output didn't change, because a release is as quick as a wider range. [DESIGN.md](DESIGN.md#which-runtimes-work) has the reasons.
 
 ## Releasing
 
-Change `version` in `npm/package.json`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the package, makes a GitHub release with it, and publishes it on npm. It does nothing when the version has a release already.
+Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm package and the `runes` command for every platform, makes a GitHub release with them, and publishes the package on npm. It does nothing when the version has a release already.
+
+The builds are in [`build.yml`](.github/workflows/build.yml), which also runs for every pull request. Only the last job of the release may write, and it runs nothing from the repository.
+
+### Checking a release
+
+The module in the npm package can be built again on any machine that Blood supports. These two have to print the same:
+
+```bash
+git checkout vVERSION && tools/build-wasm.sh && shasum -a 256 npm/dist/runes.wasm
+npm pack blood-runes@VERSION && tar -xOf blood-runes-VERSION.tgz package/dist/runes.wasm | shasum -a 256
+```
+
+This works for versions after 0.1.0, which was built before Clang was pinned.
+
+`gh attestation verify FILE --repo aewing/blood-runes` tells whether a file of the GitHub release was made by the workflow, and from which commit. `npm audit signatures` does it for the npm package in a project.
+
+### npm
 
 npm accepts the workflow without a token, as a trusted publisher. This sets that up. Do it shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon:
 

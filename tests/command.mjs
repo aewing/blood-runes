@@ -1,5 +1,6 @@
-// Compares the native command with the official compiler: a folder in one run, for the browser and for
-// the server, with the code, the CSS and the mappings. SVELTE is the path of its package.
+// Compares the native command with the official compiler: a folder in one run, for the browser, for the
+// server and with every component in runes mode, with the code, the CSS and the mappings. Also checks
+// its version. SVELTE is the path of its package.
 //
 //   node tests/command.mjs SVELTE DIR...
 import { execFileSync } from 'node:child_process';
@@ -16,17 +17,21 @@ const counts = {};
 const different = [];
 const count = (what) => (counts[what] = (counts[what] ?? 0) + 1);
 
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'npm/package.json'), 'utf8'));
+const shown = execFileSync(command, ['--version'], { encoding: 'utf8' }).trim();
+if (shown !== version) different.push(`the command says it is ${shown}, and npm/package.json says ${version}`);
+
 for (const [index, dir] of dirs.entries()) {
-	for (const generate of ['client', 'server']) {
-		const out = path.join(root, `out/command/${index}-${generate}`);
+	for (const [generate, runes] of [['client'], ['server'], ['client', true]]) {
+		const out = path.join(root, `out/command/${index}-${generate}${runes ? '-runes' : ''}`);
 		fs.rmSync(out, { recursive: true, force: true });
-		const flags = ['--async', '--sourcemap', '--quiet', ...(generate === 'server' ? ['--server'] : ['--dev'])];
+		const flags = ['--async', '--sourcemap', '--quiet', ...(generate === 'server' ? ['--server'] : ['--dev']), ...(runes ? ['--runes'] : [])];
 		const started = performance.now();
 		const report = run([dir, '--out', out, ...flags]);
-		console.log(`${dir} (${generate}): ${report.trim().split('\n').at(-1)}, ${Math.round(performance.now() - started)} ms`);
+		console.log(`${dir} (${generate}${runes ? ', runes' : ''}): ${report.trim().split('\n').at(-1)}, ${Math.round(performance.now() - started)} ms`);
 		for (const file of fs.readdirSync(dir, { recursive: true })) {
 			if (file.split(path.sep).some((part) => part.startsWith('.') || part === 'node_modules')) continue;
-			if (/\.svelte$|\.svelte\..*js$/.test(file)) compare(path.join(dir, file), path.join(out, file), generate, report);
+			if (/\.svelte$|\.svelte\..*js$/.test(file)) compare(path.join(dir, file), path.join(out, file), generate, runes, report);
 		}
 	}
 }
@@ -50,17 +55,13 @@ function reported(report, file) {
 	return start < 0 ? '' : report.slice(start).split(/^ *\d+: /m)[0];
 }
 
-function compare(file, out, generate, report) {
+function compare(file, out, generate, runes, report) {
 	const source = fs.readFileSync(file, 'utf8');
 	const options = { filename: file, rootDir: '.', generate, dev: generate === 'client', experimental: { async: true } };
-	if (/<svelte:options[^>]*runes=\{false\}/.test(source)) {
-		if (!reported(report, file).includes('asks for legacy mode')) different.push(`${file} (${generate}): legacy mode is not refused`);
-		return count('legacy mode refused');
-	}
 	const target = file.endsWith('.svelte') ? out : out.slice(0, -3);
 	let expected;
 	try {
-		expected = file.endsWith('.svelte') ? official.compile(source, { ...options, runes: true }) : official.compileModule(source, options);
+		expected = file.endsWith('.svelte') ? official.compile(source, { ...options, runes }) : official.compileModule(source, options);
 	} catch (error) {
 		const isKnown = reported(report, file).includes(`https://svelte.dev/e/${error.code}\n`);
 		if (isKnown && !fs.existsSync(`${target}.js`)) return count('same error');

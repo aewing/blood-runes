@@ -1,0 +1,223 @@
+namespace runes.blood
+
+// What a piece of code depends on and changes, also through the functions it calls.
+
+/// Variables and deriveds are bits, by their number.
+pub struct Uses {
+  pub roots: u64 = 0
+  pub deriveds: u64 = 0
+  pub changes: u64 = 0
+  /// What a method that is not known may change.
+  pub may_change: u64 = 0
+  pub functions: Vec<u32> = []
+  pub scopes: Vec<u32> = []
+  /// It calls JavaScript.
+  pub is_outside: bool = false
+}
+
+pub fn Uses.add(mut uses: Uses, other: Uses) {
+  uses.roots |= other.roots
+  uses.deriveds |= other.deriveds
+  uses.changes |= other.changes
+  uses.may_change |= other.may_change
+  uses.is_outside = uses.is_outside || other.is_outside
+  for id in other.functions { if !uses.functions.contains(id) { uses.functions.push(id) } }
+  for id in other.scopes { if !uses.scopes.contains(id) { uses.scopes.push(id) } }
+}
+
+priv fn bit(id: u32) -> u64 { 1u64 << id.to_u64() }
+
+/// What the code itself says, without the functions it calls.
+priv fn direct_uses(walk: Walk) -> Uses {
+  let uses = Uses {}
+  for mention in walk.mentions {
+    match mention.target {
+      .Root(id) => {
+        uses.roots |= bit(id)
+        if mention.change == .Yes { uses.changes |= bit(id) }
+        if mention.change == .Maybe { uses.may_change |= bit(id) }
+      }
+      .Derived(id) => uses.deriveds |= bit(id)
+      .Function(id) => { if !uses.functions.contains(id) { uses.functions.push(id) } }
+      .Scope(id) => { if !uses.scopes.contains(id) { uses.scopes.push(id) } }
+      .Outside(_) => uses.is_outside = true
+      .Foreign(_) | .Own => {}
+    }
+  }
+  uses
+}
+
+/// Everything about the code of the script.
+pub struct Analysis {
+  pub functions: Vec<Walk> = []
+  /// With what the functions they call use.
+  pub function_uses: Vec<Uses> = []
+  pub deriveds: Vec<Walk> = []
+  pub derived_uses: Vec<Uses> = []
+  /// The functions that get the state so that they can change it.
+  pub changing: Vec<bool> = []
+  /// The deriveds in an order in which each comes after those it reads.
+  pub order: Vec<u32> = []
+  /// The variables that something changes after the start.
+  pub changed: u64 = 0
+}
+
+/// `read_only` are functions that the template calls for their value, and `changed_outside` are the variables
+/// that handlers and effects change.
+pub fn analyze(code: Code, script: Script, read_only: [u32], changed_outside: u64) -> Analysis fails { runes.diagnostics.Diagnostic } {
+  let a = Analysis { changed: changed_outside }
+  for function in script.functions {
+    let locals = [Local { name: parameter.name.clone(), target: .Own } for parameter in function.parameters]
+    let walked = walk(code, script.names, function.body, move locals)
+    let uses = direct_uses(walked)
+    a.changed |= uses.changes | uses.may_change
+    a.function_uses.push(uses)
+    a.functions.push(walked)
+  }
+  let changed = true
+  while changed {
+    changed = false
+    for i in 0..a.function_uses.len() {
+      let before = a.function_uses[i].clone()
+      let uses = before.clone()
+      for id in before.functions { uses.add(a.function_uses[id.to_u64()]) }
+      changed = changed || uses.roots != before.roots || uses.deriveds != before.deriveds || uses.changes != before.changes
+      changed = changed || uses.may_change != before.may_change || uses.is_outside != before.is_outside || uses.functions.len() != before.functions.len()
+      a.function_uses[i] = uses
+    }
+  }
+  for derived in script.deriveds {
+    let walked = walk_value(code, script.names, derived.value, [])
+    a.derived_uses.push(direct_uses(walked))
+    a.deriveds.push(walked)
+  }
+  // Functions whose value something reads can only look at the state.
+  let looking = read_only.to_vec()
+  for uses in a.derived_uses { for id in uses.functions { looking.push(id) } }
+  let i = 0u64
+  while i < looking.len() {
+    for id in a.function_uses[looking[i].to_u64()].functions.clone() { if !looking.contains(id) { looking.push(id) } }
+    i += 1
+  }
+  for id in 0..a.function_uses.len() {
+    let uses = a.function_uses[id]
+    a.changing.push(uses.changes != 0 || uses.is_outside || uses.may_change != 0 && !looking.contains(id.to_u32()))
+  }
+  // a function that calls a changing one has to pass the state on
+  changed = true
+  while changed {
+    changed = false
+    for id in 0..a.changing.len() {
+      if a.changing[id] { continue }
+      for other in a.function_uses[id].functions {
+        if a.changing[other.to_u64()] {
+          a.changing[id] = true
+          changed = true
+        }
+      }
+    }
+  }
+  for i in 0..script.deriveds.len() {
+    let uses = a.derived_uses[i].clone()
+    for id in a.derived_uses[i].functions { uses.add(a.function_uses[id.to_u64()]) }
+    let span = script.deriveds[i].span
+    check_reading(code, script, a, a.deriveds[i], "`$$derived`")?
+    let is_circle = uses.deriveds & bit(i.to_u32()) != 0
+    a.derived_uses[i] = uses
+    if is_circle { fail problem(span.start.to_u64(), span.end.to_u64(), "`${script.deriveds[i].name}` depends on itself") }
+  }
+  order_deriveds(script, mut a)?
+  a
+}
+
+priv fn order_deriveds(script: Script, mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let done = 0u64
+  while a.order.len() < script.deriveds.len() {
+    let before = a.order.len()
+    for i in 0..script.deriveds.len() {
+      let id = i.to_u32()
+      if done & bit(id) != 0 || a.derived_uses[i].deriveds & ~done != 0 { continue }
+      let uses = a.derived_uses[i].clone()
+      for other in 0..script.deriveds.len() {
+        if a.derived_uses[i].deriveds & bit(other.to_u32()) != 0 { uses.roots |= a.derived_uses[other].roots }
+      }
+      a.derived_uses[i] = uses
+      a.order.push(id)
+      done |= bit(id)
+    }
+    if a.order.len() == before {
+      for i in 0..script.deriveds.len() {
+        if done & bit(i.to_u32()) == 0 {
+          let span = script.deriveds[i].span
+          fail problem(span.start.to_u64(), span.end.to_u64(), "`${script.deriveds[i].name}` depends on itself")
+        }
+      }
+    }
+  }
+}
+
+/// The variables that `uses` depends on, also through deriveds.
+pub fn Analysis.roots_of(a: Analysis, uses: Uses) -> u64 {
+  let roots = uses.roots
+  let deriveds = uses.deriveds
+  for id in uses.functions {
+    roots |= a.function_uses[id.to_u64()].roots
+    deriveds |= a.function_uses[id.to_u64()].deriveds
+  }
+  for i in 0..a.derived_uses.len() { if deriveds & bit(i.to_u32()) != 0 { roots |= a.derived_uses[i].roots } }
+  roots
+}
+
+/// The deriveds that `uses` reads, also through functions and other deriveds.
+pub fn Analysis.deriveds_of(a: Analysis, uses: Uses) -> u64 {
+  let deriveds = uses.deriveds
+  for id in uses.functions { deriveds |= a.function_uses[id.to_u64()].deriveds }
+  let i = a.order.len()
+  while i > 0 {
+    i -= 1
+    let id = a.order[i]
+    if deriveds & bit(id) == 0 { continue }
+    deriveds |= a.derived_uses[id.to_u64()].deriveds
+  }
+  deriveds
+}
+
+/// The deriveds that are out of date after a change to these variables.
+pub fn Analysis.stale_after(a: Analysis, roots: u64) -> u64 {
+  let out = 0u64
+  for i in 0..a.derived_uses.len() { if a.derived_uses[i].roots & roots != 0 { out |= bit(i.to_u32()) } }
+  out
+}
+
+/// Fails if code that is only there for its value changes something.
+pub fn check_reading(code: Code, script: Script, a: Analysis, walked: Walk, place: str) fails { runes.diagnostics.Diagnostic } {
+  for mention in walked.mentions {
+    let token = code.token(mention.token)
+    let name = code.text(mention.token)
+    let start = token.start.to_u64()
+    let end = token.end.to_u64()
+    match mention.target {
+      .Root(id) => {
+        if mention.change == .Yes { fail problem(start, end, "`$name` can't change in $place. Change it in a handler or an effect") }
+        let root = script.roots[id.to_u64()]
+        if root.kind == .Variable && a.changed & bit(id) != 0 {
+          fail problem(start, end, "`$name` changes, and $place would not notice. Make it `let $name: ${root.ty} = $$state(…)`")
+        }
+      }
+      .Derived(_) => { if mention.change == .Yes { fail problem(start, end, "`$name` is derived, so it can't be changed") } }
+      .Function(id) => {
+        let uses = a.function_uses[id.to_u64()]
+        if uses.changes != 0 { fail problem(start, end, "`$name` changes the state, so it can't be called in $place") }
+        if uses.is_outside { fail problem(start, end, "`$name` calls JavaScript, so it can't be called in $place") }
+        for i in 0..script.roots.len() {
+          if uses.roots & bit(i.to_u32()) != 0 && script.roots[i].kind == .Variable && a.changed & bit(i.to_u32()) != 0 {
+            fail problem(start, end, "`$name` reads `${script.roots[i].name}`, which changes, and $place would not notice. Make that a `$$state`")
+          }
+        }
+      }
+      .Outside(_) => fail unsupported(token.start, token.end, "JavaScript can only be called from a handler or an effect: it runs after the Blood code, so it can't give a value")
+      .Foreign(_) => fail unsupported(token.start, token.end, "`$name` is a snippet, which only JavaScript has. Use it with `{@render}`, alone in `{#if}`, or as a prop")
+      .Scope(_) | .Own => {}
+    }
+  }
+}

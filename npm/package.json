@@ -1,7 +1,7 @@
 {
 	"name": "blood-runes",
-	"version": "0.1.0",
-	"description": "The Svelte 5 compiler, written in Blood. The same output as svelte/compiler in runes mode, in about a quarter of the time",
+	"version": "0.2.0",
+	"description": "The Svelte 5 compiler, written in Blood. The same output as svelte/compiler, in about a quarter of the time",
 	"keywords": [
 		"svelte",
 		"svelte5",
@@ -24,7 +24,12 @@
 		".": {
 			"types": "./src/index.d.ts",
 			"default": "./src/index.js"
-		}
+		},
+		"./vite": {
+			"types": "./src/vite.d.ts",
+			"default": "./src/vite.js"
+		},
+		"./component": "./src/component.js"
 	},
 	"imports": {
 		"#wasm": {
@@ -36,6 +41,8 @@
 	"files": [
 		"src",
 		"dist",
+		"blood",
+		"tools",
 		"THIRD_PARTY_NOTICES.md"
 	],
 	"engines": {
@@ -43,16 +50,20 @@
 	},
 	"scripts": {
 		"build": "../tools/build-wasm.sh",
-		"prepack": "cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
+		"prepack": "../tools/copy-bridge.sh && cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
 		"test": "node --test test/*.test.js"
 	},
 	"dependencies": {
 		"@types/estree": "^1.0.6"
 	},
 	"peerDependencies": {
+		"@sveltejs/vite-plugin-svelte": ">=7.4.0",
 		"svelte": "5.63.0"
 	},
 	"peerDependenciesMeta": {
+		"@sveltejs/vite-plugin-svelte": {
+			"optional": true
+		},
 		"svelte": {
 			"optional": true
 		}

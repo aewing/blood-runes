@@ -108,17 +108,19 @@ const object = (children) => (input, keypath, context) => {
 	return output;
 };
 
+/** The folder that file names in errors and warnings are relative to, unless an option names another. */
+export const ROOT =
+	typeof process !== 'undefined'
+		? process.cwd?.()
+		: // @ts-ignore
+			typeof Deno !== 'undefined'
+			? // @ts-ignore
+				Deno.cwd()
+			: undefined;
+
 const common = {
 	filename: string('(unknown)'),
-	rootDir: string(
-		typeof process !== 'undefined'
-			? process.cwd?.()
-			: // @ts-ignore
-				typeof Deno !== 'undefined'
-				? // @ts-ignore
-					Deno.cwd()
-				: undefined
-	),
+	rootDir: string(ROOT),
 	dev: boolean(false),
 	generate: validator('client', (input, keypath, context) => {
 		if (input === 'dom' || input === 'ssr') {

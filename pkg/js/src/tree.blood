@@ -284,6 +284,9 @@ pub const FLAG_FACTS: u16 = 8192
 /// `import type`, `export type` and the like.
 pub const FLAG_TYPE_ONLY: u16 = 16384
 
+/// A function or class with types that are erased by now, but that changed the keys it has in the JSON.
+pub const FLAG_RESHAPED: u16 = 32768
+
 /// `export import a = b`.
 pub const FLAG_EXPORTED: u16 = 512
 

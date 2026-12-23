@@ -1,0 +1,13 @@
+---
+title: Notes
+---
+
+# {metadata.title}
+
+A page in **Markdown**, with a component in it:
+
+<script>
+	import Rating from '#lib/Rating.svelte';
+</script>
+
+<Rating value={2} />

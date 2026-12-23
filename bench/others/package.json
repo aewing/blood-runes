@@ -1,0 +1,10 @@
+{
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@rsvelte/vite-plugin-svelte-native": "0.3.19",
+		"@rusveltejs/compiler": "0.1.2",
+		"svelte": "5.57.2",
+		"svelte-5.57.3": "npm:svelte@5.57.3"
+	}
+}

@@ -1,0 +1,106 @@
+# Looks for new versions of Svelte 5 every day. Each gets one issue, which says whether our output is still
+# the same. Without a new version, only the first job runs.
+name: follow svelte
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Compare with this version, and only show the report
+  # tries itself, with the version before ours as the new one
+  pull_request:
+    paths: [.github/workflows/follow.yml, tools/follow.mjs, tools/svelte-version.mjs, tools/setup.sh]
+
+permissions:
+  contents: read
+
+# two runs at once could open the same issue
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'issues' }}
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      versions: ${{ steps.look.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: look
+        run: |
+          case "$GITHUB_EVENT_NAME:$VERSION" in
+            pull_request:*) versions="[\"$(node tools/follow.mjs previous)\"]" ;;
+            *:?*) versions=$(jq -cn '[env.VERSION]') ;;
+            *)
+              # closed issues count too, and only those that this workflow opened
+              gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" --jq '.[].body // ""' > bodies
+              sed -n 's/^<!-- svelte \(5\.[0-9.]*\) -->.*/\1/p' bodies > seen
+              versions=$(node tools/follow.mjs new seen) ;;
+          esac
+          echo "to compare: $versions"
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+
+  # Runs the new version's code, so it can't write anything here.
+  compare:
+    needs: look
+    if: needs.look.outputs.versions != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.look.outputs.versions) }}
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte" "$VERSION"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: node tools/follow.mjs report "$RUNNER_TEMP/svelte"
+      - run: cat out/follow.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: svelte-${{ matrix.version }}
+          path: out/follow.md
+          if-no-files-found: error
+
+  # Only this job may write, and it runs nothing from the repository or from Svelte.
+  issue:
+    needs: [look, compare]
+    # a version whose comparison broke gets its issue on a later day, and the others get theirs now
+    if: ${{ !cancelled() && needs.look.outputs.versions != '' && needs.look.outputs.versions != '[]' && github.event_name != 'pull_request' && !inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: svelte-*
+          path: reports
+      - run: |
+          for folder in reports/svelte-*; do
+            [ -d "$folder" ] || continue
+            version=${folder#reports/svelte-}
+            # again, because this job can be run again by itself
+            opened=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" --jq '.[].body // ""')
+            if printf '%s\n' "$opened" | grep -qF "<!-- svelte $version -->"; then echo "$version has an issue"; continue; fi
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Svelte $version" --body-file "$folder/follow.md"
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}

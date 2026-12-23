@@ -17,17 +17,15 @@ if (process.argv[2] === 'once') {
 	const { svelte } = await import('@sveltejs/vite-plugin-svelte');
 	const compiler = await import(process.argv[3] === 'runes' ? '../npm/src/index.js' : 'svelte/compiler');
 	let compiling = 0;
-	let files = 0;
-	const timed = {
-		...compiler,
-		compile(...input) {
-			const start = performance.now();
-			const result = compiler.compile(...input);
-			compiling += performance.now() - start;
-			files++;
-			return result;
-		}
+	const calls = { compile: 0, compileModule: 0 };
+	const timed = (name) => (...input) => {
+		const start = performance.now();
+		const result = compiler[name](...input);
+		compiling += performance.now() - start;
+		calls[name]++;
+		return result;
 	};
+	const both = { ...compiler, compile: timed('compile'), compileModule: timed('compileModule') };
 	const entry = {
 		name: 'entry',
 		resolveId: (id) => (id === 'entry' ? path.join(here, 'entry.js') : undefined),
@@ -38,8 +36,7 @@ if (process.argv[2] === 'once') {
 		root: here,
 		configFile: false,
 		logLevel: 'error',
-		// Svelte's compiler would otherwise use legacy mode for components without runes
-		plugins: [entry, svelte({ configFile: false, compiler: timed, compilerOptions: { runes: true } })],
+		plugins: [entry, svelte({ configFile: false, compiler: both })],
 		build: { write: false, target: 'es2022', rolldownOptions: { input: 'entry' } }
 	});
 	const whole = performance.now() - start;
@@ -50,7 +47,7 @@ if (process.argv[2] === 'once') {
 		hash.update(file.fileName).update(text);
 		bytes += text.length;
 	}
-	console.log(JSON.stringify({ whole, compiling, files, bytes, bundle: hash.digest('hex') }));
+	console.log(JSON.stringify({ whole, compiling, files: calls.compile, modules: calls.compileModule, bytes, bundle: hash.digest('hex') }));
 } else {
 	const at = process.argv.indexOf('--rounds');
 	const rounds = at < 0 ? 5 : +process.argv[at + 1];
@@ -69,7 +66,7 @@ if (process.argv[2] === 'once') {
 		return { median: +sorted[sorted.length >> 1].toFixed(1), low: +sorted[0].toFixed(1), high: +sorted.at(-1).toFixed(1) };
 	};
 	const both = (key) => ({ svelte: summary('svelte', key), runes: summary('runes', key) });
-	const result = { rounds, files: all[0].files, bytes: all[0].bytes, whole: both('whole'), compiling: both('compiling') };
+	const result = { rounds, files: all[0].files, modules: all[0].modules, bytes: all[0].bytes, whole: both('whole'), compiling: both('compiling') };
 	console.log(JSON.stringify(result, null, '\t'));
 	if (process.argv.includes('--json')) {
 		const file = path.join(here, 'results.json');

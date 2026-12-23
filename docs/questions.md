@@ -2,54 +2,72 @@
 
 ## Why does this exist?
 
-To make builds of Svelte apps faster, and to find out whether Blood is ready for a program of this size. The compiler is about 45,000 lines of Blood. It is also the first step towards components with `<script lang="blood">`, which need a compiler that can read both languages.
+To make builds of Svelte apps faster, and to find out whether Blood is ready for a program of this size. The compiler is about 50,000 lines of Blood. It also makes [components with `<script lang="blood">`](blood-components.md) possible, which are experimental.
+
+## Is Blood ready for that?
+
+Mostly. It compiled a port of this size, the result is fast, and its standard library had much of what a compiler needs. These were the problems with version 0.0.19:
+
+- **Closures can't be stored** in a variable or a field. Parts of Svelte's compiler that do this have another shape here.
+- **`blood check` lets some errors pass** that the build then finds, such as a recursive call inside a closure.
+- **WebAssembly has bugs.** Builds with `--dev` make modules that aren't valid, and [structs with pointers have the wrong layout](https://github.com/anomalyco/blood/issues/654) for calls from JavaScript. We only pass numbers and bytes.
+- **After a crash, memory can't be trusted.** The npm package throws that copy of the compiler away and starts a new one.
 
 ## Is compiling the slow part of a build?
 
-It can be about half of it. In [our benchmark](benchmarks.md), Svelte's compiler takes 2.6 of the 4.9 seconds that Vite needs for 695 components. With Blood Runes the same build takes 2.2 seconds.
+It can be most of it. In [our benchmark](benchmarks.md), Svelte's compiler takes 3.5 of the 4.5 seconds that Vite needs for 695 components. With Blood Runes the same build takes 2.3 seconds. That app is nothing but component libraries, so in yours the share is smaller.
 
 An app with 30 components compiles in a fraction of a second either way. Type checking with `svelte-check` is a separate program, and gets no faster.
 
 ## How can code written by AI be trusted?
 
-Claude, Anthropic's coding agent, wrote this code, directed by a person. Only the JavaScript parser started as a copy, from [ichor](https://github.com/terror/ichor). You don't have to trust either of them, because the right answer is known for every input: it is whatever Svelte's compiler gives.
+Claude, Anthropic's coding agent, wrote this code, directed by a person. Only the JavaScript parser started as a copy, from [ichor](https://github.com/terror/ichor). It took days, not years. You don't have to trust the author, because the right answer is known for every input: it is whatever Svelte's compiler gives.
 
 For every pull request, both compilers run over the same files and the results are compared as text. That covers thousands of components from Svelte's tests with random options, broken copies of them, and components of published libraries. Then Svelte's own tests run the compiled code. [How it is checked](checks.md) has the list.
 
-These checks can't find a difference in code that nobody has tried. You can compare the two on your own app before you switch: build it with each, with `runes: true` in the compiler options, and compare the output folders.
+These checks can't find a difference in code that nobody has tried. You can compare the two on your own app before you switch: build it with each, and compare the output folders.
 
 ## Why not one of the ports in Rust?
 
 They may suit you better:
 
-- [rusvelte](https://github.com/nihilist-narwhal/rusvelte) also compiles legacy mode, and has a faster `svelte-check`.
+- [rusvelte](https://github.com/nihilist-narwhal/rusvelte) also has a faster `svelte-check`. Its compiler follows an older version of Svelte 5, and hands over to Svelte's own when it can't do something.
 - [rsvelte](https://github.com/baseballyama/rsvelte) also formats, lints and checks types.
 
-Blood Runes does less. It has the same functions as `svelte/compiler`, in one WebAssembly file for every platform, so there is no separate binary for each system.
+Blood Runes is only a compiler. It has all functions of `svelte/compiler`, in one WebAssembly file for every platform.
+
+This is how long each takes for the 1,213 components of [our benchmark](benchmarks.md), one after the other, as in a Vite build:
+
+| | Seconds |
+|---|---:|
+| Svelte 5.63.0 | 4.0 |
+| rsvelte 0.3.19 | 1.3 |
+| rusvelte 0.1.2 | 1.2 |
+| Blood Runes | 0.9 |
+
+These are medians of five runs in December 2026, with the native npm packages of the two. rsvelte can also compile many files at once on all threads, which this doesn't measure. `node bench/others/run.mjs` measures it again.
 
 ## Is it safe to run a compiler made with a pre-alpha language?
 
-Blood is pre-alpha, and says that its memory checks have [known gaps](https://github.com/anomalyco/blood/blob/HEAD/.github/SECURITY.md). The npm package is therefore WebAssembly without any imports. It can't open files or use the network. It gets text and returns text, and the worst that a memory bug can do is give a wrong result or stop with an error.
+Blood is pre-alpha, and says that its memory checks have [known gaps](https://github.com/anomalyco/blood/blob/HEAD/.github/SECURITY.md). The npm package is therefore WebAssembly without any imports. It can't open files or use the network. It gets text and returns text. A memory bug could still make it write wrong code, which would end up in your app. The comparisons with Svelte's compiler are there to find that.
 
-The [`runes` command](command.md) is a native program and doesn't have that protection.
+Two things don't have this protection, and you only get them if you ask: the [`runes` command](command.md) is a native program, and the plugin for [Blood components](blood-components.md) runs Blood and Clang on your machine.
 
 ## What happens when Svelte releases a new version?
 
-Blood Runes has to follow, because the generated code calls private functions of the `svelte` package that change between versions. Install the exact version that [getting started](getting-started.md) names. Svelte had 23 releases between late June and late December 2026, so there will be times when we are behind.
+Blood Runes has to follow, because the generated code calls private functions of the `svelte` package that change between versions. Install the exact version that [getting started](getting-started.md) names. Svelte had 23 releases between late June and late December 2026, so there will be times when we are behind. A daily check compares our output with each new version and opens [an issue](https://github.com/aewing/blood-runes/issues) with the result.
 
-If you need a newer Svelte before we have caught up, take the `compiler` option out of your Vite config. Nothing else in your app depends on Blood Runes.
+If you need a newer Svelte before we have caught up, take the `compiler` option out of your Vite config. Nothing else in your app depends on Blood Runes. Do that right away when a release of Svelte fixes a security problem, and don't wait for us.
 
 ## Will my component library work?
 
-It will if its components use runes. We compiled the components of 31 more libraries, from Lucide to Svelte Flow. For each of those in runes mode, the result was the same as Svelte's.
+It should, whether its components use runes or the older syntax with `export let` and `$:`. We compared 133,000 different components from 3,200 npm packages, from Lucide to Svelte Flow. With both compilers in runes mode, the code, styles, source maps and warnings were the same for every one. About a quarter of them, most in the older syntax, don't compile in runes mode, and those gave the same errors.
 
-Libraries in the older syntax don't work. Among those are `carbon-components-svelte`, `svelte-ux`, `svelte-motion`, `svelte-french-toast` and `lucide-svelte`, which `@lucide/svelte` replaces. [Legacy mode](https://github.com/aewing/blood-runes/blob/master/DESIGN.md#legacy-mode) is planned.
+Eight libraries with the older syntax are part of the checks for every change, and they give the same result too: `carbon-components-svelte`, `cmdk-sv`, `lucide-svelte`, `svelte-french-toast`, `svelte-motion`, `svelte-ux`, `sveltekit-superforms` and `vaul-svelte`.
 
-To check a library before you switch, look for `export let` in its `.svelte` files:
+## Who maintains this?
 
-```bash
-grep -rlE --include='*.svelte' 'export let|^\s*\$:' node_modules
-```
+[VIBES DEV LLC](https://vibes.dev) does. If that ever stops, your app isn't stuck: it can go back to Svelte's compiler by removing one option.
 
 ## Is this an official Svelte project?
 

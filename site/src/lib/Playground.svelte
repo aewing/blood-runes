@@ -37,6 +37,9 @@
 		return loading;
 	}
 
+	/** What a component without runes imports. It turns that mode on in the runtime. */
+	const legacy_flag = "import 'svelte/internal/flags/legacy';\n";
+
 	let running = 0;
 	async function update() {
 		const run = ++running;
@@ -45,14 +48,15 @@
 		const options = { filename: 'App.svelte', discloseVersion: false };
 		try {
 			const start = performance.now();
-			const { js, css, warnings } = compile(source, options);
+			const { js, css, warnings, blood } = compile(source, options);
 			const time = performance.now() - start;
 			const server = compile(source, { ...options, generate: 'server' }).js.code;
-			result = { js: js.code, css: css?.code ?? '', server, time, problems: warnings, warnings: warnings.map((warning) => `${warning.message.split('\n')[0]} (line ${warning.start?.line ?? 1})`) };
+			result = { is_blood: !!blood, js: js.code, css: css?.code ?? '', server, time, problems: warnings, warnings: warnings.map((warning) => `${warning.message.split('\n')[0]} (line ${warning.start?.line ?? 1})`) };
 		} catch (error) {
 			const line = error.start ? ` (line ${error.start.line})` : '';
 			result = { error: `${error.message.split('\n')[0]}${line}`, problems: [{ start: error.start, end: error.end, message: error.message, code: error.code, error: true }] };
 		}
+		if (result.js?.includes(legacy_flag)) await import('svelte/internal/flags/legacy');
 		await tick();
 		if (run === running) await show(runtime);
 	}
@@ -65,9 +69,13 @@
 		stop = undefined;
 		if (!stage || !result?.js) return;
 		stage.textContent = '';
+		if (result.is_blood) {
+			stage.textContent = 'Blood components can’t run in this playground: making WebAssembly from Blood takes Clang, which is a native program. The other tabs have the JavaScript around the Blood code. The page “Blood components” has some that run.';
+			return;
+		}
 		// a module made from text can't import, so it gets the runtime this way. This page has set it up already
 		globalThis.__svelte_runtime = runtime;
-		const code = result.js.replace("import 'svelte/internal/init-operations';\n", '').replace(/^import \* as \$ from 'svelte\/internal\/client';$/m, 'const $ = globalThis.__svelte_runtime;');
+		const code = result.js.replace("import 'svelte/internal/init-operations';\n", '').replace(legacy_flag, '').replace(/^import \* as \$ from 'svelte\/internal\/client';$/m, 'const $ = globalThis.__svelte_runtime;');
 		if (/^import\b/m.test(code)) {
 			stage.textContent = 'This component imports something, so it can be compiled here but not run.';
 			return;

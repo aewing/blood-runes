@@ -318,7 +318,10 @@ priv fn visit_identifier(mut a: Analysis, id: u32, s: State) fails { runes.diagn
     if !a.expressions[e].has_state && kind != .Static && (kind is .Prop | .BindableProp | .RestProp || !is_function_binding(a, binding))
       && !a.evaluate(s.scope, id).is_known { a.expressions[e].has_state = true }
   }
-  if reads_once(a, id, binding, s) && !(parent is .Js(p) && (a.js(p).kind == .Update || a.js(p).kind == .Assign && a.js(p).a == id)) {
+  if a.legacy.in_statement && a.scopes.bindings[b].scope == a.scopes.module && a.scopes.bindings[b].reassigned {
+    a.warn(here, runes.diagnostics.warnings.reactive_declaration_module_script_dependency(node.span.start, node.span.end))
+  }
+  if !a.legacy.active && reads_once(a, id, binding, s) && !(parent is .Js(p) && (a.js(p).kind == .Update || a.js(p).kind == .Assign && a.js(p).a == id)) {
     let suggestion = if is_declared_directly(a, here) { "`$$derived(...)`" } else { "closure" }
     a.warn(here, runes.diagnostics.warnings.state_referenced_locally(node.span.start, node.span.end, a.name(node.a), suggestion))
   }
@@ -497,7 +500,11 @@ priv fn visit_export(mut a: Analysis, id: u32, s: State) fails { runes.diagnosti
       fail runes.diagnostics.errors.legacy_export_invalid(node.span.start, node.span.end)
     }
   }
-  if s.section != .Instance { return }
+  if s.section == .Instance && !a.legacy.active { add_exports(mut a, declaration) }
+}
+
+/// Adds what a declaration exports, except for variables that can change.
+priv fn add_exports(mut a: Analysis, declaration: runes.js.Node) {
   if declaration.kind is .FunctionDeclaration | .ClassDeclaration {
     a.exports.push(Export { name: a.js(declaration.a).a, alias: .None })
   } else if declaration.kind == .VariableDeclaration && declaration.op == .Const {

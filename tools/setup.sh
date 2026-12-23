@@ -1,13 +1,14 @@
 #!/bin/sh
 # Installs what the checks need: Blood into ~/.blood, and the Svelte version we port, with its
 # dependencies, into DIR. Used on CI and in cloud sessions, and handy on a new machine.
-# usage: tools/setup.sh [DIR]
-# DIR must be new or made by this script: installing replaces its node_modules.
+# usage: tools/setup.sh [DIR] [VERSION]
+# DIR must be new or made by this script: installing replaces its node_modules. If it has another version of
+# Svelte, it gets the right one. VERSION is for trying one that we don't port yet.
 set -eu
 
 BLOOD=0.0.19
-SVELTE=svelte@5.63.0
 dir=${1:-"$HOME/.cache/blood-runes/svelte"}
+SVELTE=svelte@${2:-$(node -p 'require(process.argv[1]).peerDependencies.svelte' "$(cd "$(dirname "$0")/.." && pwd)/npm/package.json")}
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) host=linux-x86_64 sum=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
@@ -34,5 +35,9 @@ fi
 
 if [ ! -d "$dir" ]; then git clone -q --depth 1 --branch "$SVELTE" https://github.com/sveltejs/svelte "$dir"; fi
 cd "$dir"
+if [ "svelte@$(node -p 'require("./packages/svelte/package.json").version')" != "$SVELTE" ]; then
+  git fetch -q --depth 1 origin "refs/tags/$SVELTE:refs/tags/$SVELTE"
+  git checkout -q --detach "$SVELTE"
+fi
 npx --yes pnpm@10 install --frozen-lockfile --ignore-scripts --filter svelte --silent
-echo "Svelte is in $dir/packages/svelte"
+echo "$SVELTE is in $dir/packages/svelte"

@@ -1,0 +1,20 @@
+{
+	"private": true,
+	"type": "module",
+	"description": "An app that tests/app.mjs builds and serves with each compiler",
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-static": "4.0.2",
+		"@sveltejs/kit": "3.7.0",
+		"@sveltejs/vite-plugin-svelte": "7.4.0",
+		"bits-ui": "2.24.3",
+		"mdsvex": "1.2.0",
+		"playwright": "1.65.1",
+		"sass": "^1.94.2",
+		"svelte": "5.63.0",
+		"typescript": "^6.0.3",
+		"vite": "8.4.5"
+	}
+}

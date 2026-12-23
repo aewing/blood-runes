@@ -8,8 +8,9 @@ version=$(sed -n "s/.*VERSION = '\(.*\)'.*/\1/p" "$root/npm/src/index.js")
 work=$root/out/types
 mkdir -p "$work/node_modules/@types"
 cd "$work"
-[ -d "node_modules/svelte" ] || {
+[ "$(node -p 'require("./node_modules/svelte/package.json").version' 2>/dev/null)" = "$version" ] || {
 	npm pack "svelte@$version" --silent >/dev/null
+	rm -rf node_modules/svelte
 	mkdir node_modules/svelte
 	tar xzf "svelte-$version.tgz" -C node_modules/svelte --strip-components 1
 }

@@ -20,3 +20,16 @@ test "white space is that of JavaScript" {
   assert white_space_at("", 0) == 0
   assert before_white_space("  ", 1, 2) == 1
 }
+
+test "a type that was cut off still decides the line of its expression" {
+  // The `loc` of the expression ends after `d`.
+  let source = "<p>\r</p>\n{#each a ? b : c as d}"
+  let s = Session.new(source, true)
+  let whole = s.node(s.each_expression(16)?.node)
+  let positions = s.finish().positions()
+  assert whole.span.end == 25
+  assert positions.cut_location(30).line == 3
+  // The name `d` ends there too.
+  assert positions.js_location(30, true).line == 2
+  assert positions.location(30).line == 2
+}

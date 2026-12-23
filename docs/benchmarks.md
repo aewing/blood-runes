@@ -13,7 +13,7 @@ It compiles the components of six libraries as they are on npm: `bits-ui`, `flow
 
 ## A whole build
 
-Vite builds an app that imports everything from `bits-ui`, `flowbite-svelte`, `layerchart` and `svelte-sonner`, which is 695 components. It bundles and minifies as usual, so only the compiler changes. The benchmark stops if the two bundles are not the same, byte for byte. For that, Svelte's compiler is also set to runes mode.
+Vite builds an app that imports everything from `bits-ui`, `flowbite-svelte`, `layerchart` and `svelte-sonner`, which is 695 components. It bundles and minifies as usual, so only the compiler changes. The benchmark stops if the two bundles are not the same, byte for byte.
 
 Libraries are a good case for a compiler, because they are mostly components. The more other code, images and plugins an app has, the smaller the gain.
 

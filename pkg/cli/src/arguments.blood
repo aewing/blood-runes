@@ -2,7 +2,8 @@ namespace runes.cli
 
 /// Compiles Svelte components and modules. Without `--out` it only reports errors and warnings.
 @derive(cli.Command)
-@cli.Command(name: "runes", version: "0.0.1")
+// The version of the npm package, which `tests/command.mjs` compares.
+@cli.Command(name: "runes", version: "0.2.0")
 pub struct Arguments {
   @cli.Command(positional: true, value_name: "PATH", help: "Components, modules, or folders. In a folder it takes *.svelte, *.svelte.js and *.svelte.ts, but not from node_modules or hidden folders")
   paths: Vec<str>,
@@ -18,6 +19,8 @@ pub struct Arguments {
   inject_css: bool,
   @cli.Command(help: "Make custom elements")
   custom_element: bool,
+  @cli.Command(help: "Compile every component in runes mode, also those that show no sign of it")
+  runes: bool,
   @cli.Command(long: "async", help: "Allow `await` in components (experimental.async)")
   is_async: bool,
   @cli.Command(help: "Add the code for hot module replacement")

@@ -6,3 +6,8 @@ npm/LICENSE
 npm/THIRD_PARTY_NOTICES.md
 site/.svelte-kit/
 site/build/
+tests/app/.svelte-kit/
+tests/app/build/
+npm/blood/
+dev-*/
+tests/blood/dist/

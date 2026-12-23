@@ -87,7 +87,10 @@ export interface CompileOptions extends ModuleCompileOptions {
 	preserveWhitespace?: boolean;
 	/** How elements are made: from HTML, or one by one, for pages that forbid `innerHTML`. The default is `'html'`. */
 	fragments?: 'html' | 'tree';
-	/** Every component has runes mode. `false` is an error, because there is no legacy mode. */
+	/**
+	 * Whether components have runes mode or legacy mode, the syntax of Svelte 4. By default, a component
+	 * that uses runes has runes mode, and every other one has legacy mode.
+	 */
 	runes?: boolean | undefined | ((options: { filename: string }) => boolean | undefined);
 	/** Tells the page which version of Svelte it has. The default is `true`. */
 	discloseVersion?: boolean;
@@ -136,9 +139,11 @@ export interface CompileResult {
 		/** Whether some of the rules are for the whole page. */
 		hasGlobal: boolean;
 	};
+	/** The program of a component with `<script lang="blood">`, which `blood-runes/vite` builds. */
+	blood?: { name: string; code: string };
 	warnings: Warning[];
 	metadata: {
-		/** Always `true`. */
+		/** Whether it was compiled in runes mode, and not in legacy mode. */
 		runes: boolean;
 	};
 	/** The tree of the component after compiling. It is `null` for a module. */

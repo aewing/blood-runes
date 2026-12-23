@@ -35,9 +35,31 @@ test('errors look like those of Svelte', () => {
 		code: 'js_parse_error',
 		message: 'Unexpected token\nhttps://svelte.dev/e/js_parse_error'
 	});
-	assert.throws(() => compile('<svelte:options runes={false} />', {}), { code: 'legacy_mode_unsupported' });
-	assert.throws(() => compile('', { runes: false }), { code: 'legacy_mode_unsupported' });
 	assert.throws(() => compile('<p></p>', { sourcemap: 'nonsense' }), SyntaxError);
+});
+
+test('errors can be copied, however many there were', () => {
+	// V8 in Node 22 hides the message of an error once it has optimised a class like that of Svelte
+	for (let i = 0; i < 20_000; i++) {
+		try {
+			compile('', { nonsense: 1 });
+		} catch (error) {
+			if (!{ ...error }.message) assert.fail(`error ${i} has no message`);
+		}
+	}
+});
+
+test('a comment that ignores warnings only counts for what follows it in its block', () => {
+	const source = `<script>
+	let a = $state(0);
+	if (a) {
+		// nothing
+	} else {
+		// svelte-ignore state_referenced_locally
+	}
+	console.log(a);
+</script>`;
+	assert.deepEqual(compile(source, {}).warnings.map(({ start }) => start.line), [3, 8]);
 });
 
 test('cssHash can compile other components', () => {
@@ -56,10 +78,19 @@ test('trees', () => {
 	assert.throws(() => parseCss('p {'), { name: 'CompileError' });
 });
 
-test('components always have runes mode', () => {
-	assert.equal(compile('<p>a</p>', {}).metadata.runes, true);
-	assert.throws(() => compile('<script>export let a</script>', {}), { code: 'legacy_export_invalid' });
-	assert.throws(() => compile('<script>let a = 1; $: b = a;</script>', {}), { code: 'legacy_reactive_statement_invalid' });
+test('each component has runes mode or legacy mode', () => {
+	const old = '<script>export let a = 1; $: b = a * 2;</script>{b}';
+	const { js, metadata, warnings } = compile(old, {});
+	assert.equal(metadata.runes, false);
+	assert.match(js.code, /svelte\/internal\/flags\/legacy/);
+	assert.deepEqual(warnings.map(({ code }) => code), ['legacy_mode_deprecated']);
+	assert.throws(() => compile(old, { runes: true }), { code: 'legacy_export_invalid' });
+	assert.throws(() => compile('<script>let a = 1; $: b = a;</script>', { runes: true }), { code: 'legacy_reactive_statement_invalid' });
+	assert.equal(compile(counter, {}).metadata.runes, true);
+	assert.equal(compile('<p>a</p>', {}).metadata.runes, false);
+	assert.equal(compile('<p>a</p>', { runes: ({ filename }) => filename === 'A.svelte', filename: 'A.svelte' }).metadata.runes, true);
+	assert.equal(compile('<svelte:options runes={false} />', { runes: true }).metadata.runes, false);
+	assert.equal(compile('<svelte:options runes />', { runes: false }).metadata.runes, true);
 });
 
 test('deep nesting works, up to a point with a clear error', () => {
@@ -90,6 +121,11 @@ test('old syntax becomes new, and what goes wrong is printed', (t) => {
 	assert.match(migrate('<p>{a b}</p>', { filename: 'A.svelte' }).code, /^<!-- @migration-task .*-->\n<p>\{a b\}<\/p>$/s);
 	assert.equal(error.mock.calls[0].arguments[1].code, 'expected_token');
 	assert.match(log.mock.calls[0].arguments[0], /`A\.svelte`/);
+	// As in Svelte, only errors that come after parsing have the short name.
+	const filename = `${process.cwd()}/src/A.svelte`;
+	migrate('<p>{a b}</p>', { filename });
+	migrate('<input bind:value={a + 1}>', { filename });
+	assert.deepEqual(error.mock.calls.slice(1).map((call) => call.arguments[1].filename), [filename, 'src/A.svelte']);
 });
 
 test('works where a simulated browser has replaced the classes of Node', () => {

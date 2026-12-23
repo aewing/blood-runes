@@ -1,4 +1,5 @@
 <script>
+	import Live from '#lib/Live.svelte';
 	import Meta from '#lib/Meta.svelte';
 	import { resolve } from '$app/paths';
 	import Results from '#lib/Results.svelte';
@@ -19,7 +20,9 @@
 	</nav>
 	<main id="content">
 		<article>
-			{@html data.html}
+			{#each data.parts as { example, html }, i (`${data.page.slug} ${i}`)}
+				{#if example}<Live name={example} source={html} component={data.examples[example]} />{:else}{@html html}{/if}
+			{/each}
 			{#if data.benchmark}<Results benchmark={data.benchmark} />{/if}
 		</article>
 		<p class="after">
@@ -32,7 +35,7 @@
 <style>
 	.docs {
 		display: grid;
-		grid-template-columns: 13rem minmax(0, 46rem);
+		grid-template-columns: 13rem minmax(0, 1fr);
 		gap: 2rem 4rem;
 		max-width: 76rem;
 		margin: 0 auto;
@@ -61,6 +64,12 @@
 		color: var(--ink);
 		font-weight: 600;
 		border-color: var(--blood);
+	}
+
+	/* Text has short lines. An example has its source and what it does next to each other. */
+	article > :global(*:not(figure)),
+	.after {
+		max-width: 46rem;
 	}
 
 	article :global {

@@ -1,0 +1,7 @@
+/// How values cross between a Blood component and JavaScript. Every component's program is built with it.
+/// The npm package ships this source, and `npm/src/component.js` is its other side.
+Package {
+    name: "runes.bridge"
+    src: "src"
+    caps: []
+}

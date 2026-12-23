@@ -11,7 +11,8 @@ pub struct Migrated {
 
 pub enum Failure {
   /// The component is not valid. The places are in `source`, which is without some of the styles.
-  Invalid { error: runes.diagnostics.Diagnostic, source: Vec<u8> }
+  /// `is_relative` is whether Svelte has taken the root folder off the file name by then.
+  Invalid { error: runes.diagnostics.Diagnostic, source: Vec<u8>, is_relative: bool }
   /// An error of JavaScript, for things that Svelte's migration does not expect.
   Crashed { kind: str, message: str }
 }
@@ -62,14 +63,15 @@ pub fn migrate(source: [u8], filename: Option<str>, use_ts: bool) -> Migrated {
   let blanked = blank_styles(source, mut styles)
   let failure: Option<Failure> = .None
   let message = ""
-  try { return start(blanked, styles, filename, use_ts)? } catch {
+  let is_relative = false
+  try { return start(blanked, styles, filename, use_ts, mut is_relative)? } catch {
     runes.diagnostics.Diagnostic { code, message: text, start: from, end } => {
       message = text.clone()
       failure = .Some(match code {
         // Svelte has no error for the stylesheets it can't read.
         "css_unsupported" => .Crashed { kind: "RangeError", message: text }
         _ if runes.analyze.is_crash(code) => .Crashed { kind: code, message: text }
-        _ => .Invalid { error: runes.diagnostics.Diagnostic { code, message: text, start: from, end }, source: blanked }
+        _ => .Invalid { error: runes.diagnostics.Diagnostic { code, message: text, start: from, end }, source: blanked, is_relative }
       })
     }
     Stop.Refused(text) => { message = text }
@@ -82,10 +84,13 @@ pub fn migrate(source: [u8], filename: Option<str>, use_ts: bool) -> Migrated {
   Migrated { code, has_task: true, failure }
 }
 
-priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool) -> Migrated fails { runes.diagnostics.Diagnostic, Stop } {
+priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool, mut is_relative: bool) -> Migrated fails { runes.diagnostics.Diagnostic, Stop } {
   let component = runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
   let options = runes.analyze.Options { filename: filename.clone(), experimental_async: true, migrate: true }
-  let a = runes.analyze.analyze(move component, move options)?
+  let early: Vec<runes.diagnostics.Diagnostic> = []
+  let begun = runes.analyze.begin(move component, move options, mut early)?
+  is_relative = true
+  let a = runes.analyze.finish(move begun, mut early)?
   let names: Map<str, str> = Map.new()
   for name in NAMES {
     let made = a.unique(name)

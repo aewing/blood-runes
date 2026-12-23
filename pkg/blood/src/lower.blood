@@ -1,0 +1,605 @@
+namespace runes.blood
+
+// Turns a component with Blood into an ordinary one in JavaScript and a Blood program.
+
+priv fn list_of(kind: ScopeKind) -> Option<u32> {
+  match kind {
+    .Item(list) | .Index(list) => .Some(list)
+    _ => .None
+  }
+}
+
+/// Something in the template that gives names.
+priv struct Scope {
+  kind: ScopeKind
+  names: Vec<str>
+  /// What its value depends on.
+  uses: Uses
+  /// The variables that change when the item changes.
+  roots: u64 = 0
+}
+
+@derive(Copy)
+priv enum ScopeKind {
+  /// The number of the list.
+  Item(u32)
+  Index(u32)
+  Const { pattern: Range, value: Range }
+  /// The names in the condition of an `{#if}`.
+  Condition(Range)
+  /// A parameter of a snippet: its type.
+  Parameter(Range)
+  Event
+}
+
+/// An `{#each}`.
+priv struct List {
+  code: Range
+  pattern: Range
+  walk: Walk
+  /// For a list that is a variable, or part of one.
+  is_place: bool
+  is_range: bool
+}
+
+/// The values of the rows of a list, while they are being collected.
+priv struct Rows {
+  text: Piece
+  count: u32
+  uses: Uses
+  /// Scopes from this one on are inside the list.
+  first_scope: u32
+  list: u32
+}
+
+/// A function that the lowered component has for a value or a list.
+priv struct Getter {
+  /// What it calls, such as `value(3`.
+  call: str
+  uses: Uses
+}
+
+priv struct Replacement { start: u32, end: u32, text: str }
+
+pub struct Lowering {
+  priv code: Code
+  priv holes: Holes
+  priv template: runes.template.Component
+  priv script: Script
+  priv a: Analysis
+  priv scopes: Vec<Scope> = []
+  priv lists: Vec<List> = []
+  priv rows: Option<Rows> = .None
+  priv getters: Vec<Getter> = []
+  priv changes: Vec<Replacement> = []
+  /// The functions of the program, and the arms that call them.
+  priv values: Piece = Piece {}
+  priv value_count: u32 = 0
+  priv runs: Piece = Piece {}
+  priv run_count: u32 = 0
+  /// Functions of JavaScript that the program calls.
+  priv called: Vec<u32> = []
+  /// Whether code that changes the state can also read a derived.
+  priv has_fresh_reads: bool = false
+}
+
+/// What came of a component.
+pub struct Lowered {
+  pub source: Vec<u8>
+  /// Where the parts of `source` are from.
+  pub marks: Vec<runes.sourcemap.Mark>
+  pub program: Vec<u8>
+  pub program_marks: Vec<runes.sourcemap.Mark>
+  /// Made from the program, so another program has another name.
+  pub name: str
+}
+
+/// Whether a component has a script in Blood.
+pub fn is_blood(source: [u8]) -> bool {
+  let at = 0u64
+  loop {
+    at = std.bytes.find(source, at, source.len(), "<")
+    if at >= source.len() { return false }
+    let rest = source[at..]
+    if rest.starts_with("<!--") {
+      at = std.bytes.find(source, at, source.len(), "-->")
+    } else if is_tag(rest, "<script") {
+      let end = tag_end(source, at)
+      if has_blood(source[at..end]) { return true }
+      at = std.bytes.find(source, end, source.len(), "</script")
+    } else { at += 1 }
+  }
+}
+
+pub fn lower(source: [u8]) -> Lowered fails { runes.diagnostics.Diagnostic } {
+  let code = Code { source: source.to_vec() }
+  let holes = find_holes(mut code)?
+  let place = holes.script ?? fail problem(0, 1, "`lang=\"blood\"` can only be on a `<script>` without `module`")
+  let script = read_script(mut code, place.start, place.end)?
+  let template = runes.template.parse(holes.masked, runes.template.ParseOptions {})?
+  if template.options.custom_element is .Some(_) {
+    let node = template.node(template.options.node)
+    fail unsupported(node.start, node.end, "A component with Blood can't be a custom element yet. A JavaScript component can wrap it")
+  }
+  let (looking, changed) = look_ahead(code, holes, script)
+  let a = analyze(code, script, looking, changed)?
+  let l = Lowering { code: move code, holes: move holes, template: move template, script: move script, a: move a }
+  l.has_fresh_reads = l.script.deriveds.len() > 0
+  let root = l.template.fragment
+  visit_fragment(mut l, root, [])?
+  finish(mut l, place)?
+}
+
+/// The functions that the template calls for their value, and the variables that it changes. This is
+/// only a first look, without the names that the template gives.
+priv fn look_ahead(code: Code, holes: Holes, script: Script) -> (Vec<u32>, u64) {
+  let looking: Vec<u32> = []
+  let changed = 0u64
+  for effect in script.effects {
+    let uses = direct_uses(walk(code, script.names, effect.body, []))
+    changed |= uses.changes | uses.may_change
+  }
+  for hole in holes.list {
+    if hole.kind == .Snippet { continue }
+    let uses = direct_uses(walk(code, script.names, hole.code, []))
+    changed |= uses.changes | uses.may_change
+    if arrow_of(code, hole.code) is .Some(_) { continue }
+    for id in uses.functions { looking.push(id) }
+  }
+  (looking, changed)
+}
+
+/// The arrow of `() => …` and `event => …`.
+priv fn arrow_of(code: Code, range: Range) -> Option<u32> {
+  let after = if code.is(range.from, range.to, "(") { code.token(range.from).pair + 1 } else { range.from + 1 }
+  if code.is(after, range.to, "=>") { .Some(after) } else { .None }
+}
+
+priv fn replace(mut l: Lowering, start: u32, end: u32, text: str) { l.changes.push(Replacement { start, end, text: text.clone() }) }
+
+priv fn range_span(l: Lowering, range: Range) -> runes.js.Span { span_of(l.code, range) }
+
+priv fn hole_at(l: Lowering, expression: u32) -> Option<Hole> {
+  let start = l.template.js.node(expression).span.start
+  let id = l.holes.at.lookup(start) ?? return .None
+  .Some(l.holes.list[id.to_u64()])
+}
+
+/// The names around a place in the template.
+priv fn names_of(l: Lowering, locals: Vec<u32>) -> Vec<Local> {
+  let out: Vec<Local> = []
+  for id in locals { for name in l.scopes[id.to_u64()].names { out.push(Local { name: name.clone(), target: .Scope(id) }) } }
+  out
+}
+
+priv fn add_scope(mut l: Lowering, kind: ScopeKind, names: Vec<str>, uses: Uses, roots: u64) -> u32 {
+  l.scopes.push(Scope { kind, names: names.clone(), uses: uses.clone(), roots })
+  l.scopes.len().to_u32() - 1
+}
+
+/// All scopes that code needs, from the outside in.
+priv fn needed(l: Lowering, uses: Uses) -> Vec<u32> {
+  let out: Vec<u32> = uses.scopes.clone()
+  let i = 0u64
+  while i < out.len() {
+    for id in l.scopes[out[i].to_u64()].uses.scopes { if !out.contains(id) { out.push(id) } }
+    i += 1
+  }
+  out.sort()
+  out
+}
+
+/// `uses` and what the scopes in it depend on.
+priv fn with_scopes(l: Lowering, uses: Uses) -> Uses {
+  let out = uses.clone()
+  for id in needed(l, uses) { out.add(l.scopes[id.to_u64()].uses) }
+  out
+}
+
+/// Writes the names that code needs before it can run as a function of its own. Gives how many blocks
+/// are open after it.
+priv fn write_scopes(mut l: Lowering, mut out: Piece, uses: Uses, mut frame: Frame, placed: Vec<u32>) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let ids = needed(l, uses)
+  let lists: Vec<u32> = []
+  for id in ids {
+    if list_of(l.scopes[id.to_u64()].kind) is .Some(list) && !lists.contains(list) {
+      lists.push(list)
+      out.add("  let runes_i$list = runes.bridge.index(runes_in, mut runes_at)\n")
+    }
+  }
+  for id in ids {
+    if l.scopes[id.to_u64()].kind is .Parameter(ty) { write_take(l, mut out, l.scopes[id.to_u64()].names[0], ty) }
+  }
+  // Nothing has changed yet, so these can read everything as it is.
+  let is_changing = frame.mode == .Changing
+  if is_changing {
+    let all = Uses {}
+    for id in ids { all.add(l.scopes[id.to_u64()].uses) }
+    write_fresh(l, mut out, all)
+    frame.mode = .Reading
+  }
+  defer frame.mode = if is_changing { .Changing } else { .Reading }
+  let open = 0u32
+  for id in ids {
+    let kind = l.scopes[id.to_u64()].kind
+    match kind {
+      .Item(list) => {
+        if placed.contains(id) { continue }
+        let item = l.lists[list.to_u64()].clone()
+        out.add("  let ")
+        write_pattern(l, mut out, item.pattern)
+        out.add(if item.is_range { " = [runes_v for runes_v in (" } else { " = (" })
+        write_code(mut l, mut out, item.code, item.walk, mut frame)?
+        out.add(if item.is_range { ")][runes_i$list]" } else { ")[runes_i$list]" })
+        out.add(if is_changing && !item.is_range { ".clone()\n" } else { "\n" })
+      }
+      .Index(list) => out.add("  let ${l.scopes[id.to_u64()].names[0]} = runes_i$list\n")
+      .Const { pattern, value } => {
+        let walked = walk_in(l, value, l.scopes[id.to_u64()].uses.scopes)
+        out.add("  let ")
+        write_pattern(l, mut out, pattern)
+        out.add(" = ")
+        write_code(mut l, mut out, value, walked, mut frame)?
+        out.add(if is_changing && is_place(walked, value) { ".clone()\n" } else { "\n" })
+      }
+      .Condition(range) => {
+        let (walked, _) = walk_condition(l.code, l.script.names, range, names_of(l, l.scopes[id.to_u64()].uses.scopes))
+        out.add("  if ")
+        write_code(mut l, mut out, range, walked, mut frame)?
+        out.add(" {\n")
+        if is_changing { for name in l.scopes[id.to_u64()].names { out.add("  let $name = $name.clone()\n") } }
+        open += 1
+      }
+      .Parameter(_) | .Event => {}
+    }
+  }
+  open
+}
+
+priv fn walk_in(l: Lowering, range: Range, locals: Vec<u32>) -> Walk {
+  let sorted = locals.clone()
+  sorted.sort()
+  walk_value(l.code, l.script.names, range, names_of(l, sorted))
+}
+
+/// Takes a value from JavaScript, and says which one it was if it has the wrong type.
+priv fn write_take(l: Lowering, mut out: Piece, name: str, ty: Range) {
+  let span = range_span(l, ty)
+  out.add("  let $name: ")
+  out.take(l.code.source, span.start, span.end)
+  out.add(" = try { runes.bridge.take(runes_in, mut runes_at)? } catch { runes.bridge.Mismatch { want } => fail runes.bridge.Mismatch { want: \"`$name` to be $$want\" } }\n")
+}
+
+priv fn write_pattern(l: Lowering, mut out: Piece, pattern: Range) {
+  let span = range_span(l, pattern)
+  out.take(l.code.source, span.start, span.end)
+}
+
+/// Gives JavaScript for the value of an expression in the template.
+priv fn value(mut l: Lowering, hole: Hole, locals: Vec<u32>) -> str fails { runes.diagnostics.Diagnostic } {
+  let range = hole.code
+  if arrow_of(l.code, range) is .Some(_) {
+    let span = range_span(l, range)
+    fail problem(span.start.to_u64(), span.end.to_u64(), "A function can't be a value in Blood. It can be the handler of an event, or a callback of a component")
+  }
+  if javascript_literal(l.code, range) is .Some(text) { return text }
+  let walked = walk_value(l.code, l.script.names, range, names_of(l, locals))
+  if range.to == range.from + 1 && walked.mentions.len() == 1 {
+    match walked.mentions[0].target {
+      .Foreign(id) => return "b$$f$id"
+      .Outside(id) if l.script.outsides[id.to_u64()].prop is .Some(_) => return "b$$c$id"
+      .Outside(_) => return l.code.text(range.from)
+      _ => {}
+    }
+  }
+  value_of(mut l, range, walked)?
+}
+
+/// The function of the bridge for a value. A list written as `[a, b]` has another type than a `Vec`.
+priv fn put_name(code: Code, range: Range) -> str {
+  let is_list = code.is(range.from, range.to, "[") && code.token(range.from).pair + 1 == range.to
+  if is_list && find(code, range.from + 1, range.to - 1, ["for"]) >= range.to - 1 { "put_all" } else { "put" }
+}
+
+priv fn value_of(mut l: Lowering, range: Range, walked: Walk) -> str fails { runes.diagnostics.Diagnostic } {
+  check_reading(l.code, l.script, l.a, walked, "the template")?
+  let uses = direct_uses(walked)
+  let put = put_name(l.code, range)
+  let frame = Frame { mode: .Reading }
+  if in_row(l, uses) {
+    let piece = Piece {}
+    piece.add("  runes.bridge.$put(")
+    write_code(mut l, mut piece, range, walked, mut frame)?
+    piece.add(", mut runes_out)\n")
+    return slot(mut l, piece, uses)
+  }
+  let id = l.value_count
+  l.value_count += 1
+  let piece = Piece {}
+  start_value(mut l, mut piece, id, uses)
+  let open = write_scopes(mut l, mut piece, uses, mut frame, [])?
+  piece.add("  runes.bridge.$put(")
+  write_code(mut l, mut piece, range, walked, mut frame)?
+  piece.add(", mut runes_out)\n")
+  for _ in 0..open { piece.add("  } else { runes_out.skip(1) }\n") }
+  piece.add("}\n\n")
+  l.values.append(piece)
+  getter(mut l, "value($id", uses)
+}
+
+/// Whether a value can be one of the row that is being collected. One that needs the parameter of a
+/// snippet inside it can't.
+priv fn in_row(l: Lowering, uses: Uses) -> bool {
+  let rows = l.rows ?? return false
+  for id in needed(l, uses) { if id >= rows.first_scope && l.scopes[id.to_u64()].kind is .Parameter(_) { return false } }
+  true
+}
+
+/// Adds a value to the row, and gives where JavaScript finds it.
+priv fn slot(mut l: Lowering, piece: Piece, uses: Uses) -> str {
+  let .Some(rows) = std.mem.take(mut l.rows) else { return "" }
+  rows.text.append(piece)
+  rows.count += 1
+  rows.uses.add(uses)
+  let text = "r$$${rows.list}[${rows.count}]"
+  l.rows = .Some(rows)
+  text
+}
+
+priv fn start_value(mut l: Lowering, mut piece: Piece, id: u32, uses: Uses) {
+  piece.add("priv fn runes_value_$id(mut runes_s: RunesState, runes_in: [u8], mut runes_at: u64, mut runes_out: runes.bridge.Out) fails { runes.bridge.Mismatch } {\n")
+  write_fresh(l, mut piece, with_scopes(l, uses))
+}
+
+/// Brings the deriveds up to date that code reads as if they were variables.
+priv fn write_fresh(l: Lowering, mut piece: Piece, uses: Uses) {
+  let deriveds = l.a.deriveds_of(uses)
+  for id in l.a.order { if deriveds & bit(id) != 0 { piece.add("  let _ = runes_fresh_$id(mut runes_s)\n") } }
+}
+
+/// JavaScript that calls a getter for a value or a list with the rows and parameters it needs.
+priv fn getter(mut l: Lowering, call: str, uses: Uses) -> str {
+  let id = l.getters.len()
+  let (rows, parameters) = path_of(l, uses)
+  l.getters.push(Getter { call: call.clone(), uses: with_scopes(l, uses) })
+  if parameters != "[]" { "b$$$id($rows, $parameters)" } else if rows != "[]" { "b$$$id($rows)" } else { "b$$$id()" }
+}
+
+/// The rows and the parameters of snippets that code needs, as JavaScript arrays.
+priv fn path_of(l: Lowering, uses: Uses) -> (str, str) {
+  let rows: Vec<str> = []
+  let parameters: Vec<str> = []
+  for id in needed(l, uses) {
+    match l.scopes[id.to_u64()].kind {
+      .Item(list) | .Index(list) => {
+        let row = "r$$$list[0]"
+        if !rows.contains(row) { rows.push(row) }
+      }
+      .Parameter(_) => parameters.push("p$$$id")
+      _ => {}
+    }
+  }
+  ("[${std.text.join(rows, ", ")}]", "[${std.text.join(parameters, ", ")}]")
+}
+
+// Handlers
+
+/// JavaScript for a function that runs Blood: an arrow, or the name of a function. `None` if the code is
+/// neither.
+priv fn handler(mut l: Lowering, hole: Hole, locals: Vec<u32>, is_event: bool) -> Option<str> fails { runes.diagnostics.Diagnostic } {
+  let range = hole.code
+  let span = range_span(l, range)
+  if arrow_of(l.code, range) is .Some(arrow) {
+    let body = l.code.trim(Range { from: arrow + 1, to: range.to })
+    if body.is_empty() { fail problem(span.start.to_u64(), span.end.to_u64(), "This function does nothing") }
+    if l.code.is(body.from, body.to, "{") && l.code.token(body.from).pair + 1 == body.to { body = l.code.trim(Range { from: body.from + 1, to: body.to - 1 }) }
+    let from = range.from
+    let to = arrow
+    if l.code.is(from, to, "(") {
+      from += 1
+      to -= 1
+    }
+    let names = names_of(l, locals)
+    let types: Vec<(str, Range)> = []
+    let event: Option<u32> = .None
+    let i = from
+    while i < to {
+      let next = find(l.code, i, to, [","])
+      let colon = find(l.code, i, next, [":"])
+      let name = l.code.text(i)
+      if colon < next {
+        types.push((name.clone(), l.code.trim(Range { from: colon + 1, to: next })))
+        names.push(Local { name: name.clone(), target: .Own })
+      } else if is_event && event is .None && types.is_empty() {
+        let id = add_scope(mut l, .Event, [name.clone()], Uses {}, 0)
+        event = .Some(id)
+        names.push(Local { name, target: .Scope(id) })
+      } else {
+        let token = l.code.token(i)
+        fail problem(token.start.to_u64(), token.end.to_u64(), "This parameter needs a type, such as `($name: i64) => …`")
+      }
+      i = next + 1
+    }
+    if body.is_empty() { return .Some("() => {}") }
+    let walked = walk(l.code, l.script.names, body, names)
+    return .Some(run(mut l, body, walked, types, event)?)
+  }
+  if range.to != range.from + 1 { return .None }
+  let walked = walk_value(l.code, l.script.names, range, names_of(l, locals))
+  if walked.mentions.len() != 1 { return .None }
+  match walked.mentions[0].target {
+    .Outside(id) => .Some(if l.script.outsides[id.to_u64()].prop is .Some(_) { "b$$c$id" } else { l.code.text(range.from) })
+    .Function(id) => {
+      let function = l.script.functions[id.to_u64()].clone()
+      let count = function.parameters.len()
+      if is_event && count > 0 {
+        fail problem(span.start.to_u64(), span.end.to_u64(), "`${function.name}` has parameters. Say what they are, as in `(event) => ${function.name}(event.key)`")
+      }
+      let out = Piece {}
+      let number = start_run(mut l, mut out)
+      let names: Vec<str> = []
+      for i in 0..count {
+        let name = function.parameters[i].name
+        out.add("  let runes_p$i: ${function.parameters[i].ty} = try { runes.bridge.take(runes_in, mut runes_at)? } catch { runes.bridge.Mismatch { want } => fail runes.bridge.Mismatch { want: \"`$name` to be $$want\" } }\n")
+        let convention = if l.code.is(function.open + 1, l.code.token(function.open).pair, "mut") { "mut " } else { "" }
+        names.push("$convention${"runes_p$i"}")
+      }
+      let uses = l.a.function_uses[id.to_u64()]
+      if l.a.changing[id.to_u64()] { names = with_first(names, "mut runes_s") } else if uses.roots != 0 || uses.deriveds != 0 {
+        write_fresh(l, mut out, uses)
+        names = with_first(names, "runes_s")
+      }
+      out.add("  ")
+      out.add_for(span.start, "${function.name}(${std.text.join(names, ", ")})")
+      end_run(mut l, mut out, 0)
+      .Some(call_run(number, "[]", "[]", count))
+    }
+    _ => .None
+  }
+}
+
+priv fn with_first(list: Vec<str>, first: str) -> Vec<str> {
+  let out: Vec<str> = [first.clone()]
+  for item in list { out.push(item.clone()) }
+  out
+}
+
+priv fn start_run(mut l: Lowering, mut out: Piece) -> u32 {
+  let id = l.run_count
+  l.run_count += 1
+  out.add("priv fn runes_run_$id(mut runes_s: RunesState, runes_in: [u8], mut runes_at: u64) fails { runes.bridge.Mismatch } {\n")
+  id
+}
+
+priv fn end_run(mut l: Lowering, mut out: Piece, open: u32) {
+  // what the code gives is not used
+  out.add("\n  return\n")
+  for _ in 0..open { out.add("  }\n") }
+  out.add("}\n\n")
+  l.runs.append(out)
+}
+
+priv fn call_run(id: u32, rows: str, parameters: str, count: u64) -> str {
+  let names = std.text.join(["a$i" for i in 0..count], ", ")
+  let values = if count > 0 { "[$names]" } else { parameters.clone() }
+  let rest = if values != "[]" { ", $rows, $values" } else if rows != "[]" { ", $rows" } else { "" }
+  "($names) => b$$.run($id$rest)"
+}
+
+/// JavaScript for a function that runs `body`.
+priv fn run(mut l: Lowering, body: Range, walked: Walk, types: Vec<(str, Range)>, event: Option<u32>) -> str fails { runes.diagnostics.Diagnostic } {
+  let uses = direct_uses(walked)
+  let frame = Frame { mode: .Changing }
+  if event is .Some(id) { frame.bindings.insert(id, .Event) }
+  let placed = place_items(l, walked, mut frame)?
+  // The code is written first, because it says what it reads of the event.
+  let code = Piece {}
+  write_code(mut l, mut code, body, walked, mut frame)?
+  let out = Piece {}
+  let id = start_run(mut l, mut out)
+  let scopes = Piece {}
+  let open = write_scopes(mut l, mut scopes, uses, mut frame, placed)?
+  // rows come first, then the parameters of snippets, then those of the function
+  out.append(scopes)
+  for (name, ty) in types { write_take(l, mut out, name, ty) }
+  for i in 0..frame.event.len() { out.add("  let runes_e$i: ${frame.event[i].1} = runes.bridge.take(runes_in, mut runes_at)?\n") }
+  out.add("  ")
+  out.append(code)
+  end_run(mut l, mut out, open)
+  let (rows, parameters) = path_of(l, uses)
+  if event is .None && types.is_empty() { return call_run(id, rows, parameters, 0) }
+  let names: Vec<str> = []
+  let values: Vec<str> = if parameters == "[]" { [] } else { [parameters[1..parameters.len() - 1].clone()] }
+  if event is .Some(_) { names.push("e") }
+  for i in 0..types.len() {
+    names.push("a$i")
+    values.push("a$i")
+  }
+  for item in frame.event { values.push("e.${item.0}") }
+  let last = if event is .Some(_) { ", e" } else { "" }
+  "(${std.text.join(names, ", ")}) => b$$.run($id, $rows, [${std.text.join(values, ", ")}]$last)"
+}
+
+/// Finds the items that the code changes. Those are written as their place in the list. Gives their scopes.
+priv fn place_items(l: Lowering, walked: Walk, mut frame: Frame) -> Vec<u32> fails { runes.diagnostics.Diagnostic } {
+  let out: Vec<u32> = []
+  for mention in walked.mentions {
+    let .Scope(id) = mention.target else { continue }
+    if mention.change != .Yes || out.contains(id) { continue }
+    let token = l.code.token(mention.token)
+    let text = item_place(l, id) ?? fail unsupported(token.start, token.end, "`${l.code.text(mention.token)}` can't change here. The item of a list can, if the `{#each}` goes through a variable")
+    frame.bindings.insert(id, .Place(text))
+    out.push(id)
+  }
+  out
+}
+
+/// `runes_s.items[runes_i3]`
+priv fn item_place(l: Lowering, scope: u32) -> Option<str> {
+  let .Item(id) = l.scopes[scope.to_u64()].kind else { return .None }
+  let list = l.lists[id.to_u64()]
+  if !list.is_place || l.scopes[scope.to_u64()].names.len() != 1 || list.pattern.to != list.pattern.from + 1 { return .None }
+  let mention = list.walk.mentions[0]
+  let base = match mention.target {
+    .Root(_) => "runes_s.${l.code.text(mention.token)}"
+    .Scope(outer) => item_place(l, outer) ?? return .None
+    _ => return .None
+  }
+  let rest = if mention.end > mention.token + 1 { std.text.from_utf8_lossy(l.code.source_of(Range { from: mention.token + 1, to: mention.end })) } else { "" }
+  .Some("$base$rest[runes_i$id]")
+}
+
+// Bindings
+
+/// Notes that something in the template changes these variables.
+priv fn note_change(mut l: Lowering, roots: u64, span: runes.js.Span) fails { runes.diagnostics.Diagnostic } {
+  l.a.changed |= roots
+  for i in 0..l.script.roots.len() {
+    let root = l.script.roots[i]
+    if roots & bit(i.to_u32()) == 0 || root.kind != .Variable { continue }
+    fail problem(span.start.to_u64(), span.end.to_u64(), "This changes `${root.name}`, and the template would not notice. Make it `let ${root.name}: ${root.ty} = $$state(…)`")
+  }
+}
+
+priv fn is_read_only(name: str) -> bool {
+  let i = runes.analyze.bindable(name) ?? return false
+  !runes.analyze.BINDABLE[i].bidirectional
+}
+
+/// `bind:value={place}` as a pair of functions.
+priv fn binding(mut l: Lowering, hole: Hole, locals: Vec<u32>, name: str, is_element: bool) -> str fails { runes.diagnostics.Diagnostic } {
+  let range = hole.code
+  let span = range_span(l, range)
+  let walked = walk_value(l.code, l.script.names, range, names_of(l, locals))
+  if !is_place(walked, range) || walked.mentions[0].target is .Derived(_) {
+    fail problem(span.start.to_u64(), span.end.to_u64(), "Only a variable, or a part of one, can be bound")
+  }
+  let mention = walked.mentions[0]
+  let is_read_only = is_element && is_read_only(name)
+  let get = if is_read_only { "null" } else { "() => ${value_of(mut l, range, walked)?}" }
+  let uses = direct_uses(walked)
+  let changing = Walk { mentions: [Mention { change: .Yes, ..item } for item in walked.mentions], statements: walked.statements.clone() }
+  let frame = Frame { mode: .Changing }
+  let placed = place_items(l, Walk { mentions: [changing.mentions[0]] }, mut frame)?
+  let roots = match mention.target {
+    .Root(id) => bit(id)
+    .Scope(id) => l.scopes[id.to_u64()].roots
+    _ => 0
+  }
+  note_change(mut l, roots, span)?
+  let out = Piece {}
+  let id = start_run(mut l, mut out)
+  write_fresh(l, mut out, with_scopes(l, uses))
+  let open = write_scopes(mut l, mut out, uses, mut frame, placed)?
+  let target = Piece {}
+  // without the note that something changes, which comes after it here
+  frame.mode = .Reading
+  write_code(mut l, mut target, range, walked, mut frame)?
+  out.add("  ")
+  out.append(target)
+  out.add(" = runes.bridge.take(runes_in, mut runes_at)?\n  runes_s.runes_dirty |= ${hex(roots)}\n  runes_s.runes_stale |= ${hex(l.a.stale_after(roots))}")
+  end_run(mut l, mut out, open)
+  let (rows, parameters) = path_of(l, uses)
+  let values = if parameters == "[]" { "[v]" } else { "[${parameters[1..parameters.len() - 1]}, v]" }
+  "$get, (v) => b$$.${if is_element { "bind" } else { "run" }}($id, $rows, $values)"
+}

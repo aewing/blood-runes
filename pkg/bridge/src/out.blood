@@ -1,0 +1,189 @@
+namespace runes.bridge
+
+// A value is a tag and what belongs to it, little-endian and without padding. Texts are only lengths
+// here, in UTF-16 units: their bytes are together at the end, so that JavaScript decodes them at once.
+pub const UNDEFINED: u8 = 0
+pub const FALSE: u8 = 1
+pub const TRUE: u8 = 2
+/// An `i32`.
+pub const INT: u8 = 3
+/// An `f64`.
+pub const FLOAT: u8 = 4
+pub const TEXT: u8 = 5
+/// A count and that many values.
+pub const LIST: u8 = 6
+/// A count and that many names, as texts without a tag, each with a value.
+pub const OBJECT: u8 = 7
+/// An `i64` or a `u64` that a JavaScript number can't hold exactly.
+pub const BIG_INT: u8 = 8
+pub const BIG_UINT: u8 = 9
+/// A count of rows, the count of values in each, and the values.
+pub const ROWS: u8 = 10
+/// Added to the count of values in each row: the first one is the key.
+pub const KEYED: u32 = 0x8000_0000
+/// Instead of an answer: a text that says why there is none.
+pub const PROBLEM: u8 = 255
+
+priv const MAX_SAFE: i64 = 9007199254740991
+
+/// What a call answers.
+pub struct Out {
+  priv head: std.bytes.Bytes
+  priv text: std.bytes.Bytes
+}
+
+pub fn Out.new() -> Out {
+  let out = Out { head: std.bytes.Bytes.new(), text: std.bytes.Bytes.new() }
+  out.clear()
+  out
+}
+
+pub fn Out.clear(mut out: Out) {
+  out.head.clear()
+  out.text.clear()
+  // where the text starts, which `write_to` fills in
+  out.head.push_u32_le(0)
+}
+
+pub fn Out.byte(mut out: Out, value: u8) { out.head.push_byte(value) }
+
+pub fn Out.word(mut out: Out, value: u32) { out.head.push_u32_le(value) }
+
+/// Keeps room for a count that is not known yet, and says where it is.
+pub fn Out.hold(mut out: Out) -> u64 {
+  out.head.push_u32_le(0)
+  out.head.len() - 4
+}
+
+pub fn Out.set_word(mut out: Out, at: u64, value: u32) { out.head.put_u32_le(at, value) }
+
+/// A text without its tag.
+pub fn Out.name(mut out: Out, text: str) {
+  out.head.push_u32_le(utf16_length(text).to_u32())
+  out.text.push_str(text)
+}
+
+/// `count` values that are not there, for a branch that is not shown.
+pub fn Out.skip(mut out: Out, count: u64) { for _ in 0..count { out.head.push_byte(UNDEFINED) } }
+
+/// Adds what another one has.
+pub fn Out.append(mut out: Out, other: Out) {
+  out.head.push_bytes(other.head.view_of()[4..])
+  out.text.push_bytes(other.text.view_of())
+}
+
+/// Drops the answer so far, and gives a reason instead.
+pub fn Out.problem(mut out: Out, reason: str) {
+  out.clear()
+  out.byte(PROBLEM)
+  out.name(reason)
+}
+
+/// Copies the answer into `target` if it fits, and says how much room it needs.
+pub fn Out.write_to(mut out: Out, mut target: [u8]) -> u32 {
+  let middle = out.head.len()
+  let size = middle + out.text.len()
+  if size <= target.len() {
+    out.head.put_u32_le(0, middle.to_u32())
+    let _ = std.slice.copy_bytes(mut target[0..middle], out.head.view_of())
+    let _ = std.slice.copy_bytes(mut target[middle..size], out.text.view_of())
+  }
+  size.to_u32()
+}
+
+priv fn utf16_length(text: [u8]) -> u64 {
+  if std.bytes.is_ascii(text) { return text.len() }
+  let units = 0u64
+  for byte in text {
+    if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2 } else { 1 } }
+  }
+  units
+}
+
+/// A type whose values can go to JavaScript.
+pub trait Put {
+  fn put(value: Self, mut out: Out)
+}
+
+pub fn put<T: Put>(value: T, mut out: Out) { T.put(value, mut out) }
+
+/// For a list written as `[a, b]`, whose type has its length in it.
+pub fn put_all<T: Put>(values: [T], mut out: Out) {
+  out.byte(LIST)
+  out.word(values.len().to_u32())
+  for value in values { T.put(value, mut out) }
+}
+
+priv fn put_float(value: f64, mut out: Out) {
+  out.byte(FLOAT)
+  out.head.push_u64_le(value.to_bits())
+}
+
+priv fn put_small(value: i32, mut out: Out) {
+  out.byte(INT)
+  out.head.push_u32_le(value.to_u32())
+}
+
+impl Put for i64 {
+  fn put(value: i64, mut out: Out) {
+    if value >= -0x8000_0000 && value <= 0x7fff_ffff {
+      put_small(value.to_i32(), mut out)
+    } else if value >= -MAX_SAFE && value <= MAX_SAFE {
+      put_float(value.to_f64(), mut out)
+    } else {
+      out.byte(BIG_INT)
+      out.head.push_u64_le(value.to_u64())
+    }
+  }
+}
+
+impl Put for u64 {
+  fn put(value: u64, mut out: Out) {
+    if value <= MAX_SAFE.to_u64() { return put(value.to_i64(), mut out) }
+    out.byte(BIG_UINT)
+    out.head.push_u64_le(value)
+  }
+}
+
+impl Put for i32 { fn put(value: i32, mut out: Out) { put_small(value, mut out) } }
+impl Put for i16 { fn put(value: i16, mut out: Out) { put_small(value.to_i32(), mut out) } }
+impl Put for i8 { fn put(value: i8, mut out: Out) { put_small(value.to_i32(), mut out) } }
+impl Put for u32 { fn put(value: u32, mut out: Out) { put(value.to_i64(), mut out) } }
+impl Put for u16 { fn put(value: u16, mut out: Out) { put_small(value.to_i32(), mut out) } }
+impl Put for u8 { fn put(value: u8, mut out: Out) { put_small(value.to_i32(), mut out) } }
+impl Put for f64 { fn put(value: f64, mut out: Out) { put_float(value, mut out) } }
+impl Put for f32 { fn put(value: f32, mut out: Out) { put_float(value.to_f64(), mut out) } }
+impl Put for bool { fn put(value: bool, mut out: Out) { out.byte(if value { TRUE } else { FALSE }) } }
+
+impl Put for str {
+  fn put(value: str, mut out: Out) {
+    out.byte(TEXT)
+    out.name(value)
+  }
+}
+
+impl<T: Put> Put for Option<T> {
+  fn put(value: Option<T>, mut out: Out) { if value is .Some(inner) { T.put(inner, mut out) } else { out.byte(UNDEFINED) } }
+}
+
+impl<T: Put> Put for Vec<T> { fn put(value: Vec<T>, mut out: Out) { put_all(value.view_of(), mut out) } }
+impl<T: Put> Put for [T] { fn put(value: [T], mut out: Out) { put_all(value, mut out) } }
+
+impl<A: Put, B: Put> Put for (A, B) {
+  fn put(value: (A, B), mut out: Out) {
+    out.byte(LIST)
+    out.word(2)
+    A.put(value.0, mut out)
+    B.put(value.1, mut out)
+  }
+}
+
+impl<A: Put, B: Put, C: Put> Put for (A, B, C) {
+  fn put(value: (A, B, C), mut out: Out) {
+    out.byte(LIST)
+    out.word(3)
+    A.put(value.0, mut out)
+    B.put(value.1, mut out)
+    C.put(value.2, mut out)
+  }
+}

@@ -1,7 +1,9 @@
 // Compares the JavaScript that we compile components to, and its source map, with what Svelte does.
-// usage: node tests/output.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase (client|server)[-dev|-sync|-element|-renderer|-options|-module]] [--show N] [--sample N] [--known N] [--list] [--javascript]
+// usage: node tests/output.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase (client|server)[-legacy][-dev|-sync|-element|-renderer|-options|-module]] [--show N] [--sample N] [--known N] [--list] [--javascript]
 // `client-options` turns on all options that only change the output, and `client-module` compiles
-// JavaScript files, as for `.svelte.js`. Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file,
+// JavaScript files, as for `.svelte.js`. With `-legacy` each component
+// shows if it has runes, and `accessors` and `immutable` are among the options of `-options`. Without it,
+// Svelte runs with `runes: true`. --sample takes every Nth file,
 // --list prints only the names of the files that differ, and --javascript leaves out files with
 // TypeScript. The results stay in out/PHASE.
 import { spawnSync } from 'node:child_process';
@@ -28,6 +30,7 @@ const known = +option('--known', 0);
 const list = flag('--list');
 const javascript = flag('--javascript');
 const is_module = phase.endsWith('-module');
+const is_legacy = phase.includes('-legacy');
 const [svelte, ...inputs] = args;
 const { compile, compileModule } = await import(pathToFileURL(path.join(path.resolve(svelte), 'src/compiler/index.js')));
 
@@ -42,10 +45,10 @@ const add = (file) => {
 	}
 };
 inputs.forEach(add);
-// Loose mode is for editors, and they don't compile. Files that ask for legacy mode are left out too.
+// Loose mode is for editors, and they don't compile. Without `-legacy`, files that ask for legacy mode are left out too.
 const is_wanted = (file) => {
 	const source = fs.readFileSync(file, 'utf8');
-	return !file.includes('/loose-') && !file.includes('/_output/') && !/<svelte:options[^>]* runes=\{false\}/.test(source) && !(javascript && /lang=["']?ts/.test(source));
+	return !file.includes('/loose-') && !file.includes('/_output/') && (is_legacy || !/<svelte:options[^>]* runes=\{false\}/.test(source)) && !(javascript && /lang=["']?ts/.test(source));
 };
 files = files.filter(is_wanted).sort().filter((_, i) => i % sample === 0);
 
@@ -55,12 +58,13 @@ await runPhase(phase, files, out);
 
 const generate = phase.startsWith('server') ? 'server' : 'client';
 const options = { dev: phase.endsWith('-dev'), generate, experimental: { async: !phase.endsWith('-sync') } };
-if (!is_module) options.runes = true;
+if (!is_module && !is_legacy) options.runes = true;
 if (phase.endsWith('-element')) options.customElement = true;
 if (phase.endsWith('-renderer')) options.experimental.customRenderer = 'renderer';
 if (phase.endsWith('-options')) {
 	Object.assign(options, { css: 'injected', hmr: true, preserveComments: true, preserveWhitespace: true, fragments: 'tree', discloseVersion: false });
 	options.compatibility = { componentApi: 4 };
+	if (is_legacy) Object.assign(options, { accessors: true, immutable: true });
 }
 /** One line for each segment of a source map, with the code and the source that start there. */
 function describe(mappings, code, source) {

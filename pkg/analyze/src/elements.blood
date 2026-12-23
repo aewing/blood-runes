@@ -34,7 +34,8 @@ priv fn visit_element(mut a: Analysis, id: u32, element: runes.template.Element,
       let binding = find_binding(a, s.scope, if dot is .Some(end) { name[..end] } else { name })
       let metadata = metadata_of(mut a, id).to_u64()
       if binding != NONE {
-        if dot is .Some(_) || a.scopes.bindings[binding.to_u64()].kind != .Normal {
+        // In legacy mode only `<svelte:component>` can change.
+        if !a.legacy.active && (dot is .Some(_) || a.scopes.bindings[binding.to_u64()].kind != .Normal) {
           let _ = a.dynamic_renderers.insert(id)
           a.expressions[metadata].has_state = true
         }
@@ -443,6 +444,7 @@ priv fn visit_regular(mut a: Analysis, id: u32, element: runes.template.Element,
   a.elements.push(id)
   let current = element
   if name[..].eq("textarea") && !has_custom_renderer(a) { current = move_text_into_value(mut a, id, element)? }
+  if name[..].eq("select") && a.legacy.active { note_indirect(mut a, current, s.scope) }
   let data = ElementData {}
   let first = a.component.first(current.fragment)
   if name[..].eq("option") && first != NONE && a.component.node(first).next == NONE && a.data(first) is .ExpressionTag { expression } {

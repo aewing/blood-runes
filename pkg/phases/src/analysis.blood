@@ -139,6 +139,7 @@ priv fn analysis(source: [u8], move options: runes.analyze.Options, is_module: b
   d.out.push("\n")
   for i in 1..a.component.nodes.len() { dump_node(mut a, mut d, i.to_u32()) }
   dump_script(a, mut d)
+  dump_legacy(a, mut d)
   for warning in a.warnings {
     d.out.push("warning ${warning.code} ${if warning.start == runes.js.NOWHERE { "-" } else { "${d.offsets[warning.start.to_u64()]}:${d.offsets[warning.end.to_u64()]}" }} ${warning.message.replace("\n", " ")}\n")
   }
@@ -209,6 +210,39 @@ priv fn dump_node(mut a: runes.analyze.Analysis, mut d: Dump, id: u32) {
     }
   }
   d.out.push("\n")
+}
+
+/// What only legacy mode has. With runes there is nothing to write.
+priv fn dump_legacy(a: runes.analyze.Analysis, mut d: Dump) {
+  if !a.legacy.active { return }
+  d.out.push("legacy")
+  if a.legacy.maybe_runes { d.out.push(" maybe-runes") }
+  if a.legacy.uses_props { d.out.push(" uses-props") }
+  if a.legacy.uses_rest_props { d.out.push(" uses-rest") }
+  if a.legacy.accessors { d.out.push(" accessors") }
+  if a.legacy.immutable { d.out.push(" immutable") }
+  d.out.push("\n")
+  for i in 0..a.legacy.statements.len() {
+    d.out.push("statement $i ${position(a, d, .Js(a.legacy.statements[i].node))} sets")
+    for binding in a.legacy.statements[i].assignments { d.out.push(" ${binding_name(a, d, binding)}") }
+    d.out.push(" needs")
+    for binding in a.legacy.statements[i].dependencies { d.out.push(" ${binding_name(a, d, binding)}") }
+    d.out.push("\n")
+  }
+  for id in a.legacy.list_sources.keys() {
+    let found = a.legacy.list_sources.get_cloned(id) ?? []
+    if found.is_empty() { continue }
+    d.out.push("list ${label(a, d, .Template(id))} from")
+    for binding in found { d.out.push(" ${binding_name(a, d, binding)}") }
+    d.out.push("\n")
+  }
+  for binding in a.legacy.indirect.keys() {
+    let found = a.legacy.indirect.get_cloned(binding) ?? []
+    if found.is_empty() { continue }
+    d.out.push("changes of ${binding_name(a, d, binding)} reach")
+    for other in found { d.out.push(" ${binding_name(a, d, other)}") }
+    d.out.push("\n")
+  }
 }
 
 /// What there is to know about the scripts.

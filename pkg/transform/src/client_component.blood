@@ -148,6 +148,8 @@ pub fn Context.client_component_tag(mut c: Context, id: u32, element: runes.temp
   let snippets = c.new_list()
   let slots = c.component_slots(id, element, is_slotted, has_children_prop, snippets, lets, inside, mut groups, s)
   if !slots.is_empty() { push_prop(mut groups, c.init("$$$$slots", c.object(slots))) }
+  let has_bindings = attributes.any({ item => c.data(item) is .Directive(directive) && directive.kind == .Bind })
+  if c.is_legacy() && has_bindings { push_prop(mut groups, c.init("$$$$legacy", c.boolean(true))) }
   call.props = c.component_props(groups)
   if is_dynamic { call.name = variable.clone() }
   if element.kind != .SvelteSelf { c.check_blockers(memoizer, c.meta(id)) }
@@ -332,7 +334,7 @@ pub fn Context.bind_prop(
     push_prop(mut groups, c.get(key, [c.return_(c.call_of(get, []))]))
     return push_prop(mut groups, c.set(key, [c.stmt(c.call_of(set, [c.id("$$$$value")]))]))
   }
-  if c.dev() && c.kind(expression) is .Member | .Index && !c.is_ignored(component, "binding_property_non_reactive") {
+  if c.dev() && !c.is_legacy() && c.kind(expression) is .Member | .Index && !c.is_ignored(component, "binding_property_non_reactive") {
     c.validate_binding(item, directive, expression, s)
   }
   if is_this { return }

@@ -1,0 +1,516 @@
+namespace runes.blood
+
+// Puts the two results together: the Blood program, and the component that uses it.
+
+priv fn is_scalar(ty: str) -> bool {
+  match ty {
+    "bool" | "str" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => true
+    _ => false
+  }
+}
+
+/// Whether we compare the variable with its last value, so that setting the same one again is no change.
+priv fn is_compared(l: Lowering, id: u64) -> bool {
+  let root = l.script.roots[id]
+  root.kind != .Variable && is_scalar(root.ty) && l.a.changed & bit(id.to_u32()) != 0
+}
+
+priv fn finish(mut l: Lowering, place: runes.js.Span) -> Lowered fails { runes.diagnostics.Diagnostic } {
+  let component = write_component(mut l)?
+  let program = write_program(mut l)?
+  let hash = std.hash.blake3(program.text)
+  let name = ""
+  for i in 0..8u64 { name.push(hex_byte(hash[i])) }
+
+  let source = l.code.source.clone()
+  let edits: Vec<Edit> = [Edit { at: change.start, skip: change.end - change.start, text: change.text.clone() } for change in l.changes]
+  // the lowered script is JavaScript
+  let open = place.start.to_u64()
+  while open > 0 && !source[open..].starts_with("<script") { open -= 1 }
+  for text in [" lang=\"blood\"", " lang='blood'", " lang=blood"] {
+    let at = std.bytes.find(source, open, place.start.to_u64(), text)
+    if at < place.start.to_u64() { edits.push(Edit { at: at.to_u32(), skip: text.len().to_u32(), text: "" }) }
+  }
+  let before: Vec<Edit> = [edit.clone() for edit in edits if edit.at < place.start]
+  let after: Vec<Edit> = [edit.clone() for edit in edits if edit.at >= place.end]
+  let out = Piece {}
+  out.take_edited(source, 0, place.start, mut before)
+  out.add_for(place.start, "\n\timport b$$program from 'blood-runes:$name';\n")
+  out.append(component)
+  out.take_edited(source, place.end, source.len().to_u32(), mut after)
+  Lowered { source: out.text.clone(), marks: out.marks.clone(), program: program.text.clone(), program_marks: program.marks.clone(), name }
+}
+
+priv fn hex_byte(byte: u8) -> str {
+  let digits = "0123456789abcdef"
+  "${digits[(byte >> 4).to_u64()..(byte >> 4).to_u64() + 1]}${digits[(byte & 15).to_u64()..(byte & 15).to_u64() + 1]}"
+}
+
+// The component
+
+priv fn write_component(mut l: Lowering) -> Piece fails { runes.diagnostics.Diagnostic } {
+  let effects = Piece {}
+  let gates = 0u64
+  for i in 0..l.script.effects.len() {
+    let effect = l.script.effects[i]
+    let body = l.code.trim(effect.body)
+    if body.is_empty() { continue }
+    let walked = walk(l.code, l.script.names, body, [])
+    let uses = direct_uses(walked)
+    let id = {
+      let out = Piece {}
+      let id = start_run(mut l, mut out)
+      let frame = Frame { mode: .Changing }
+      out.add("  ")
+      write_code(mut l, mut out, body, walked, mut frame)?
+      end_run(mut l, mut out, 0)
+      id
+    }
+    // A derived that ends up with the same value does not run an effect again.
+    let roots = uses.roots
+    let deriveds = uses.deriveds
+    for function in uses.functions {
+      roots |= l.a.function_uses[function.to_u64()].roots
+      deriveds |= l.a.function_uses[function.to_u64()].deriveds
+    }
+    let names: Vec<str> = []
+    for derived in 0..l.script.deriveds.len() {
+      if deriveds & bit(derived.to_u32()) == 0 { continue }
+      if is_scalar(l.script.deriveds[derived].ty) {
+        gates |= bit(derived.to_u32())
+        names.push("b$$d$derived")
+      } else { roots |= l.a.derived_uses[derived].roots }
+    }
+    let first = signals(l, roots)
+    for name in move names { first.push(name) }
+    let reads = if first.is_empty() { "" } else { "${std.text.join(first, "; ")}; " }
+    let rune_name = if effect.is_pre { "$$effect.pre" } else { "$$effect" }
+    effects.add_for(l.code.token(body.from).start, "\t$rune_name(() => { ${reads}b$$.run($id); });\n")
+  }
+
+  let out = Piece {}
+  out.add("\timport { onDestroy as b$$destroy, untrack as b$$untrack } from 'svelte';\n\timport { start as b$$start } from 'blood-runes/component';\n")
+  for span in l.script.imports {
+    out.add("\t")
+    out.take(l.code.source, span.start, span.end)
+    out.add("\n")
+  }
+  let props: Vec<str> = []
+  let given: Vec<str> = []
+  let synced: Vec<str> = []
+  let changed = Piece {}
+  let outside: Vec<str> = []
+  let deriveds = Piece {}
+  let states = Piece {}
+  for i in 0..l.script.roots.len() {
+    let root = l.script.roots[i].clone()
+    let word = if i < 32 { "low" } else { "high" }
+    let mask = 1u64 << (i % 32)
+    let is_changed = l.a.changed & bit(i.to_u32()) != 0
+    if root.kind == .State && is_changed {
+      states.add("\tlet b$$s$i = $$state.raw(0);\n")
+      changed.add("\t\t\tif ($word & $mask) b$$s$i = count;\n")
+    }
+    if root.kind != .Prop { continue }
+    let fallback = if !root.is_bindable { "" } else if root.value.is_empty() { " = $$bindable()" } else { " = $$bindable(${javascript_literal(l.code, root.value) ?? "undefined"})" }
+    props.push("${root.key}: b$$p$i$fallback")
+    given.push("b$$p$i")
+    synced.push("b$$q$i")
+    deriveds.add("\tconst b$$q$i = $$derived(b$$.prop($i, b$$p$i));\n")
+    if is_changed {
+      let id = l.value_count
+      l.value_count += 1
+      l.values.add("priv fn runes_value_$id(mut runes_s: RunesState, runes_in: [u8], mut runes_at: u64, mut runes_out: runes.bridge.Out) fails { runes.bridge.Mismatch } {\n  runes.bridge.put(runes_s.${root.name}, mut runes_out)\n}\n\n")
+      changed.add("\t\t\tif ($word & $mask) b$$p$i = b$$.value($id);\n")
+    }
+  }
+  for i in 0..l.script.outsides.len() { if l.script.outsides[i].prop is .Some(key) { props.push("$key: b$$c$i") } }
+  for i in 0..l.script.foreigns.len() { props.push("${l.script.foreigns[i].key}: b$$f$i") }
+  for id in l.called {
+    let item = l.script.outsides[id.to_u64()]
+    let written = if item.prop is .Some(_) {
+      if item.is_optional { "b$$c$id ?? (() => {})" } else { "b$$c$id" }
+    } else if item.name.starts_with("event.") {
+      "() => b$$.event.${item.name[6..]}()"
+    } else if item.name.contains(".") { "(...a) => ${item.name}(...a)" } else { item.name.clone() }
+    outside.push("$id: ['${item.name}', () => $written]")
+  }
+  if !props.is_empty() { out.add("\tlet { ${std.text.join(props, ", ")} } = $$props();\n") }
+  out.append(states)
+  out.add("\tconst b$$ = b$$start(b$$program, {\n\t\tdestroy: b$$destroy,\n\t\tuntrack: b$$untrack,\n")
+  if !given.is_empty() { out.add("\t\tprops: () => [${std.text.join(given, ", ")}],\n\t\tsync: () => [${std.text.join(synced, ", ")}],\n") }
+  if !changed.text.is_empty() {
+    out.add("\t\tchanged: (low, high, count) => {\n")
+    out.append(changed)
+    out.add("\t\t},\n")
+  }
+  if !outside.is_empty() { out.add("\t\toutside: { ${std.text.join(outside, ", ")} },\n") }
+  out.add("\t});\n")
+  out.append(deriveds)
+  for i in 0..l.script.deriveds.len() {
+    if gates & bit(i.to_u32()) == 0 { continue }
+    let id = l.value_count
+    l.value_count += 1
+    let piece = Piece {}
+    piece.add("priv fn runes_value_$id(mut runes_s: RunesState, runes_in: [u8], mut runes_at: u64, mut runes_out: runes.bridge.Out) fails { runes.bridge.Mismatch } {\n  let _ = runes_fresh_$i(mut runes_s)\n  runes.bridge.put(runes_s.${derived_field(i.to_u32())}[0], mut runes_out)\n}\n\n")
+    l.values.append(piece)
+    let reads = signals(l, l.a.derived_uses[i].roots)
+    reads.push("b$$.value($id)")
+    out.add("\tconst b$$d$i = $$derived((${std.text.join(reads, ", ")}));\n")
+  }
+  for i in 0..l.getters.len() {
+    let getter = l.getters[i].clone()
+    let reads = signals(l, l.a.roots_of(getter.uses))
+    let (rows, parameters) = path_of(l, getter.uses)
+    let (takes, passes) = if parameters != "[]" { ("rows, values", ", rows, values") } else if rows != "[]" { ("rows", ", rows") } else { ("", "") }
+    reads.push("b$$.${getter.call}$passes)")
+    out.add("\tconst b$$$i = ($takes) => (${std.text.join(reads, ", ")});\n")
+  }
+  out.append(effects)
+  out
+}
+
+/// The signals of these variables. Those that never change have none.
+priv fn signals(l: Lowering, roots: u64) -> Vec<str> {
+  let out: Vec<str> = []
+  for i in 0..l.script.roots.len() {
+    if roots & bit(i.to_u32()) == 0 { continue }
+    match l.script.roots[i].kind {
+      .Prop => out.push("b$$q$i")
+      .State => { if l.a.changed & bit(i.to_u32()) != 0 { out.push("b$$s$i") } }
+      .Variable => {}
+    }
+  }
+  out
+}
+
+// The program
+
+priv const TAKE: str = "runes.bridge.take(runes_in, mut runes_at)"
+
+priv fn write_program(mut l: Lowering) -> Piece fails { runes.diagnostics.Diagnostic } {
+  let out = Piece {}
+  out.add("namespace runes_component\n\n")
+  write_items(mut l, mut out)?
+  write_crossing(l, mut out)
+
+  out.add("pub struct RunesState {\n")
+  for root in l.script.roots {
+    out.add("  ${root.name}: ")
+    out.add_for(root.span.start, root.ty)
+    out.add("\n")
+  }
+  for i in 0..l.script.deriveds.len() {
+    out.add("  ${derived_field(i.to_u32())}: Vec<")
+    out.add_for(l.script.deriveds[i].span.start, l.script.deriveds[i].ty)
+    out.add(">\n")
+  }
+  for i in 0..l.script.roots.len() { if is_compared(l, i) { out.add("  runes_was_$i: ${l.script.roots[i].ty}\n") } }
+  out.add("  runes_dirty: u64\n  runes_stale: u64\n  runes_calls: runes.bridge.Out\n  runes_called: u32\n}\n\n")
+  out.add("pub struct RunesInstance { state: RunesState, out: runes.bridge.Out }\n\n")
+  out.add("priv fn runes_call(mut runes_s: RunesState, id: u32, count: u32, values: runes.bridge.Out) {\n  runes_s.runes_calls.word(id)\n  runes_s.runes_calls.word(count)\n  runes_s.runes_calls.append(values)\n  runes_s.runes_called += 1\n}\n\n")
+
+  write_deriveds(mut l, mut out)?
+  write_create(mut l, mut out)?
+  out.append(l.values)
+  out.append(l.runs)
+  write_exports(l, mut out)
+  out
+}
+
+priv fn write_items(mut l: Lowering, mut out: Piece) fails { runes.diagnostics.Diagnostic } {
+  for i in 0..l.script.items.len() {
+    let item = l.script.items[i]
+    let span = range_span(l, item)
+    let found = std.slice.find_index(l.script.functions, { function => function.item == item })
+    if found is .Some(id) { write_function(mut l, mut out, id)? } else { out.take(l.code.source, span.start, span.end) }
+    out.add("\n\n")
+  }
+}
+
+priv fn write_function(mut l: Lowering, mut out: Piece, id: u64) fails { runes.diagnostics.Diagnostic } {
+  let function = l.script.functions[id].clone()
+  let uses = l.a.function_uses[id]
+  let is_changing = l.a.changing[id]
+  let span = range_span(l, function.item)
+  let body = l.code.trim(function.body)
+  let needs_state = is_changing || uses.roots != 0 || uses.deriveds != 0
+  if needs_state && function.name.contains(".") {
+    fail unsupported(function.span.start, function.span.end, "A method can't use the state of the component. Pass what it needs, or make it a function")
+  }
+  let open = l.code.token(function.open)
+  out.take(l.code.source, span.start, open.end)
+  if needs_state {
+    let comma = if l.code.trim(Range { from: function.open + 1, to: open.pair }).is_empty() { "" } else { ", " }
+    out.add("${if is_changing { "mut " } else { "" }}runes_s: RunesState$comma")
+  }
+  if body.is_empty() { return out.take(l.code.source, open.end, span.end) }
+  out.take(l.code.source, open.end, l.code.token(body.from).start)
+  let frame = Frame { mode: if is_changing { .Changing } else { .Reading } }
+  let walked = l.a.functions[id].clone()
+  write_code(mut l, mut out, body, walked, mut frame)?
+  out.take(l.code.source, l.code.token(body.to - 1).end, span.end)
+}
+
+priv fn write_deriveds(mut l: Lowering, mut out: Piece) fails { runes.diagnostics.Diagnostic } {
+  for i in 0..l.script.deriveds.len() {
+    let value = l.script.deriveds[i].value
+    let ty = l.script.deriveds[i].ty.clone()
+    let walked = l.a.deriveds[i].clone()
+    out.add("priv fn runes_derive_$i(runes_s: RunesState) -> ")
+    out.add_for(l.script.deriveds[i].span.start, ty)
+    out.add(" {\n  ")
+    let frame = Frame { mode: .Reading }
+    write_code(mut l, mut out, value, walked, mut frame)?
+    out.add("\n}\n\npriv fn runes_fresh_$i(mut runes_s: RunesState) -> view Vec<$ty> {\n  if runes_s.runes_stale & ${hex(bit(i.to_u32()))} != 0 {\n")
+    let others = l.a.derived_uses[i].deriveds
+    for other in l.a.order { if others & bit(other) != 0 { out.add("    let _ = runes_fresh_$other(mut runes_s)\n") } }
+    out.add("    let value = runes_derive_$i(runes_s)\n    runes_s.${derived_field(i.to_u32())}.clear()\n    runes_s.${derived_field(i.to_u32())}.push(move value)\n    runes_s.runes_stale &= ${hex(~bit(i.to_u32()))}\n  }\n  runes_s.${derived_field(i.to_u32())}\n}\n\n")
+  }
+  if l.script.deriveds.is_empty() { return }
+  out.add("priv fn runes_refresh(mut runes_s: RunesState, which: u64) {\n")
+  for id in l.a.order { out.add("  if which & ${hex(bit(id))} != 0 { let _ = runes_fresh_$id(mut runes_s) }\n") }
+  out.add("}\n\n")
+}
+
+/// The function that makes the state, and the one that takes a new value of a prop.
+priv fn write_create(mut l: Lowering, mut out: Piece) fails { runes.diagnostics.Diagnostic } {
+  out.add("priv fn runes_create(runes_in: [u8]) -> RunesState fails { runes.bridge.Mismatch } {\n  let runes_at = 0u64\n")
+  let setters = Piece {}
+  // JavaScript passes all props first
+  for is_prop in [true, false] {
+    for i in 0..l.script.roots.len() {
+      let root = l.script.roots[i].clone()
+      if (root.kind == .Prop) != is_prop { continue }
+      let walked = walk_value(l.code, l.script.names, root.value, [])
+      out.add("  let ${root.name}: ")
+      out.add_for(root.span.start, root.ty)
+      out.add(" = ")
+      if !is_prop {
+        check_start(l, walked)?
+        let frame = Frame { mode: .Starting }
+        write_code(mut l, mut out, root.value, walked, mut frame)?
+        out.add("\n")
+        continue
+      }
+      let taken = "try { $TAKE? } catch { runes.bridge.Mismatch { want } => fail runes.bridge.Mismatch { want: \"the prop `${root.key}` to be $$want\" } }"
+      if root.value.is_empty() {
+        out.add("$taken\n")
+        setters.add("    $i => {\n      runes_s.${root.name} = $taken\n")
+      } else {
+        out.add("if runes.bridge.is_missing(runes_in, runes_at) { runes_at += 1; ")
+        let frame = Frame { mode: .Starting }
+        write_code(mut l, mut out, root.value, walked, mut frame)?
+        out.add(" } else { $taken }\n")
+        setters.add("    $i => {\n      runes_s.${root.name} = if runes.bridge.is_missing(runes_in, runes_at) { ")
+        frame.mode = .Reading
+        write_code(mut l, mut setters, root.value, walked, mut frame)?
+        setters.add(" } else { $taken }\n")
+      }
+      if is_compared(l, i) { setters.add("      runes_s.runes_was_$i = runes_s.${root.name}.clone()\n") }
+      setters.add("      runes_s.runes_stale |= ${hex(l.a.stale_after(bit(i.to_u32())))}\n    }\n")
+    }
+  }
+  out.add("  RunesState {\n")
+  for i in 0..l.script.roots.len() { if is_compared(l, i) { out.add("    runes_was_$i: ${l.script.roots[i].name}.clone(),\n") } }
+  for root in l.script.roots { out.add("    ${root.name},\n") }
+  for i in 0..l.script.deriveds.len() { out.add("    ${derived_field(i.to_u32())}: [],\n") }
+  out.add("    runes_dirty: 0,\n    runes_stale: 0xffff_ffff_ffff_ffff,\n    runes_calls: runes.bridge.Out.new(),\n    runes_called: 0,\n  }\n}\n\n")
+  out.add("priv fn runes_set(mut runes_s: RunesState, which: u32, runes_in: [u8]) fails { runes.bridge.Mismatch } {\n  let runes_at = 0u64\n  match which {\n")
+  out.append(setters)
+  out.add("    _ => {}\n  }\n}\n\n")
+}
+
+/// The first value of a variable can use those before it.
+priv fn check_start(l: Lowering, walked: Walk) fails { runes.diagnostics.Diagnostic } {
+  for mention in walked.mentions {
+    let token = l.code.token(mention.token)
+    let name = l.code.text(mention.token)
+    match mention.target {
+      .Root(id) => {
+        let other = l.script.roots[id.to_u64()]
+        if other.kind != .Prop && other.span.start > token.start { fail problem(token.start.to_u64(), token.end.to_u64(), "`$name` comes later in the script, so it has no value yet") }
+      }
+      .Outside(_) => fail unsupported(token.start, token.end, "JavaScript can only be called from a handler or an effect: it runs after the Blood code, so it can't give a value")
+      _ => {}
+    }
+  }
+}
+
+priv fn write_exports(l: Lowering, mut out: Piece) {
+  out.add("priv fn runes_value(mut runes_s: RunesState, which: u32, runes_in: [u8], mut runes_out: runes.bridge.Out) fails { runes.bridge.Mismatch } {\n  let runes_at = 0u64\n  match which {\n")
+  for i in 0..l.value_count { out.add("    $i => runes_value_$i(mut runes_s, runes_in, mut runes_at, mut runes_out)?\n") }
+  out.add("    _ => {}\n  }\n}\n\npriv fn runes_run(mut runes_s: RunesState, which: u32, runes_in: [u8]) fails { runes.bridge.Mismatch } {\n  let runes_at = 0u64\n  match which {\n")
+  for i in 0..l.run_count { out.add("    $i => runes_run_$i(mut runes_s, runes_in, mut runes_at)?\n") }
+  out.add("    _ => {}\n  }\n}\n\n/// Sums up what a run changed.\npriv fn runes_finish(mut runes_s: RunesState) {\n")
+  for i in 0..l.script.roots.len() {
+    let mask = l.a.stale_after(bit(i.to_u32()))
+    if mask != 0 && l.a.changed & bit(i.to_u32()) != 0 { out.add("  if runes_s.runes_dirty & ${hex(bit(i.to_u32()))} != 0 { runes_s.runes_stale |= ${hex(mask)} }\n") }
+  }
+  for i in 0..l.script.roots.len() {
+    if !is_compared(l, i) { continue }
+    let name = l.script.roots[i].name
+    let ty = l.script.roots[i].ty
+    let nan = if ty == "f64" || ty == "f32" { " || runes_s.$name != runes_s.$name && runes_s.runes_was_$i != runes_s.runes_was_$i" } else { "" }
+    let mask = bit(i.to_u32())
+    out.add("  if runes_s.runes_dirty & ${hex(mask)} != 0 {\n    if runes_s.$name == runes_s.runes_was_$i$nan { runes_s.runes_dirty &= ${hex(~mask)} } else { runes_s.runes_was_$i = runes_s.$name.clone() }\n  }\n")
+  }
+  out.add("}\n\n")
+  out.add(EXPORTS)
+}
+
+/// The same in every program. JavaScript passes a handle as two halves, because a `u64` would be a
+/// `BigInt`. A closure around the box can't fill the target, so the instance is taken out and put back.
+priv const EXPORTS: str = r##"priv fn runes_handle(low: u32, high: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
+
+@export("component_create")
+pub fn runes_export_create(input: [u8], mut target: [u8]) -> u64 {
+  let out = runes.bridge.Out.new()
+  let state = try { runes_create(input)? } catch {
+    runes.bridge.Mismatch { want } => {
+      out.problem(want)
+      let _ = out.write_to(mut target)
+      return 0
+    }
+  }
+  std.hot.box_new(RunesInstance { state: move state, out: move out })
+}
+
+@export("component_drop")
+pub fn runes_export_drop(low: u32, high: u32) { std.hot.box_drop<RunesInstance>(runes_handle(low, high)) }
+
+@export("component_value")
+pub fn runes_export_value(low: u32, high: u32, which: u32, input: [u8], mut target: [u8]) -> u32 {
+  let i = std.hot.box_take<RunesInstance>(runes_handle(low, high))
+  i.out.clear()
+  try { runes_value(mut i.state, which, input, mut i.out)? } catch { runes.bridge.Mismatch { want } => i.out.problem(want) }
+  let size = i.out.write_to(mut target)
+  std.hot.box_put<RunesInstance>(runes_handle(low, high), move i)
+  size
+}
+
+@export("component_set")
+pub fn runes_export_set(low: u32, high: u32, which: u32, input: [u8], mut target: [u8]) -> u32 {
+  let i = std.hot.box_take<RunesInstance>(runes_handle(low, high))
+  let size = 0u32
+  try { runes_set(mut i.state, which, input)? } catch {
+    runes.bridge.Mismatch { want } => {
+      i.out.problem(want)
+      size = i.out.write_to(mut target)
+    }
+  }
+  std.hot.box_put<RunesInstance>(runes_handle(low, high), move i)
+  size
+}
+
+@export("component_run")
+pub fn runes_export_run(low: u32, high: u32, which: u32, input: [u8], mut target: [u8]) -> u32 {
+  let i = std.hot.box_take<RunesInstance>(runes_handle(low, high))
+  i.state.runes_dirty = 0
+  i.state.runes_called = 0
+  i.state.runes_calls.clear()
+  let first = i.state.runes_calls.hold()
+  let second = i.state.runes_calls.hold()
+  let count = i.state.runes_calls.hold()
+  let is_fine = try {
+    runes_run(mut i.state, which, input)?
+    true
+  } catch {
+    runes.bridge.Mismatch { want } => {
+      i.state.runes_calls.problem(want)
+      false
+    }
+  }
+  if is_fine {
+    runes_finish(mut i.state)
+    let dirty = i.state.runes_dirty
+    let called = i.state.runes_called
+    i.state.runes_calls.set_word(first, (dirty & 0xffff_ffff).to_u32())
+    i.state.runes_calls.set_word(second, (dirty >> 32).to_u32())
+    i.state.runes_calls.set_word(count, called)
+  }
+  let size = i.state.runes_calls.write_to(mut target)
+  std.hot.box_put<RunesInstance>(runes_handle(low, high), move i)
+  size
+}
+
+/// Gives the last answer of `component_run`, or else of `component_value`, again.
+@export("component_again")
+pub fn runes_export_again(low: u32, high: u32, is_run: u32, mut target: [u8]) -> u32 {
+  let i = std.hot.box_take<RunesInstance>(runes_handle(low, high))
+  let size = if is_run == 1 { i.state.runes_calls.write_to(mut target) } else { i.out.write_to(mut target) }
+  std.hot.box_put<RunesInstance>(runes_handle(low, high), move i)
+  size
+}
+
+pub fn root() -> u64 { 0 }
+"##
+
+// How the types of the script cross
+
+/// The types that can cross, by their number. Others only give an error where a value of one does.
+priv fn crossing(l: Lowering) -> Vec<bool> {
+  let out = [!item.is_generic && (item.is_struct || !item.variants.is_empty()) for item in l.script.types]
+  let changed = true
+  while changed {
+    changed = false
+    for i in 0..out.len() {
+      if !out[i] { continue }
+      for field in l.script.types[i].fields {
+        if type_crosses(l, field.ty, out) { continue }
+        out[i] = false
+        changed = true
+      }
+    }
+  }
+  out
+}
+
+priv fn type_crosses(l: Lowering, ty: [u8], known: [bool]) -> bool {
+  let at = 0u64
+  while at < ty.len() {
+    if !is_word(ty[at]) {
+      if !(ty[at] is ' ' | ',' | '<' | '>' | '(' | ')') { return false }
+      at += 1
+      continue
+    }
+    let start = at
+    while at < ty.len() && is_word(ty[at]) { at += 1 }
+    let word = std.text.from_utf8_lossy(ty[start..at])
+    if word == "Option" || word == "Vec" || is_scalar(word) { continue }
+    let id = std.slice.find_index(l.script.types, { item => item.name == word }) ?? return false
+    if !known[id] { return false }
+  }
+  true
+}
+
+priv fn write_crossing(l: Lowering, mut out: Piece) {
+  let crosses = crossing(l)
+  for i in 0..crosses.len() {
+    if !crosses[i] { continue }
+    let item = l.script.types[i]
+    let name = item.name
+    let start = "impl runes.bridge.Take for $name {\n  fn take(runes_in: [u8], mut runes_at: u64) -> $name fails { runes.bridge.Mismatch } {\n"
+    if !item.is_struct {
+      out.add("impl runes.bridge.Put for $name {\n  fn put(value: $name, mut out: runes.bridge.Out) {\n    match value {\n")
+      for variant in item.variants { out.add("      .$variant => runes.bridge.put(\"$variant\", mut out)\n") }
+      out.add("    }\n  }\n}\n\n$start    match try { runes.bridge.take<str>(runes_in, mut runes_at)? } catch { runes.bridge.Mismatch { .. } => \"\" } {\n")
+      for variant in item.variants { out.add("      \"$variant\" => .$variant\n") }
+      out.add("      _ => fail runes.bridge.Mismatch { want: \"the name of a `$name`\" }\n    }\n  }\n}\n\n")
+      continue
+    }
+    out.add("impl runes.bridge.Put for $name {\n  fn put(value: $name, mut out: runes.bridge.Out) {\n    out.byte(runes.bridge.OBJECT)\n    out.word(${item.fields.len()})\n")
+    for field in item.fields { out.add("    out.name(\"${field.name}\")\n    runes.bridge.put(value.${field.name}, mut out)\n") }
+    out.add("  }\n}\n\n$start    let runes_n = runes.bridge.count(runes_in, mut runes_at, runes.bridge.OBJECT) ?? fail runes.bridge.Mismatch { want: \"a `$name`\" }\n")
+    for j in 0..item.fields.len() { out.add("    let runes_f$j: Option<${item.fields[j].ty}> = .None\n") }
+    out.add("    for _ in 0..runes_n {\n      match runes.bridge.name(runes_in, mut runes_at) {\n")
+    for j in 0..item.fields.len() { out.add("        \"${item.fields[j].name}\" => runes_f$j = .Some(runes.bridge.take(runes_in, mut runes_at)?)\n") }
+    out.add("        _ => runes.bridge.skip(runes_in, mut runes_at)\n      }\n    }\n    $name {\n")
+    for j in 0..item.fields.len() {
+      let field = item.fields[j]
+      let other = if field.ty.starts_with("Option<") { ".None" } else { "fail runes.bridge.Mismatch { want: \"a `$name` with `${field.name}`\" }" }
+      out.add("      ${field.name}: runes_f$j ?? $other,\n")
+    }
+    out.add("    }\n  }\n}\n\n")
+  }
+}

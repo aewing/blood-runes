@@ -1,0 +1,52 @@
+namespace runes.sourcemap
+
+/// Where a part of generated text is from.
+@derive(Copy)
+pub struct Mark {
+  pub at: u32
+  pub source: u32
+  /// 0 for text that something else stands for: the source at `source`.
+  pub length: u32
+}
+
+/// What a text was before something generated it, for a component with Blood.
+pub struct Before {
+  pub source: Vec<u8>
+  /// In the order of `at`.
+  pub marks: Vec<Mark>
+}
+
+/// The position in the source that one in the text stands for.
+pub fn Before.original(before: Before, at: u32) -> u32 {
+  let count = std.slice.partition_point(before.marks) { mark => mark.at <= at }
+  if count == 0 { return 0 }
+  let mark = before.marks[count - 1]
+  if mark.length == 0 { mark.source } else { mark.source + std.num.min(at - mark.at, mark.length) }
+}
+
+/// The map of `text`, with a segment for each word.
+pub fn Before.map(before: Before, text: [u8], filename: str) -> SourceMap {
+  let places = runes.js.Positions.new(before.source)
+  let made = runes.js.Positions.new(text)
+  let mappings = Mappings {}
+  let line = 1u32
+  let was_word = false
+  let next = 0u64
+  for at in 0..text.len() {
+    let byte = text[at]
+    let is_word = std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 0x80
+    let is_mark = next < before.marks.len() && before.marks[next].at.to_u64() <= at
+    while next < before.marks.len() && before.marks[next].at.to_u64() <= at { next += 1 }
+    let is_start = is_mark || !(is_word && was_word)
+    was_word = is_word && byte != '\n'
+    if !is_start || byte & 0xc0 == 0x80 { continue }
+    let place = made.location(at.to_u32())
+    while line < place.line {
+      mappings.next_line()
+      line += 1
+    }
+    let origin = places.location(before.original(at.to_u32()))
+    mappings.add(place.column.to_u64(), origin.line.to_u64() - 1, origin.column.to_u64())
+  }
+  SourceMap { sources: [file_name(filename)], content: [], mappings: mappings.text.clone() }
+}

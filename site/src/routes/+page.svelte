@@ -14,14 +14,14 @@
 <Meta
 	type="website"
 	title="the Svelte 5 compiler, written in Blood"
-	description="A faster compiler for Svelte 5 components in runes mode. It gives the same code as Svelte's own compiler, and works with Vite and SvelteKit."
+	description="A faster compiler for Svelte 5 components. It gives the same code as Svelte's own compiler, and works with Vite and SvelteKit."
 />
 
 <main id="content">
 	<section class="intro">
 		<h1>The Svelte 5 compiler, written in Blood</h1>
 		<div>
-			<p>Use it in a Vite or SvelteKit app in place of <code>svelte/compiler</code>. It gives the same code, byte for byte, and builds finish sooner. It needs components in runes mode, with <code>$state</code> and <code>$props</code>.</p>
+			<p>Use it in a Vite or SvelteKit app in place of <code>svelte/compiler</code>. It gives the same code, byte for byte, and builds finish sooner. Components can use runes or the syntax of Svelte 4.</p>
 			<p class="links">
 				<a class="main" href={resolve('/docs/getting-started/')}>Get started</a>
 				<a href={repository}>Read the code</a>
@@ -57,7 +57,7 @@
 		</div>
 		<div>
 			<h2>Before you use it</h2>
-			<p>Version 0.1 has been used in few real apps. Components with <code>export let</code> or <code>$:</code> are errors, also those in your libraries. <a href={resolve('/docs/differences/')}>See what differs</a></p>
+			<p>It is days old: the first commit is from 22 December 2026, and we know of no app that uses it in production. It needs Svelte 5.63.0, exactly. <a href={resolve('/docs/differences/')}>See what differs</a></p>
 		</div>
 	</section>
 </main>

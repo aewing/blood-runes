@@ -1,0 +1,14 @@
+/// Lowers a component with `<script lang="blood">` to an ordinary Svelte component and a Blood program.
+Package {
+    name: "runes.blood"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js" }
+        Dep { name: "runes.css" }
+        Dep { name: "runes.template" }
+        Dep { name: "runes.analyze" }
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.sourcemap" }
+    ]
+}

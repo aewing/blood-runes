@@ -3,12 +3,12 @@
 Blood Runes is Svelte 5 written in [Blood](https://github.com/anomalyco/blood). It is built in three stages, in this order:
 
 1. **The compiler, one-to-one.** `.svelte` in, the same JavaScript and CSS as the official compiler out. It ships as one WebAssembly module and plugs into existing Vite and SvelteKit apps.
-2. **Blood components.** `<script lang="blood">` with runes in an ordinary `.svelte` file, compiled to WebAssembly for the browser and to native windows through Blood's `ui` package.
+2. **Blood components.** `<script lang="blood">` with runes in an ordinary `.svelte` file, compiled to WebAssembly.
 3. **Template languages.** A per-file option that names the template language, so there can be alternatives to Svelte's own syntax.
 
 The compiler is the core and comes first. It has an exact definition of correct (the official compiler's output), it is useful by itself, and the later stages need its parser and analysis.
 
-Status: the compiler works, and passes Svelte's own tests through the npm wrapper. The Blood snippets below are sketches. [README.md](README.md) has the state of each part.
+Status: the compiler works, and passes Svelte's own tests through the npm wrapper. [README.md](README.md) has the state of each part.
 
 ## What the research found
 
@@ -16,7 +16,7 @@ Status: the compiler works, and passes Svelte's own tests through the npm wrappe
 |---|---|
 | Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.19, with a Linux arm64 build. | We can start now. |
 | Blood is pre-alpha and promises no compatibility before 1.0. | Pin the compiler version and upgrade on purpose. |
-| Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and ids instead. |
+| Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and numbers instead. |
 | Blood has one owner per value and no hidden reference counting. | Trees are flat arrays with `u32` ids, never linked objects. |
 | `vite-plugin-svelte` has a supported `compiler` option that takes `compile`, `compileModule` and `preprocess`. | No fork of the plugin is needed. |
 | [`ichor`](https://github.com/terror/ichor), a CC0 JavaScript engine in Blood, has a lexer, parser, scope analysis and printer (about 260 KB of source). It lists 1,152 known test262 failures, 12 of them language tests. | Start from its syntax package. |
@@ -59,11 +59,11 @@ A component written in JavaScript holds JavaScript values and closures. Moving i
 
 ### Scope
 
-The goal is the whole Svelte 5 compiler. It always behaves like the official compiler with `runes: true`.
+The goal is the whole Svelte 5 compiler, for components with runes and for those in the syntax of Svelte 4.
 
 - **In scope:** the full template syntax, TypeScript, client and server output, `.svelte.js` and `.svelte.ts` modules, scoped CSS, warnings and errors, source maps, `dev` and `hmr` output.
 - **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `preprocess`, `migrate`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
-- **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`). Old syntax gives the errors the official compiler gives in runes mode.
+- **Legacy mode:** `export let`, `$:` and the rest of the syntax of Svelte 4, with [a design of its own](#legacy-mode).
 - **Nothing comes from Svelte's compiler:** it is not a dependency and there is no fallback to it. What we can't do is an error that says so. Only the tests use it, as the judge.
 - **Stays in JavaScript:** calling the user's functions, such as preprocessors. Finding the tags, replacing them and merging the maps is Blood.
 - **Target:** one pinned Svelte version at a time, starting with 5.63.0. The output imports `svelte/internal/client`, which is private and changes between releases, so the compiler and runtime versions must match.
@@ -72,7 +72,7 @@ The goal is the whole Svelte 5 compiler. It always behaves like the official com
 
 These rules decide how a file is compiled, so they have to match exactly:
 
-- **Runes mode:** always on. The official compiler puts a file that uses no runes in legacy mode unless told otherwise, so for those files our output matches its output with `runes: true`, not its default. `runes: false`, as an option or in `<svelte:options>`, is an error.
+- **Runes mode:** each component shows by itself if it has runes, unless an option says so. [Legacy mode](#which-mode-a-component-has) has the rule.
 - **Unknown options:** any other attribute on `<svelte:options>` is the error `svelte_options_unknown_attribute`.
 - **Script language:** only `lang="ts"` changes the parser. Every other value is parsed as JavaScript, with no warning.
 
@@ -126,8 +126,10 @@ pub struct Tree {
 | `runes.format` | The public `print`: whole trees of `parse`, or of a user, back into source |
 | `runes.preprocess` | Finds and replaces the tags that preprocessors get, for `preprocess` |
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
-| `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What it has to know about components without runes is in `legacy.blood` of `runes.analyze`, behind an option that only it uses. |
+| `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What the old syntax means comes from `legacy.blood` of `runes.analyze`, as for the compiler. |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
+| `runes.blood` | Lowers a component with Blood to an ordinary one and a program |
+| `runes.bridge` | The format of values between a program and JavaScript. It is built into programs, not into the compiler. |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
@@ -148,6 +150,25 @@ Some Svelte options are functions. The wrapper keeps them on the JavaScript side
 A Blood trap can leave the module in an unknown state. The wrapper then throws an internal compiler error that names the file, discards the instance and starts a new one.
 
 WebAssembly is the main build because one file covers every platform, `compile()` must be synchronous, and Blood's Windows support is experimental. A native Node addon can come later if measurements justify it.
+
+### Releases
+
+A release has the npm package, and the `runes` command for Linux x64, Linux arm64 and macOS arm64.
+
+**The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Two things were in the way:
+
+- Clang and the linker were those of the machine, and every version makes another module. They are pinned by checksum now.
+- Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `tools/wasm-ld` numbers them instead.
+
+`build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
+
+**The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
+
+| Not done | Why |
+|---|---|
+| A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
+| Windows | Blood 0.0.19 has no compiler for it to download |
+| `npx` | It takes a package per platform and one for the command, each published by hand the first time and then released together with the others. Putting them into `blood-runes` would add 3 MB for everybody who only uses the Vite plugin. People with npm have the compiler already, so the command is for those without Node. |
 
 ### Using it
 
@@ -173,18 +194,18 @@ The official compiler is the judge at every stage.
 | Diagnostics | `validator` (356 samples), `compiler-errors` (183) | Same codes, messages and positions |
 | Code | `snapshot` (38), then real components | Same bytes |
 | CSS | `css` (192) | Same bytes |
-| Behaviour | `runtime-runes` (1,540), `server-side-rendering` (141), `hydration` (88) | Svelte's own tests pass with our compiler swapped in |
+| Behaviour | `runtime-runes` (1,540), `runtime-legacy` (1,212), `server-side-rendering` (141), `hydration` (88) | Svelte's own tests pass with our compiler swapped in |
 | Maps | `sourcemaps` (29) | Same mappings |
 | Robustness | Blood property tests and fuzzing | No input traps, and printed code parses back to the same tree |
 
-Counts are sample folders in Svelte's `main` branch. Both compilers run with `runes: true`. In Svelte's own suites, a component in legacy mode still goes to Svelte's compiler, and the run says how many did. There is no list of known failures: any difference fails CI, except the few on purpose that `tests/api.mjs` knows by name.
+Counts are sample folders in Svelte's `main` branch. Both compilers get the same options, with every way to set `runes`. Svelte's own suites run with our compiler alone. Any difference fails CI, except [the kinds](docs/differences.md) that `tests/api.mjs` knows by name. Svelte's own suites leave out one test, which fails with Svelte's compiler too.
 
 ## Stage 2: Blood components
 
 ```svelte
 <script lang="blood">
 	let count: i64 = $state(0)
-	let double = $derived(count * 2)
+	let double: i64 = $derived(count * 2)
 
 	fn add() { count += 1 }
 </script>
@@ -192,21 +213,81 @@ Counts are sample folders in Svelte's `main` branch. Both compilers run with `ru
 <button onclick={add}>{count} doubled is {double}</button>
 ```
 
-Blood can't store closures, but a compiler doesn't need them. It knows every piece of state, every effect and every event handler, so it can generate:
+A Blood component stays a standard `.svelte` file: the same template syntax, runes and scoped styles. The script and the expressions in the template are Blood. The script compiles to WebAssembly and holds the state. **The DOM stays with Svelte's own runtime.**
 
-- a `State` struct with one typed field per `$state`, and a bit per field for "changed"
-- an `Event` enum with one case per handler, and one function that matches on it
-- one plain function per `$derived`, `$effect` and template update, run when the bits it reads are set
+### What the first step measured
 
-There is no signal graph on the heap and no dependency tracking while the program runs. Lists and nested components need per-item state, which is the hard part of this stage and needs its own design.
+A counter and a keyed list, written by hand in each shape, with the same operations and markup. Chromium on Linux x86-64, median time in ms for 1,000 rows, until the DOM is updated and before layout:
 
-**Browser:** updates are written to one command buffer in WebAssembly memory, and a small JavaScript host applies them in a single call per flush. That avoids the per-update crossing cost measured above.
+| Operation | Svelte, `$state` | Svelte, `$state.raw` | Blood, a call per cell | Blood, a snapshot per update | Blood, own DOM host |
+|---|---:|---:|---:|---:|---:|
+| Counter, one click | 0.008 | 0.008 | 0.008 | 0.008 | 0.002 |
+| Create 1,000 rows | 8.4 | 5.0 | 7.5 | 4.9 | 2.9 |
+| Change every 10th | 0.2 | 0.3 | 2.7 | 0.4 | 0.1 |
+| Select a row | 0.4 | 0.3 | 0.6 | 0.2 | 0.0 |
+| Remove a row | 1.6 | 0.1 | 2.0 | 0.2 | 0.0 |
 
-**Native:** Blood's `ui` package already uses this shape, with a `draw(state, view)` function and an `on(state, message)` function. A template becomes `draw` and the `Event` enum becomes the message type.
+- **A call per cell** is slow, as the numbers for the boundary said, and unsafe: a row that is about to go can still ask for an index that the list no longer has.
+- **A snapshot per update** crosses once: one call writes all values of all rows into one buffer. JavaScript keeps the row objects whose values are the same, so Svelte only touches the rows that changed.
+- **A DOM host of our own**, the command buffer this design first had, saves about 2 ms per 1,000 rows. It would have to rebuild transitions, bindings, hydration, server rendering, snippets and everything else of Svelte's runtime, and JavaScript components could not be used inside it.
+- **Size** is where Blood is worse: a small component is 30 to 35 KB of WebAssembly, 13 to 15 KB with gzip, before it does anything. The same component in Svelte is under 1 KB.
 
-A Blood component stays a standard `.svelte` file: the same template syntax, runes and scoped styles. Expressions in its template are Blood too, because they use the script's typed values. How Blood and JavaScript components pass props, events and snippets to each other in one app is not designed yet.
+So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#should-you-use-it): 13 to 25 KB with gzip, and lists close to `$state.raw`.
 
-This stage starts with a hand-written counter and keyed list, compared with the same components in Svelte. Their size and speed settle the design before the code generator is written.
+### Pipeline
+
+```text
+Counter.svelte
+  -> runes.blood    lowers it to  1. an ordinary Svelte component in JavaScript
+                                  2. a Blood program
+  1 -> the compiler of stage 1 -> client or server JavaScript, CSS, source map
+  2 -> `blood build`, which the Vite plugin runs -> WebAssembly
+```
+
+Lowering works like a preprocessor. It replaces the script and each Blood expression, leaves everything else, and has a source map for what it did. Stage 1 then compiles the result as it is, so every template feature, the server output and the scoped styles are the ones that Svelte's tests cover. Errors, warnings, source maps and the places in development output are translated back to the file. Components in JavaScript or TypeScript never pass through any of this.
+
+In the lowered component each `$state` and each prop is a signal that only counts changes. `{count * 2}` becomes a function that reads the signals that the expression depends on and asks the program for the value:
+
+```js
+let b$count = $state.raw(0);
+const b$0 = () => (b$count, b$.value(0));
+```
+
+### The program
+
+- A `State` struct with one typed field per `$state`, prop and `$derived`. Each instance of the component owns one.
+- Functions of the script get the state as a parameter if they need it, `mut` if they change it. The compiler finds out which, also through other functions.
+- Every change sets a bit for its variable. A call from JavaScript returns the bits, and only those signals count up. A number, `bool` or `str` that ends up with the value it had doesn't count.
+- A `$derived` is calculated when something reads it after a change, and kept until the next change.
+- An `{#each}` is one function that writes the key and values of each row. It follows the `{#if}` blocks inside, so an expression in a branch that is not shown never runs.
+- The module imports nothing. Calls to JavaScript, such as a callback prop, are written into the answer, and happen as soon as the Blood function returns. That is why they can't return a value.
+
+What an expression depends on is known from the source and not from running it. It can be more than what Svelte would see: `$effect { if a { log(b) } }` also runs when `b` changes while `a` is false.
+
+### Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| Who runs `blood build`? | A Vite plugin, `blood()` from `blood-runes/vite`. The compiler stays WebAssembly without imports and only writes the Blood source. | Compiling a component must stay synchronous and work everywhere. |
+| What do users install? | Blood, Clang 21 or newer and a `wasm-ld` at least as new as it. Only where the app is built: the output needs none of them. | They are what Blood itself needs. |
+| No toolchain? | The build stops with an error that says what is missing. There is no fallback. | Any other result would be a component that doesn't work. |
+| One module per component, or one for the app? | One per component | It keeps code splitting and quick rebuilds. It repeats about 13 KB of Blood's runtime (gzip) in each. |
+| Which build? | Always `--release`, for size (`--opt z`) unless the plugin is told otherwise | `--dev` makes invalid WebAssembly in Blood 0.0.19. |
+| How do values cross? | In a small binary format that describes itself. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums of the script. | It is smaller and faster than JSON, and keeps big integers exact. A value of the wrong type is an error that names it. |
+| Props | Declared with types: `let { start, label = "x" }: { start: i64, label: str } = $props()`. They are copied in when they change. | Blood needs types, and has no view of JavaScript objects. |
+| Events and callbacks | A handler is a function of the script or an arrow with Blood inside. A callback prop has a type such as `(i64) -> ()`. Fields of the event, such as `event.key`, are read in JavaScript and passed in. | It looks like Svelte. |
+| Snippets and child components | Both work in both directions. A `Snippet` prop stays in JavaScript, and only its arguments are Blood values. | The lowered component is an ordinary one. |
+| JavaScript from Blood | `import { save } from './storage.js'`, then `save(text)` | Blood has no imports of its own, so the syntax is free. |
+| Server rendering | The same module runs on the server, where it is part of the JavaScript. Hydration is Svelte's. | The same program gives the same values. |
+| Loading | In the browser the module is a file of its own, which the component's JavaScript waits for with top-level `await`. | Components are created synchronously. |
+| Errors in Blood code | The plugin asks for JSON, translates each place through a table that lowering made, and shows the lines of the `.svelte` file. | The generated program is not what someone wrote. |
+| Hot reload | A change makes a new module with a new name, and Svelte's own hot reload replaces the component. State starts again, as in Svelte. | |
+| A trap, such as an index out of range | An error with the reason. That instance of the program is given up, and components created later get a new one. | After a trap its memory can't be trusted. |
+| Something not supported | A compile error at its place | Never wrong output without a word. |
+
+The packages are `runes.blood`, which lowers, and `runes.bridge`, a small Blood library with the format of the values that every program is built with.
+
+**Native windows** through Blood's `ui` package are not part of this. The program has no DOM in it, so a `draw(state, view)` can be added next to it.
 
 ## Stage 3: template languages
 
@@ -222,7 +303,85 @@ The official compiler rejects options it doesn't know, and editor tools built on
 
 ## Legacy mode
 
-Legacy mode is considered only after the Svelte 5 compiler is at full parity. If it is added, it gets its own design, not a copy of how the official compiler does it. Open questions for that design: whether old syntax is compiled directly or first rewritten to runes, and how much of the old runtime behaviour has to be kept for components inside npm packages.
+Status: done. The components of the old libraries below and all of Svelte's suites give the same results as with Svelte's compiler.
+
+Svelte 5 still compiles the syntax of Svelte 4: `export let`, `$:`, `$$props`, and variables that are state because the template uses them. An app needs this even if its own code has none of it, because it compiles the components of its npm libraries too. carbon-components-svelte (407 components), svelte-ux (106), svelte-motion (41) and lucide-svelte (1,687) are legacy in every file.
+
+**We compile the old syntax directly, as Svelte does, with the same bytes as the goal.** We don't rewrite it to runes first.
+
+### Why not rewrite to runes
+
+We have `migrate`, so rewriting first looks cheap. It gives the wrong result. Svelte's own `migrate`, followed by its own compiler with `runes: true`, was put in the place of its compiler for the `runtime-legacy` suite:
+
+| | Samples that fail, of 1,212 |
+|---|---:|
+| Svelte's compiler | 0 |
+| Rewritten to runes | 668 |
+| Rewritten, and with `componentApi: 4` so that the tests can set props from outside | 186 |
+
+The 186 are partly syntax that a better rewriter could handle, and partly behaviour that runes don't have: `beforeUpdate` and `afterUpdate` are errors in runes mode, an `{#each}` item can't be assigned to, `$:` statements run before the template and in the order of their dependencies, and changing an object updates everything that reads the variable. The output could never have the same bytes either, so we would lose the check that finds most of our bugs.
+
+The runtime for it is there already: the output calls `$.mutable_source`, `$.legacy_pre_effect` and the like, which are in the `svelte` package.
+
+### Which mode a component has
+
+The same rule as Svelte's, for each component by itself. The first that applies decides:
+
+1. `<svelte:options runes={…}>`
+2. the `runes` option, which can be a function of the filename
+3. runes mode if the component uses a rune, or has an `await` outside of functions in the instance script or the template
+4. legacy mode
+
+Modules (`.svelte.js`) always have runes. `metadata.runes` in the result says what was chosen.
+
+A component that uses no runes and none of the old syntax is in legacy mode too. Its output imports `svelte/internal/flags/legacy`, and a plain `let` that is assigned to and used in the template is state. In the libraries of the benchmark that is 17 of 1,213 components. Up to version 0.1.0 those were in runes mode, and `runes: true` still does that. There is no option of our own for it: the promise is that `blood-runes` can replace `svelte/compiler` without surprises.
+
+There is a third state inside. Svelte calls a component `maybe_runes` if nothing in it is old syntax and nobody asked for legacy mode. Its expressions are then not wrapped in reads of all their dependencies. That is `Legacy.maybe_runes`.
+
+### Where it is
+
+`legacy.blood` in `runes.analyze` finds the mode and collects in `Legacy` what only this mode has: the `$:` statements in their order, what each `$:` variable and `{#each}` list is made from, what a `<select bind:value>` invalidates, and the first old syntax, for `legacy_mode_deprecated`. `runes.migrate` uses the same analysis.
+
+In `runes.transform`, a branch that Svelte has inside a function stays inside ours. Code that is only for legacy mode is in two files, `client_legacy.blood` and `server_legacy.blood`. The parts:
+
+| Old syntax | In the browser | On the server |
+|---|---|---|
+| `export let x = 1` | `$.prop(…)`, always with a getter | `$.fallback($$props['x'], 1)`, and `$.bind_props` at the end |
+| `let x` that is state | `$.mutable_source`, with `$.set` and `$.mutate` | a plain variable |
+| `$:` | `$.legacy_pre_effect(dependencies, body)` in sorted order, then `$.legacy_pre_effect_reset()` | labelled statements in sorted order |
+| `$$props`, `$$restProps` | `$$sanitized_props`, `$.legacy_rest_props` | `$.sanitize_props`, `$.rest_props` |
+| Calls and members in the template | the dependencies are read first, some with `$.deep_read_state` | nothing |
+| Changing an `{#each}` item | writes to the list and calls `$.invalidate_inner_signals` | nothing |
+| Changing an imported object | `$.reactive_import` | nothing |
+| Computed values | `$.derived_safe_equal` instead of `$.derived` | nothing |
+| `bind:` on a component | adds `$$legacy: true` | the same as in runes mode |
+| Lifecycle | `$.init()` before the template, `$.push($$props, false)` | nothing |
+| `accessors`, `immutable` | getters and setters on the component, sources that compare with `===` | nothing |
+
+`Context.is_legacy` is the one question that all branches ask. Dev and HMR output go through the same code.
+
+### How it is checked
+
+As with runes mode, there is no list of known failures.
+
+| Check | What it does for this mode | Pass means |
+|---|---|---|
+| `tests/analysis.mjs`, `tests/output.mjs` | The phases with `-legacy` in their name let each component show its mode | Same analysis and same bytes |
+| `tests/command.mjs` | Runs with and without `--runes` | Same bytes |
+| `tests/api.mjs` | Picks `runes` from unset, `true` and `false`, with random `accessors` and `immutable`, also for damaged files | Whole results are the same: code, maps, CSS, warnings, errors, `metadata` |
+| Svelte's suites | Never call Svelte's compiler | All tests pass |
+| Libraries | `tests/libraries/package.json` pins eight in the old syntax. The benchmark keeps its own list, so that its numbers stay comparable. | Whole results are the same with random options |
+
+### Risks
+
+| Risk | Response |
+|---|---|
+| The default changes the output of components that version 0.1.0 compiled | It is what Svelte does. Say so in the release notes, and name `runes: true`. |
+| A change for legacy mode breaks runes mode | The checks of runes mode stay as they are |
+| Order matters more: `$:` statements, dependencies and invalidations are written in the order in which Svelte's sets were filled | Lists that keep insertion order, never sets of ids. Byte comparison finds the rest. |
+| Svelte has oddities that apps can depend on. An object imported by the instance script updates the template when it changes, but not if the `import` follows `<script>` without white space. | Copy them, with a comment that says so |
+| Svelte's samples are small and libraries are not | The libraries above are part of the checks, not a one-time test |
+| Legacy mode goes away in a later Svelte | `legacy.blood` and the two files in `runes.transform` go with it. Branches on the mode are easy to find, because they all ask the same question. |
 
 ## Build order
 
@@ -238,7 +397,7 @@ Each step ends with something that runs.
 7. **Blood components.** Stage 2.
 8. **Template languages.** Stage 3.
 
-[Legacy mode](#legacy-mode) can follow any time after step 6.
+[Legacy mode](#legacy-mode) came after step 6.
 
 Each phase is ported in full before the next one starts. A phase is done when its row in [the checks](#how-we-know-its-right) passes, not when one example works.
 
@@ -248,10 +407,26 @@ Each phase is ported in full before the next one starts. A phase is done when it
 |---|---|
 | A Blood release breaks our code | Pin the version. Upgrade in a separate change with the full comparison run. |
 | Blood compiler bugs. Its ownership checker has known gaps, and wasm32 has open bugs such as [pointer fields laid out as 8 bytes](https://github.com/anomalyco/blood/issues/654). | Pass only integers and byte slices across the boundary. Report bugs upstream with small examples; the project doesn't take outside pull requests. |
-| Svelte releases often and its internals move | Pin one version. Keep the port close to Svelte's file structure so upstream diffs map across. |
+| Svelte releases often and its internals move | Pin one version, and [compare with every new one](CONTRIBUTING.md#following-a-new-svelte-release). Keep the port close to Svelte's file structure so upstream diffs map across. |
 | TypeScript syntax is large | Svelte only strips types, so we parse and discard them. No type checking. |
 | WebAssembly turns out no faster than V8 on this workload | Measure after each step. The native command line still gains from running files in parallel. |
 | Building Blood needs more memory than a small machine has | A first build peaked at 1.2 GB in one process with almost no code of ours. Measure again as the compiler grows. |
+
+## Which runtimes work
+
+Can the output for 5.63.0 run on an older `svelte` package? Two checks: the runtime tests of each older version, compiled by us and run on that version's runtime, and the names that our output imports from `svelte/internal`, looked up there with `tests/runtime.mjs`. Every one of these tests passes with the older version's own compiler.
+
+| Runtime | Tests | Fail with our output | Missing functions |
+|---|---:|---:|---:|
+| 5.62.0 | 3,902 | 0 | 3 |
+| 5.61.1 | 3,785 | 22 | 11 |
+| 5.61.0 | 3,717 | 56 | 12 |
+| 5.60.2 | 3,684 | 56 | 12 |
+| 5.59.2 | 3,577 | 80 | 13 |
+
+No older version is safe. 5.62.0 passes all of its tests, but `<svelte:window bind:focused>` needs a function that it doesn't have: Vite only warns, the build succeeds, and the page stays empty. With the compiler of 5.62.0, the same page works. So the peer dependency is one exact version, and passing tests are not enough to widen it.
+
+Newer versions can't be known in advance. Of the last 23 releases, 21 changed files of the compiler and 22 changed files of the runtime.
 
 ## Decisions
 
@@ -261,7 +436,8 @@ Each phase is ported in full before the next one starts. A phase is done when it
 | Byte-identical output | Output that behaves the same | A text diff finds bugs that behaviour tests miss |
 | Start from `ichor`'s parser, copied in | A new JavaScript parser | It already handles nearly all of the language, and CC0 allows it. TypeScript, Svelte, CSS, analysis and output are all new work. |
 | Copy it in | A Git dependency | It is new, changes quickly and needs TypeScript added throughout |
-| Runes only until parity | Legacy mode too | The target is Svelte 5. Legacy syntax appeared in 1 of 400 sampled components |
+| Runes first, then legacy mode | Both at once | Legacy syntax appeared in 1 of 400 sampled components of apps, but the libraries that apps use still have it |
+| Compile the old syntax directly | Rewrite it to runes first | [Rewriting changes what components do](#why-not-rewrite-to-runes), and can't give the same bytes |
 | Whole phases | One component through every phase | Each phase can be checked against the official compiler on its own |
 | WebAssembly package | Native addon per platform | One file for every platform |
 
@@ -280,7 +456,7 @@ Blood 0.0.19 on Linux arm64 (Apple M1 Max, 16 KB pages), Clang 23.1.5, Node 26 a
 | Can a struct field hold a function? | A bare `fn`, yes. Calling one works when the list is read by index, but the ownership checker refuses it inside `for x in list`. Closures are refused, as documented. |
 | What does a trap look like to JavaScript? | A `WebAssembly.RuntimeError`, with a code readable from the module's memory |
 
-**The linker must be as new as Clang.** WebAssembly release builds always use link-time optimisation, and an older `wasm-ld` can't read newer Clang's output. `npm/tools/wasm-ld` finds a suitable one on the PATH or inside an installed Rust toolchain.
+**The linker must be as new as Clang.** WebAssembly release builds always use link-time optimisation, and an older `wasm-ld` can't read newer Clang's output. `tools/build-wasm.sh` always uses the pair of one pinned [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), so the versions on the machine don't matter.
 
 The `build` and `test` scripts in `npm/package.json` need Blood on the PATH.
 

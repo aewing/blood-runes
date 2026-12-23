@@ -82,12 +82,14 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
-      "analysis" | "analysis-dev" | "analysis-renderer" | "analysis-element" => {
+      "analysis" | "analysis-dev" | "analysis-renderer" | "analysis-element"
+        | "analysis-legacy" | "analysis-legacy-dev" | "analysis-legacy-renderer" | "analysis-legacy-element" => {
         let options = runes.analyze.Options {
           filename: .Some(path.clone()),
-          dev: phase == "analysis-dev",
-          custom_element: phase == "analysis-element",
-          custom_renderer: if phase == "analysis-renderer" { .Module("renderer") } else { .Default },
+          runes: if phase.contains("-legacy") { .None } else { .Some(true) },
+          dev: phase.ends_with("-dev"),
+          custom_element: phase.ends_with("-element"),
+          custom_renderer: if phase.ends_with("-renderer") { .Module("renderer") } else { .Default },
           experimental_async: true,
         }
         let result = try { "${index}\n${analysis(source, move options, false)?}" } catch {
@@ -95,8 +97,7 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
-      "client" | "client-dev" | "client-sync" | "client-element" | "client-renderer" | "client-options" | "client-module"
-        | "server" | "server-dev" | "server-sync" | "server-element" | "server-renderer" | "server-options" | "server-module" => {
+      _ if phase.starts_with("client") || phase.starts_with("server") => {
         let result = try { compile(source, path, phase)? } catch {
           runes.diagnostics.Diagnostic { code, message, start, end } => runes.print.Printed { code: std.bytes.of_str("error $code $start $end $message\n"), mappings: [] }
           runes.sourcemap.BadMap { message } => runes.print.Printed { code: std.bytes.of_str("error bad_map $message\n"), mappings: [] }
@@ -262,12 +263,15 @@ priv fn compile(source: [u8], path: str, phase: str) -> runes.print.Printed fail
   let several = phase.ends_with("-options")
   let options = runes.analyze.Options {
     filename: .Some(path.clone()),
+    runes: if phase.contains("-legacy") { .None } else { .Some(true) },
     dev: phase.ends_with("-dev"),
     server: phase.starts_with("server"),
     custom_element: phase.ends_with("-element"),
     custom_renderer: if phase.ends_with("-renderer") { .Module("renderer") } else { .Default },
     experimental_async: !phase.ends_with("-sync"),
     inject_css: several,
+    accessors: several,
+    immutable: several,
   }
   let output = runes.transform.Options {
     source: source.to_vec(),

@@ -55,3 +55,20 @@ test "children come in the order of the JSON" {
     }
   }
 }
+
+test "comments in an empty block go to the comment in front of it" {
+  let json = json_of("if (a) {/*b*/} else {/*c*/}\nd", Options {})
+  assert json.contains("\"leadingComments\":[{\"type\":\"Block\",\"value\":\"b\",\"start\":8,\"end\":13,\"trailingComments\":[{\"type\":\"Block\",\"value\":\"c\",\"start\":21,\"end\":26}]}]")
+  // and so the statement behind it has none
+  assert std.bytes.rfind(json, "\"value\":\"c\"") == .Some(std.bytes.find(json, 0, json.len(), "\"value\":\"c\""))
+}
+
+test "erased types leave the keys in the order that they gave them" {
+  let options = Options { kind: .Module, typescript: true }
+  assert json_of("async <T>(a) => a", options).contains("\"params\":[{")
+  let arrow = json_of("async <T>(a) => 1", options)
+  assert std.bytes.find(arrow, 0, arrow.len(), "\"params\"") < std.bytes.find(arrow, 0, arrow.len(), "\"id\"")
+  let method = json_of("({ a<T>() {} })", options)
+  assert std.bytes.find(method, 0, method.len(), "\"kind\"") < std.bytes.find(method, 0, method.len(), "\"value\"")
+  assert !json_of("(class implements A {})", options).contains("\"id\"")
+}
