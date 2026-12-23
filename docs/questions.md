@@ -59,9 +59,20 @@ Blood Runes has to follow, because the generated code calls private functions of
 
 If you need a newer Svelte before we have caught up, take the `compiler` option out of your Vite config. Nothing else in your app depends on Blood Runes. Do that right away when a release of Svelte fixes a security problem, and don't wait for us.
 
+## Does it work for real apps?
+
+We built two large ones without Svelte's compiler:
+
+- **[GitButler](https://github.com/gitbutlerapp/gitbutler)**, for desktop and web. All 2,793 files of the two builds are the same as with Svelte's compiler, and the 535 unit tests of the desktop app pass. It first had to move from Svelte 5.54.0 to 5.63.0 and rename one variable, which Svelte's own compiler asks for too. It is still on Vite 6, where our Vite option doesn't exist, so a script put Blood Runes in place of `svelte/compiler`.
+- **[svelte.dev](https://github.com/sveltejs/svelte.dev)**. It builds after an update of `@sveltejs/vite-plugin-svelte`. Two builds of it are never the same, so we ran each of the 263 compiler calls of a build with both compilers instead. All results were the same.
+
+These were tests of ours. Neither project uses Blood Runes, and we know of no app that runs with it in production.
+
 ## Will my component library work?
 
-It should, whether its components use runes or the older syntax with `export let` and `$:`. We compared 133,000 different components from 3,200 npm packages, from Lucide to Svelte Flow. With both compilers in runes mode, the code, styles, source maps and warnings were the same for every one. About a quarter of them, most in the older syntax, don't compile in runes mode, and those gave the same errors.
+It should, whether its components use runes or the older syntax with `export let` and `$:`. We compared 191,944 components from 3,225 npm packages, from Lucide to Svelte Flow. The code, styles, source maps, warnings and errors were the same for every one. Nearly half of them, 91,062, are in the older syntax. Folders with hundreds of icons count with about 25 each.
+
+You can repeat this in about 10 minutes. [CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/HEAD/CONTRIBUTING.md) has the commands.
 
 Eight libraries with the older syntax are part of the checks for every change, and they give the same result too: `carbon-components-svelte`, `cmdk-sv`, `lucide-svelte`, `svelte-french-toast`, `svelte-motion`, `svelte-ux`, `sveltekit-superforms` and `vaul-svelte`.
 
