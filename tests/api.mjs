@@ -1,7 +1,8 @@
 // Compares everything that the npm package gives for a file with what Svelte gives: code, source maps,
 // CSS, warnings and errors. Each file gets options that are picked at random, but the same every time.
-// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--sample N] [--seed N] [--show N] [--modules | --trees] [--damage]
+// usage: node tests/api.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--sample N] [--seed N] [--show N] [--modules | --trees | --builds] [--damage]
 // --trees compares what `parse` gives and the `ast` of `compile` instead. --damage takes broken copies.
+// --builds only picks options that differ between builds, so each component chooses its own mode.
 // Build npm/dist/runes.wasm first. Several workers share the files.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -44,6 +45,7 @@ if (isMainThread) {
 	const modules = flag('--modules');
 	const trees = flag('--trees');
 	const damage = flag('--damage');
+	const builds = flag('--builds');
 	const [svelte, ...inputs] = args;
 	const official = pathToFileURL(path.resolve(svelte, 'src/compiler/index.js')).href;
 	const theirs = await import(official);
@@ -125,7 +127,7 @@ if (isMainThread) {
 		if (i % workerData.workers !== workerData.part) continue;
 		let source = fs.readFileSync(file, 'utf8');
 		if (damage) source = damaged(random(seed * 1e6 + i), source, trees);
-		const options = () => (trees ? tree_options : modules ? module_options : component_options)(random(seed * 1e6 + i), file, source);
+		const options = () => (trees ? tree_options : modules ? module_options : builds ? build_options : component_options)(random(seed * 1e6 + i), file, source);
 		const [expected, actual] = [theirs, ours].map((compiler) =>
 			trees ? describe_trees(compiler, source, options) : describe(modules ? compiler.compileModule : compiler.compile, source, options)
 		);
@@ -181,6 +183,12 @@ function module_options(next, file) {
 function tree_options(next, file) {
 	const { pick, common } = common_options(next, file);
 	return { ...common, runes: pick(undefined, undefined, true, false), experimental: { async: true }, modern: pick(true, false, false), loose: pick(true, false), ast: pick(true, false, false) };
+}
+
+/** What Vite's plugin sets, for a client or a server, in development or production. */
+function build_options(next, file) {
+	const dev = next() < 0.5;
+	return { filename: file, generate: next() < 0.5 ? 'client' : 'server', dev, hmr: dev, css: 'external', experimental: { async: next() < 0.5 } };
 }
 
 function component_options(next, file, source) {
