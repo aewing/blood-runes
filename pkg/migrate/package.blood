@@ -1,0 +1,13 @@
+/// Svelte 4 syntax to Svelte 5: the source of a component in, the source with runes out.
+Package {
+    name: "runes.migrate"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.css", source: .Path { path: "../css" } }
+        Dep { name: "runes.template", source: .Path { path: "../template" } }
+        Dep { name: "runes.analyze", source: .Path { path: "../analyze" } }
+        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+    ]
+}

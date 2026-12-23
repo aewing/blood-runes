@@ -18,7 +18,7 @@ let blood;
  * @param {(question: any) => string} [answer]
  * @param {(warning: CompileWarning) => void} [warn]
  */
-function call(name, args, answer, warn = () => {}) {
+export function call(name, args, answer, warn = () => {}) {
 	blood ??= new BloodModule(readFileSync(wasm));
 	const result = blood.call(name, args, answer);
 	// an error comes with the warnings from before it

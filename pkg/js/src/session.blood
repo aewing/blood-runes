@@ -209,6 +209,12 @@ pub fn Session.saw_typescript(s: Session) -> bool { s.parser.saw_typescript }
 /// Whether they hold a Flow cast, `(x: T)`, which acorn-typescript lets through.
 pub fn Session.saw_type_cast(s: Session) -> bool { s.parser.saw_type_cast }
 
+/// Goes back to what both said before, for pieces that don't count.
+pub fn Session.forget_types(mut s: Session, typescript: bool, type_cast: bool) {
+  s.parser.saw_typescript = typescript
+  s.parser.saw_type_cast = type_cast
+}
+
 /// Adds an identifier the template parser read itself, such as the name in `{name}` or the item of an
 /// `{#each}` block.
 pub fn Session.identifier(mut s: Session, start: u32, end: u32) -> u32 {

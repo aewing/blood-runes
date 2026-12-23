@@ -107,6 +107,8 @@ pub struct Options {
   pub element_namespace: str = "html"
   pub experimental_async: bool = false
   pub custom_renderer: runes.template.CustomRenderer = .Default
+  /// The component can be one without runes, and its tree still has its types.
+  pub migrate: bool = false
 }
 
 /// The metadata of a template node. Each has one, and some have more.

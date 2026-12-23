@@ -1,0 +1,43 @@
+namespace runes.migrate
+
+priv fn migrated(source: str) -> str { migrate(source, .Some("Test.svelte"), false).code }
+
+test "exports become props, and what changes becomes state" {
+  assert migrated("<script>\n\texport let a;\n\tlet n = 0;\n</script>\n\n<button on:click={() => n++}>{a}{n}</button>")
+    == "<script>\n\tlet { a } = $$props();\n\tlet n = $$state(0);\n</script>\n\n<button onclick={() => n++}>{a}{n}</button>"
+}
+
+test "reactive statements become derived values or effects" {
+  assert migrated("<script>\n\tlet n = 0;\n\t$$: double = n * 2;\n\t$$: console.log(double);\n</script>\n\n<input bind:value={n}>")
+    == "<script>\n\timport { run } from 'svelte/legacy';\n\n\tlet n = $$state(0);\n\tlet double = $$derived(n * 2);\n\trun(() => {\n\t\tconsole.log(double);\n\t});\n</script>\n\n<input bind:value={n}>"
+}
+
+test "types of props come from the declarations" {
+  let source = "<script lang=\"ts\">\n\texport let a: string;\n\texport let b = 1;\n</script>\n\n{a}{b}"
+  assert migrated(source)
+    == "<script lang=\"ts\">\n\tinterface Props {\n\t\ta: string;\n\t\tb?: number;\n\t}\n\n\tlet { a, b = 1 }: Props = $$props();\n</script>\n\n{a}{b}"
+}
+
+test "slots become snippets" {
+  assert migrated("<slot name=\"head\" />") == "<script>\n\t/**\n\t * @typedef {Object} Props\n\t * @property {import('svelte').Snippet} [head]\n\t */\n\n\t/** @type {Props} */\n\tlet { head } = $$props();\n</script>\n\n{@render head?.()}"
+}
+
+test "new code stays as it is" {
+  let source = "<script>\n\tlet { a } = $$props();\n\tlet n = $$state(a);\n</script>\n\n<p>é🩸{n}</p>"
+  let result = migrate(source, .None, true)
+  assert result.code == source && !result.has_task && result.failure is .None
+}
+
+test "code that can't be migrated gets a comment" {
+  let refused = migrate("<script>\n\timport { beforeUpdate } from 'svelte';\n\tbeforeUpdate(() => {});\n</script>", .None, false)
+  assert refused.has_task && refused.failure is .None
+  assert refused.code.starts_with("<!-- @migration-task Error while migrating Svelte code: Can't migrate code with beforeUpdate.")
+  let invalid = migrate("<p>{a b}</p>", .None, false)
+  assert invalid.has_task && invalid.failure is .Some(.Invalid { .. })
+  assert invalid.code.ends_with("-->\n<p>{a b}</p>")
+}
+
+test "styles in other languages come back" {
+  let source = "<style lang=\"scss\">\n\t$$x: 1;\n\t.é { .b & { c: $$x } }\n</style>"
+  assert migrated(source) == source
+}

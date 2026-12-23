@@ -367,8 +367,10 @@ priv fn validate_plain_attribute(mut a: Analysis, id: u32, item: u32, attribute:
   let here = Ref.Template(item)
   let name = a.component.slice(attribute.name).to_vec()
   let expression = value_expression(a, attribute.value)
-  validate_attribute(mut a, item, attribute)?
-  if expression != NONE { check_sequence(a, expression)? }
+  if !a.legacy.active {
+    validate_attribute(mut a, item, attribute)?
+    if expression != NONE { check_sequence(a, expression)? }
+  }
   if name.len() > 0 && is_illegal_name(name) {
     fail runes.diagnostics.errors.attribute_invalid_name(node.start, node.end, std.text.from_utf8_lossy(name))
   }
@@ -611,9 +613,11 @@ priv fn visit_component(mut a: Analysis, id: u32, element: runes.template.Elemen
     let node = a.component.node(item)
     match node.data {
       .Attribute(attribute) => {
-        validate_attribute(mut a, item, attribute)?
-        let expression = value_expression(a, attribute.value)
-        if expression != NONE { check_sequence(a, expression)? }
+        if !a.legacy.active {
+          validate_attribute(mut a, item, attribute)?
+          let expression = value_expression(a, attribute.value)
+          if expression != NONE { check_sequence(a, expression)? }
+        }
         let name = a.component.slice(attribute.name).to_vec()
         warn_attribute_name(mut a, item, name)
         if name[..].eq("slot") { validate_slot(mut a, id, item, attribute, s)? }

@@ -1,0 +1,110 @@
+namespace runes.migrate
+
+// Names that mean something else in runes mode: `$$props`, `$$restProps`, `$$slots` and `$$Props`.
+
+priv fn crash(message: str) -> Stop { .Broken { kind: "TypeError", message: message.clone() } }
+
+priv fn migrate_identifier(mut m: Migration, id: u32) fails { Stop } {
+  let node = m.a.js(id)
+  let start = node.span.start.to_i64()
+  let end = node.span.end.to_i64()
+  let atom = node.a
+  if node.kind == .MetaProperty {
+    // In `import.meta` and `new.target`, Svelte takes the last word for a variable too.
+    let word = if m.draft.source[..end.to_u64()].ends_with("meta") { "meta" } else { "target" }
+    start = end - word.len().to_i64()
+    atom = m.a.intern(word)
+  }
+  let name = m.a.name(atom)
+  let parent = if m.path.len() > 0 && m.path[m.path.len() - 1] is .Js(outer) { outer } else { NONE }
+  let around = m.a.js(parent)
+  let in_member = parent != NONE && around.kind is .Member | .Index
+  if in_member && around.b == id { return }
+  if m.a.legacy.uses_props && name != "$$$$slots" {
+    if name == "$$$$props" || name == "$$$$restProps" { return m.draft.update(start, end, m.name("props"))? }
+    let binding = m.a.scopes.get(m.scope, atom).to_u64()
+    if binding != 0 && m.a.scopes.bindings[binding].kind == .BindableProp && m.a.scopes.bindings[binding].node != id {
+      m.draft.prepend_left(start, "${m.name("props")}.")?
+    }
+    return
+  }
+  if name == "$$$$restProps" && m.a.legacy.uses_rest_props { return m.draft.update(start, end, m.name("rest"))? }
+  if name == "$$$$slots" && m.a.uses_slots {
+    if in_member && !m.a.custom_element { migrate_slot_check(mut m, start, around)? }
+    return
+  }
+  if name == "$$$$Props" && parent != NONE && around.kind is .InterfaceDeclaration | .TypeAlias && m.a.js(around.b).kind is .InterfaceBody | .TypeLiteral {
+    read_props_type(mut m, around)?
+  }
+}
+
+/// Turns `$$slots.name` into the prop for that slot.
+priv fn migrate_slot_check(mut m: Migration, start: i64, member: runes.js.Node) fails { Stop } {
+  let property = m.a.js(member.b)
+  // Svelte looks for the name of any other expression, which is `undefined`, as it is for the props
+  // that are not slots.
+  let slot_name: Option<str> = match property.kind {
+    .Identifier | .String => .Some(m.a.name(property.a))
+    .Null => fail crash("Cannot read properties of null (reading 'replace')")
+    .Number | .Boolean | .BigInt | .Regex => fail crash("preferred_name.replace is not a function")
+    _ => .None
+  }
+  let name = ""
+  if m.find_slot(slot_name) is .Some(existing) {
+    name = m.props[existing].local.clone()
+  } else {
+    let wanted = slot_name.clone() ?? fail crash("Cannot read properties of undefined (reading 'replace')")
+    name = if wanted == "default" { "children" } else { wanted }
+    let made = m.a.generate(m.scope, name)
+    if m.a.name(made) != name { fail slot_error(mut m, m.draft.original(member.span.start.to_i64(), member.span.end.to_i64()), name) }
+    m.props.push(Prop { local: name.clone(), exported: name.clone(), optional: true, slot_name, type_text: "import('svelte').Snippet<[any]>", is_vague: true })
+  }
+  if name == "default" { name = "children" }
+  let place = property.span.start.to_i64()
+  m.draft.update(start, place, if m.a.legacy.uses_props { "${m.name("props")}." } else { "" })?
+  m.draft.update(place, member.span.end.to_i64(), name)?
+}
+
+/// Takes the types of the props from `interface $$Props` or `type $$Props`.
+priv fn read_props_type(mut m: Migration, declaration: runes.js.Node) fails { Stop } {
+  m.has_type_or_fallback = true
+  let list = m.a.js(declaration.b).a
+  let members = if list == NONE { [] } else { m.a.component.js.list(list).to_vec() }
+  for id in members {
+    let member = m.a.js(id)
+    let has_key = member.kind is .PropertySignature | .MethodSignature
+    let name = if has_key && m.a.js(member.a).kind == .Identifier { m.a.name(m.a.js(member.a).a) } else { "undefined" }
+    let no_key = "Cannot read properties of undefined (reading 'name')"
+    if !has_key && !m.props.is_empty() { fail crash(no_key) }
+    let known = m.props.find_index({ prop => prop.exported == name })
+    let fact = m.a.component.js.fact(id)
+    let annotation = if member.kind is .PropertySignature | .IndexSignature { fact.annotation } else { member.c }
+    if annotation == NONE { fail crash("Cannot read properties of undefined (reading 'typeAnnotation')") }
+    let type_text = m.original_js(m.a.js(annotation).a)
+    let optional = fact.marks.has(.Optional)
+
+    let comment: Option<str> = .None
+    let leading = m.a.component.js.leading_comments(id)
+    if !leading.is_empty() {
+      let last = m.a.component.js.comments[leading[leading.len() - 1].to_u64()]
+      if last.block { comment = .Some(m.draft.original(last.span.start.to_i64(), last.span.end.to_i64())) }
+    }
+    let trailing_comment: Option<str> = .None
+    let trailing = m.a.component.js.trailing_comments(id)
+    if !trailing.is_empty() {
+      let text = m.a.component.js.comment_text(m.a.component.js.comments[trailing[0].to_u64()])
+      trailing_comment = .Some(std.text.from_utf8_lossy(text))
+    }
+
+    if known is .Some(i) {
+      m.props[i].type_text = type_text
+      m.props[i].optional = optional
+      if comment is .Some(_) { m.props[i].comment = comment }
+      if trailing_comment is .Some(_) { m.props[i].trailing_comment = trailing_comment }
+      continue
+    }
+    if !has_key { fail crash(no_key) }
+    m.props.push(Prop { local: name.clone(), exported: name, optional, type_text, comment, trailing_comment, type_only: true })
+  }
+  m.draft.remove(declaration.span.start.to_i64(), declaration.span.end.to_i64())?
+}

@@ -34,6 +34,10 @@ priv fn visit_declarator(mut a: Analysis, id: u32, s: State) fails { runes.diagn
       }
     }
   }
+  if a.legacy.active {
+    check_legacy_declarator(a, node.b, s.scope)?
+    return visit_js_children(mut a, id, s)?
+  }
   let rune = a.rune(s.scope, node.b)
   if rune.is_derived() && pattern.kind != .Identifier && has_await(a, node.a) {
     fail runes.diagnostics.errors.derived_invalid_await(pattern.span.start, pattern.span.end)
@@ -172,8 +176,9 @@ priv fn check_argument_count(rune: Rune, span: runes.js.Span, count: u64) fails 
 /// Checks where a rune is called.
 priv fn check_rune_call(mut a: Analysis, id: u32, rune: Rune, arguments: [u32], s: State) fails { runes.diagnostics.Diagnostic } {
   let span = a.js(id).span
-  let parent = outer(a, .Js(id))
-  let above = outer(a, parent)
+  let direct = outer(a, .Js(id))
+  let above = outer(a, direct)
+  let parent = past_type(a, direct)
   match rune {
     .Bindable => {
       let pattern = outer(a, above)
@@ -199,14 +204,15 @@ priv fn check_rune_call(mut a: Analysis, id: u32, rune: Rune, arguments: [u32], 
       if a.props_id != NONE { fail runes.diagnostics.errors.props_duplicate(span.start, span.end, rune.text()) }
       let name = if parent is .Js(p) && a.js(p).kind == .Declarator { a.js(p).a } else { NONE }
       if name == NONE || a.js(name).kind != .Identifier || s.section != .Instance || s.scope != a.scopes.instance
-        || kind_of(a, above) != .VariableDeclaration {
+        || kind_of(a, past_type(a, above)) != .VariableDeclaration {
         fail runes.diagnostics.errors.props_id_invalid_placement(span.start, span.end)
       }
       if arguments.len() > 0 { fail runes.diagnostics.errors.rune_invalid_arguments(span.start, span.end, rune.text()) }
       a.props_id = name
     }
     .State | .StateRaw | .StateDeep | .Derived | .DerivedDeep | .DerivedBy => {
-      let valid = rune == .StateDeep || kind_of(a, parent) == .Declarator || is_field_value(a, id, parent) || is_constructor_assignment(a, parent)
+      let valid = rune == .StateDeep || kind_of(a, parent) == .Declarator || is_field_value(a, id, parent) || is_constructor_assignment(a, direct)
+      if !valid && a.options.migrate { check_depth(a, direct)? }
       if !valid { fail runes.diagnostics.errors.state_invalid_placement(span.start, span.end, rune.text()) }
       if rune.is_derived() && arguments.len() != 1 {
         fail runes.diagnostics.errors.rune_invalid_arguments_length(span.start, span.end, rune.text(), "exactly one argument")
@@ -224,10 +230,10 @@ priv fn check_rune_call(mut a: Analysis, id: u32, rune: Rune, arguments: [u32], 
     }
     .EffectPending => if s.expression != NONE { a.expressions[s.expression.to_u64()].has_state = true }
     .Inspect | .InspectWith => {
-      let is_callee = rune == .Inspect && parent is .Js(member) && a.js(member).kind is .Member | .Index && above is .Js(call)
+      let is_callee = rune == .Inspect && direct is .Js(member) && a.js(member).kind is .Member | .Index && above is .Js(call)
         && a.js(call).kind == .Call && a.js(call).a == member && a.rune(s.scope, call) == .InspectWith
-      let is_tag = parent is .Template(tag) && a.data(tag) is .ExpressionTag { .. } && above is .Template(f) && a.data(f) is .Fragment(_)
-      if !is_callee && !is_tag && kind_of(a, parent) != .ExpressionStatement {
+      let is_tag = direct is .Template(tag) && a.data(tag) is .ExpressionTag { .. } && above is .Template(f) && a.data(f) is .Fragment(_)
+      if !is_callee && !is_tag && kind_of(a, direct) != .ExpressionStatement {
         fail runes.diagnostics.errors.inspect_invalid_placement(span.start, span.end)
       }
     }
@@ -235,6 +241,9 @@ priv fn check_rune_call(mut a: Analysis, id: u32, rune: Rune, arguments: [u32], 
     _ => {}
   }
 }
+
+/// The node around the type, for `x!` and `x as T`. Only the migration has those in its tree.
+priv fn past_type(a: Analysis, node: Ref) -> Ref { if kind_of(a, node) is .NonNull | .AsExpression { outer(a, node) } else { node } }
 
 priv fn is_field_value(a: Analysis, id: u32, parent: Ref) -> bool {
   let .Js(field) = parent else { return false }
@@ -284,7 +293,7 @@ priv fn validate_assignment(mut a: Analysis, node: Ref, target: u32, s: State) f
     if a.props_id != NONE && binding.node == a.props_id {
       fail runes.diagnostics.errors.constant_assignment(span.start, span.end, "$$props.id()")
     }
-    if binding.kind == .Each { fail runes.diagnostics.errors.each_item_invalid_assignment(span.start, span.end) }
+    if binding.kind == .Each && !a.legacy.active { fail runes.diagnostics.errors.each_item_invalid_assignment(span.start, span.end) }
     if binding.kind == .Snippet { fail runes.diagnostics.errors.snippet_parameter_assignment(span.start, span.end) }
   }
   if !(argument.kind is .Member | .Index) || a.js(argument.a).kind != .This { return }
@@ -369,12 +378,14 @@ priv fn known_name(a: Analysis, key: u32) -> Option<u32> {
 }
 
 priv fn visit_class_body(mut a: Analysis, id: u32, state: State) fails { runes.diagnostics.Diagnostic } {
+  if a.legacy.active { return visit_js_children(mut a, id, state)? }
   let s = state
   let members = a.component.js.list(a.js(id).a).to_vec()
   let names = ClassNames { taken: Map.new(), fields: Map.new(), statics: Map.new() }
   let introduced: Vec<u32> = []
   for member in members {
     let node = a.js(member)
+    if node.kind == .IndexSignature && a.options.migrate { fail crash("TypeError", "Cannot read properties of undefined (reading 'type')") }
     if node.kind == .StaticBlock || a.js(node.a).kind != .PrivateName { continue }
     let name = a.js(node.a).a
     names.taken.insert(name, member)
@@ -420,6 +431,7 @@ priv fn visit_class_body(mut a: Analysis, id: u32, state: State) fails { runes.d
   if constructor != NONE {
     let function = a.js(constructor).b
     let scope = a.scopes.at(.Js(function))
+    if a.js(function).c == NONE && a.options.migrate { fail crash("TypeError", "Cannot read properties of undefined (reading 'body')") }
     for statement in a.component.js.list(a.js(a.js(function).c).a).to_vec() {
       if a.js(statement).kind != .ExpressionStatement { continue }
       let assignment = a.js(statement).a

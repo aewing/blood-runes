@@ -26,7 +26,8 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
   let index = first
   for path in paths.split("\n") {
     if path.len() == 0 { continue }
-    let source = std.sys.Fs.read(path)?
+    let content = std.sys.Fs.read(path)?
+    let source = runes.css.without_bom(content)
     match phase {
       "print" => {
         let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module })

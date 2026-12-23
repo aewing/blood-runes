@@ -1,0 +1,236 @@
+namespace runes.migrate
+
+/// A prop of the component.
+priv struct Prop {
+  local: str
+  exported: str
+  /// The code of its default.
+  init: str = ""
+  bindable: bool = false
+  optional: bool = false
+  type_text: str
+  comment: Option<str> = .None
+  trailing_comment: Option<str> = .None
+  /// The slot that it stands for.
+  slot_name: Option<str> = .None
+  /// Only the `$$Props` type has it.
+  type_only: bool = false
+  /// Only `$$slots` has it so far, which does not say what the slot gets.
+  is_vague: bool = false
+}
+
+/// What the code around an `export let` says about the prop.
+priv struct Description {
+  type_text: str
+  comment: Option<str>
+  trailing_comment: Option<str>
+}
+
+/// Finds the type of a prop. Takes out the comments that belong to it.
+priv fn describe_prop(mut m: Migration, declarator: runes.js.Node) -> Description fails { Stop } {
+  let leading: Vec<u32> = []
+  let trailing: Vec<u32> = []
+  let is_export = false
+  if m.path[m.path.len() - 1] is .Js(parent) && m.a.js(parent).kind != .Program {
+    leading = m.a.component.js.leading_comments(parent)
+    trailing = m.a.component.js.trailing_comments(parent)
+    is_export = m.a.js(parent).kind == .ExportNamed
+  }
+  let comment: Option<str> = if leading.is_empty() { .None } else { .Some(take_comment(mut m, leading[leading.len() - 1])?) }
+  let trailing_comment: Option<str> = if trailing.is_empty() { .None } else { .Some(take_comment(mut m, trailing[0])?) }
+
+  let annotation = m.a.component.js.fact(declarator.a).annotation
+  if annotation != NONE {
+    m.has_type_or_fallback = true
+    let start = m.a.js(annotation).span.start.to_i64() + 1
+    while byte_at(m.draft.source, start) == ' ' { start += 1 }
+    return Description { type_text: m.draft.original(start, m.a.js(annotation).span.end.to_i64()), comment, trailing_comment }
+  }
+
+  let cleaned = clean_comment(comment)
+  let cleaned_trailing = clean_comment(trailing_comment)
+  if is_export && !leading.is_empty() {
+    m.has_type_or_fallback = true
+    let text = m.a.component.js.comment_text(m.a.component.js.comments[leading[leading.len() - 1].to_u64()])
+    if type_in_comment(text) is .Some(type_text) {
+      let about = "${cleaned ?? ""}${text_after_type(text) ?? ""}"
+      return Description { type_text, comment: .Some(about), trailing_comment: cleaned_trailing }
+    }
+  }
+
+  let type_text = "any"
+  if declarator.b != NONE {
+    let kind = m.a.js(declarator.b).kind
+    // Any other expression would have a type in the script if it mattered.
+    if is_literal(kind) { m.has_type_or_fallback = true }
+    match kind {
+      .String => { type_text = "string" }
+      .Number => { type_text = "number" }
+      .Boolean => { type_text = "boolean" }
+      _ => {}
+    }
+  }
+  if m.uses_ts { Description { type_text, comment, trailing_comment } } else { Description { type_text, comment: cleaned, trailing_comment: cleaned_trailing } }
+}
+
+priv fn take_comment(mut m: Migration, index: u32) -> str fails { Stop } {
+  let span = m.a.component.js.comments[index.to_u64()].span
+  m.draft.update(span.start.to_i64(), span.end.to_i64(), "")?
+  m.draft.original(span.start.to_i64(), span.end.to_i64())
+}
+
+/// The text of a comment up to the first `@`, without what makes it a comment.
+priv fn clean_comment(comment: Option<str>) -> Option<str> {
+  let .Some(text) = comment else { return .None }
+  let lines: Vec<str> = []
+  for line in text.split("\n") {
+    let rest = std.bytes.of_str(trimmed(line)).view_of().to_vec()
+    if rest[..].starts_with(b"//") { rest = after(rest, 2) }
+    if rest[..].starts_with(b"/*") { rest = after(rest, if rest.len() > 2 && rest[2] == '*' { 3 } else { 2 }) }
+    if rest[..].ends_with(b"*/") { rest = trim_end(rest[..rest.len() - 2]) }
+    if rest[..].starts_with(b"*") { rest = after(rest, 1) }
+    if rest.is_empty() { continue }
+    if rest[0] == '@' { break }
+    lines.push(std.text.from_utf8_lossy(rest))
+  }
+  .Some(std.text.join(lines, "\n"))
+}
+
+/// What comes after some bytes and the white space behind them.
+priv fn after(text: [u8], count: u64) -> Vec<u8> { text[after_space(text, count)..].to_vec() }
+
+priv fn trim_end(text: [u8]) -> Vec<u8> { text[..before_space(text, text.len().to_i64()).to_u64()].to_vec() }
+
+/// Where the line at a position ends.
+priv fn line_end(text: [u8], from: u64) -> u64 {
+  let i = from
+  while i < text.len() {
+    let scalar = runes.js.decode(text, i)
+    if runes.js.is_line_terminator(scalar.value) { break }
+    i += scalar.width
+  }
+  i
+}
+
+/// The type in `@type {type}`.
+priv fn type_in_comment(text: [u8]) -> Option<str> {
+  let from = 0u64
+  loop {
+    let start = std.bytes.find(text, from, text.len(), "@type {")
+    if start == text.len() { return .None }
+    start += 7
+    let end = std.bytes.rfind_byte(text[..line_end(text, start)], '}') ?? 0
+    if end > start { return .Some(std.text.from_utf8_lossy(text[start..end])) }
+    from = start
+  }
+}
+
+/// The text in `@type {type} name - text`, where the name can also be `[name=default]`.
+priv fn text_after_type(text: [u8]) -> Option<str> {
+  let from = 0u64
+  loop {
+    let start = std.bytes.find(text, from, text.len(), "@type {")
+    if start == text.len() { return .None }
+    start += 7
+    let line = text[start..line_end(text, start)]
+    let i = line.len()
+    while i > 1 {
+      i -= 1
+      if !line[i..].starts_with(b"} ") { continue }
+      if after_name(line, i + 2) is .Some(at) { return .Some(std.text.from_utf8_lossy(runes.analyze.trim(line[at..]))) }
+    }
+    from = start
+  }
+}
+
+/// Where the text after `name - ` or `[name] - ` starts.
+priv fn after_name(line: [u8], from: u64) -> Option<u64> {
+  let end = from
+  while end < line.len() && is_word(line[end]) { end += 1 }
+  if end > from { return if line[end..].starts_with(" - ") && line.len() > end + 3 { .Some(end + 3) } else { .None } }
+  if end == line.len() || line[end] != '[' { return .None }
+  for i in end..line.len() {
+    if line[i..].starts_with(b"] - ") && line.len() > i + 4 { return .Some(i + 4) }
+  }
+  .None
+}
+
+/// Puts the declaration of the props in the script.
+priv fn insert_props(mut m: Migration) fails { Stop } {
+  let position = m.props_insertion_point
+  let indent = m.indent.clone()
+  let uses_others = m.a.legacy.uses_props || m.a.legacy.uses_rest_props
+  let has_many = m.props.len() > 3
+  let line = "\n$indent$indent"
+  let separator = if has_many { line.clone() } else { " " }
+  let some = !m.props.is_empty()
+
+  let names: Vec<str> = []
+  if m.a.legacy.uses_props { names.push("...${m.name("props")}") } else {
+    for prop in m.props {
+      if prop.type_only { continue }
+      let text = if prop.local == prop.exported { prop.local.clone() } else { "${prop.exported}: ${prop.local}" }
+      if prop.bindable {
+        m.check_free("bindable")?
+        text.push(" = $$bindable(${prop.init})")
+      } else if !prop.init.is_empty() {
+        text.push(" = ${prop.init}")
+      }
+      names.push(text)
+    }
+  }
+  let list = std.text.join(names, ",$separator")
+  if m.a.legacy.uses_rest_props && !m.a.legacy.uses_props {
+    if some { list.push(",$separator") }
+    list.push("...${m.name("rest")}")
+  }
+  if m.has_props_rune { return m.draft.append_right(position, " $list,")? }
+
+  let type_name = m.a.name(m.a.unique("Props"))
+  // Someone who does not write types does not want them now either.
+  let type_text = ""
+  if m.has_type_or_fallback || m.props.all({ prop => !(prop.slot_name ?? "").is_empty() }) {
+    let members: Vec<str> = []
+    for prop in m.props { members.push(if m.uses_ts { interface_member(prop, line) } else { typedef_member(prop, indent) }) }
+    if m.uses_ts {
+      type_text = "interface $type_name {$line${std.text.join(members, line)}"
+      if uses_others {
+        if some { type_text.push(line) }
+        type_text.push("[key: string]: any")
+      }
+      type_text.push("\n$indent}")
+    } else {
+      type_text = "/**\n$indent * @typedef {Object} $type_name${std.text.join(members, "")}\n$indent */"
+    }
+  }
+
+  let declaration = "let {$separator$list${if has_many { "\n$indent" } else { " " }}}"
+  let annotation = ""
+  if type_text.is_empty() {} else if m.uses_ts {
+    declaration = "$type_text\n\n$indent$declaration"
+    annotation = ": $type_name"
+  } else {
+    let known = if some { type_name.clone() } else { "" }
+    let others = if uses_others { "${if some { " & " } else { "" }}{ [key: string]: any }" } else { "" }
+    declaration = "/** @type {$known$others} */\n$indent$declaration"
+    if some { declaration = "$type_text\n\n$indent$declaration" }
+  }
+  m.check_free("props")?
+  m.draft.append_right(position, "\n$indent$declaration$annotation = $$props();")?
+}
+
+/// A comment, if there is something in it.
+priv fn said(comment: Option<str>) -> str { (comment ?? "").clone() }
+
+priv fn interface_member(prop: Prop, line: str) -> str {
+  let comment = said(prop.comment)
+  let trailing = said(prop.trailing_comment)
+  "${if comment.is_empty() { "" } else { "$comment$line" }}${prop.exported}${if prop.optional { "?" } else { "" }}: ${prop.type_text};${if trailing.is_empty() { "" } else { " $trailing" }}"
+}
+
+priv fn typedef_member(prop: Prop, indent: str) -> str {
+  let comment = said(prop.comment)
+  let trailing = said(prop.trailing_comment)
+  let name = if prop.optional { "[${prop.exported}]" } else { prop.exported.clone() }
+  "\n$indent * @property {${prop.type_text}} $name${if comment.is_empty() { "" } else { " - $comment" }}${if trailing.is_empty() { "" } else { " - ${trimmed(trailing)}" }}"
+}

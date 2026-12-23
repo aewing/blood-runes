@@ -1,0 +1,314 @@
+namespace runes.migrate
+
+/// What becomes of a component.
+pub struct Migrated {
+  pub code: str
+  /// The code has comments that say what is left to do.
+  pub has_task: bool = false
+  /// What went wrong, if the migration did not expect it.
+  pub failure: Option<Failure> = .None
+}
+
+pub enum Failure {
+  /// The component is not valid. The places are in `source`, which is without some of the styles.
+  Invalid { error: runes.diagnostics.Diagnostic, source: Vec<u8> }
+  /// An error of JavaScript, for things that Svelte's migration does not expect.
+  Crashed { kind: str, message: str }
+}
+
+/// Names that the new code can need. Those that the component has already get a number.
+priv const NAMES: [str; 14] = [
+  "props", "rest", "run", "handlers", "stopImmediatePropagation", "preventDefault", "stopPropagation", "once", "self", "trusted",
+  "createBubbler", "bubble", "passive", "nonpassive",
+]
+
+/// A component on its way to runes.
+pub struct Migration {
+  a: runes.analyze.Analysis
+  draft: Draft
+  filename: Option<str>
+  indent: str
+  uses_ts: bool
+  /// What the names in `NAMES` are here.
+  names: Map<str, str>
+  /// Where the current walk looks for variables: always at the top of the script or the template.
+  scope: u32
+  /// The nodes around the current one.
+  path: Vec<runes.analyze.Ref> = []
+  props: Vec<Prop> = []
+  props_insertion_point: i64 = 0
+  has_props_rune: bool = false
+  /// Something says what the type of a prop is.
+  has_type_or_fallback: bool = false
+  /// What to import from `svelte/legacy`.
+  legacy_imports: Vec<str> = []
+  script_insertions: Vec<str> = []
+  /// The names of the variables for the components that expressions give.
+  derived_components: Map<str, str>
+  /// Other names for props that a snippet would hide.
+  derived_slots: Map<str, str>
+  /// The `$:` statements that have become part of a declaration.
+  done_statements: Vec<u32> = []
+  has_svelte_self: bool = false
+  has_task: bool = false
+}
+
+/// Turns a component with the syntax of Svelte 4 into one with runes, event attributes and render tags.
+/// What it can't do is in comments. `use_ts` is for projects with TypeScript, where a component without
+/// types gets them, unless it has them in comments.
+pub fn migrate(source: [u8], filename: Option<str>, use_ts: bool) -> Migrated {
+  let styles: Vec<Style> = []
+  // The styles can need a preprocessor, and nothing in them matters.
+  let blanked = blank_styles(source, mut styles)
+  let failure: Option<Failure> = .None
+  let message = ""
+  try { return start(blanked, styles, filename, use_ts)? } catch {
+    runes.diagnostics.Diagnostic { code, message: text, start: from, end } => {
+      message = text.clone()
+      failure = .Some(if runes.analyze.is_crash(code) { .Crashed { kind: code, message: text } } else { .Invalid { error: runes.diagnostics.Diagnostic { code, message: text, start: from, end }, source: blanked } })
+    }
+    Stop.Refused(text) => { message = text }
+    Stop.Broken { kind, message: text } => {
+      message = text.clone()
+      failure = .Some(.Crashed { kind, message: text })
+    }
+  }
+  let code = "<!-- @migration-task Error while migrating Svelte code: $message -->\n${std.text.from_utf8_lossy(source)}"
+  Migrated { code, has_task: true, failure }
+}
+
+priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool) -> Migrated fails { runes.diagnostics.Diagnostic, Stop } {
+  let component = runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
+  let options = runes.analyze.Options { filename: filename.clone(), experimental_async: true, migrate: true }
+  let a = runes.analyze.analyze(move component, move options)?
+  let names: Map<str, str> = Map.new()
+  for name in NAMES {
+    let made = a.unique(name)
+    names.insert(name.clone(), a.name(made))
+  }
+  let scope = a.scopes.instance
+  let m = Migration {
+    a, draft: Draft.new(source), filename: filename.clone(), indent: guess_indent(source), uses_ts: false, names, scope, derived_components: Map.new(),
+    derived_slots: Map.new(),
+  }
+  remove_accessors(mut m)?
+  for style in styles { m.draft.overwrite(style.start, style.end, style.content)? }
+  m.props_insertion_point = std.num.max(m.script_span().start.to_i64(), 0)
+  m.uses_ts = use_ts && find(source, "@type {", 0) == -1 || has_typescript(m)?
+  if attribute_of(m, m.a.component.module, "context") is .Some(id) {
+    let node = m.a.component.node(id)
+    m.draft.update(node.start.to_i64(), node.end.to_i64(), "module")?
+  }
+  if m.a.component.instance != NONE && m.a.data(m.a.component.instance) is .Script(script) { visit_script(mut m, script.program)? }
+  m.scope = m.a.scopes.template
+  let fragment = m.a.component.fragment
+  visit_template(mut m, .Template(fragment))?
+  finish(mut m)?
+  Migrated { code: m.draft.text(), has_task: m.has_task }
+}
+
+/// Removes the option that lets props be set from outside, which exports do now.
+priv fn remove_accessors(mut m: Migration) fails { Stop } {
+  let options = m.a.component.options.node
+  if options == NONE { return }
+  let .Element(element) = m.a.data(options) else { return }
+  for id in m.a.component.siblings(element.attributes) {
+    let .Attribute(attribute) = m.a.data(id) else { continue }
+    if m.slice(attribute.name) != "accessors" { continue }
+    let node = m.a.component.node(id)
+    return m.draft.remove(before_space(m.draft.source, node.start.to_i64()), node.end.to_i64())?
+  }
+}
+
+/// The first attribute of a script with a name.
+priv fn attribute_of(m: Migration, script: u32, name: str) -> Option<u32> {
+  if script == NONE { return .None }
+  let .Script(data) = m.a.data(script) else { return .None }
+  for id in m.a.component.siblings(data.attributes) {
+    if m.a.data(id) is .Attribute(attribute) && m.slice(attribute.name) == name { return .Some(id) }
+  }
+  .None
+}
+
+/// Whether the script has `lang="ts"`.
+priv fn has_typescript(m: Migration) -> bool fails { Stop } {
+  let id = attribute_of(m, m.a.component.instance, "lang") ?? return false
+  let .Attribute(attribute) = m.a.data(id) else { return false }
+  let text = runes.analyze.text_value(m.a, attribute.value) ?? fail crash("Cannot read properties of undefined (reading 'data')")
+  m.text(text) == "ts"
+}
+
+/// Adds what the walks found to be needed, and puts things in their places.
+priv fn finish(mut m: Migration) fails { Stop } {
+  let instance = m.a.component.instance
+  let script = m.script_span()
+  let indent = m.indent.clone()
+  let uses_props = m.a.legacy.uses_props || m.a.legacy.uses_rest_props
+  let needs_script = !m.legacy_imports.is_empty() || !m.derived_components.is_empty() || !m.derived_slots.is_empty() || !m.script_insertions.is_empty()
+    || !m.props.is_empty() || uses_props || m.has_svelte_self
+  let needs_lang = m.uses_ts && attribute_of(m, instance, "lang") is .None
+  let top = if instance == NONE { 0 } else { script.start.to_i64() }
+  if instance == NONE && needs_script { m.draft.append_right(0, if needs_lang { "<script lang=\"ts\">" } else { "<script>" })? }
+  if m.has_svelte_self && m.filename is .Some(filename) {
+    let parts = filename.split("/")
+    m.draft.append_right(top, "\n${indent}import ${m.a.name(m.a.component_name)} from './${parts[parts.len() - 1]}';")?
+  }
+  if !m.legacy_imports.is_empty() {
+    let specifiers: Vec<str> = []
+    for name in m.legacy_imports {
+      let local = m.name(name)
+      specifiers.push(if local == name { local } else { "$name as $local" })
+    }
+    m.draft.append_right(top, "\n${indent}import { ${std.text.join(specifiers, ", ")} } from 'svelte/legacy';\n")?
+  }
+  if !m.script_insertions.is_empty() { m.draft.append_right(top, "\n$indent${std.text.join(m.script_insertions, "\n$indent")}")? }
+
+  if !m.props.is_empty() || uses_props {
+    insert_props(mut m)?
+    if instance != NONE && needs_lang { m.draft.append_right(m.a.component.node(instance).start.to_i64() + 7, " lang=\"ts\"")? }
+  }
+  move_statements(mut m)?
+
+  let bottom = if instance == NONE { m.props_insertion_point } else { script.end.to_i64() }
+  let components: Vec<str> = []
+  for value in m.derived_components.keys() { components.push("const ${m.derived_components.lookup(value) ?? ""} = $$derived($value);") }
+  let slots: Vec<str> = []
+  for name in m.derived_slots.keys() { slots.push("const $name = $$derived(${m.derived_slots.lookup(name) ?? ""});") }
+  for lines in [components, slots] {
+    if lines.is_empty() { continue }
+    m.check_free("derived")?
+    m.draft.append_right(bottom, "\n$indent${std.text.join(lines, "\n$indent")}\n")?
+  }
+  if !m.props.is_empty() && m.a.legacy.accessors {
+    let text = "\n${indent}export {"
+    for prop in m.props {
+      if (prop.slot_name ?? "").is_empty() && !prop.type_only { text.push("\n$indent\t${prop.local},") }
+    }
+    m.draft.append_right(bottom, "$text\n$indent}\n")?
+  }
+  if instance == NONE && needs_script { m.draft.append_right(bottom, "\n</script>\n\n")? }
+  migrate_style(mut m)?
+}
+
+/// Moves the `$:` statements to the end of the script if one of them comes before something that it
+/// uses. Svelte 4 ran them in the right order, but `$derived` and `run` don't.
+priv fn move_statements(mut m: Migration) fails { Stop } {
+  let statements: Vec<u32> = []
+  let out_of_order = false
+  for statement in m.a.legacy.statements {
+    statements.push(statement.node)
+    let node = m.a.js(statement.node)
+    let body = m.a.js(node.b)
+    let own: Vec<u32> = []
+    if body.kind == .ExpressionStatement && m.a.js(body.a).kind == .Assign {
+      for name in m.a.component.js.identifiers(m.a.js(body.a).a) { own.push(m.a.scopes.get(m.scope, m.a.js(name).a)) }
+    }
+    for used in statement.dependencies {
+      if own.contains(used) { continue }
+      let found = m.a.scopes.bindings.get_view(used.to_u64()) ?? continue
+      let declared = m.a.js(found.node).span.start
+      let is_later = if found.kind is .Prop | .BindableProp { m.props_insertion_point > node.span.start.to_i64() } else {
+        declared != runes.js.NOWHERE && declared > node.span.start
+      }
+      if is_later { out_of_order = true }
+    }
+  }
+  if !out_of_order { return }
+  for id in statements {
+    let (start, end) = with_comments(m, id)
+    m.draft.append_left(end, "\n")?
+    m.draft.move_to(start, end, m.script_span().end.to_i64())?
+    m.draft.update(start - (if byte_at(m.draft.source, start - 2) == '\r' { 2 } else { 1 }), start, "")?
+  }
+}
+
+/// Where a statement starts and ends, with its comments and its indentation.
+priv fn with_comments(m: Migration, id: u32) -> (i64, i64) {
+  let span = m.a.js(id).span
+  let leading = m.a.component.js.leading_comments(id)
+  let trailing = m.a.component.js.trailing_comments(id)
+  if !leading.is_empty() { span.start = m.a.component.js.comments[leading[0].to_u64()].span.start }
+  if !trailing.is_empty() { span.end = m.a.component.js.comments[trailing[trailing.len() - 1].to_u64()].span.end }
+  let start = span.start.to_i64()
+  let line = start
+  while byte_at(m.draft.source, line - 1) is ' ' | '\t' { line -= 1 }
+  if byte_at(m.draft.source, line - 1) is '\n' | '\r' { start = line }
+  (start, span.end.to_i64())
+}
+
+// Small helpers
+
+/// The program of the instance script. It is nowhere if there is none.
+pub fn Migration.script_span(m: Migration) -> runes.js.Span {
+  let id = m.a.component.instance
+  if id != NONE && m.a.data(id) is .Script(script) { m.a.js(script.program).span } else { runes.js.Span { start: 0, end: 0 } }
+}
+
+pub fn Migration.slice(m: Migration, span: runes.js.Span) -> str { std.text.from_utf8_lossy(m.a.component.slice(span)) }
+
+/// The text of a `Text` node.
+pub fn Migration.text(m: Migration, id: u32) -> str { std.text.from_utf8_lossy(m.a.component.data(id)) }
+
+/// A JavaScript node as it is in the source.
+pub fn Migration.original_js(m: Migration, id: u32) -> str {
+  let span = m.a.js(id).span
+  m.draft.original(span.start.to_i64(), span.end.to_i64())
+}
+
+pub fn Migration.name(m: Migration, name: str) -> str { m.names.lookup(name) ?? name.clone() }
+
+pub fn Migration.import_legacy(mut m: Migration, name: str) {
+  if !m.legacy_imports.contains(name) { m.legacy_imports.push(name.clone()) }
+}
+
+/// The variable with a name, or `NONE`.
+pub fn Migration.find(mut m: Migration, name: str) -> u32 {
+  let atom = m.a.intern(name)
+  m.a.scopes.get(m.scope, atom)
+}
+
+/// Fails if a variable keeps the code from using a rune.
+pub fn Migration.check_free(mut m: Migration, rune: str) fails { Stop } {
+  if m.find(rune) == NONE { return }
+  fail .Refused("migrating this component would require adding a `$$$rune` rune but there's already a variable named $rune.\n     Rename the variable and try again or migrate by hand.")
+}
+
+/// The same for the change of one statement.
+pub fn Migration.check_rune(mut m: Migration, statement: runes.js.Span, label: str, rune: str) fails { Stop } {
+  if m.find(rune) == NONE { return }
+  let code = m.draft.original(statement.start.to_i64(), statement.end.to_i64())
+  fail .Refused("can't migrate `$label$code` to `$$$rune` because there's a variable named $rune.\n     Rename the variable and try again or migrate by hand.")
+}
+
+/// The element that is `distance` nodes up from the current one.
+pub fn Migration.element_above(m: Migration, distance: u64) -> Option<runes.template.Element> {
+  if m.path.len() < distance { return .None }
+  if m.path[m.path.len() - distance] is .Template(id) && m.a.data(id) is .Element(element) { .Some(element) } else { .None }
+}
+
+/// The elements and components around the current node, without slots and the special elements.
+pub fn Migration.elements_around(m: Migration) -> Vec<runes.template.Element> {
+  let out: Vec<runes.template.Element> = []
+  for node in m.path {
+    if node is .Template(id) && m.a.data(id) is .Element(element) && element.kind is .Regular | .SvelteElement | .Component | .SvelteComponent | .SvelteFragment {
+      out.push(element)
+    }
+  }
+  out
+}
+
+priv fn children_of(m: Migration, node: runes.analyze.Ref) -> Vec<runes.analyze.Ref> {
+  let .Js(id) = node else { return runes.analyze.children_of(m.a, node) }
+  let out: Vec<runes.analyze.Ref> = []
+  for child in js_children(m, id) { out.push(.Js(child)) }
+  out
+}
+
+/// The children of a JavaScript node. Both names in `{ a }` count.
+priv fn js_children(m: Migration, id: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  m.a.component.js.children(id, mut out)
+  let node = m.a.js(id)
+  if node.kind == .Property && node.a == node.b { out.push(node.b) }
+  out
+}

@@ -44,15 +44,14 @@ priv struct Parser {
 }
 
 /// Parses a component. When plain JavaScript fails but TypeScript would not, the error says so.
-/// Positions do not count a byte order mark at the start.
-pub fn parse(text: [u8], options: ParseOptions) -> Component fails { runes.diagnostics.Diagnostic } {
+/// A byte order mark at the start is text like any other, see `runes.css.without_bom`.
+pub fn parse(source: [u8], options: ParseOptions) -> Component fails { runes.diagnostics.Diagnostic } {
   let early: Vec<runes.diagnostics.Diagnostic> = []
-  parse_with_early(text, options, mut early)?
+  parse_with_early(source, options, mut early)?
 }
 
 /// Like `parse`. If it fails, `early` has the warnings from before the error.
-pub fn parse_with_early(text: [u8], options: ParseOptions, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
-  let source = runes.css.without_bom(text)
+pub fn parse_with_early(source: [u8], options: ParseOptions, mut early: Vec<runes.diagnostics.Diagnostic>) -> Component fails { runes.diagnostics.Diagnostic } {
   let typescript = options.typescript || find_language(source).eq("ts")
   try { parse_as(source, options, typescript, mut early)? } catch {
     runes.diagnostics.Diagnostic { code, message, start, end } => {

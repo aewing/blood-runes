@@ -85,7 +85,10 @@ priv fn parse_element(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
   if top && slice(p, name).eq("script") { return parse_script(mut p, start)? }
   if top && slice(p, name).eq("style") { return parse_style(mut p, start)? }
 
+  let before = (p.js.saw_typescript(), p.js.saw_type_cast())
   let attributes = read_attributes(mut p, false)?
+  // Svelte does not look for types in the options.
+  if kind == .SvelteOptions { p.js.forget_types(before.0, before.1) }
   let this = if kind == .SvelteComponent || kind == .SvelteElement {
     read_this(mut p, mut attributes, kind, start)?
   } else {

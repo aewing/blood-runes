@@ -24,6 +24,13 @@ pub fn runes_parse(source: [u8], loose: u32) -> u64 { done(runes.compiler.parse(
 @export("runes_parse_css")
 pub fn runes_parse_css(source: [u8]) -> u64 { done(runes.compiler.parse_css(source)) }
 
+/// Turns a component for Svelte 4 into one for Svelte 5.
+@export("runes_migrate")
+pub fn runes_migrate(source: [u8], options: [u8]) -> u64 {
+    let request = try { std.json.decode_bytes<runes.compiler.MigrateRequest>(options)? } catch { std.json.Bad => return failed() }
+    done(runes.compiler.migrate(source, request))
+}
+
 /// Whether the answer behind `handle` is a question.
 @export("runes_asks")
 pub fn runes_asks(handle: u64) -> bool {

@@ -62,8 +62,8 @@ A component written in JavaScript holds JavaScript values and closures. Moving i
 The goal is the whole Svelte 5 compiler. It always behaves like the official compiler with `runes: true`.
 
 - **In scope:** the full template syntax, TypeScript, client and server output, `.svelte.js` and `.svelte.ts` modules, scoped CSS, warnings and errors, source maps, `dev` and `hmr` output.
-- **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
-- **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`) and `migrate`. Old syntax gives the errors the official compiler gives in runes mode, or goes to the official compiler when fallback is on.
+- **Also in scope:** the public `parse`, `parseCss`, `compileModule`, `migrate`, `print` and `VERSION`, and syntax that Svelte 5 deprecates but still accepts in runes mode, such as `<slot>` and `on:click`.
+- **Not in this stage:** [legacy mode](#legacy-mode) (`export let`, `$:`). Old syntax gives the errors the official compiler gives in runes mode, or goes to the official compiler when fallback is on.
 - **Stays in JavaScript:** `preprocess` is re-exported from `svelte/compiler`. It only runs the user's JavaScript plugins, so there is nothing in it to port.
 - **Target:** one pinned Svelte version at a time, starting with 5.63.0. The output imports `svelte/internal/client`, which is private and changes between releases, so the compiler and runtime versions must match.
 
@@ -123,6 +123,7 @@ pub struct Tree {
 | `runes.transform` | Client and server transforms |
 | `runes.print` | `esrap`-compatible printer, source maps |
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
+| `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What it has to know about components without runes is in `legacy.blood` of `runes.analyze`, behind an option that only it uses. |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |

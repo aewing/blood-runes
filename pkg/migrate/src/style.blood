@@ -1,0 +1,127 @@
+namespace runes.migrate
+
+// The styles. Svelte 5 also scopes the selectors in `:has(...)`, `:is(...)` and `:where(...)`, which
+// Svelte 4 left alone. So they become `:global(...)`.
+
+/// Stands for the content of a `<style>` with attributes, which can be in another language.
+priv const PLACEHOLDER: str = "/*$$$$__STYLE_CONTENT__$$$$*/"
+
+/// The content of a style, and the range that it goes back to.
+priv struct Style { start: i64, end: i64, content: str }
+
+/// Takes out the content of the styles that have attributes.
+///
+/// Svelte uses the positions from before the replacements for after them too. They are only right for
+/// the first style, and an error for a second one is what Svelte gives.
+priv fn blank_styles(source: [u8], mut styles: Vec<Style>) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let done = 0u64
+  let from = 0u64
+  let units: Vec<u64> = []
+  let contents: Vec<str> = []
+  loop {
+    let start = std.bytes.find(source, from, source.len(), "<style")
+    if start == source.len() { break }
+    from = start + 6
+    let open = std.bytes.find_byte(source, from, source.len(), '>')
+    if open == source.len() { break }
+    if open == from { continue }
+    let end = std.bytes.find(source, open + 1, source.len(), "</style>")
+    if end == source.len() { break }
+    out.push_bytes(source[done..open + 1])
+    out.push_bytes(PLACEHOLDER)
+    units.push(units_in(source[..open + 1]))
+    contents.push(std.text.from_utf8_lossy(source[open + 1..end]))
+    done = end
+    from = end + 8
+  }
+  out.push_bytes(source[done..])
+  for i in 0..units.len() {
+    styles.push(Style { start: byte_of_unit(out, units[i]), end: byte_of_unit(out, units[i] + PLACEHOLDER.len()), content: contents[i].clone() })
+  }
+  out
+}
+
+/// The length of a text in UTF-16.
+priv fn units_in(text: [u8]) -> u64 {
+  let count = 0u64
+  for byte in text {
+    if byte & 0xc0 != 0x80 { count += if byte >= 0xf0 { 2 } else { 1 } }
+  }
+  count
+}
+
+/// The place in bytes of a place in UTF-16. It goes on after the end.
+priv fn byte_of_unit(text: [u8], unit: u64) -> i64 {
+  let left = unit
+  let i = 0u64
+  while i < text.len() && left > 0 {
+    let scalar = runes.js.decode(text, i)
+    left -= std.num.min(left, if scalar.value > 0xffff { 2 } else { 1 })
+    i += scalar.width
+  }
+  (i + left).to_i64()
+}
+
+priv fn migrate_style(mut m: Migration) fails { Stop } {
+  let style = m.a.component.style
+  if style == NONE { return }
+  let start = m.a.component.node(style).start.to_i64()
+  let end = m.a.component.node(style).end.to_i64()
+  if start == 0 { return }
+  let text = m.draft.snip(start, end)?
+  m.draft.update(start, end, globalize(text)?)?
+}
+
+/// Wraps the selectors in `:has(...)` and the like in `:global(...)`, unless they are in one already.
+priv fn globalize(text: str) -> str fails { Stop } {
+  let source = std.bytes.of_str(text)
+  let draft = Draft.new(source)
+  let at = 0u64
+  while at < source.len() {
+    let rest = source[at..]
+    let is_not = rest.starts_with(":not")
+    if !(rest.starts_with(":has") || rest.starts_with(":is") || rest.starts_with(":where") || is_not) {
+      at += 1
+      continue
+    }
+    let open = find(rest, "(", 0) + 1
+    let next_global = std.num.max(find(rest, ":global", 0), 0)
+    let between = rest[std.num.min(open, next_global).to_u64()..std.num.max(open, next_global).to_u64()]
+    let is_global = runes.analyze.trim(between).is_empty()
+    let inner = open.to_u64()
+    if is_global { inner += 7 } else {
+      let last_global = find_last(source, ":global", at.to_i64())
+      if last_global > -1 {
+        let closed = closing_parenthesis(source, (find(source, "(", last_global) + 1).to_u64())
+        if closed > at + inner {
+          at = closed
+          continue
+        }
+      }
+    }
+    let end = closing_parenthesis(rest, inner)
+    if inner == 0 || end == 0 {
+      at += 1
+      continue
+    }
+    if !is_global && !is_not {
+      draft.prepend_left((at + inner).to_i64(), ":global(")?
+      draft.append_right((at + end).to_i64() - 1, ")")?
+    }
+    at += end - 1
+  }
+  draft.text()
+}
+
+/// Where the parentheses close that are open at a position.
+priv fn closing_parenthesis(text: [u8], from: u64) -> u64 {
+  let depth = 1u64
+  let end = from
+  while depth != 0 && end < text.len() {
+    if text[end] == '(' { depth += 1 }
+    if text[end] == ')' { depth -= 1 }
+    end += 1
+  }
+  end
+}

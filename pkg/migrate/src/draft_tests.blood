@@ -1,0 +1,66 @@
+namespace runes.migrate
+
+/// What a draft of `abcdefghij` becomes.
+priv fn edited(edit: (mut Draft) -> () fails E) -> str fails E {
+  let d = Draft.new("abcdefghij")
+  edit(mut d)?
+  d.text()
+}
+
+test "inserted text stays on its side" {
+  assert edited({ mut d =>
+    d.append_left(3, "1")?
+    d.append_right(3, "3")?
+    d.prepend_left(3, "0")?
+    d.prepend_right(3, "2")?
+  })? == "abc0123defghij"
+}
+
+test "a removed range takes what was inserted in it" {
+  assert edited({ mut d =>
+    d.append_right(4, "x")?
+    d.append_left(7, "y")?
+    d.remove(3, 7)?
+    d.append_left(3, "z")?
+  })? == "abczhij"
+}
+
+test "replaced ranges keep what is around them" {
+  assert edited({ mut d =>
+    d.append_right(2, "<")?
+    d.append_left(5, ">")?
+    d.update(2, 5, "new")?
+  })? == "ab<new>fghij"
+  assert edited({ mut d =>
+    d.append_right(2, "<")?
+    d.overwrite(2, 5, "new")?
+  })? == "abnewfghij"
+}
+
+test "moved ranges take their edits along" {
+  assert edited({ mut d =>
+    d.update(1, 2, "B")?
+    d.move_to(0, 3, 6)?
+  })? == "defaBcghij"
+  let d = Draft.new("abcdefghij")
+  assert (try {
+    d.move_to(2, 6, 4)?
+    ""
+  } catch {
+    Stop.Broken { message, .. } => message
+    Stop.Refused(text) => text
+  }) == "Cannot move a selection inside itself"
+}
+
+test "a replaced range can't be split" {
+  let d = Draft.new("abcdefghij")
+  d.update(2, 6, "new")?
+  let message = try {
+    d.append_left(4, "x")?
+    ""
+  } catch {
+    Stop.Broken { message, .. } => message
+    Stop.Refused(text) => text
+  }
+  assert message.starts_with("Cannot split a chunk that has already been edited")
+}

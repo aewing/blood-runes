@@ -28,6 +28,7 @@ priv fn prepare(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   a.find_scopes()?
   find_stores(mut a)?
   name_component(mut a)?
+  if a.options.migrate { find_mode(mut a) }
 }
 
 /// The part after `begin`.
@@ -44,9 +45,10 @@ pub fn finish(move a: Analysis, mut early: Vec<runes.diagnostics.Diagnostic>) ->
 priv fn visit_all(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   warn_about_options(mut a)
   find_blockers(mut a)
+  if a.legacy.active { declare_legacy_names(mut a)? }
   for (name, is_rest) in [("$$$$props", false), ("$$$$restProps", true)] {
     let used = first_use(mut a, name)
-    if used == NONE { continue }
+    if used == NONE || a.legacy.active { continue }
     let span = a.js(used).span
     if is_rest { fail runes.diagnostics.errors.legacy_rest_props_invalid(span.start, span.end) }
     fail runes.diagnostics.errors.legacy_props_invalid(span.start, span.end)
@@ -61,6 +63,7 @@ priv fn visit_all(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   let state = State { section: .Template, scope, depth: a.scopes.depth(scope), slots }
   visit_fragment(mut a, a.component.fragment, state)?
   warn_about_updates(mut a)
+  if a.legacy.active { order_statements(mut a)? }
   warn_about_context(mut a)
   check_module_exports(mut a)?
   if !a.custom_element {
@@ -127,7 +130,8 @@ pub fn finish_module(move a: Analysis, mut early: Vec<runes.diagnostics.Diagnost
 /// The options in `<svelte:options>` go before those of the compiler.
 priv fn apply_component_options(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   let enabled = !(a.options.custom_renderer is .Default)
-  if !(a.component.options.custom_renderer is .Default) {
+  // The migration has nothing to do with renderers.
+  if !(a.component.options.custom_renderer is .Default) && !a.options.migrate {
     let attribute = option_attribute(a, "customRenderer")
     if !enabled && attribute != NONE {
       let node = a.component.node(attribute)
@@ -201,7 +205,7 @@ priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
     let store_name = std.text.from_utf8_lossy(a.text(atom)[1..])
     let store = a.intern(store_name)
     let declared = a.scopes.get(instance, store)
-    if is_rune_name(name) && !hides_rune(a, name, declared) { continue }
+    if is_rune_name(name) && !refuses_runes(a) && !hides_rune(a, name, declared) { continue }
 
     // A store of the instance script can't replace a rune in the module script.
     let own = a.scopes.scopes[instance.to_u64()].references.get_cloned(atom) ?? []
@@ -210,7 +214,7 @@ priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
       let in_module: Vec<u32> = []
       for used in uses { if root_of(a, .Js(used)) == program { in_module.push(used) } }
       for used in in_module {
-        if is_rune_call(a, used, module) { continue }
+        if is_rune_call(a, used, module) && !(refuses_runes(a) && kind_of(a, a.parent(.Js(used))) != .Call) { continue }
         let span = a.js(used).span
         fail runes.diagnostics.errors.store_invalid_subscription(span.start, span.end)
       }
@@ -233,7 +237,7 @@ priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
       fail runes.diagnostics.errors.store_invalid_scoped_subscription(span.start, span.end)
     }
     if declared == NONE {
-      if store_name[..].len() > 0 && std.text.is_ascii_lower(a.text(store)[0]) {
+      if store_name[..].len() > 0 && std.text.is_ascii_lower(a.text(store)[0]) && !refuses_runes(a) {
         let span = a.js(own[0]).span
         fail runes.diagnostics.errors.global_reference_invalid(span.start, span.end, name)
       }
@@ -313,6 +317,7 @@ priv fn name_from_file(filename: [u8]) -> str {
 
 priv fn name_component(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   a.file_name = name_from_file(a.options.filename ?? "(unknown)")
+  if a.file_name.is_empty() && a.options.migrate { fail crash("TypeError", "Cannot read properties of undefined (reading 'toUpperCase')") }
   let name = a.options.name ?? a.file_name.clone()
   if name.starts_with("$$") { name = "_$name" }
   a.component_name = a.generate(a.scopes.module, name)

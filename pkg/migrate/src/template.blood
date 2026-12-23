@@ -1,0 +1,215 @@
+namespace runes.migrate
+
+// The walk through the template.
+
+priv fn visit_template_children(mut m: Migration, node: runes.analyze.Ref) fails { Stop } {
+  m.path.push(node)
+  for child in children_of(m, node) { visit_template(mut m, child)? }
+  m.path.truncate(m.path.len() - 1)
+}
+
+priv fn visit_template(mut m: Migration, here: runes.analyze.Ref) fails { Stop } {
+  let .Template(id) = here else {
+    if here is .Js(expression) && (m.a.js(expression).kind is .Identifier | .MetaProperty) { return migrate_identifier(mut m, expression)? }
+    return visit_template_children(mut m, here)?
+  }
+  let node = m.a.component.node(id)
+  let start = node.start.to_i64()
+  let end = node.end.to_i64()
+  match node.data {
+    .Element(element) => return visit_element(mut m, id, element)?
+    .Comment(span) => {
+      if migrate_ignore(m.a.component.slice(span)) is .Some(text) { m.draft.overwrite(start + 4, end - 3, text)? }
+    }
+    .HtmlTag { .. } | .ConstTag { .. } => trim_block(mut m, start, end)?
+    .IfBlock(block) => trim_block(mut m, start, m.brace_after(m.end_of(block.condition)))?
+    .KeyBlock { expression, .. } => trim_block(mut m, start, m.brace_after(m.end_of(expression)))?
+    .AwaitBlock(block) => {
+      trim_block(mut m, start, m.brace_after(m.end_of(if block.pending != NONE { block.expression } else { block.value })))?
+      if block.pending != NONE { trim_branch(mut m, block.value)? }
+      if block.rejected != NONE { trim_branch(mut m, block.error)? }
+    }
+    _ => {}
+  }
+  visit_template_children(mut m, here)?
+}
+
+/// Where a pattern or expression ends. Without one it is 0, from where JavaScript would search then.
+pub fn Migration.end_of(m: Migration, id: u32) -> i64 { if id == NONE { 0 } else { m.a.js(id).span.end.to_i64() } }
+
+/// What comes after the next `}`.
+pub fn Migration.brace_after(m: Migration, position: i64) -> i64 { find(m.draft.source, "}", position) + 1 }
+
+/// Takes the white space out of `{:then value}` or `{:catch error}`. Svelte looks for it from the
+/// pattern. Without one it takes the last `{` of the component, and the first `}`.
+priv fn trim_branch(mut m: Migration, pattern: u32) fails { Stop } {
+  let from = if pattern == NONE { m.draft.len() } else { m.a.js(pattern).span.start.to_i64() }
+  trim_block(mut m, find_last(m.draft.source, "{", from), m.brace_after(m.end_of(pattern)))?
+}
+
+/// Takes out the white space after a `{` and before its `}`.
+priv fn trim_block(mut m: Migration, start: i64, end: i64) fails { Stop } {
+  let text = m.draft.snip(start, end)?
+  let bytes = std.bytes.of_str(text).view_of()
+  // like `text.substring(1, text.length - 1)`
+  let inner = if bytes.len() < 2 { bytes } else { bytes[1..bytes.len() - 1] }
+  let trimmed = runes.analyze.trim(inner)
+  if trimmed.len() != inner.len() { m.draft.update(start + 1, end - 1, std.text.from_utf8_lossy(trimmed))? }
+}
+
+priv fn visit_element(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+  let here = runes.analyze.Ref.Template(id)
+  match element.kind {
+    .Regular => {
+      close_element(mut m, id, element)?
+      let _ = migrate_slot_usage(mut m, id, element)?
+      migrate_events(mut m, element)?
+    }
+    .SvelteSelf => migrate_self(mut m, id, element)?
+    .SvelteElement => {
+      let _ = migrate_slot_usage(mut m, id, element)?
+      migrate_tag(mut m, element)?
+      migrate_events(mut m, element)?
+    }
+    .Component => {
+      visit_template_children(mut m, here)?
+      let _ = migrate_slot_usage(mut m, id, element)?
+      return
+    }
+    .SvelteComponent => {
+      visit_template_children(mut m, here)?
+      let _ = migrate_slot_usage(mut m, id, element)?
+      return migrate_dynamic_component(mut m, id, element)?
+    }
+    .SvelteFragment => { let _ = migrate_slot_usage(mut m, id, element)? }
+    .SvelteWindow | .SvelteBody | .SvelteDocument => migrate_events(mut m, element)?
+    .Slot => return migrate_slot(mut m, id, element)?
+    .SvelteBoundary | .SvelteHead | .SvelteOptions | .Title => {}
+  }
+  visit_template_children(mut m, here)?
+}
+
+/// Gives `<div />` an end tag.
+priv fn close_element(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+  let end = m.a.component.node(id).end.to_i64()
+  if byte_at(m.draft.source, end - 2) != '/' { return }
+  let name = m.slice(element.name)
+  let local = without_prefix(std.bytes.of_str(name))
+  if runes.template.is_void(local) || runes.analyze.is_svg(local) { return }
+  let start = end - 2
+  while byte_at(m.draft.source, start - 1) == ' ' { start -= 1 }
+  m.draft.remove(start, end - 1)?
+  m.draft.append_left(end, "</$name>")?
+}
+
+/// A name without any `svg:` in it.
+priv fn without_prefix(name: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for byte in name {
+    if byte != ':' {
+      out.push(byte)
+      continue
+    }
+    while out.len() > 0 && (std.text.is_ascii_alpha(out[out.len() - 1]) || out[out.len() - 1] == '-') { out.truncate(out.len() - 1) }
+  }
+  out
+}
+
+/// Turns `<svelte:self>` into the component, which then imports itself.
+priv fn migrate_self(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+  let node = m.a.component.node(id)
+  let start = node.start.to_i64()
+  let end = node.end.to_i64()
+  let source = m.draft.original(start, end)
+  if (m.filename ?? "").is_empty() {
+    m.has_task = true
+    let comment = "<!-- @migration-task: svelte:self is deprecated, import this Svelte file into itself instead -->\n${guess_indent(std.bytes.of_str(source))}"
+    m.draft.prepend_right(start, comment)?
+    return
+  }
+  let name = m.a.name(m.a.component_name)
+  m.draft.overwrite(start + 1, start + 12, name)?
+  if m.a.component.first(element.fragment) != NONE {
+    m.draft.overwrite(find_last(m.draft.source, "<", end) + 2, end - 1, name)?
+  } else if !source.ends_with("/>") {
+    m.draft.overwrite(start + find_last(std.bytes.of_str(source), "</", end) + 2, end - 1, name)?
+  }
+  m.has_svelte_self = true
+}
+
+/// Puts the braces around the text in `<svelte:element this="div">`.
+priv fn migrate_tag(mut m: Migration, element: runes.template.Element) fails { Stop } {
+  let span = match element.this {
+    .None => return
+    .Text(text) => m.a.component.node(text).span()
+    .Expression(expression) => {
+      if !is_literal(m.a.js(expression).kind) { return }
+      m.a.js(expression).span
+    }
+  }
+  let end = span.end.to_i64()
+  let quote = byte_at(m.draft.source, span.start.to_i64() - 1)
+  let at = span.start.to_i64() - 1
+  while byte_at(m.draft.source, at) != '=' {
+    if at < 0 || byte_at(m.draft.source, at) == '{' { return }
+    at -= 1
+  }
+  if byte_at(m.draft.source, end) != quote { return }
+  m.draft.prepend_left(at + 1, "{")?
+  m.draft.append_right(end + 1, "}")?
+}
+
+priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
+
+/// Turns `<svelte:component this={x}>` into `<x>`, with a variable for `x` if it needs one.
+priv fn migrate_dynamic_component(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+  let .Expression(this) = element.this else { return }
+  let node = m.a.component.node(id)
+  let start = node.start.to_i64()
+  let end = node.end.to_i64()
+  let value = m.a.js(this)
+  let value_start = value.span.start.to_i64()
+  let value_end = value.span.end.to_i64()
+  let name = m.draft.snip(value_start, value_end)?
+  if !(value.kind is .Identifier | .Member | .Index) || !runes.template.is_component_name(std.bytes.of_str(name)) {
+    let made = m.a.generate(m.scope, "SvelteComponent")
+    name = name_component(mut m, start, m.a.name(made), name)?
+  }
+
+  let old = m.slice(element.name)
+  let width = old.len().to_i64()
+  m.draft.overwrite(start + 1, start + width + 1, name)?
+  if m.draft.original(end - width - 1, end - 1) == old { m.draft.overwrite(end - width - 1, end - 1, name)? }
+  let last = m.brace_after(value_end)
+  if byte_at(m.draft.source, last) is '\'' | '"' { last += 1 }
+  remove_attribute(mut m, id, element, find_last(m.draft.source, "this", value_start), last)?
+}
+
+/// Declares a variable for a component where it is used, or in the script if nothing is around that.
+/// Gives its name.
+priv fn name_component(mut m: Migration, start: i64, name: str, value: str) -> str fails { Stop } {
+  for i in 0..m.path.len() {
+    let at = m.path.len() - 1 - i
+    let .Template(around) = m.path[at] else { continue }
+    let opens = match m.a.data(around) {
+      .EachBlock(_) | .AwaitBlock(_) | .IfBlock(_) | .SnippetBlock(_) => true
+      .Element(element) => element.kind is .Component | .SvelteComponent
+      _ => false
+    }
+    if !opens { continue }
+    let position = start
+    for next in at + 1..m.path.len() {
+      // Svelte's fragments have no positions.
+      if m.path[next] is .Template(inner) && !(m.a.data(inner) is .Fragment(_)) {
+        position = m.a.component.node(inner).start.to_i64()
+        break
+      }
+    }
+    let indent = m.draft.original(find_last(m.draft.source, "\n", position) + 1, position)
+    m.draft.append_right(position, "{@const $name = $value}\n$indent")?
+    return name.clone()
+  }
+  if m.derived_components.lookup(value) is .Some(known) { return known }
+  m.derived_components.insert(value.clone(), name.clone())
+  name.clone()
+}

@@ -5,7 +5,7 @@ import * as svelte from 'svelte/compiler';
 import * as runes from '../../npm/src/index.js';
 
 export * from 'svelte/compiler';
-export const { parse, parseCss } = runes;
+export const { migrate, parse, parseCss } = runes;
 
 /** Written at once, because workers can end without notice. */
 const count = (what) => fs.appendFileSync(process.env.RUNES_COUNTS, `${what}\n`);
