@@ -1,5 +1,7 @@
 # API
 
+You only need this page to call the compiler from your own code. In an app, [Vite does that](getting-started.md).
+
 `blood-runes` exports the same functions as `svelte/compiler`. The options have the same names, defaults and checks, so [Svelte's documentation](https://svelte.dev/docs/svelte/svelte-compiler) applies.
 
 ```js

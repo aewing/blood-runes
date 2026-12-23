@@ -97,5 +97,34 @@
 				"high": 3925.1
 			}
 		}
+	},
+	"build": {
+		"rounds": 5,
+		"files": 695,
+		"bytes": 2161885,
+		"whole": {
+			"svelte": {
+				"median": 4908.8,
+				"low": 4743.8,
+				"high": 5083.1
+			},
+			"runes": {
+				"median": 2202.6,
+				"low": 2089.2,
+				"high": 2373.1
+			}
+		},
+		"compiling": {
+			"svelte": {
+				"median": 2587.8,
+				"low": 2421.4,
+				"high": 2831.1
+			},
+			"runes": {
+				"median": 814.5,
+				"low": 727.1,
+				"high": 905.9
+			}
+		}
 	}
 }
