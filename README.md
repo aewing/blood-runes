@@ -15,7 +15,7 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 | Client output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
 | Server output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
 | Source maps | Same maps as Svelte for JavaScript and CSS, also merged with those of preprocessors. |
-| Package | `compile`, `compileModule`, `parse` and `parseCss` with the options, results and errors of `svelte/compiler`. `print`, `migrate`, `preprocess` and the Svelte 4 form of the tree still come from Svelte. |
+| Package | `compile`, `compileModule`, `parse`, `parseCss` and `print` with the options, results and errors of `svelte/compiler`. `migrate`, `preprocess` and the Svelte 4 form of the tree still come from Svelte. |
 | Svelte's own tests | They pass with this compiler in place of Svelte's. |
 
 The target is Svelte 5.63.0 in runes mode. Components in the older syntax get an error, or go to Svelte's own compiler when `fallback` is on. After the compiler come components with `<script lang="blood">` and other template languages.

@@ -10,7 +10,7 @@ pub fn print(tree: runes.js.Tree) -> Printed {
     }
   }
   visit(tree, mut w, tree.root)
-  render(w, runes.js.Positions.new(tree.source))
+  render(w, .Some(runes.js.Positions.new(tree.source)), "\t")
 }
 
 priv fn visit(tree: runes.js.Tree, mut w: Printer, id: u32) {

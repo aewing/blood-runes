@@ -1,0 +1,196 @@
+namespace runes.format
+
+// Which operands need parentheses, by esrap's rules.
+
+priv const LEVEL_CONDITIONAL: u8 = 4
+priv const LEVEL_CAST: u8 = 13
+priv const LEVEL_UNARY: u8 = 15
+priv const LEVEL_UPDATE: u8 = 16
+priv const LEVEL_AWAIT: u8 = 17
+priv const LEVEL_LITERAL: u8 = 18
+priv const LEVEL_CALL: u8 = 19
+/// What isn't an expression.
+priv const LEVEL_OTHER: u8 = 255
+
+priv fn level(kind: Kind) -> u8 {
+  match kind {
+    .ArrayPattern | .ObjectPattern | .ArrayExpression | .TaggedTemplateExpression | .ThisExpression | .Identifier => 20
+    .TemplateLiteral | .Super | .SequenceExpression => 20
+    .MemberExpression | .MetaProperty | .CallExpression | .ChainExpression | .ImportExpression => LEVEL_CALL
+    .NewExpression | .TsNonNullExpression => LEVEL_CALL
+    .Literal | .TsInstantiationExpression | .TsTypeAssertion => LEVEL_LITERAL
+    .AwaitExpression | .ClassExpression | .FunctionExpression | .ObjectExpression => LEVEL_AWAIT
+    .UpdateExpression => LEVEL_UPDATE
+    .UnaryExpression => LEVEL_UNARY
+    .BinaryExpression => 14
+    .TsAsExpression | .TsSatisfiesExpression => LEVEL_CAST
+    .LogicalExpression => 12
+    .ConditionalExpression => LEVEL_CONDITIONAL
+    .ArrowFunctionExpression | .AssignmentExpression => 3
+    .YieldExpression => 2
+    .RestElement => 1
+    _ => LEVEL_OTHER
+  }
+}
+
+/// How tightly an operator binds, or 0 for text that is none.
+priv fn operator_level(operator: [u8]) -> u8 {
+  let levels: [(str, u8); 24] = [
+    ("||", 2), ("&&", 3), ("??", 4), ("|", 5), ("^", 6), ("&", 7), ("==", 8), ("!=", 8), ("===", 8), ("!==", 8), ("<", 9), (">", 9),
+    ("<=", 9), (">=", 9), ("in", 9), ("instanceof", 9), ("<<", 10), (">>", 10), (">>>", 10), ("+", 11), ("-", 11), ("*", 12), ("%", 12), ("/", 12),
+  ]
+  if operator.eq("**") { return 13 }
+  for (text, value) in levels { if operator.eq(text) { return value } }
+  0
+}
+
+priv fn operand_wraps(t: Tree, id: u32, parent: u32, right: bool) -> bool {
+  let kind = t.kind(id)
+  if kind == .PrivateIdentifier { return false }
+  let is_power = t.is_text(parent, .Operator, "**")
+  if !right && kind is .TsAsExpression | .TsSatisfiesExpression {
+    // `&` and `|` would go on with the type.
+    return is_power || t.is_text(parent, .Operator, "&") || t.is_text(parent, .Operator, "|")
+  }
+  if kind == .LogicalExpression && t.kind(parent) == .LogicalExpression
+    && t.is_text(parent, .Operator, "??") != t.is_text(id, .Operator, "??") { return true }
+  if !right && is_power && kind is .UnaryExpression | .AwaitExpression | .TsTypeAssertion { return true }
+  let own = level(kind)
+  let outer = level(t.kind(parent))
+  if own != outer { return own < outer }
+  if is_power && t.is_text(id, .Operator, "**") { return !right }
+  let inner_operator = operator_level(t.operator(id))
+  let outer_operator = operator_level(t.operator(parent))
+  if inner_operator == 0 || outer_operator == 0 { return false }
+  if right { inner_operator <= outer_operator } else { inner_operator < outer_operator }
+}
+
+pub fn Tree.operator(t: Tree, id: u32) -> [u8] { if t.get(id, .Operator) is .Text(text) { t.at(text) } else { "" } }
+
+/// Whether a field with an expression binds less than `least`.
+priv fn field_is_below(t: Tree, id: u32, field: Field, least: u8) -> bool {
+  let child = t.maybe(id, field)
+  child != NONE && level(t.kind(child)) < least
+}
+
+/// Whether parentheses go around what stands left of `.`, `(` or a template.
+priv fn target_wraps(t: Tree, id: u32) -> bool { t.kind(id) == .ChainExpression || level(t.kind(id)) < LEVEL_CALL }
+
+/// Whether the body of an arrow function would be read as a block.
+priv fn arrow_body_wraps(t: Tree, id: u32) -> bool {
+  if id == NONE { return false }
+  match t.kind(id) {
+    .ObjectExpression => true
+    .AssignmentExpression => {
+      let left = t.maybe(id, .Left)
+      left != NONE && t.kind(left) == .ObjectPattern
+    }
+    .BinaryExpression | .LogicalExpression => {
+      let left = t.maybe(id, .Left)
+      left != NONE && !operand_wraps(t, left, id, false) && arrow_body_wraps(t, left)
+    }
+    .ConditionalExpression => !field_is_below(t, id, .Test, LEVEL_CONDITIONAL + 1) && arrow_body_wraps(t, t.maybe(id, .Test))
+    .TsAsExpression | .TsSatisfiesExpression | .TsNonNullExpression => arrow_body_wraps(t, t.maybe(id, .Expression))
+    _ => false
+  }
+}
+
+/// TypeScript's casts can only be assigned to in parentheses.
+priv fn is_cast(kind: Kind) -> bool { kind is .TsAsExpression | .TsSatisfiesExpression | .TsTypeAssertion }
+
+/// Whether a statement starting with this expression would read as a block, function or class.
+priv fn leads_with_keyword(t: Tree, expression: u32) -> bool {
+  let id = expression
+  while id != NONE {
+    let field = Field.Left
+    match t.kind(id) {
+      .ObjectExpression | .ObjectPattern | .FunctionExpression | .ClassExpression => return true
+      .BinaryExpression | .LogicalExpression => {
+        let left = t.maybe(id, .Left)
+        if left != NONE && operand_wraps(t, left, id, false) { return false }
+      }
+      .AssignmentExpression => {}
+      .ConditionalExpression => {
+        if field_is_below(t, id, .Test, LEVEL_CONDITIONAL + 1) { return false }
+        field = .Test
+      }
+      .MemberExpression | .CallExpression | .TaggedTemplateExpression => {
+        field = match t.kind(id) {
+          .MemberExpression => .Object
+          .CallExpression => .Callee
+          _ => .Tag
+        }
+        let target = t.maybe(id, field)
+        if target != NONE && target_wraps(t, target) { return false }
+      }
+      .UpdateExpression => {
+        if t.has(id, .Prefix) { return false }
+        field = .Argument
+      }
+      .TsAsExpression | .TsSatisfiesExpression | .TsNonNullExpression => field = .Expression
+      _ => return false
+    }
+    id = t.maybe(id, field)
+  }
+  false
+}
+
+/// Whether an `else` after this statement would belong to an `if` inside it.
+priv fn ends_with_unmatched_if(t: Tree, id: u32) -> bool {
+  if id == NONE { return false }
+  match t.kind(id) {
+    .IfStatement => t.maybe(id, .Alternate) == NONE || ends_with_unmatched_if(t, t.maybe(id, .Alternate))
+    .ForStatement | .ForInStatement | .ForOfStatement | .LabeledStatement | .WhileStatement | .WithStatement => {
+      ends_with_unmatched_if(t, t.maybe(id, .Body))
+    }
+    _ => false
+  }
+}
+
+/// Whether an `in` would show, which the first part of a `for` doesn't allow.
+priv fn contains_in(t: Tree, id: u32) -> bool {
+  if id == NONE { return false }
+  match t.kind(id) {
+    .BinaryExpression | .LogicalExpression => {
+      if t.is_text(id, .Operator, "in") { return true }
+      for (field, right) in [(Field.Left, false), (Field.Right, true)] {
+        let operand = t.maybe(id, field)
+        if operand != NONE && !operand_wraps(t, operand, id, right) && contains_in(t, operand) { return true }
+      }
+      false
+    }
+    .ConditionalExpression => {
+      !field_is_below(t, id, .Test, LEVEL_CONDITIONAL + 1) && contains_in(t, t.maybe(id, .Test)) || contains_in(t, t.maybe(id, .Alternate))
+    }
+    .AssignmentExpression => contains_in(t, t.maybe(id, .Right))
+    .ArrowFunctionExpression => !arrow_body_wraps(t, t.maybe(id, .Body)) && contains_in(t, t.maybe(id, .Body))
+    .YieldExpression => contains_in(t, t.maybe(id, .Argument))
+    .TsAsExpression | .TsSatisfiesExpression => !field_is_below(t, id, .Expression, LEVEL_CAST) && contains_in(t, t.maybe(id, .Expression))
+    .TsInstantiationExpression => contains_in(t, t.maybe(id, .Expression))
+    _ => false
+  }
+}
+
+priv fn has_call(t: Tree, callee: u32) -> bool {
+  let id = callee
+  while id != NONE {
+    match t.kind(id) {
+      .CallExpression => return true
+      .MemberExpression => id = t.maybe(id, .Object)
+      _ => return false
+    }
+  }
+  false
+}
+
+/// Whether a decorator needs no parentheses: a name, names joined by dots, or one call of those.
+priv fn is_plain_decorator(t: Tree, expression: u32) -> bool {
+  let id = expression
+  if t.kind(id) == .ParenthesizedExpression { return true }
+  if t.kind(id) == .CallExpression { id = t.maybe(id, .Callee) }
+  while id != NONE && t.kind(id) == .MemberExpression && !t.has(id, .Computed)
+    && t.maybe(id, .Property) != NONE && t.kind(t.maybe(id, .Property)) == .Identifier {
+    id = t.maybe(id, .Object)
+  }
+  id != NONE && t.kind(id) == .Identifier
+}

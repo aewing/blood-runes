@@ -26,6 +26,7 @@ jobs:
       - run: blood check runes.cli
       - run: blood test runes.js
       - run: blood test runes.css
+      - run: blood test runes.format
       - run: blood test runes.prune
       - run: blood test runes.wasm
 
@@ -104,6 +105,7 @@ jobs:
       - run: node --test npm/test/*.test.js
       - run: for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
+      - run: for seed in $(seq 1 5); do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
   suites:

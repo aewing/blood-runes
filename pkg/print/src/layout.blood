@@ -6,17 +6,17 @@ namespace runes.print
 // children are printed. Children always print in source order, so here the text goes into one
 // buffer and a layout decision fills a slot that was reserved between two pieces of text.
 
-priv const INDENT: u8 = 1
-priv const DEDENT: u8 = 2
+pub const INDENT: u8 = 1
+pub const DEDENT: u8 = 2
 /// Turns the next line break into a blank line.
-priv const MARGIN: u8 = 4
-priv const NEWLINE: u8 = 8
+pub const MARGIN: u8 = 4
+pub const NEWLINE: u8 = 8
 /// A space, unless a line break is due.
-priv const SPACE: u8 = 16
+pub const SPACE: u8 = 16
 /// A space that is always written.
-priv const BLANK: u8 = 32
+pub const BLANK: u8 = 32
 /// Writes a due line break although no text follows it.
-priv const EMPTY: u8 = 64
+pub const EMPTY: u8 = 64
 /// Tells where in the source the text that follows is, or the text before ends.
 priv const MARK: u8 = 128
 
@@ -24,9 +24,9 @@ priv const MARK: u8 = 128
 priv const NOWHERE: u32 = runes.js.NOWHERE
 
 @derive(Copy)
-priv struct Break {
+pub struct Break {
   at: u64
-  flags: u8
+  pub flags: u8
   /// The place of a mark, and how many columns after it the mark is.
   place: u32 = 0
   shift: i32 = 0
@@ -34,10 +34,10 @@ priv struct Break {
 
 /// What a construct needs to know about the text of a part. `length` counts UTF-16 units.
 @derive(Copy)
-priv struct Part {
-  length: u64 = 0
-  has_newline: bool = false
-  multiline: bool = false
+pub struct Part {
+  pub length: u64 = 0
+  pub has_newline: bool = false
+  pub multiline: bool = false
 }
 
 @derive(Copy)
@@ -47,10 +47,10 @@ priv struct Item {
   multiline: bool
 }
 
-priv struct Printer {
+pub struct Printer {
   text: Vec<u8> = []
-  breaks: Vec<Break> = []
-  part: Part = Part {}
+  pub breaks: Vec<Break> = []
+  pub part: Part = Part {}
   items: Vec<Item> = []
   parent: u32 = 0
   comment: u64 = 0
@@ -59,7 +59,9 @@ priv struct Printer {
   bindings: Map<u32, bool>
 }
 
-priv fn write(mut w: Printer, text: [u8]) {
+pub fn new_printer() -> Printer { Printer { bindings: Map.new() } }
+
+pub fn write(mut w: Printer, text: [u8]) {
   w.text.push_bytes(text)
   w.part.length += utf16_length(text)
   if w.part.has_newline { w.part.multiline = true }
@@ -78,26 +80,30 @@ priv fn mark(mut w: Printer, place: u32, shift: i32) {
   if place != NOWHERE { w.breaks.push(Break { at: w.text.len(), flags: MARK, place, shift }) }
 }
 
+/// Maps this point of the output to a line, from 1, and a column of the source. A printer has either
+/// such marks or those of `mark`.
+pub fn mark_place(mut w: Printer, line: u32, column: i32) { w.breaks.push(Break { at: w.text.len(), flags: MARK, place: line, shift: column }) }
+
 /// Writes the first word of a node. It is where the node starts in the source.
 priv fn keyword(mut w: Printer, text: [u8], node: runes.js.Node) {
   write(mut w, text)
   mark(mut w, node.span.start, text.len().to_i32())
 }
 
-priv fn layout(mut w: Printer, flags: u8) {
+pub fn layout(mut w: Printer, flags: u8) {
   let at = w.text.len()
   w.breaks.push(Break { at, flags })
   if flags & NEWLINE != 0 { w.part.has_newline = true }
 }
 
-priv fn reserve(mut w: Printer) -> u64 {
+pub fn reserve(mut w: Printer) -> u64 {
   let at = w.text.len()
   w.breaks.push(Break { at, flags: 0 })
   w.breaks.len() - 1
 }
 
 /// Decides a slot as if its layout were written to the current part.
-priv fn fill(mut w: Printer, slot: u64, flags: u8) {
+pub fn fill(mut w: Printer, slot: u64, flags: u8) {
   w.breaks[slot].flags = flags
   if flags & NEWLINE != 0 { w.part.has_newline = true }
   if flags & BLANK != 0 {
@@ -106,19 +112,19 @@ priv fn fill(mut w: Printer, slot: u64, flags: u8) {
   }
 }
 
-priv fn open(mut w: Printer) -> Part {
+pub fn open(mut w: Printer) -> Part {
   let outer = w.part
   w.part = Part {}
   outer
 }
 
-priv fn close(mut w: Printer, outer: Part) -> Part {
+pub fn close(mut w: Printer, outer: Part) -> Part {
   let part = w.part
   w.part = outer
   part
 }
 
-priv fn append(mut w: Printer, part: Part) {
+pub fn append(mut w: Printer, part: Part) {
   w.part.length += part.length
   if w.part.has_newline || part.multiline { w.part.multiline = true }
 }
@@ -169,12 +175,11 @@ priv fn put(mut o: Output, text: [u8]) {
   o.column += utf16_length(text[from..])
 }
 
-priv fn flush(mut o: Output) {
+priv fn flush(mut o: Output, indent: [u8]) {
   if o.flags & NEWLINE != 0 {
     if o.flags & MARGIN != 0 { put(mut o, "\n") }
     put(mut o, "\n")
-    for _ in 0..o.depth { o.out.push('\t') }
-    o.column = o.depth
+    for _ in 0..o.depth { put(mut o, indent) }
   } else if o.flags & SPACE != 0 {
     put(mut o, " ")
   }
@@ -188,32 +193,39 @@ pub struct Printed {
   pub mappings: Vec<u8>
 }
 
-priv fn render(w: Printer, positions: runes.js.Positions) -> Printed {
+/// The text with its layout. Without `positions`, the marks are lines and columns.
+pub fn render(w: Printer, positions: Option<runes.js.Positions>, indent: [u8]) -> Printed {
   let o = Output { out: Vec.with_capacity<u8>(w.text.len() + w.breaks.len() * 2) }
   let from = 0u64
   for step in w.breaks {
     if step.at > from {
-      flush(mut o)
+      flush(mut o, indent)
       put(mut o, w.text.view_of()[from..step.at])
       from = step.at
     }
     if step.flags & MARK != 0 {
-      let location = positions.location(step.place)
-      let place = Place { line: location.line.to_u64() - 1, column: (location.column.to_i64() + step.shift.to_i64()).to_u64() }
+      let line = step.place.to_u64()
+      let column = 0i64
+      if positions is .Some(positions) {
+        let location = positions.location(step.place)
+        line = location.line.to_u64()
+        column = location.column.to_i64()
+      }
+      let place = Place { line: line - 1, column: (column + step.shift.to_i64()).to_u64() }
       if o.flags & (NEWLINE | SPACE) != 0 { o.waiting.push(place) } else { add_place(mut o, place) }
       continue
     }
     if step.flags & INDENT != 0 { o.depth += 1 }
     if step.flags & DEDENT != 0 { o.depth -= 1 }
-    if step.flags & EMPTY != 0 { flush(mut o) }
+    if step.flags & EMPTY != 0 { flush(mut o, indent) }
     if step.flags & BLANK != 0 {
-      flush(mut o)
+      flush(mut o, indent)
       put(mut o, " ")
     }
     o.flags |= step.flags & (MARGIN | NEWLINE | SPACE)
   }
   if w.text.len() > from {
-    flush(mut o)
+    flush(mut o, indent)
     put(mut o, w.text.view_of()[from..w.text.len()])
   }
   add_waiting(mut o)

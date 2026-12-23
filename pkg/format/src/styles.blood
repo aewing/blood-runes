@@ -1,0 +1,271 @@
+namespace runes.format
+
+/// Prints a node of a style. Gives false for other nodes.
+pub fn Page.print_style(mut p: Page, t: Tree, id: u32) -> bool fails { Stop } {
+  match t.kind(id) {
+    .StyleSheet => {
+      p.write("<style")
+      let _ = p.attributes(t, id)?
+      p.write(">")
+      if !t.list(id, .Children)?.is_empty() || !t.list(id, .Comments)?.is_empty() {
+        p.layout(runes.print.INDENT | runes.print.NEWLINE)
+        p.style_children(t, id, t.node(t.child(id, .Content)?).end, true)?
+        p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      }
+      p.write("</style>")
+    }
+    .Atrule => {
+      p.write("@")
+      p.write_name(t, id)?
+      let block = t.maybe(id, .Block)
+      let end = if block != NONE && t.node(block).start != NOWHERE { t.node(block).start } else { t.node(id).end }
+      if t.has(id, .Prelude) || p.has_style_comment(t, end) {
+        p.write(" ")
+        p.style_value(t, t.text(id, .Prelude)?, end)
+      }
+      if block != NONE {
+        p.write(" ")
+        p.visit(t, block)?
+      } else {
+        p.write(";")
+      }
+    }
+    .Rule => {
+      p.selectors(t, t.child(id, .Prelude)?, true)?
+      p.write(" ")
+      let block = t.child(id, .Block)?
+      if p.inline_style_comments(t, t.node(block).start) { p.write(" ") }
+      p.visit(t, block)?
+    }
+    .Block => {
+      p.write("{")
+      let end = t.node(id).end
+      if !t.list(id, .Children)?.is_empty() || p.has_style_comment(t, end) {
+        p.layout(runes.print.INDENT | runes.print.NEWLINE)
+        p.style_children(t, id, end, false)?
+        p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      }
+      p.write("}")
+    }
+    .Declaration => {
+      p.write(t.spelled(id, .Property))
+      p.write(": ")
+      p.style_value(t, t.text(id, .Value)?, t.node(id).end)
+      p.write(";")
+    }
+    .SelectorList => p.selectors(t, id, false)?
+    .ComplexSelector => for selector in t.list(id, .Children)? { p.visit(t, selector)? }
+    .RelativeSelector => {
+      let combinator = t.maybe(id, .Combinator)
+      if combinator != NONE {
+        let name = t.spelled(combinator, .Name)
+        if name.eq(" ") { p.write(" ") } else { p.operator(name) }
+      }
+      for selector in t.list(id, .Selectors)? { p.visit(t, selector)? }
+    }
+    .TypeSelector => {
+      if t.get(id, .Namespace) != .Missing {
+        if t.is_text(id, .Namespace, "*") { p.write("*") } else { p.write(escape_name(t.text(id, .Namespace)?)) }
+        p.write("|")
+      }
+      if t.is_text(id, .Name, "*") { p.write("*") } else { p.write_name(t, id)? }
+    }
+    .IdSelector => {
+      p.write("#")
+      p.write_name(t, id)?
+    }
+    .ClassSelector => {
+      p.write(".")
+      p.write_name(t, id)?
+    }
+    .NestingSelector => p.write("&")
+    .Nth | .Percentage => p.write_field(t, id, .Value)
+    .AttributeSelector => {
+      p.write("[")
+      p.write_name(t, id)?
+      if t.has(id, .Matcher) {
+        p.write(t.text(id, .Matcher)?)
+        p.write(quote_value(t.text(id, .Value)?))
+        if t.has(id, .Flags) {
+          p.write(" ")
+          p.write(t.text(id, .Flags)?)
+        }
+      }
+      p.write("]")
+    }
+    .PseudoClassSelector | .PseudoElementSelector => {
+      p.write(if t.kind(id) == .PseudoClassSelector { ":" } else { "::" })
+      p.write_name(t, id)?
+      if t.maybe(id, .Args) != NONE {
+        p.write("(")
+        p.visit_field(t, id, .Args)?
+        let end = t.node(id).end
+        if p.has_style_comment(t, end) {
+          p.write(" ")
+          let _ = p.inline_style_comments(t, end)
+        }
+        p.write(")")
+      }
+    }
+    _ => return false
+  }
+  true
+}
+
+priv fn Page.write_name(mut p: Page, t: Tree, id: u32) fails { Stop } { p.write(escape_name(t.text(id, .Name)?)) }
+
+/// Whether a comment of the style that isn't printed yet starts before `end`.
+priv fn Page.has_style_comment(p: Page, t: Tree, end: i32) -> bool {
+  p.style_comment < p.style_comments.len() && is_less(t.node(p.style_comments[p.style_comment]).start, end)
+}
+
+/// Compares offsets. Missing ones aren't less than any other.
+pub fn is_less(a: i32, b: i32) -> bool { a != NOWHERE && b != NOWHERE && a < b }
+
+priv fn Page.write_style_comment(mut p: Page, t: Tree) -> u32 {
+  let comment = p.style_comments[p.style_comment]
+  p.style_comment += 1
+  p.write("/*")
+  p.write(comment_text(t, comment))
+  p.write("*/")
+  comment
+}
+
+priv fn Page.inline_style_comments(mut p: Page, t: Tree, end: i32) -> bool {
+  let written = false
+  while p.has_style_comment(t, end) {
+    if written { p.write(" ") }
+    let _ = p.write_style_comment(t)
+    written = true
+  }
+  written
+}
+
+/// Writes a value with the comments that were taken out of it.
+priv fn Page.style_value(mut p: Page, t: Tree, value: [u8], end: i32) {
+  let from = 0u64
+  while p.has_style_comment(t, end) {
+    let position = byte_position(value, t, p.style_comments[p.style_comment])
+    let to = if position > from { position } else { from }
+    p.write(value[from..to])
+    let _ = p.write_style_comment(t)
+    from = to
+  }
+  p.write(value[from..])
+}
+
+/// The byte where a comment goes in a value. Its `position` counts UTF-16 units.
+priv fn byte_position(value: [u8], t: Tree, comment: u32) -> u64 {
+  let units = try { std.text.parse_i64(std.text.from_utf8_lossy(t.text(comment, .Position)?))? } catch {
+    Stop { .. } => 0
+    std.Malformed { .. } => 0
+    std.Overflow { .. } => 0
+  }
+  let i = 0u64
+  while units > 0 && i < value.len() {
+    let width = std.text.scalar_len(value[i])
+    units -= if width == 4 { 2 } else { 1 }
+    i += width
+  }
+  i
+}
+
+/// Prints rules and declarations with the comments between them.
+priv fn Page.style_children(mut p: Page, t: Tree, id: u32, end: i32, margins: bool) fails { Stop } {
+  let children = t.list(id, .Children)?
+  let started = false
+  let between = if margins { runes.print.MARGIN | runes.print.NEWLINE } else { runes.print.NEWLINE }
+  for i in 0..children.len() + 1 {
+    let limit = if i < children.len() { t.node(children[i]).start } else { end }
+    while p.has_style_comment(t, limit) {
+      if started { p.layout(between) }
+      let _ = p.write_style_comment(t)
+      started = true
+    }
+    if i == children.len() { break }
+    if started { p.layout(between) }
+    p.visit(t, children[i])?
+    started = true
+  }
+}
+
+priv fn Page.selectors(mut p: Page, t: Tree, id: u32, multiline: bool) fails { Stop } {
+  let children = t.list(id, .Children)?
+  let separate = false
+  for i in 0..children.len() {
+    while p.has_style_comment(t, t.node(children[i]).start) {
+      if separate { p.write(" ") }
+      let _ = p.write_style_comment(t)
+      separate = true
+    }
+    if separate { if multiline { p.newline() } else { p.write(" ") } }
+    p.visit(t, children[i])?
+    separate = true
+    if i + 1 < children.len() { p.write(",") }
+  }
+}
+
+/// Quotes the value of an attribute selector. It has its escapes as written, so a quote in it can be
+/// one that needs the other kind around it.
+pub fn quote_value(value: [u8]) -> Vec<u8> {
+  let double = false
+  let single = false
+  let i = 0u64
+  while i < value.len() {
+    if value[i] == '"' { double = true }
+    if value[i] == '\'' { single = true }
+    i += if value[i] == '\\' { 2 } else { 1 }
+  }
+  let quote: u8 = if double && !single { '\'' } else { '"' }
+  let out: Vec<u8> = []
+  out.push(quote)
+  i = 0
+  while i < value.len() {
+    if value[i] == '\\' && i + 1 < value.len() {
+      out.push('\\')
+      i += 1
+    } else if value[i] == quote && quote == '"' {
+      out.push('\\')
+    }
+    out.push(value[i])
+    i += 1
+  }
+  out.push(quote)
+  out
+}
+
+priv fn is_digit_at(text: [u8], at: u64) -> bool { at < text.len() && std.text.is_ascii_digit(text[at]) }
+
+/// Escapes a name for CSS. The parser decodes escapes with digits and keeps those like `\.`.
+pub fn escape_name(name: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let i = 0u64
+  while i < name.len() {
+    let byte = name[i]
+    let scalar = runes.js.decode(name, i)
+    if byte == '\\' {
+      let next = i + 1
+      if next == name.len() || is_digit_at(name, next) || name[next] | 0x20 >= 'a' && name[next] | 0x20 <= 'f' {
+        // This one is part of the name, and would make an escape.
+        out.push_bytes("\\5c ")
+        i += 1
+        continue
+      }
+      out.push('\\')
+      let width = runes.js.decode(name, next).width
+      out.push_bytes(name[next..next + width])
+      i = next + width
+      continue
+    }
+    let leading = i == 0 && (is_digit_at(name, 0) || byte == '-' && is_digit_at(name, 1))
+    if leading || !(std.text.is_ascii_alnum(byte) || byte is '_' | '-' || scalar.value >= 160) {
+      out.push('\\')
+      out.push_hex(scalar.value.to_u64(), 1, .Lower)
+      out.push(' ')
+    } else {
+      out.push_bytes(name[i..i + scalar.width])
+    }
+    i += scalar.width
+  }
+  out
+}

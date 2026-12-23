@@ -1,0 +1,183 @@
+namespace runes.format
+
+// What esrap calls a context: the text so far with its layout, and the walk over the tree.
+
+/// What the user's functions for comments get instead of the node itself.
+@derive(Copy, Eq)
+pub enum Copy {
+  Same
+  /// A name that is also `definite`.
+  Definite
+  /// Text with only this part of its `raw`, in bytes.
+  Part(u32, u32)
+  /// Text with escaped quotes.
+  Quoted
+}
+
+@derive(Copy)
+pub struct Visit {
+  pub node: u32
+  pub leaves: bool
+  pub copy: Copy
+}
+
+/// A comment that a function of the user gave.
+pub struct Added {
+  pub line: bool
+  pub text: Vec<u8>
+}
+
+pub struct Page {
+  pub w: runes.print.Printer
+  /// The comments of the source that go around JavaScript, in order.
+  pub comments: Vec<u32> = []
+  comment: u64 = 0
+  pub style_comments: Vec<u32> = []
+  style_comment: u64 = 0
+  /// Above 0 where white space means something.
+  pub preserve: u32 = 0
+  parent: u32 = NONE
+  /// Names and patterns that bind, which type comments annotate rather than cast.
+  bindings: std.BitSet
+  /// Sequences that have parentheses already.
+  grouped: std.BitSet
+  /// Declarations that had their decorators printed before `export`.
+  decorated: std.BitSet
+  /// A parameter whose decorators were printed before its modifiers.
+  bare: u32 = NONE
+  /// A text that is missing. It only counts when the rest of the tree can be printed.
+  pub missing: Option<Stop> = .None
+  /// Every node where the user's functions are asked for comments, in order.
+  pub visits: Vec<Visit> = []
+  /// What they gave, when they have been asked.
+  pub added: Vec<Vec<Added>> = []
+}
+
+pub fn new_page() -> Page { Page { w: runes.print.new_printer(), bindings: std.BitSet.new(), grouped: std.BitSet.new(), decorated: std.BitSet.new() } }
+
+pub fn Page.write(mut p: Page, text: [u8]) {
+  // Even nothing puts a line break that is due before it.
+  if text.is_empty() { runes.print.layout(mut p.w, runes.print.EMPTY) }
+  runes.print.write(mut p.w, text)
+}
+
+/// Writes the text in a field.
+pub fn Page.write_field(mut p: Page, t: Tree, id: u32, field: Field) {
+  try { p.write(t.text(id, field)?) } catch { Stop { message, code } => if p.missing is .None { p.missing = .Some(Stop { message, code }) } }
+}
+
+pub fn Page.layout(mut p: Page, flags: u8) { runes.print.layout(mut p.w, flags) }
+
+pub fn Page.newline(mut p: Page) { runes.print.layout(mut p.w, runes.print.NEWLINE) }
+
+/// Keeps a place for layout that is known later.
+pub fn Page.reserve(mut p: Page) -> u64 { runes.print.reserve(mut p.w) }
+
+/// Decides a place as if its layout were written now.
+pub fn Page.fill(mut p: Page, slot: u64, flags: u8) { runes.print.fill(mut p.w, slot, flags) }
+
+/// Decides a place inside a part that is written already, which doesn't change how that part is seen.
+pub fn Page.fill_inside(mut p: Page, slot: u64, flags: u8) {
+  p.w.breaks[slot].flags = flags
+  if flags & runes.print.BLANK != 0 { p.w.part.length += 1 }
+}
+
+pub fn Page.open(mut p: Page) -> runes.print.Part { runes.print.open(mut p.w) }
+
+pub fn Page.close(mut p: Page, outer: runes.print.Part) -> runes.print.Part { runes.print.close(mut p.w, outer) }
+
+pub fn Page.append(mut p: Page, part: runes.print.Part) { runes.print.append(mut p.w, part) }
+
+/// Maps this point of the output to a place in the source.
+pub fn Page.mark(mut p: Page, at: At) { p.mark_after(at, 0) }
+
+pub fn Page.mark_after(mut p: Page, at: At, columns: i32) {
+  // Places made by hand can lie outside of any text.
+  if at.line >= 1 && at.column + columns >= 0 { runes.print.mark_place(mut p.w, at.line.to_u32(), at.column + columns) }
+}
+
+/// Writes the first word of a node, which is where the node starts.
+pub fn Page.keyword(mut p: Page, t: Tree, id: u32, text: [u8]) {
+  p.write(text)
+  p.mark_after(t.from(id), runes.print.utf16_length(text).to_i32())
+}
+
+/// Writes the text in a field, which has the place of a whole node.
+pub fn Page.write_field_at(mut p: Page, t: Tree, id: u32, field: Field, place: u32) {
+  p.mark(t.from(place))
+  p.write_field(t, id, field)
+  p.mark(t.to(place))
+}
+
+/// Writes a text that has the place of a whole node.
+pub fn Page.write_at(mut p: Page, t: Tree, id: u32, text: [u8]) {
+  p.mark(t.from(id))
+  p.write(text)
+  p.mark(t.to(id))
+}
+
+pub fn Page.visit(mut p: Page, t: Tree, id: u32) fails { Stop } { p.visit_copy(t, id, .Same)? }
+
+pub fn Page.visit_field(mut p: Page, t: Tree, id: u32, field: Field) fails { Stop } { p.visit_copy(t, t.child(id, field)?, .Same)? }
+
+pub fn Page.visit_copy(mut p: Page, t: Tree, id: u32, copy: Copy) fails { Stop } {
+  if id == NONE { fail Stop { message: "Can't print this tree, because a list in it has a hole" } }
+  let count = p.visits.len()
+  p.add_comments(id, copy, false)
+  let node = t.node(id)
+  let casts = 0u64
+  let has_place = node.from.exists()
+  if has_place {
+    let cast = p.has_leading_comment(t, node.from) && p.can_cast(t, id)
+    casts = p.comments_until(t, At.nowhere(), node.from, true, cast)
+    // A node starts here, unless its decorators are printed later, or were printed already and it
+    // starts with one of them.
+    if p.has_decorator_before(t, id) == p.decorated.get(id.to_u64()) { p.mark(node.from) }
+  }
+  let outer = p.parent
+  p.parent = id
+  let known = p.print_javascript(t, id, copy)? || p.print_type(t, id)? || p.print_template(t, id, copy)? || p.print_style(t, id)?
+  if !known {
+    p.visits.truncate(count)
+    fail not_implemented(t, id)
+  }
+  p.parent = outer
+  if has_place { p.mark(node.to) }
+  if casts > 0 { p.write(")".repeat(casts)) }
+  p.add_comments(id, copy, true)
+}
+
+priv fn not_implemented(t: Tree, id: u32) -> Stop {
+  let name = std.text.from_utf8_lossy(t.type_name(id))
+  let message = "Not implemented: $name"
+  for (part, language) in [("TS", "ts"), ("JSX", "tsx")] {
+    if name.contains(part) { message.push(" (consider using 'esrap/languages/$language')") }
+  }
+  Stop { message }
+}
+
+/// Writes the comments that the user wants around a node.
+priv fn Page.add_comments(mut p: Page, id: u32, copy: Copy, trailing: bool) {
+  let turn = p.visits.len()
+  p.visits.push(Visit { node: id, leaves: trailing, copy })
+  if turn >= p.added.len() { return }
+  for i in 0..p.added[turn].len() {
+    let line = p.added[turn][i].line
+    let text = p.added[turn][i].text.clone()
+    if trailing && i == 0 { p.write(" ") }
+    p.write_comment(line, text)
+    if line { p.newline() } else if !trailing && !spans_lines(text) { p.write(" ") }
+  }
+}
+
+/// Visits a node with parentheses, which have the place of the node.
+pub fn Page.visit_wrapped(mut p: Page, t: Tree, id: u32, wrapped: bool) fails { Stop } {
+  if !wrapped { return p.visit(t, id)? }
+  p.mark(t.from(id))
+  p.write("(")
+  p.visit(t, id)?
+  p.write(")")
+  p.mark(t.to(id))
+}
+
+pub fn spans_lines(text: [u8]) -> bool { std.bytes.find_byte_opt(text, '\n') is .Some(_) }

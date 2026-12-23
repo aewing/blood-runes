@@ -1,0 +1,523 @@
+namespace runes.format
+
+/// Longer content than this goes on lines of its own.
+priv const LINE_LIMIT: u64 = 50
+
+/// Prints a node of a template. Gives false for other nodes.
+pub fn Page.print_template(mut p: Page, t: Tree, id: u32, copy: Copy) -> bool fails { Stop } {
+  match t.kind(id) {
+    .Root => p.root(t, id)?
+    .Script => {
+      p.write("<script")
+      let _ = p.attributes(t, id)?
+      p.write(">")
+      p.block(t, t.child(id, .Content)?, false, false)?
+      p.write("</script>")
+    }
+    .Fragment => p.fragment(t, id)?
+    .Text => p.text(t, id, copy)
+    .Comment => {
+      p.write("<!--")
+      p.write(t.spelled(id, .Data))
+      p.write("-->")
+    }
+    .Component | .RegularElement | .SlotElement | .SvelteBody | .SvelteBoundary | .SvelteDocument | .SvelteFragment
+      | .SvelteHead | .SvelteSelf | .SvelteWindow | .TitleElement => p.element(t, id)?
+    .SvelteComponent => p.dynamic_element(t, id, "svelte:component", .Expression, true)?
+    .SvelteElement => p.dynamic_element(t, id, "svelte:element", .Tag, false)?
+    .ExpressionTag => p.tag(t, id, "")?
+    .HtmlTag => p.tag(t, id, "@html ")?
+    .RenderTag => p.tag(t, id, "@render ")?
+    .AttachTag => p.tag(t, id, "@attach ")?
+    .SpreadAttribute => p.tag(t, id, "...")?
+    .ConstTag => {
+      p.write("{@const ")
+      p.visit_all(t, t.list(t.child(id, .Declaration)?, .Declarations)?)?
+      p.write("}")
+    }
+    .DeclarationTag => {
+      p.write("{")
+      p.declarations(t, t.child(id, .Declaration)?, false, true)?
+      p.write("}")
+    }
+    .DebugTag => {
+      p.write("{@debug ")
+      p.visit_all(t, t.list(id, .Identifiers)?)?
+      p.write("}")
+    }
+    .IfBlock => p.if_block(t, id)?
+    .EachBlock => p.each_block(t, id)?
+    .AwaitBlock => p.await_block(t, id)?
+    .KeyBlock => {
+      p.tag(t, id, "#key ")?
+      p.branch(t, id, .Fragment)?
+      p.write("{/key}")
+    }
+    .SnippetBlock => {
+      p.write("{#snippet ")
+      p.visit_field(t, id, .Expression)?
+      if t.has(id, .TypeParams) {
+        p.write("<")
+        p.write(t.text(id, .TypeParams)?)
+        p.write(">")
+      }
+      p.write("(")
+      p.visit_all(t, t.list(id, .Parameters)?)?
+      p.write(")}")
+      p.branch(t, id, .Body)?
+      p.write("{/snippet}")
+    }
+    .Attribute => {
+      p.write_field(t, id, .Name)
+      p.attribute_value(t, id, false)?
+    }
+    .StyleDirective => {
+      p.directive_name(t, id, "style:")
+      p.modifiers(t, id)?
+      p.attribute_value(t, id, true)?
+    }
+    .AnimateDirective => {
+      p.directive_name(t, id, "animate:")
+      p.directive_value(t, id)?
+    }
+    .UseDirective => {
+      p.directive_name(t, id, "use:")
+      p.directive_value(t, id)?
+    }
+    .OnDirective => {
+      p.directive_name(t, id, "on:")
+      p.modifiers(t, id)?
+      p.directive_value(t, id)?
+    }
+    .TransitionDirective => {
+      p.directive_name(t, id, if !t.has(id, .Intro) { "out:" } else if t.has(id, .Outro) { "transition:" } else { "in:" })
+      p.modifiers(t, id)?
+      p.directive_value(t, id)?
+    }
+    .ClassDirective => {
+      p.directive_name(t, id, "class:")
+      if !is_shorthand(t, id) { p.directive_value(t, id)? }
+    }
+    .LetDirective => {
+      p.directive_name(t, id, "let:")
+      if !is_shorthand(t, id) { p.directive_value(t, id)? }
+    }
+    .BindDirective => {
+      p.directive_name(t, id, "bind:")
+      let expression = t.child(id, .Expression)?
+      if is_shorthand(t, id) { return true }
+      p.write("={")
+      if t.kind(expression) == .SequenceExpression {
+        // A getter and a setter, without the parentheses of a sequence.
+        let both = t.list(expression, .Expressions)?
+        p.visit_all(t, both[0..std.num.min(both.len(), 2)])?
+        if both.len() < 2 { fail t.misses(expression, .Expressions) }
+      } else {
+        p.visit(t, expression)?
+      }
+      p.write("}")
+    }
+    _ => return false
+  }
+  true
+}
+
+priv fn Page.root(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let started = false
+  let options = t.maybe(id, .Options)
+  if options != NONE {
+    p.write("<svelte:options")
+    for attribute in t.list(options, .Attributes)? {
+      p.write(" ")
+      p.visit(t, attribute)?
+    }
+    p.write(" />")
+    started = true
+  }
+  for field in [Field.Module, Field.Instance, Field.Fragment, Field.Css] {
+    let part = t.maybe(id, field)
+    if part == NONE { continue }
+    if started && p.preserve == 0 { p.layout(runes.print.MARGIN | runes.print.NEWLINE) }
+    let outer = p.open()
+    p.visit(t, part)?
+    let printed = p.close(outer)
+    p.append(printed)
+    started = true
+  }
+}
+
+/// Prints content on lines of its own, or inline if that is allowed and it is short.
+priv fn Page.block(mut p: Page, t: Tree, id: u32, preserve: bool, inline: bool) fails { Stop } {
+  if preserve { return p.visit(t, id)? }
+  let known = p.missing is .Some(_)
+  let slot = p.reserve()
+  let outer = p.open()
+  p.visit(t, id)?
+  let part = p.close(outer)
+  if part.length == 0 { return p.forget(slot, known) }
+  if inline && !part.multiline && part.length <= LINE_LIMIT { return p.append(part) }
+  p.fill(slot, runes.print.INDENT | runes.print.NEWLINE)
+  p.append(part)
+  p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+}
+
+/// Prints the fragment of a block such as `{#if}`.
+priv fn Page.branch(mut p: Page, t: Tree, id: u32, field: Field) fails { Stop } { p.block(t, t.child(id, field)?, p.preserve > 0, false)? }
+
+/// Nodes with no white space between them, which have to stay together.
+@derive(Copy)
+priv struct Run {
+  slot: u64
+  part: runes.print.Part
+  /// Whether white space comes before them.
+  spaced: bool
+}
+
+/// A text without the white space at its ends that a line break can replace.
+@derive(Copy)
+priv struct Trimmed {
+  from: u64
+  to: u64
+  /// Whether white space ends the nodes before, or after.
+  splits_before: bool = false
+  splits_after: bool = false
+}
+
+priv fn Page.fragment(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let nodes = t.list(id, .Nodes)?
+  if p.preserve > 0 {
+    for node in nodes { p.visit(t, node)? }
+    return
+  }
+  let runs: Vec<Run> = []
+  let multiline = false
+  let width = 0u64
+  let spaced = false
+  let slot = p.reserve()
+  let outer = p.open()
+  let count = 0u64
+  for i in 0..nodes.len() + 1 {
+    let node = if i < nodes.len() { nodes[i] } else { NONE }
+    let is_text = node != NONE && t.kind(node) == .Text
+    let trimmed = Trimmed { from: 0, to: 0 }
+    if is_text {
+      trimmed = trim(t, nodes, i)?
+      if trimmed.from == trimmed.to && !trimmed.splits_before && !trimmed.splits_after { continue }
+    }
+    for step in 0..2 {
+      // White space, or the end, finishes the nodes so far.
+      if i == nodes.len() && step == 0 || trimmed.splits_before && step == 0 || trimmed.splits_after && step == 1 {
+        if count > 0 {
+          let part = p.close(outer)
+          width += part.length + (if spaced { 1 } else { 0 })
+          runs.push(Run { slot, part, spaced })
+          slot = p.reserve()
+          outer = p.open()
+          count = 0
+        }
+        spaced = true
+      }
+      if step == 1 || i == nodes.len() { continue }
+      if is_text && trimmed.from == trimmed.to { continue }
+      p.visit_copy(t, node, if is_text { .Part(trimmed.from.to_u32(), trimmed.to.to_u32()) } else { .Same })?
+      if p.w.part.multiline { multiline = true }
+      count += 1
+    }
+  }
+  let _ = p.close(outer)
+  if width > LINE_LIMIT { multiline = true }
+  if width > LINE_LIMIT * 2 && has_white_space_around(t, nodes) { p.w.part.multiline = true }
+  for i in 0..runs.len() {
+    if i > 0 {
+      if runs[i - 1].part.multiline || runs[i].part.multiline {
+        p.fill(runs[i].slot, runes.print.MARGIN | runes.print.NEWLINE)
+      } else if multiline {
+        p.fill(runs[i].slot, runes.print.NEWLINE)
+      } else if runs[i].spaced {
+        p.fill(runs[i].slot, runes.print.BLANK)
+      }
+    }
+    p.append(runs[i].part)
+  }
+}
+
+priv fn is_blank(byte: u8) -> bool { byte is ' ' | '\t' | '\r' | '\n' }
+
+priv fn skip_start(raw: [u8], text: Trimmed) -> u64 {
+  let at = text.from
+  while at < text.to && is_blank(raw[at]) { at += 1 }
+  at
+}
+
+priv fn skip_end(raw: [u8], text: Trimmed) -> u64 {
+  let at = text.to
+  while at > text.from && is_blank(raw[at - 1]) { at -= 1 }
+  at
+}
+
+/// Trims the text at `i`. White space next to an expression stays, and so does what separates nothing.
+priv fn trim(t: Tree, nodes: [u32], i: u64) -> Trimmed fails { Stop } {
+  if !(t.get(nodes[i], .Raw) is .Text(_)) && i > 0 && i + 1 < nodes.len() {
+    // It only counts when it is printed.
+    return Trimmed { from: 0, to: 1 }
+  }
+  let raw = t.text(nodes[i], .Raw)?
+  let out = Trimmed { from: 0, to: raw.len() }
+  if i == 0 { out.from = skip_start(raw, out) }
+  if i + 1 == nodes.len() { out.to = skip_end(raw, out) }
+  if out.from == out.to { return out }
+  let start = skip_start(raw, out)
+  if start > out.from && !(i > 0 && t.kind(nodes[i - 1]) == .ExpressionTag) {
+    out.splits_before = true
+    out.from = start
+  }
+  let end = skip_end(raw, out)
+  if end < out.to && !(i + 1 < nodes.len() && t.kind(nodes[i + 1]) == .ExpressionTag) {
+    out.splits_after = true
+    out.to = end
+  }
+  out
+}
+
+priv fn has_white_space_around(t: Tree, nodes: [u32]) -> bool {
+  if nodes.is_empty() { return false }
+  let last = nodes[nodes.len() - 1]
+  if t.kind(nodes[0]) != .Text || t.kind(last) != .Text { return false }
+  let head = t.spelled(nodes[0], .Raw)
+  let tail = t.spelled(last, .Raw)
+  !head.is_empty() && is_blank(head[0]) && !tail.is_empty() && is_blank(tail[tail.len() - 1])
+}
+
+priv fn Page.text(mut p: Page, t: Tree, id: u32, copy: Copy) {
+  if !(t.get(id, .Raw) is .Text(_)) { return p.write_field(t, id, .Raw) }
+  let raw = t.spelled(id, .Raw)
+  match copy {
+    .Part(from, to) => raw = raw[from.to_u64()..to.to_u64()]
+    _ => {}
+  }
+  if copy == .Quoted {
+    let from = 0u64
+    let out: Vec<u8> = []
+    while std.bytes.find_byte_opt(raw[from..], '"') is .Some(length) {
+      out.push_bytes(raw[from..from + length])
+      out.push_bytes("&quot;")
+      from += length + 1
+    }
+    out.push_bytes(raw[from..])
+    p.write(out)
+  } else {
+    p.write(raw)
+  }
+  if spans_lines(raw) || std.bytes.find_byte_opt(raw, '\r') is .Some(_) { p.w.part.multiline = true }
+}
+
+/// Prints attributes with the comments between them, on one line or one to a line. Gives whether they
+/// got lines.
+pub fn Page.attributes(mut p: Page, t: Tree, id: u32) -> bool fails { Stop } {
+  let nodes = t.list(id, .Attributes)?
+  if nodes.is_empty() { return false }
+  let start = t.node(id).start
+  let comment = 0u64
+  while comment < p.comments.len() && !is_less(start, t.node(p.comments[comment]).start) { comment += 1 }
+  let length = 0u64
+  let parts: Vec<(u64, runes.print.Part)> = []
+  let after_blocks: Vec<u64> = []
+  let previous_end = start
+  for node in nodes {
+    let slot = p.reserve()
+    let outer = p.open()
+    while comment < p.comments.len() && is_less(t.node(p.comments[comment]).start, t.node(node).start) {
+      let next = p.comments[comment]
+      comment += 1
+      // Comments in the attribute before were printed with it.
+      if previous_end == NOWHERE || t.node(next).start < previous_end { continue }
+      let line = is_line(t, next)
+      p.write(if line { "//" } else { "/*" })
+      p.write(comment_text(t, next))
+      if line {
+        p.newline()
+      } else {
+        p.write("*/")
+        after_blocks.push(p.reserve())
+        if p.w.part.has_newline { p.w.part.multiline = true }
+      }
+    }
+    p.visit(t, node)?
+    previous_end = t.node(node).end
+    let part = p.close(outer)
+    length += part.length + 1
+    parts.push((slot, part))
+  }
+  let multiline = p.w.part.multiline || length > LINE_LIMIT + 1
+  for i in 0..parts.len() {
+    let (slot, part) = parts[i]
+    p.fill(slot, if !multiline { runes.print.BLANK } else if i == 0 { runes.print.INDENT | runes.print.NEWLINE } else { runes.print.NEWLINE })
+    p.append(part)
+  }
+  for slot in after_blocks { p.fill_inside(slot, if multiline { runes.print.NEWLINE } else { runes.print.BLANK }) }
+  if multiline { p.layout(runes.print.DEDENT | runes.print.NEWLINE) }
+  multiline
+}
+
+priv fn Page.element(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let name = t.text(id, .Name)?
+  let preserve = t.kind(id) is .RegularElement | .TitleElement
+    && (is_named(name, "pre") || is_named(name, "textarea") || is_named(name, "title") || is_named(name, "script") || is_named(name, "style"))
+  if preserve { p.preserve += 1 }
+  let outer = p.open()
+  p.write("<")
+  p.write(name)
+  let multiline = p.attributes(t, id)?
+  if is_named(name, "!doctype") {
+    p.write(">")
+  } else if runes.template.is_void(name) || t.kind(id) == .Component && t.list(t.child(id, .Fragment)?, .Nodes)?.is_empty() {
+    p.write(if multiline { "/>" } else { " />" })
+  } else {
+    p.write(">")
+    p.block(t, t.child(id, .Fragment)?, p.preserve > 0, true)?
+    p.write("</")
+    p.write(name)
+    p.write(">")
+  }
+  let part = p.close(outer)
+  p.append(part)
+  if preserve { p.preserve -= 1 }
+}
+
+priv fn is_named(name: [u8], other: str) -> bool { std.bytes.eq_ignore_ascii_case(name, 0, name.len(), other) }
+
+/// Prints an element that is told by `this`.
+priv fn Page.dynamic_element(mut p: Page, t: Tree, id: u32, name: str, this: Field, inline: bool) fails { Stop } {
+  p.write("<")
+  p.write(name)
+  p.write(" this={")
+  p.visit_field(t, id, this)?
+  p.write("}")
+  let _ = p.attributes(t, id)?
+  let fragment = t.maybe(id, .Fragment)
+  if fragment == NONE || t.list(fragment, .Nodes)?.is_empty() { return p.write(" />") }
+  p.write(">")
+  p.block(t, fragment, p.preserve > 0, inline)?
+  p.write("</")
+  p.write(name)
+  p.write(">")
+}
+
+/// Prints an expression in braces.
+priv fn Page.tag(mut p: Page, t: Tree, id: u32, start: str) fails { Stop } {
+  p.write("{")
+  if !start.is_empty() { p.write(start) }
+  p.visit_field(t, id, .Expression)?
+  p.write("}")
+}
+
+priv fn Page.if_block(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.write(if t.has(id, .Elseif) { "{:else if " } else { "{#if " })
+  p.visit_field(t, id, .Test)?
+  p.write("}")
+  p.branch(t, id, .Consequent)?
+  if t.get(id, .Alternate) != .Null {
+    let alternate = t.child(id, .Alternate)?
+    let nodes = t.list(alternate, .Nodes)?
+    if nodes.len() == 1 && t.kind(nodes[0]) == .IfBlock && t.has(nodes[0], .Elseif) {
+      p.visit(t, alternate)?
+    } else {
+      p.write("{:else}")
+      p.branch(t, id, .Alternate)?
+    }
+  }
+  if !t.has(id, .Elseif) { p.write("{/if}") }
+}
+
+priv fn Page.each_block(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.write("{#each ")
+  p.visit_field(t, id, .Expression)?
+  if t.maybe(id, .Context) != NONE { p.write(" as ") }
+  p.visit_maybe(t, id, .Context)?
+  if t.has(id, .Index) {
+    p.write(", ")
+    p.write(t.text(id, .Index)?)
+  }
+  let key = t.maybe(id, .Key)
+  if key != NONE {
+    p.write(" (")
+    p.visit(t, key)?
+    p.write(")")
+  }
+  p.write("}")
+  p.branch(t, id, .Body)?
+  if t.maybe(id, .Fallback) != NONE {
+    p.write("{:else}")
+    p.branch(t, id, .Fallback)?
+  }
+  p.write("{/each}")
+}
+
+priv fn Page.await_block(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.write("{#await ")
+  p.visit_field(t, id, .Expression)?
+  let resolves = t.maybe(id, .Then) != NONE
+  let rejects = t.maybe(id, .Catch) != NONE
+  if t.maybe(id, .Pending) != NONE {
+    p.write("}")
+    p.branch(t, id, .Pending)?
+    if resolves || rejects { p.write("{:") }
+  } else {
+    p.write(" ")
+  }
+  if resolves {
+    p.write(if t.maybe(id, .Value) != NONE { "then " } else { "then" })
+    p.visit_maybe(t, id, .Value)?
+    p.write("}")
+    p.branch(t, id, .Then)?
+    if rejects { p.write("{:") }
+  }
+  if rejects {
+    p.write(if t.maybe(id, .Error) != NONE { "catch " } else { "catch" })
+    p.visit_maybe(t, id, .Error)?
+    p.write("}")
+    p.branch(t, id, .Catch)?
+  }
+  p.write("{/await}")
+}
+
+/// Prints `=` and the value of an attribute, if it has one. Without `quoted`, a single expression in a
+/// list has no quotes.
+priv fn Page.attribute_value(mut p: Page, t: Tree, id: u32, quoted: bool) fails { Stop } {
+  if t.get(id, .Value) == .True { return }
+  p.write("=")
+  if !(t.get(id, .Value) is .List(_, _)) { return p.visit_field(t, id, .Value)? }
+  let nodes = t.list(id, .Value)?
+  if !quoted && nodes.is_empty() { fail t.misses(id, .Value) }
+  let quotes = quoted || nodes.len() > 1 || t.kind(nodes[0]) == .Text
+  if quotes { p.write("\"") }
+  for node in nodes {
+    let escapes = t.kind(node) == .Text && std.bytes.find_byte_opt(t.text(node, .Raw)?, '"') is .Some(_)
+    p.visit_copy(t, node, if escapes { .Quoted } else { .Same })?
+  }
+  if quotes { p.write("\"") }
+}
+
+priv fn Page.directive_name(mut p: Page, t: Tree, id: u32, start: str) {
+  p.write(start)
+  p.write(t.spelled(id, .Name))
+}
+
+priv fn Page.modifiers(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  for modifier in t.list(id, .Modifiers)? {
+    p.write("|")
+    p.write(t.item_text(modifier))
+  }
+}
+
+priv fn Page.directive_value(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  if t.get(id, .Expression) == .Null { return }
+  p.write("=")
+  p.tag(t, id, "")?
+}
+
+/// Whether the expression is only the name of the directive.
+priv fn is_shorthand(t: Tree, id: u32) -> bool {
+  let expression = t.maybe(id, .Expression)
+  expression != NONE && t.kind(expression) == .Identifier && same_value(t, t.get(expression, .Name), t.get(id, .Name))
+}

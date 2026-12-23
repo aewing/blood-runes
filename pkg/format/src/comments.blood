@@ -1,0 +1,244 @@
+namespace runes.format
+
+// Places the comments of the source around the JavaScript in it, as esrap does.
+
+pub fn Page.write_comment(mut p: Page, line: bool, text: [u8]) {
+  if line {
+    p.write("//")
+    p.write(text)
+    return
+  }
+  let from = 0u64
+  let start = b"/*".to_vec()
+  while true {
+    let to = std.bytes.find_byte(text, from, text.len(), '\n')
+    if from > 0 { p.newline() }
+    start.push_bytes(text[from..to])
+    if to == text.len() { start.push_bytes("*/") }
+    p.write(start)
+    start.clear()
+    if to == text.len() { break }
+    from = to + 1
+  }
+  if from > 0 { p.newline() }
+}
+
+priv fn Page.write_next(mut p: Page, t: Tree) -> u32 {
+  let comment = p.comments[p.comment]
+  p.comment += 1
+  p.write_comment(is_line(t, comment), comment_text(t, comment))
+  comment
+}
+
+pub fn is_line(t: Tree, comment: u32) -> bool { t.type_name(comment).eq("Line") }
+
+pub fn comment_text(t: Tree, comment: u32) -> [u8] {
+  t.spelled(comment, .Value)
+}
+
+/// Goes to the first comment inside a node. Without a place it has none.
+pub fn Page.enter_comments(mut p: Page, t: Tree, start: At) {
+  let count = p.comments.len()
+  if !start.exists() {
+    p.comment = count
+    return
+  }
+  if p.comment < count && is_after(t, p.comments[p.comment], start) {
+    if p.comment == 0 { return }
+    let previous = t.from(p.comments[p.comment - 1])
+    if previous.exists() && previous.before(start) { return }
+  }
+  // Nodes were moved.
+  p.comment = count
+  for i in 0..count {
+    if is_after(t, p.comments[i], start) {
+      p.comment = i
+      return
+    }
+  }
+}
+
+priv fn is_after(t: Tree, comment: u32, start: At) -> bool { t.from(comment).exists() && !t.from(comment).before(start) }
+
+pub fn Page.has_leading_comment(p: Page, t: Tree, start: At) -> bool {
+  if p.comment >= p.comments.len() || !start.exists() { return false }
+  let from = t.from(p.comments[p.comment])
+  from.exists() && from.before(start)
+}
+
+/// Whether the next comment starts on a line above.
+pub fn Page.has_comment_above(p: Page, t: Tree, start: At) -> bool {
+  if p.comment >= p.comments.len() || !start.exists() { return false }
+  let from = t.from(p.comments[p.comment])
+  from.exists() && from.line < start.line
+}
+
+pub fn Page.trailing_comments(mut p: Page, t: Tree, previous: At, next: At) {
+  while p.comment < p.comments.len() && previous.exists() {
+    let comment = p.comments[p.comment]
+    if t.from(comment).line != previous.line || next.exists() && next.before(t.to(comment)) { return }
+    p.layout(runes.print.SPACE)
+    let _ = p.write_next(t)
+    if is_line(t, comment) {
+      p.newline()
+      return
+    }
+  }
+}
+
+/// Writes the comments before `to`. Gives how many opened a cast that has to be closed.
+pub fn Page.comments_until(mut p: Page, t: Tree, from: At, to: At, pad: bool, expression: bool) -> u64 {
+  let first = true
+  let casts = 0u64
+  while p.has_leading_comment(t, to) {
+    let start = t.from(p.comments[p.comment])
+    if first && from.exists() && start.line > from.line { p.layout(runes.print.MARGIN | runes.print.NEWLINE) }
+    first = false
+    let comment = p.write_next(t)
+    // The parser drops the parentheses that make a type comment a cast, so this is a guess.
+    let is_cast = expression && is_type_comment(t, comment)
+    if is_cast {
+      p.write(" (")
+      casts += 1
+    }
+    if is_line(t, comment) || t.to(comment).line < to.line {
+      p.newline()
+    } else if pad && !is_cast {
+      p.layout(runes.print.SPACE)
+    }
+  }
+  casts
+}
+
+/// A comment like `/** @type {`, or with that at the start of a line.
+priv fn is_type_comment(t: Tree, comment: u32) -> bool {
+  let text = comment_text(t, comment)
+  if !t.type_name(comment).eq("Block") || text.is_empty() || text[0] != '*' { return false }
+  let i = 0u64
+  let starts = true
+  while i < text.len() {
+    if starts {
+      // `\s*\*\s*@type\s*{`, where the white space before the star can span lines too
+      let at = skip_blank(text, i)
+      if at < text.len() && text[at] == '*' {
+        at = skip_blank(text, at + 1)
+        if text[at..].starts_with("@type") {
+          at = skip_blank(text, at + 5)
+          if at < text.len() && text[at] == '{' { return true }
+        }
+      }
+    }
+    starts = text[i] == '\n'
+    i += 1
+  }
+  false
+}
+
+/// Skips what `\s` matches.
+priv fn skip_blank(text: [u8], from: u64) -> u64 {
+  let i = from
+  while i < text.len() {
+    let scalar = runes.js.decode(text, i)
+    if !runes.js.is_space(scalar.value) && !runes.js.is_line_terminator(scalar.value) { break }
+    i += scalar.width
+  }
+  i
+}
+
+pub fn Page.has_leading_cast(p: Page, t: Tree, id: u32) -> bool {
+  let start = t.from(id)
+  if !start.exists() || !p.can_cast(t, id) { return false }
+  for i in p.comment..p.comments.len() {
+    let from = t.from(p.comments[i])
+    if !from.exists() || !from.before(start) { return false }
+    if is_type_comment(t, p.comments[i]) { return true }
+  }
+  false
+}
+
+/// Whether parentheses after a type comment would be a cast here. Nodes with the form of an expression
+/// are also names, patterns and types.
+pub fn Page.can_cast(p: Page, t: Tree, id: u32) -> bool {
+  let kind = t.kind(id)
+  if level(kind) == LEVEL_OTHER || p.bindings.get(id.to_u64()) { return false }
+  if kind is .ArrayPattern | .ObjectPattern | .RestElement | .Super { return false }
+  let parent = p.parent
+  if parent == NONE { return true }
+  match t.kind(parent) {
+    .ClassDeclaration | .ClassExpression => id != t.maybe(parent, .Id)
+    .MemberExpression => {
+      if id == t.maybe(parent, .Property) { return t.has(parent, .Computed) }
+      // Around a part of `a?.b.c`, parentheses would change what is skipped.
+      !continues_chain(t, id)
+    }
+    .CallExpression => id != t.maybe(parent, .Callee) || !continues_chain(t, id)
+    .Property | .MethodDefinition | .PropertyDefinition | .AccessorProperty | .TsAbstractMethodDefinition
+      | .TsAbstractPropertyDefinition | .TsAbstractAccessorProperty | .TsPropertySignature | .TsMethodSignature => {
+      let is_key = id == t.maybe(parent, .Key)
+      if t.kind(parent) is .TsPropertySignature | .TsMethodSignature { return is_key && t.has(parent, .Computed) }
+      !is_key || t.has(parent, .Computed)
+    }
+    .MetaProperty | .ImportDeclaration | .ImportDefaultSpecifier | .ImportNamespaceSpecifier | .ImportSpecifier => false
+    .ImportAttribute | .ExportAllDeclaration | .ExportNamedDeclaration | .ExportSpecifier => false
+    .LabeledStatement | .BreakStatement | .ContinueStatement => id != t.maybe(parent, .Label)
+    // Parentheses around the text would make it a call.
+    .TaggedTemplateExpression => id != t.maybe(parent, .Quasi)
+    .TsAsExpression | .TsSatisfiesExpression | .TsTypeAssertion | .TsExportAssignment => id == t.maybe(parent, .Expression)
+    .TsNonNullExpression | .TsInstantiationExpression => id == t.maybe(parent, .Expression) && !continues_chain(t, id)
+    .TsEnumMember => id == t.maybe(parent, .Initializer)
+    // Other types have names and literals that are no expressions.
+    _ => !t.type_name(parent).starts_with("TS")
+  }
+}
+
+priv fn continues_chain(t: Tree, start: u32) -> bool {
+  let id = start
+  while id != NONE {
+    match t.kind(id) {
+      .MemberExpression | .CallExpression => {
+        if t.has(id, .Optional) { return true }
+        id = t.maybe(id, if t.kind(id) == .MemberExpression { .Object } else { .Callee })
+      }
+      .TsNonNullExpression | .TsInstantiationExpression => id = t.maybe(id, .Expression)
+      _ => return false
+    }
+  }
+  false
+}
+
+/// Remembers what a pattern binds.
+pub fn Page.bind(mut p: Page, t: Tree, id: u32) {
+  if id == NONE { return }
+  let _ = p.bindings.set(id.to_u64())
+  match t.kind(id) {
+    .AssignmentPattern => p.bind(t, t.maybe(id, .Left))
+    .RestElement => p.bind(t, t.maybe(id, .Argument))
+    .ArrayPattern => p.bind_all(t, t.maybe_list(id, .Elements))
+    .ObjectPattern => {
+      for property in t.maybe_list(id, .Properties) {
+        p.bind(t, if t.kind(property) == .Property { t.maybe(property, .Value) } else { property })
+      }
+    }
+    .TsParameterProperty => p.bind(t, t.maybe(id, .Parameter))
+    _ => {}
+  }
+}
+
+pub fn Page.bind_all(mut p: Page, t: Tree, ids: [u32]) { for id in ids { p.bind(t, id) } }
+
+/// Whether the first decorator starts before the node itself.
+pub fn Page.has_decorator_before(p: Page, t: Tree, id: u32) -> bool {
+  if t.kind(id) is .ExportNamedDeclaration | .ExportDefaultDeclaration {
+    // The decorators of a declaration are printed before `export`.
+    let declaration = t.maybe(id, .Declaration)
+    return declaration != NONE && !t.maybe_list(declaration, .Decorators).is_empty()
+  }
+  let holder = id
+  let parameter = t.maybe(id, .Parameter)
+  if parameter != NONE && t.get(parameter, .Decorators) != .Missing { holder = parameter }
+  if holder == p.bare { return false }
+  let decorators = t.maybe_list(holder, .Decorators)
+  if decorators.is_empty() || decorators[0] == NONE { return false }
+  let from = t.from(decorators[0])
+  from.exists() && from.before(t.from(id))
+}

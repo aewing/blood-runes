@@ -1,0 +1,645 @@
+namespace runes.format
+
+// The tree that JavaScript hands over. It is the public one, with ESTree nodes, and its user can have
+// changed it or made it by hand. Nodes can miss anything, so fields are looked up by name, and only
+// what the printer needs has to be there.
+
+pub const NONE: u32 = 0
+
+/// The nodes with a printed form, and those that others look for. `TS` is `Ts` here.
+@derive(Copy, Eq, std.Name, std.FromName)
+pub enum Kind {
+  Unknown
+  // JavaScript
+  ArrayExpression
+  ArrayPattern
+  ArrowFunctionExpression
+  AssignmentExpression
+  AssignmentPattern
+  AwaitExpression
+  BinaryExpression
+  BlockStatement
+  BreakStatement
+  CallExpression
+  CatchClause
+  ChainExpression
+  ClassBody
+  ClassDeclaration
+  ClassExpression
+  ConditionalExpression
+  ContinueStatement
+  DebuggerStatement
+  Decorator
+  DoWhileStatement
+  EmptyStatement
+  ExportAllDeclaration
+  ExportDefaultDeclaration
+  ExportNamedDeclaration
+  ExportSpecifier
+  ExpressionStatement
+  ForInStatement
+  ForOfStatement
+  ForStatement
+  FunctionDeclaration
+  FunctionExpression
+  Identifier
+  IfStatement
+  ImportAttribute
+  ImportDeclaration
+  ImportDefaultSpecifier
+  ImportExpression
+  ImportNamespaceSpecifier
+  ImportSpecifier
+  LabeledStatement
+  Literal
+  LogicalExpression
+  MemberExpression
+  MetaProperty
+  MethodDefinition
+  NewExpression
+  ObjectExpression
+  ObjectPattern
+  ParenthesizedExpression
+  PrivateIdentifier
+  Program
+  Property
+  PropertyDefinition
+  RestElement
+  ReturnStatement
+  SequenceExpression
+  SpreadElement
+  StaticBlock
+  Super
+  SwitchCase
+  SwitchStatement
+  TaggedTemplateExpression
+  TemplateLiteral
+  ThisExpression
+  ThrowStatement
+  TryStatement
+  UnaryExpression
+  UpdateExpression
+  VariableDeclaration
+  VariableDeclarator
+  WhileStatement
+  WithStatement
+  YieldExpression
+  // TypeScript
+  AccessorProperty
+  TsAbstractAccessorProperty
+  TsAbstractMethodDefinition
+  TsAbstractPropertyDefinition
+  TsAnyKeyword
+  TsArrayType
+  TsAsExpression
+  TsBigIntKeyword
+  TsBooleanKeyword
+  TsCallSignatureDeclaration
+  TsClassImplements
+  TsConditionalType
+  TsConstructSignatureDeclaration
+  TsConstructorType
+  TsDeclareFunction
+  TsEnumDeclaration
+  TsEnumMember
+  TsExportAssignment
+  TsExpressionWithTypeArguments
+  TsExternalModuleReference
+  TsFunctionType
+  TsImportEqualsDeclaration
+  TsImportType
+  TsIndexSignature
+  TsIndexedAccessType
+  TsInferType
+  TsInstantiationExpression
+  TsInterfaceBody
+  TsInterfaceDeclaration
+  TsInterfaceHeritage
+  TsIntersectionType
+  TsIntrinsicKeyword
+  TsjsDocNullableType
+  TsLiteralType
+  TsMappedType
+  TsMethodSignature
+  TsModuleBlock
+  TsModuleDeclaration
+  TsNamedTupleMember
+  TsNamespaceExportDeclaration
+  TsNeverKeyword
+  TsNonNullExpression
+  TsNullKeyword
+  TsNumberKeyword
+  TsObjectKeyword
+  TsOptionalType
+  TsParameterProperty
+  TsParenthesizedType
+  TsPropertySignature
+  TsQualifiedName
+  TsRestType
+  TsSatisfiesExpression
+  TsStringKeyword
+  TsSymbolKeyword
+  TsTemplateLiteralType
+  TsThisType
+  TsTupleType
+  TsTypeAliasDeclaration
+  TsTypeAnnotation
+  TsTypeAssertion
+  TsTypeLiteral
+  TsTypeOperator
+  TsTypeParameter
+  TsTypeParameterDeclaration
+  TsTypeParameterInstantiation
+  TsTypePredicate
+  TsTypeQuery
+  TsTypeReference
+  TsUndefinedKeyword
+  TsUnionType
+  TsUnknownKeyword
+  TsVoidKeyword
+  // Templates
+  AnimateDirective
+  AttachTag
+  Attribute
+  AwaitBlock
+  BindDirective
+  ClassDirective
+  Comment
+  Component
+  ConstTag
+  DeclarationTag
+  DebugTag
+  EachBlock
+  ExpressionTag
+  Fragment
+  HtmlTag
+  IfBlock
+  KeyBlock
+  LetDirective
+  OnDirective
+  RegularElement
+  RenderTag
+  Root
+  Script
+  SlotElement
+  SnippetBlock
+  SpreadAttribute
+  StyleDirective
+  SvelteBody
+  SvelteBoundary
+  SvelteComponent
+  SvelteDocument
+  SvelteElement
+  SvelteFragment
+  SvelteHead
+  SvelteSelf
+  SvelteWindow
+  Text
+  TitleElement
+  TransitionDirective
+  UseDirective
+  // Styles
+  Atrule
+  AttributeSelector
+  /// The braces of a rule, and also a comment with stars.
+  Block
+  ClassSelector
+  ComplexSelector
+  Declaration
+  IdSelector
+  NestingSelector
+  Nth
+  Percentage
+  PseudoClassSelector
+  PseudoElementSelector
+  RelativeSelector
+  Rule
+  SelectorList
+  StyleSheet
+  TypeSelector
+}
+
+/// The fields that the printer reads. `field_names` gives them to JavaScript, which sends no others.
+@derive(Copy, Eq, std.Name, std.Variants, std.EnumTag)
+pub enum Field {
+  Abstract
+  Accessibility
+  Accessor
+  Alternate
+  Args
+  Argument
+  Arguments
+  Assertions
+  Asserts
+  Async
+  Attributes
+  Await
+  Bigint
+  Block
+  Body
+  Callee
+  Cases
+  Catch
+  CheckType
+  Children
+  Combinator
+  Comments
+  Computed
+  Consequent
+  Const
+  Constraint
+  Content
+  Context
+  Css
+  Data
+  Declaration
+  Declarations
+  Declare
+  Decorators
+  Default
+  Definite
+  Delegate
+  Directive
+  Discriminant
+  ElementType
+  ElementTypes
+  Elements
+  Elseif
+  Error
+  ExportKind
+  Exported
+  ExprName
+  Expression
+  Expressions
+  Extends
+  ExtendsType
+  Fallback
+  FalseType
+  Finalizer
+  Flags
+  Fragment
+  Generator
+  Global
+  Handler
+  Id
+  Identifiers
+  Implements
+  Imported
+  ImportKind
+  In
+  Index
+  IndexType
+  Init
+  Initializer
+  Instance
+  Intro
+  Key
+  Kind
+  Label
+  Left
+  Literal
+  Local
+  Matcher
+  Members
+  Meta
+  Method
+  Modifiers
+  Module
+  ModuleReference
+  Name
+  NameType
+  Namespace
+  Nodes
+  Object
+  ObjectType
+  Operator
+  Optional
+  Options
+  Out
+  Outro
+  Override
+  Param
+  Parameter
+  ParameterName
+  Parameters
+  Params
+  Pending
+  Phase
+  Position
+  Postfix
+  Prefix
+  Prelude
+  PreserveWhitespace
+  Properties
+  Property
+  Qualifier
+  Quasi
+  Quasis
+  Raw
+  Readonly
+  ReturnType
+  Right
+  Selectors
+  Shorthand
+  Source
+  Specifiers
+  Static
+  SuperClass
+  SuperTypeArguments
+  SuperTypeParameters
+  Tag
+  Test
+  Then
+  TrueType
+  TypeAnnotation
+  TypeArguments
+  TypeName
+  TypeParameter
+  TypeParameters
+  TypeParams
+  Types
+  Update
+  Value
+}
+
+/// The names of the fields in JavaScript, as JSON. JavaScript sends their places in this list.
+pub fn field_names() -> Vec<u8> {
+  let w = std.json.Writer.new()
+  w.array { mut w =>
+    for field in Field.values() {
+      let name: Vec<u8> = []
+      let upper = false
+      for byte in std.bytes.of_str(field.name()) {
+        if byte != '_' { name.push(if upper { std.text.ascii_upper(byte) } else { byte }) }
+        upper = byte == '_'
+      }
+      w.str(std.text.from_utf8_lossy(name))
+    }
+  }
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+@derive(Copy, Eq)
+pub enum Value {
+  /// The field isn't there, or is `undefined`.
+  Missing
+  Null
+  True
+  False
+  Text(u32)
+  /// What `String(value)` gives for a value of another kind.
+  Other(u32)
+  BigInt(u32)
+  Node(u32)
+  List(u32, u32)
+}
+
+/// A line, from 1, and a column of the source.
+@derive(Copy, Eq)
+pub struct At {
+  pub line: i32
+  pub column: i32
+}
+
+pub const NOWHERE: i32 = -0x8000_0000
+
+pub fn At.nowhere() -> At { At { line: NOWHERE, column: 0 } }
+
+pub fn At.exists(at: At) -> bool { at.line != NOWHERE }
+
+pub fn At.before(a: At, b: At) -> bool { a.line < b.line || a.line == b.line && a.column < b.column }
+
+@derive(Copy)
+pub struct Node {
+  pub kind: Kind
+  name: u32
+  /// The offsets in the source, or `NOWHERE`.
+  pub start: i32
+  pub end: i32
+  /// Where the node is according to its `loc`.
+  pub from: At
+  pub to: At
+  fields: u32
+  count: u32
+}
+
+pub struct Tree {
+  nodes: Vec<Node>
+  fields: Vec<(u32, Value)>
+  /// The ids of the nodes in lists, or `TEXT` and a text.
+  items: Vec<u32>
+  texts: Vec<u8>
+  spans: Vec<(u32, u32)>
+}
+
+priv const TEXT: u32 = 0x8000_0000
+
+/// The tree can't be printed.
+pub struct Stop {
+  pub message: str
+  /// The code of Svelte's error, if it is one about the component.
+  pub code: str = ""
+}
+
+/// Reads the words that `npm/src/print.js` writes, and the texts they point to. Both come from there,
+/// so they are taken to be right.
+pub fn read(words: [u8], texts: [u8]) -> Tree {
+  let at = 0u64
+  let t = Tree { nodes: [], fields: [], items: [], texts: texts.to_vec(), spans: read_spans(words, mut at, texts) }
+  let nowhere = At { line: NOWHERE, column: 0 }
+  t.nodes.push(Node { kind: .Unknown, name: 0, start: NOWHERE, end: NOWHERE, from: nowhere, to: nowhere, fields: 0, count: 0 })
+  let kinds: Map<u32, Kind> = Map.new()
+  for _ in 0..word(words, mut at) {
+    let name = word(words, mut at)
+    let kind = kinds.lookup(name) ?? kind_named(span_text(t, name))
+    kinds.insert(name, kind)
+    let node = Node { kind, name, start: signed(words, mut at), end: signed(words, mut at), from: nowhere, to: nowhere, fields: 0, count: 0 }
+    if word(words, mut at) == 1 {
+      node.from = At { line: signed(words, mut at), column: signed(words, mut at) }
+      node.to = At { line: signed(words, mut at), column: signed(words, mut at) }
+    }
+    node.count = word(words, mut at)
+    node.fields = t.fields.len().to_u32()
+    for _ in 0..node.count {
+      let field = word(words, mut at)
+      let value = read_value(mut t, words, mut at)
+      t.fields.push((field, value))
+    }
+    t.nodes.push(node)
+  }
+  t
+}
+
+/// Reads where each text is. The words have their lengths in UTF-16 units, and a line break separates
+/// the texts.
+pub fn read_spans(words: [u8], mut at: u64, texts: [u8]) -> Vec<(u32, u32)> {
+  let spans: Vec<(u32, u32)> = []
+  let from = 0u64
+  for _ in 0..word(words, mut at) {
+    let units = word(words, mut at).to_u64()
+    let to = from
+    while units > 0 {
+      let width = std.text.scalar_len(texts[to])
+      units -= if width == 4 { 2 } else { 1 }
+      to += width
+    }
+    spans.push((from.to_u32(), to.to_u32()))
+    from = to + 1
+  }
+  spans
+}
+
+pub fn word(words: [u8], mut at: u64) -> u32 {
+  at += 4
+  std.bytes.load_u32_le(words, at - 4)
+}
+
+priv fn signed(words: [u8], mut at: u64) -> i32 {
+  let bits = word(words, mut at).to_i64()
+  (if bits >= 0x8000_0000 { bits - 0x1_0000_0000 } else { bits }).to_i32()
+}
+
+priv fn read_value(mut t: Tree, words: [u8], mut at: u64) -> Value {
+  let tag = word(words, mut at)
+  match tag {
+    0 => .Null
+    1 => .True
+    2 => .False
+    3 => .Text(word(words, mut at))
+    4 => .Other(word(words, mut at))
+    5 => .BigInt(word(words, mut at))
+    6 => .Node(word(words, mut at))
+    _ => {
+      let count = word(words, mut at)
+      let first = t.items.len().to_u32()
+      for _ in 0..count {
+        t.items.push(match read_value(mut t, words, mut at) {
+          .Node(id) => id
+          .Text(text) => TEXT | text
+          _ => NONE
+        })
+      }
+      .List(first, count)
+    }
+  }
+}
+
+/// The kind with a name like `TSTypeAnnotation`.
+priv fn kind_named(name: [u8]) -> Kind {
+  let words = ""
+  for i in 0..name.len() {
+    let byte = name[i]
+    if byte >= 0x80 || byte == '_' { return .Unknown }
+    let upper = byte >= 'A' && byte <= 'Z'
+    if i == 0 && !upper { return .Unknown }
+    // `TS` stays one word, and the capital after it starts the next.
+    let starts = i > 0 && (!is_upper(name[i - 1]) || i + 1 < name.len() && !is_upper(name[i + 1]))
+    if upper && starts { words.push_byte('_') }
+    words.push_byte(std.text.ascii_lower(byte))
+  }
+  if name.starts_with("Ts") { return .Unknown }
+  Kind.from_name(words) ?? .Unknown
+}
+
+priv fn is_upper(byte: u8) -> bool { byte >= 'A' && byte <= 'Z' }
+
+priv fn span_text(t: Tree, text: u32) -> [u8] {
+  let (from, to) = t.spans[text.to_u64()]
+  t.texts.view_of()[from.to_u64()..to.to_u64()]
+}
+
+pub fn Tree.node(t: Tree, id: u32) -> Node { t.nodes[id.to_u64()] }
+
+pub fn Tree.field_count(t: Tree, id: u32) -> u32 { t.nodes[id.to_u64()].count }
+
+/// The value of a node's field by its order in the node.
+pub fn Tree.field_at(t: Tree, id: u32, i: u32) -> Value { t.fields[(t.nodes[id.to_u64()].fields + i).to_u64()].1 }
+
+/// A node in a list, or `NONE`.
+pub fn Tree.item(t: Tree, i: u32) -> u32 {
+  let item = t.items[i.to_u64()]
+  if item & TEXT != 0 { NONE } else { item }
+}
+
+pub fn Tree.kind(t: Tree, id: u32) -> Kind { t.nodes[id.to_u64()].kind }
+
+/// The `type` of a node as it was written.
+pub fn Tree.type_name(t: Tree, id: u32) -> [u8] { span_text(t, t.nodes[id.to_u64()].name) }
+
+pub fn Tree.from(t: Tree, id: u32) -> At { t.nodes[id.to_u64()].from }
+
+pub fn Tree.to(t: Tree, id: u32) -> At { t.nodes[id.to_u64()].to }
+
+pub fn Tree.get(t: Tree, id: u32, field: Field) -> Value {
+  let node = t.nodes[id.to_u64()]
+  let wanted = field.tag().to_u32()
+  for i in node.fields..node.fields + node.count {
+    let (number, value) = t.fields[i.to_u64()]
+    if number == wanted { return value }
+  }
+  .Missing
+}
+
+/// Whether a field is set, by the rules of JavaScript's `if`.
+pub fn Tree.has(t: Tree, id: u32, field: Field) -> bool {
+  match t.get(id, field) {
+    .Missing | .Null | .False => false
+    .Text(text) => span_text(t, text).len() > 0
+    .Other(text) => !(span_text(t, text).eq("0") || span_text(t, text).eq("NaN"))
+    .BigInt(text) => !span_text(t, text).eq("0")
+    .True | .Node(_) | .List(_, _) => true
+  }
+}
+
+/// The node in a field, or `NONE`.
+pub fn Tree.maybe(t: Tree, id: u32, field: Field) -> u32 { if t.get(id, field) is .Node(child) { child } else { NONE } }
+
+/// The node in a field that has to be there.
+pub fn Tree.child(t: Tree, id: u32, field: Field) -> u32 fails { Stop } {
+  if t.get(id, field) is .Node(child) { return child }
+  fail t.misses(id, field)
+}
+
+/// The nodes in a field, which can be `NONE` where a list has holes.
+pub fn Tree.list(t: Tree, id: u32, field: Field) -> [u32] fails { Stop } {
+  if t.get(id, field) is .List(first, count) { return t.items.view_of()[first.to_u64()..(first + count).to_u64()] }
+  fail t.misses(id, field)
+}
+
+/// Like `list`, with nothing for a field that isn't there.
+pub fn Tree.maybe_list(t: Tree, id: u32, field: Field) -> [u32] {
+  if t.get(id, field) is .List(first, count) { t.items.view_of()[first.to_u64()..(first + count).to_u64()] } else { t.items.view_of()[0..0] }
+}
+
+pub fn Tree.text(t: Tree, id: u32, field: Field) -> [u8] fails { Stop } {
+  match t.get(id, field) {
+    .Text(text) | .Other(text) | .BigInt(text) => span_text(t, text)
+    .True => b"true"
+    .False => b"false"
+    _ => fail t.misses(id, field)
+  }
+}
+
+/// What a template literal of JavaScript makes of a field.
+pub fn Tree.spelled(t: Tree, id: u32, field: Field) -> [u8] {
+  match t.get(id, field) {
+    .Text(text) | .Other(text) | .BigInt(text) => span_text(t, text)
+    .Missing => b"undefined"
+    .Null => b"null"
+    .True => b"true"
+    .False => b"false"
+    .Node(_) | .List(_, _) => b"[object Object]"
+  }
+}
+
+/// The text of a list's item that is no node.
+pub fn Tree.item_text(t: Tree, item: u32) -> [u8] { if item & TEXT != 0 { span_text(t, item & ~TEXT) } else { "" } }
+
+pub fn Tree.at(t: Tree, text: u32) -> [u8] { span_text(t, text) }
+
+pub fn Tree.is_text(t: Tree, id: u32, field: Field, text: str) -> bool { t.get(id, field) is .Text(value) && span_text(t, value).eq(text) }
+
+pub fn Tree.misses(t: Tree, id: u32, field: Field) -> Stop {
+  let kind = std.text.from_utf8_lossy(t.type_name(id))
+  Stop { message: "Can't print this `$kind`, because its `${field.name()}` is missing" }
+}

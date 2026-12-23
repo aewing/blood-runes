@@ -1,0 +1,853 @@
+namespace runes.format
+
+/// Prints a node of JavaScript. Gives false for other nodes.
+pub fn Page.print_javascript(mut p: Page, t: Tree, id: u32, copy: Copy) -> bool fails { Stop } {
+  match t.kind(id) {
+    .Program => p.body(t, id)?
+    .Identifier => {
+      p.inline_decorators(t, id)?
+      let optional = t.has(id, .Optional)
+      let definite = copy == .Definite || t.has(id, .Definite)
+      let annotation = t.maybe(id, .TypeAnnotation)
+      if (annotation != NONE || optional || definite) && t.from(id).exists() {
+        // More follows, so the node doesn't end with its name.
+        p.keyword(t, id, t.text(id, .Name)?)
+      } else {
+        p.write_field_at(t, id, .Name, id)
+      }
+      if optional { p.write("?") } else if definite { p.write("!") }
+      if annotation != NONE { p.visit(t, annotation)? }
+    }
+    .PrivateIdentifier => {
+      p.write("#")
+      p.write_field_at(t, id, .Name, id)
+    }
+    .Literal => p.literal(t, id)
+    .ThisExpression => p.write_at(t, id, "this")
+    .Super => p.write_at(t, id, "super")
+    .TemplateLiteral => p.template_text(t, id, t.list(id, .Expressions)?)?
+    .TaggedTemplateExpression => {
+      let tag = t.child(id, .Tag)?
+      p.visit_wrapped(t, tag, target_wraps(t, tag))?
+      p.visit_maybe(t, id, .TypeArguments)?
+      p.visit_field(t, id, .Quasi)?
+    }
+    .ArrayExpression | .ArrayPattern => {
+      p.inline_decorators(t, id)?
+      p.write("[")
+      p.sequence(t, t.list(id, .Elements)?, t.to(id), false)?
+      p.write("]")
+      if t.has(id, .Optional) { p.write("?") }
+      p.visit_maybe(t, id, .TypeAnnotation)?
+    }
+    .ObjectExpression => {
+      p.write("{")
+      p.sequence(t, t.list(id, .Properties)?, t.to(id), true)?
+      p.write("}")
+    }
+    .ObjectPattern => {
+      p.inline_decorators(t, id)?
+      p.write("{")
+      p.sequence(t, t.list(id, .Properties)?, t.to(id), true)?
+      p.write("}")
+      if t.has(id, .Optional) { p.write("?") }
+      p.visit_maybe(t, id, .TypeAnnotation)?
+    }
+    .Property => p.property(t, id)?
+    .SpreadElement | .RestElement => {
+      p.write("...")
+      p.visit_field(t, id, .Argument)?
+      p.visit_maybe(t, id, .TypeAnnotation)?
+    }
+    .FunctionDeclaration | .FunctionExpression => {
+      if t.has(id, .Async) { p.write("async ") }
+      p.write(if t.has(id, .Generator) { "function* " } else { "function " })
+      let name = t.maybe(id, .Id)
+      if name != NONE {
+        p.bind(t, name)
+        p.visit(t, name)?
+      }
+      p.visit_maybe(t, id, .TypeParameters)?
+      p.parameters(t, id, t.child(id, .Body)?)?
+      p.write(" ")
+      p.visit_field(t, id, .Body)?
+    }
+    .ArrowFunctionExpression => {
+      if t.has(id, .Async) { p.write("async ") }
+      p.visit_maybe(t, id, .TypeParameters)?
+      let body = t.child(id, .Body)?
+      p.parameters(t, id, body)?
+      p.write(" => ")
+      p.visit_wrapped(t, body, arrow_body_wraps(t, body))?
+    }
+    .ClassDeclaration | .ClassExpression => p.class(t, id)?
+    .ClassBody | .BlockStatement => {
+      p.keyword(t, id, "{")
+      let known = p.missing is .Some(_)
+      let slot = p.reserve()
+      let outer = p.open()
+      p.body(t, id)?
+      let part = p.close(outer)
+      if part.length > 0 {
+        p.fill(slot, runes.print.INDENT | runes.print.NEWLINE)
+        p.append(part)
+        p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      } else {
+        p.forget(slot, known)
+      }
+      p.mark_after(t.to(id), -1)
+      p.write("}")
+    }
+    .StaticBlock => {
+      p.write("static ")
+      p.write("{")
+      p.layout(runes.print.INDENT | runes.print.NEWLINE)
+      p.body(t, id)?
+      p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      p.write("}")
+    }
+    .MethodDefinition | .TsAbstractMethodDefinition => p.method(t, id)?
+    .PropertyDefinition | .TsAbstractPropertyDefinition | .AccessorProperty | .TsAbstractAccessorProperty => p.class_field(t, id)?
+    .Decorator => {
+      p.write("@")
+      let expression = t.child(id, .Expression)?
+      p.visit_wrapped(t, expression, !is_plain_decorator(t, expression))?
+    }
+    .UnaryExpression => {
+      let operator = t.text(id, .Operator)?
+      p.keyword(t, id, operator)
+      let argument = t.child(id, .Argument)?
+      if operator.len() > 1 {
+        p.write(" ")
+      } else if operator.eq("+") || operator.eq("-") {
+        // `- -a` and `- --a` need the space
+        let inner = t.operator(argument)
+        let same = match t.kind(argument) {
+          .UnaryExpression => inner.eq(operator)
+          .UpdateExpression => t.has(argument, .Prefix) && inner.len() > 0 && inner[0] == operator[0]
+          _ => false
+        }
+        if same { p.write(" ") }
+      }
+      p.visit_wrapped(t, argument, level(t.kind(argument)) < LEVEL_UNARY)?
+    }
+    .UpdateExpression => {
+      let argument = t.child(id, .Argument)?
+      let prefix = t.has(id, .Prefix)
+      if prefix { p.write_field(t, id, .Operator) }
+      p.visit_wrapped(t, argument, t.kind(argument) == .TsTypeAssertion || level(t.kind(argument)) < LEVEL_UPDATE)?
+      if !prefix { p.write_field(t, id, .Operator) }
+    }
+    .BinaryExpression | .LogicalExpression => {
+      let left = t.child(id, .Left)?
+      let right = t.child(id, .Right)?
+      p.visit_wrapped(t, left, operand_wraps(t, left, id, false))?
+      p.operator(t.spelled(id, .Operator))
+      p.visit_wrapped(t, right, operand_wraps(t, right, id, true))?
+    }
+    .AssignmentExpression => {
+      let left = t.child(id, .Left)?
+      p.visit_wrapped(t, left, is_cast(t.kind(left)))?
+      p.operator(t.spelled(id, .Operator))
+      p.visit_field(t, id, .Right)?
+    }
+    .AssignmentPattern => {
+      p.inline_decorators(t, id)?
+      let left = t.child(id, .Left)?
+      p.visit_wrapped(t, left, is_cast(t.kind(left)))?
+      p.operator("=")
+      p.visit_field(t, id, .Right)?
+    }
+    .ConditionalExpression => p.conditional(t, id)?
+    .SequenceExpression => {
+      if !p.grouped.get(id.to_u64()) { p.write("(") }
+      p.sequence(t, t.list(id, .Expressions)?, t.to(id), false)?
+      p.write(")")
+    }
+    .ParenthesizedExpression => {
+      let inner = t.child(id, .Expression)?
+      if t.kind(inner) == .SequenceExpression {
+        // The parenthesis comes before the comments of the sequence.
+        p.mark(t.from(inner))
+        p.write("(")
+        let _ = p.grouped.set(inner.to_u64())
+        p.visit(t, inner)?
+        let _ = p.grouped.clear(inner.to_u64())
+      } else if t.from(id).exists() {
+        p.write("(")
+        p.visit(t, inner)?
+        p.write(")")
+      } else {
+        p.visit_wrapped(t, inner, true)?
+      }
+    }
+    .YieldExpression => {
+      p.keyword(t, id, if t.has(id, .Delegate) { "yield*" } else { "yield" })
+      if t.maybe(id, .Argument) != NONE { p.write(" ") }
+      p.visit_maybe(t, id, .Argument)?
+    }
+    .AwaitExpression => {
+      p.keyword(t, id, "await")
+      let argument = t.maybe(id, .Argument)
+      if argument != NONE {
+        p.write(" ")
+        p.visit_wrapped(t, argument, level(t.kind(argument)) < LEVEL_AWAIT)?
+      }
+    }
+    .MemberExpression => {
+      let object = t.child(id, .Object)?
+      p.visit_wrapped(t, object, target_wraps(t, object))?
+      let optional = t.has(id, .Optional)
+      if t.has(id, .Computed) {
+        p.write(if optional { "?.[" } else { "[" })
+        p.visit_field(t, id, .Property)?
+        p.write("]")
+      } else {
+        p.write(if optional { "?." } else { "." })
+        p.visit_field(t, id, .Property)?
+      }
+    }
+    .CallExpression | .NewExpression => {
+      let is_new = t.kind(id) == .NewExpression
+      if is_new {
+        p.keyword(t, id, "new")
+        p.write(" ")
+      }
+      let callee = t.child(id, .Callee)?
+      p.mark(t.from(callee))
+      p.visit_wrapped(t, callee, target_wraps(t, callee) || is_new && has_call(t, callee))?
+      if t.has(id, .Optional) { p.write("?.") }
+      p.visit_maybe(t, id, .TypeArguments)?
+      p.arguments(t, id)?
+    }
+    .ChainExpression => p.visit_field(t, id, .Expression)?
+    .MetaProperty => {
+      p.visit_field(t, id, .Meta)?
+      p.write(".")
+      p.visit_field(t, id, .Property)?
+    }
+    .ImportExpression => {
+      p.keyword(t, id, "import")
+      if t.has(id, .Phase) {
+        p.write(".")
+        p.write(t.text(id, .Phase)?)
+      }
+      p.write("(")
+      p.visit_field(t, id, .Source)?
+      for argument in t.maybe_list(id, .Arguments) {
+        p.write(", ")
+        p.visit(t, argument)?
+      }
+      if t.maybe(id, .Options) != NONE { p.write(", ") }
+      p.visit_maybe(t, id, .Options)?
+      p.write(")")
+    }
+    _ => return p.print_statement(t, id)?
+  }
+  true
+}
+
+priv fn Page.print_statement(mut p: Page, t: Tree, id: u32) -> bool fails { Stop } {
+  match t.kind(id) {
+    .ExpressionStatement => {
+      let expression = t.child(id, .Expression)?
+      // A string would become a directive.
+      let is_string = t.kind(expression) == .Literal && t.get(expression, .Value) is .Text(_) && !(t.get(id, .Directive) is .Text(_))
+      p.visit_wrapped(t, expression, is_string || leads_with_keyword(t, expression))?
+      p.write(";")
+    }
+    .EmptyStatement => p.write(";")
+    .DebuggerStatement => {
+      p.write_at(t, id, "debugger")
+      p.write(";")
+    }
+    .VariableDeclaration => {
+      p.declarations(t, id, false, false)?
+      p.write(";")
+    }
+    .VariableDeclarator => p.declarator(t, id, false)?
+    .ReturnStatement => {
+      p.keyword(t, id, "return")
+      let argument = t.maybe(id, .Argument)
+      if argument != NONE {
+        // A comment could push the value to the next line, where it would not be returned.
+        let commented = p.has_leading_comment(t, t.from(argument))
+        p.write(if commented { " (" } else { " " })
+        p.visit(t, argument)?
+        if commented { p.write(")") }
+      }
+      p.write(";")
+    }
+    .ThrowStatement => {
+      p.keyword(t, id, "throw")
+      p.write(" ")
+      p.visit_maybe(t, id, .Argument)?
+      p.write(";")
+    }
+    .BreakStatement | .ContinueStatement => {
+      p.keyword(t, id, if t.kind(id) == .BreakStatement { "break" } else { "continue" })
+      if t.maybe(id, .Label) != NONE { p.write(" ") }
+      p.visit_maybe(t, id, .Label)?
+      p.write(";")
+    }
+    .LabeledStatement => {
+      p.visit_field(t, id, .Label)?
+      p.write(": ")
+      p.visit_field(t, id, .Body)?
+    }
+    .IfStatement => p.if_statement(t, id)?
+    .WhileStatement | .WithStatement => {
+      let is_with = t.kind(id) == .WithStatement
+      p.keyword(t, id, if is_with { "with" } else { "while" })
+      p.write(" (")
+      p.visit_field(t, id, if is_with { .Object } else { .Test })?
+      p.write(") ")
+      p.visit_field(t, id, .Body)?
+    }
+    .DoWhileStatement => {
+      p.keyword(t, id, "do")
+      p.write(" ")
+      p.visit_field(t, id, .Body)?
+      p.write(" while (")
+      p.visit_field(t, id, .Test)?
+      p.write(");")
+    }
+    .ForStatement => {
+      p.keyword(t, id, "for")
+      p.write(" (")
+      let init = t.maybe(id, .Init)
+      if init != NONE {
+        if t.kind(init) == .VariableDeclaration { p.head_declaration(t, init, true)? } else { p.visit_wrapped(t, init, contains_in(t, init))? }
+      }
+      p.write("; ")
+      p.visit_maybe(t, id, .Test)?
+      p.write("; ")
+      p.visit_maybe(t, id, .Update)?
+      p.write(") ")
+      p.visit_field(t, id, .Body)?
+    }
+    .ForInStatement | .ForOfStatement => {
+      let is_in = t.kind(id) == .ForInStatement
+      p.keyword(t, id, "for")
+      p.write(" ")
+      if !is_in && t.has(id, .Await) { p.write("await ") }
+      p.write("(")
+      let left = t.child(id, .Left)?
+      if t.kind(left) == .VariableDeclaration { p.head_declaration(t, left, false)? } else { p.visit(t, left)? }
+      p.write(if is_in { " in " } else { " of " })
+      p.visit_field(t, id, .Right)?
+      p.write(") ")
+      p.visit_field(t, id, .Body)?
+    }
+    .SwitchStatement => {
+      p.keyword(t, id, "switch")
+      p.write(" (")
+      p.visit_field(t, id, .Discriminant)?
+      p.write(") {")
+      p.layout(runes.print.INDENT)
+      let cases = t.list(id, .Cases)?
+      for i in 0..cases.len() {
+        p.layout(if i > 0 { runes.print.MARGIN | runes.print.NEWLINE } else { runes.print.NEWLINE })
+        p.visit(t, cases[i])?
+      }
+      p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+      p.write("}")
+    }
+    .SwitchCase => {
+      if t.maybe(id, .Test) != NONE {
+        p.keyword(t, id, "case")
+        p.write(" ")
+        p.visit_field(t, id, .Test)?
+      } else {
+        p.keyword(t, id, "default")
+      }
+      p.write(":")
+      p.layout(runes.print.INDENT)
+      for statement in t.list(id, .Consequent)? {
+        p.newline()
+        p.visit(t, statement)?
+      }
+      p.layout(runes.print.DEDENT)
+    }
+    .TryStatement => {
+      p.keyword(t, id, "try")
+      p.write(" ")
+      p.visit_field(t, id, .Block)?
+      if t.maybe(id, .Handler) != NONE { p.write(" ") }
+      p.visit_maybe(t, id, .Handler)?
+      if t.maybe(id, .Finalizer) != NONE { p.write(" finally ") }
+      p.visit_maybe(t, id, .Finalizer)?
+    }
+    .CatchClause => {
+      p.keyword(t, id, "catch")
+      let parameter = t.maybe(id, .Param)
+      if parameter != NONE {
+        p.write("(")
+        p.bind(t, parameter)
+        p.visit(t, parameter)?
+        p.write(")")
+      }
+      p.write(" ")
+      p.visit_field(t, id, .Body)?
+    }
+    _ => return p.print_module(t, id)?
+  }
+  true
+}
+
+/// Prints imports and exports.
+priv fn Page.print_module(mut p: Page, t: Tree, id: u32) -> bool fails { Stop } {
+  match t.kind(id) {
+    .ImportDeclaration => p.import_declaration(t, id)?
+    .ImportDefaultSpecifier => p.visit_field(t, id, .Local)?
+    .ImportNamespaceSpecifier => {
+      p.write("* as ")
+      p.visit_field(t, id, .Local)?
+    }
+    .ImportSpecifier => {
+      if t.is_text(id, .ImportKind, "type") { p.write("type ") }
+      let imported = t.child(id, .Imported)?
+      let local = t.child(id, .Local)?
+      if !same_name(t, imported, local) {
+        p.visit(t, imported)?
+        p.write(" as ")
+      }
+      p.visit(t, local)?
+    }
+    .ExportSpecifier => {
+      if t.is_text(id, .ExportKind, "type") { p.write("type ") }
+      let local = t.child(id, .Local)?
+      let exported = t.child(id, .Exported)?
+      p.visit(t, local)?
+      if !same_name(t, local, exported) {
+        p.write(" as ")
+        p.visit(t, exported)?
+      }
+    }
+    .ExportAllDeclaration => {
+      p.keyword(t, id, "export")
+      if t.is_text(id, .ExportKind, "type") { p.write(" type") }
+      p.write(" * ")
+      if t.maybe(id, .Exported) != NONE { p.write("as ") }
+      p.visit_maybe(t, id, .Exported)?
+      p.write(" from ")
+      p.visit_field(t, id, .Source)?
+      p.import_attributes(t, id)?
+      p.write(";")
+    }
+    .ExportDefaultDeclaration => {
+      let declaration = t.child(id, .Declaration)?
+      p.export_start(t, id, declaration, " default ")?
+      if t.kind(declaration) != .FunctionDeclaration { p.write(";") }
+    }
+    .ExportNamedDeclaration => {
+      let declaration = t.maybe(id, .Declaration)
+      if declaration != NONE {
+        p.export_start(t, id, declaration, " ")?
+        return true
+      }
+      p.keyword(t, id, "export")
+      p.write(" ")
+      if t.is_text(id, .ExportKind, "type") { p.write("type ") }
+      let source = t.maybe(id, .Source)
+      p.write("{")
+      p.sequence(t, t.list(id, .Specifiers)?, if t.from(source).exists() { t.from(source) } else { t.to(id) }, true)?
+      p.write("}")
+      if source != NONE {
+        p.write(" from ")
+        p.visit(t, source)?
+        p.import_attributes(t, id)?
+      }
+      p.write(";")
+    }
+    _ => return false
+  }
+  true
+}
+
+pub fn Page.visit_maybe(mut p: Page, t: Tree, id: u32, field: Field) fails { Stop } {
+  let child = t.maybe(id, field)
+  if child != NONE { p.visit(t, child)? }
+}
+
+pub fn Page.operator(mut p: Page, operator: [u8]) {
+  p.write(" ")
+  p.write(operator)
+  p.write(" ")
+}
+
+/// Drops the layout from a place on, for a part that turned out empty, and what was missing in it
+/// unless that was `known` before.
+pub fn Page.forget(mut p: Page, slot: u64, known: bool) {
+  p.w.breaks.truncate(slot)
+  if !known { p.missing = .None }
+}
+
+/// Prints parameters and the return type. Comments go up to that or to `rest`.
+pub fn Page.parameters(mut p: Page, t: Tree, id: u32, rest: u32) fails { Stop } {
+  let nodes = t.list(id, .Params)?
+  let result = t.maybe(id, .ReturnType)
+  p.bind_all(t, nodes)
+  p.write("(")
+  p.sequence(t, nodes, t.from(if result != NONE { result } else { rest }), false)?
+  p.write(")")
+  p.visit_maybe(t, id, .ReturnType)?
+}
+
+/// Prints a key, with brackets if it is computed.
+pub fn Page.key(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let computed = t.has(id, .Computed)
+  if computed { p.write("[") }
+  p.visit_field(t, id, .Key)?
+  if computed { p.write("]") }
+}
+
+pub fn Page.word_if(mut p: Page, t: Tree, id: u32, field: Field, word: str) { if t.has(id, field) { p.write(word) } }
+
+/// Prints `get ` or `set `.
+pub fn Page.accessor_kind(mut p: Page, t: Tree, id: u32) {
+  if t.is_text(id, .Kind, "get") { p.write("get ") }
+  if t.is_text(id, .Kind, "set") { p.write("set ") }
+}
+
+priv fn Page.property(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let key = t.child(id, .Key)?
+  let value = t.child(id, .Value)?
+  let target = if t.kind(value) == .AssignmentPattern { t.child(value, .Left)? } else { value }
+  let named = !t.has(id, .Computed) && t.kind(key) == .Identifier
+  let is_prototype = named && t.is_text(key, .Name, "__proto__")
+  let short = t.has(id, .Shorthand)
+  if named && t.is_text(id, .Kind, "init") && t.kind(target) == .Identifier && same_value(t, t.get(key, .Name), t.get(target, .Name))
+    // `__proto__: a` sets the prototype, and `__proto__` doesn't.
+    && (!is_prototype || short) && !p.has_leading_cast(t, target) {
+    return p.visit(t, value)?
+  }
+  let is_accessor = t.is_text(id, .Kind, "get") || t.is_text(id, .Kind, "set")
+  if t.kind(value) == .FunctionExpression && (t.has(id, .Method) || is_accessor) {
+    if !t.is_text(id, .Kind, "init") {
+      p.write(t.spelled(id, .Kind))
+      p.write(" ")
+    }
+    p.word_if(t, value, .Async, "async ")
+    p.word_if(t, value, .Generator, "*")
+    p.key(t, id)?
+    p.visit_maybe(t, value, .TypeParameters)?
+    p.parameters(t, value, t.child(value, .Body)?)?
+    p.write(" ")
+    return p.visit_field(t, value, .Body)?
+  }
+  if is_prototype && short {
+    p.mark(t.from(key))
+    p.write("[")
+    p.write_at(t, key, "'__proto__'")
+    p.write("]")
+  } else {
+    let computed = t.has(id, .Computed)
+    if computed { p.write("[") }
+    p.accessor_kind(t, id)
+    // The key can have the place of the value, whose cast must stay there.
+    if short && t.kind(key) == .Identifier { p.write_field_at(t, key, .Name, key) } else { p.visit(t, key)? }
+    if computed { p.write("]") }
+  }
+  p.write(": ")
+  p.visit(t, value)?
+}
+
+priv fn Page.class(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.block_decorators(t, id, false)?
+  p.word_if(t, id, .Declare, "declare ")
+  p.word_if(t, id, .Abstract, "abstract ")
+  p.write("class ")
+  p.visit_maybe(t, id, .Id)?
+  p.visit_maybe(t, id, .TypeParameters)?
+  if t.maybe(id, .Id) != NONE || t.maybe(id, .TypeParameters) != NONE { p.write(" ") }
+  let parent = t.maybe(id, .SuperClass)
+  if parent != NONE {
+    p.write("extends ")
+    p.visit_wrapped(t, parent, level(t.kind(parent)) < LEVEL_CALL)?
+    p.visit_maybe(t, id, if t.maybe(id, .SuperTypeParameters) != NONE { .SuperTypeParameters } else { .SuperTypeArguments })?
+    p.write(" ")
+  }
+  let body = t.child(id, .Body)?
+  let interfaces = t.maybe_list(id, .Implements)
+  if !interfaces.is_empty() {
+    p.write("implements")
+    p.sequence(t, interfaces, t.from(body), true)?
+  }
+  p.visit(t, body)?
+}
+
+priv fn Page.method(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.block_decorators(t, id, false)?
+  if t.has(id, .Abstract) || t.kind(id) == .TsAbstractMethodDefinition { p.write("abstract ") }
+  p.accessibility(t, id)?
+  p.word_if(t, id, .Override, "override ")
+  p.word_if(t, id, .Static, "static ")
+  p.accessor_kind(t, id)
+  let function = t.child(id, .Value)?
+  p.word_if(t, function, .Async, "async ")
+  p.word_if(t, function, .Generator, "*")
+  p.key(t, id)?
+  p.word_if(t, id, .Optional, "?")
+  // The parser has the type parameters on the method.
+  p.visit_maybe(t, if t.maybe(function, .TypeParameters) != NONE { function } else { id }, .TypeParameters)?
+  let nodes = t.list(function, .Params)?
+  p.bind_all(t, nodes)
+  p.write("(")
+  let result = t.maybe(function, .ReturnType)
+  let body = t.maybe(function, .Body)
+  let until = t.from(if result != NONE { result } else { body })
+  p.sequence(t, nodes, if until.exists() { until } else { t.to(id) }, false)?
+  p.write(")")
+  p.visit_maybe(t, function, .ReturnType)?
+  if body == NONE { return p.write(";") }
+  p.write(" ")
+  p.visit(t, body)?
+}
+
+pub fn Page.accessibility(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  if !t.has(id, .Accessibility) { return }
+  p.write(t.text(id, .Accessibility)?)
+  p.write(" ")
+}
+
+priv fn Page.class_field(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let kind = t.kind(id)
+  p.block_decorators(t, id, false)?
+  p.word_if(t, id, .Declare, "declare ")
+  p.accessibility(t, id)?
+  if t.has(id, .Abstract) || kind is .TsAbstractPropertyDefinition | .TsAbstractAccessorProperty { p.write("abstract ") }
+  p.word_if(t, id, .Static, "static ")
+  p.word_if(t, id, .Override, "override ")
+  p.word_if(t, id, .Readonly, "readonly ")
+  if t.has(id, .Accessor) || kind is .AccessorProperty | .TsAbstractAccessorProperty { p.write("accessor ") }
+  p.key(t, id)?
+  if t.has(id, .Optional) { p.write("?") } else if t.has(id, .Definite) { p.write("!") }
+  let annotation = t.maybe(id, .TypeAnnotation)
+  if annotation != NONE {
+    if kind is .AccessorProperty | .TsAbstractAccessorProperty {
+      p.visit(t, annotation)?
+    } else {
+      p.write(": ")
+      p.visit_field(t, annotation, .TypeAnnotation)?
+    }
+  }
+  let value = t.maybe(id, .Value)
+  if value != NONE {
+    p.write(" = ")
+    p.visit(t, value)?
+  }
+  p.write(";")
+  p.trailing_comments(t, t.to(if value != NONE { value } else if annotation != NONE { annotation } else { t.maybe(id, .Key) }), t.to(NONE))
+}
+
+priv fn Page.conditional(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let condition = t.child(id, .Test)?
+  p.visit_wrapped(t, condition, level(t.kind(condition)) <= LEVEL_CONDITIONAL)?
+  let before = p.reserve()
+  // The marks before the operators and after them are the same, so both can stand here.
+  let outer = p.open()
+  p.write("? ")
+  let _ = p.close(outer)
+  let inner = p.open()
+  p.visit_field(t, id, .Consequent)?
+  let consequent = p.close(inner)
+  let between = p.reserve()
+  outer = p.open()
+  p.write(": ")
+  let _ = p.close(outer)
+  inner = p.open()
+  p.visit_field(t, id, .Alternate)?
+  let alternate = p.close(inner)
+  let multiline = consequent.multiline || alternate.multiline || consequent.length + alternate.length > 50
+  p.fill(before, if multiline { runes.print.INDENT | runes.print.NEWLINE } else { runes.print.BLANK })
+  p.fill(between, if multiline { runes.print.NEWLINE } else { runes.print.BLANK })
+  p.w.part.length += 4
+  p.append(consequent)
+  p.append(alternate)
+  if multiline {
+    p.w.part.multiline = true
+    p.layout(runes.print.DEDENT)
+  }
+}
+
+priv fn Page.if_statement(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.keyword(t, id, "if")
+  p.write(" (")
+  p.visit_field(t, id, .Test)?
+  p.write(") ")
+  let consequent = t.child(id, .Consequent)?
+  let alternate = t.maybe(id, .Alternate)
+  if alternate != NONE && ends_with_unmatched_if(t, consequent) {
+    p.mark(t.from(consequent))
+    p.write("{")
+    p.layout(runes.print.INDENT | runes.print.NEWLINE)
+    p.visit(t, consequent)?
+    p.layout(runes.print.DEDENT | runes.print.NEWLINE)
+    p.write("}")
+    p.mark(t.to(consequent))
+  } else {
+    p.visit(t, consequent)?
+  }
+  if alternate != NONE {
+    p.layout(runes.print.SPACE)
+    p.write("else ")
+    p.visit(t, alternate)?
+  }
+}
+
+/// A declaration at the start of a `for`, without the semicolon that its own visit would add.
+priv fn Page.head_declaration(mut p: Page, t: Tree, id: u32, no_in: bool) fails { Stop } {
+  p.mark(t.from(id))
+  p.declarations(t, id, no_in, false)?
+  p.mark(t.to(id))
+}
+
+priv fn Page.import_declaration(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.keyword(t, id, "import")
+  p.write(" ")
+  if t.has(id, .Phase) {
+    p.write(t.text(id, .Phase)?)
+    p.write(" ")
+  }
+  let is_type = t.is_text(id, .ImportKind, "type")
+  let specifiers = t.list(id, .Specifiers)?
+  let source = t.child(id, .Source)?
+  if is_type { p.write("type ") }
+  if specifiers.is_empty() {
+    if is_type { p.write("{} from ") }
+  } else {
+    let whole = NONE
+    let default = NONE
+    let named: Vec<u32> = []
+    for specifier in specifiers {
+      match t.kind(specifier) {
+        .ImportNamespaceSpecifier => whole = specifier
+        .ImportDefaultSpecifier => default = specifier
+        _ => named.push(specifier)
+      }
+    }
+    if default != NONE {
+      p.visit(t, default)?
+      if whole != NONE || !named.is_empty() { p.write(", ") }
+    }
+    if whole != NONE { p.visit(t, whole)? }
+    if !named.is_empty() {
+      p.write("{")
+      p.sequence(t, named, t.from(source), true)?
+      p.write("}")
+    }
+    p.write(" from ")
+  }
+  p.visit(t, source)?
+  p.import_attributes(t, id)?
+  p.write(";")
+}
+
+/// Prints `with { type: 'json' }`.
+priv fn Page.import_attributes(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  let is_new = t.get(id, .Attributes) is .List(_, _)
+  let nodes = t.maybe_list(id, if is_new { .Attributes } else { .Assertions })
+  if nodes.is_empty() { return }
+  p.write(if is_new { " with { " } else { " assert { " })
+  for i in 0..nodes.len() {
+    if i > 0 { p.write(", ") }
+    p.visit_field(t, nodes[i], .Key)?
+    p.write(": ")
+    p.visit_field(t, nodes[i], .Value)?
+  }
+  p.write(" }")
+}
+
+/// Prints `export` and a declaration, whose decorators go before both.
+priv fn Page.export_start(mut p: Page, t: Tree, id: u32, declaration: u32, space: str) fails { Stop } {
+  p.block_decorators(t, declaration, true)?
+  p.mark(t.from(id))
+  p.keyword(t, id, "export")
+  p.write(space)
+  let _ = p.comments_until(t, t.to(NONE), t.from(declaration), true, false)
+  let decorated = !t.maybe_list(declaration, .Decorators).is_empty()
+  if decorated { let _ = p.decorated.set(declaration.to_u64()) }
+  p.visit(t, declaration)?
+  if decorated { let _ = p.decorated.clear(declaration.to_u64()) }
+}
+
+/// Prints each decorator on a line. An `exported` declaration has them before `export`.
+priv fn Page.block_decorators(mut p: Page, t: Tree, id: u32, exported: bool) fails { Stop } {
+  if !(t.get(id, .Decorators) is .List(_, _)) || !exported && p.decorated.get(id.to_u64()) { return }
+  for decorator in t.list(id, .Decorators)? {
+    p.visit(t, decorator)?
+    p.newline()
+  }
+  if !exported && p.has_decorator_before(t, id) { p.mark(t.from(id)) }
+}
+
+pub fn Page.inline_decorators(mut p: Page, t: Tree, id: u32) fails { Stop } {
+  p.decorators_of(t, id, id)?
+}
+
+/// Prints the decorators that `holder` has for `id`.
+pub fn Page.decorators_of(mut p: Page, t: Tree, id: u32, holder: u32) fails { Stop } {
+  if holder == p.bare || !(t.get(holder, .Decorators) is .List(_, _)) { return }
+  for decorator in t.list(holder, .Decorators)? {
+    p.visit(t, decorator)?
+    p.write(" ")
+  }
+  if p.has_decorator_before(t, id) { p.mark(t.from(id)) }
+}
+
+/// Names of a module can be identifiers or strings.
+priv fn same_name(t: Tree, a: u32, b: u32) -> bool {
+  let kind = t.kind(a)
+  if kind != t.kind(b) { return false }
+  if kind == .Identifier { return same_value(t, t.get(a, .Name), t.get(b, .Name)) }
+  kind == .Literal && same_value(t, t.get(a, .Value), t.get(b, .Value))
+}
+
+priv fn same_value(t: Tree, a: Value, b: Value) -> bool {
+  match (a, b) {
+    (.Text(left), .Text(right)) => t.at(left).eq(t.at(right))
+    (.Other(left), .Other(right)) => t.at(left).eq(t.at(right))
+    _ => a == b
+  }
+}
+
+priv fn Page.literal(mut p: Page, t: Tree, id: u32) {
+  if t.has(id, .Raw) && t.get(id, .Raw) is .Text(raw) { return p.write_at(t, id, t.at(raw)) }
+  let text: Vec<u8> = []
+  match (t.get(id, .Value), t.get(id, .Bigint)) {
+    (.BigInt(value), _) | (_, .Text(value)) => {
+      text.push_bytes(t.at(value))
+      text.push('n')
+    }
+    (.Text(value), _) => text = runes.print.quote(t.at(value))
+    (.Other(value), _) => text.push_bytes(t.at(value))
+    (.True, _) => text.push_bytes("true")
+    (.False, _) => text.push_bytes("false")
+    (.Missing, _) => text.push_bytes("undefined")
+    _ => text.push_bytes("null")
+  }
+  p.write_at(t, id, text)
+}
+
+/// Prints a template, of an expression or a type, with what goes between its texts.
+pub fn Page.template_text(mut p: Page, t: Tree, id: u32, holes: [u32]) fails { Stop } {
+  let quasis = t.list(id, .Quasis)?
+  p.write("`")
+  for i in 0..holes.len() + 1 {
+    // JavaScript takes the last text at the end, however many there are.
+    if i >= quasis.len() && (i < holes.len() || quasis.is_empty()) { fail t.misses(id, .Quasis) }
+    let quasi = quasis[if i < holes.len() { i } else { quasis.len() - 1 }]
+    if quasi == NONE { fail t.misses(id, .Quasis) }
+    let value = t.child(quasi, .Value)?
+    p.write_field(t, value, .Raw)
+    if i < holes.len() {
+      p.write("$${")
+      p.visit(t, holes[i])?
+      p.write("}")
+    } else {
+      p.write("`")
+    }
+    if spans_lines(t.spelled(value, .Raw)) { p.w.part.multiline = true }
+  }
+}
