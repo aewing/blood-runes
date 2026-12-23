@@ -3,7 +3,7 @@
 	"type": "module",
 	"description": "An app with components in Blood and in JavaScript, for the tests in test.js",
 	"scripts": {
-		"test": "node --test \"*.test.js\""
+		"test": "node --test --test-force-exit \"*.test.js\""
 	},
 	"dependencies": {
 		"@sveltejs/vite-plugin-svelte": "7.4.0",

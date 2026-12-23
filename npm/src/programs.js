@@ -233,6 +233,7 @@ function mark_at(marks, at) {
 	return source + Math.min(at - start, length);
 }
 
+/** The lines around a place, in the form that Vite shows in its overlay. */
 function frame_of(source, { line, column }) {
 	const lines = source.split('\n');
 	const first = Math.max(0, line - 3);
@@ -241,9 +242,9 @@ function frame_of(source, { line, column }) {
 		.slice(first, line + 2)
 		.flatMap((text, i) => {
 			const number = first + i + 1;
-			const shown = `${String(number).padStart(width)}: ${text.replace(/\t/g, '  ')}`;
+			const shown = `${String(number).padStart(width)} |  ${text.replace(/\t/g, '  ')}`;
 			if (number !== line) return [shown];
-			return [shown, `${' '.repeat(width + 2 + text.slice(0, column).replace(/\t/g, '  ').length)}^`];
+			return [shown, `${' '.repeat(width)} |  ${' '.repeat(text.slice(0, column).replace(/\t/g, '  ').length)}^`];
 		})
 		.join('\n');
 }

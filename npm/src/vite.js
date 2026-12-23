@@ -8,6 +8,24 @@ const PREFIX = 'blood-runes:';
 const runtime = fileURLToPath(new URL('./component.js', import.meta.url));
 
 /**
+ * Vite looks for dependencies in the scripts of components before the first page, as if they were
+ * JavaScript. In a script with Blood only the imports are, and those come first.
+ */
+const scan = {
+	name: 'blood-runes:scan',
+	load: {
+		filter: { id: /\.svelte$/ },
+		async handler(id) {
+			const source = await readFile(id, 'utf8').catch(() => '');
+			const scripts = [...source.matchAll(/<script([^>]*)>(.*?)<\/script/gs)];
+			if (!scripts.some(([, attributes]) => /\slang=(["']?)blood\1(\s|$)/.test(attributes))) return;
+			const imports = scripts.flatMap(([, , text]) => text.match(/^\s*import\s[^'"]*(['"]).*?\1/gm) ?? []);
+			return { code: `${imports.join(';\n')};\nexport default {};`, moduleType: 'js' };
+		}
+	}
+};
+
+/**
  * Builds the programs of components with `<script lang="blood">`. It goes next to the Svelte plugin,
  * which has to use the compiler of this package.
  * @param {{ blood?: string, optimize?: 'z' | 's' | '1' | '2' | '3' }} [options]
@@ -23,7 +41,7 @@ export function blood(options = {}) {
 		name: 'blood-runes',
 		enforce: 'pre',
 
-		config: () => ({ optimizeDeps: { exclude: ['blood-runes'] } }),
+		config: () => ({ optimizeDeps: { exclude: ['blood-runes'], rolldownOptions: { plugins: [scan] } } }),
 
 		async configResolved(config) {
 			const folder = join(config.root, 'node_modules/.cache/blood-runes');

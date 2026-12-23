@@ -1,0 +1,1 @@
+import{W as e}from"./index-client-DB1bnWQM.js";e(),typeof window<`u`&&((globalThis.__svelte??={}).v??=new Set).add(`5`);
