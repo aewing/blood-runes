@@ -199,7 +199,7 @@ priv fn render_css(tree: runes.css.Tree, source: [u8], words: [str], mut w: std.
   let dev = words[0].contains("dev")
   let hash = runes.css.class_name(source[tree.content_start.to_u64()..tree.content_end.to_u64()], words[1].replace("\\", "/"))
   let output = runes.css.render(tree, source, a, runes.css.RenderOptions { hash, inject, dev })?
-  let map = output.source_map(source, words[1], words[2])
+  let map = output.source_map(source, words[1], words[2]).to_json()
   if inject && dev { output.embed_source_map(map) }
   w.field_str("code", std.text.from_utf8_lossy(output.code))
   w.field_str("map", map)

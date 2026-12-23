@@ -214,7 +214,7 @@ pub fn Tree.write_json(tree: Tree, mut w: std.json.Writer, positions: Positions,
   if node.span.start != NOWHERE {
     if !(node.kind is .VariableDeclaration | .Declarator && node.has(FLAG_BARE)) { write_span(mut w, positions, node.span) }
     if !node.has(FLAG_BARE) {
-      let end = if node.has(FLAG_MOVED) { tree.moved.lookup(id) ?? node.span.end } else { node.span.end }
+      let end = tree.mapped_end(id)
       write_loc(mut w, positions, Span { start: node.span.start, end }, false)
     }
     write_fields(tree, mut w, positions, id, node)

@@ -59,3 +59,92 @@ pub fn Mappings.next_line(mut m: Mappings) {
   m.generated = 0
   m.line_is_empty = true
 }
+
+/// One column of the output. `source` and `name` are numbers in the lists of the map.
+@derive(Copy, Eq)
+pub struct Segment {
+  pub generated: u64
+  pub source: Option<u64> = .None
+  pub line: u64 = 0
+  pub column: u64 = 0
+  pub name: Option<u64> = .None
+}
+
+pub fn Mappings.add_segment(mut m: Mappings, segment: Segment) {
+  if segment.source is .Some(source) { m.add_from(segment.generated, source, segment.line, segment.column) } else { m.add_nowhere(segment.generated) }
+  if segment.name is .Some(name) { m.add_name(name) }
+}
+
+/// A map that can't be read.
+@derive(Eq, Show)
+pub struct BadMap { pub message: str }
+
+priv fn read_difference(text: [u8], mut at: u64, from: i64) -> i64 fails { BadMap } {
+  let value = 0u64
+  let shift = 0u64
+  loop {
+    if at >= text.len() || shift > 60 { fail BadMap { message: "the mappings end too early" } }
+    let digit = std.bytes.find_byte_opt(BASE64, text[at]) ?? fail BadMap { message: "the mappings have a character that is not base64" }
+    at += 1
+    value = value | (digit & 31) << shift
+    shift += 5
+    if digit & 32 == 0 { break }
+  }
+  let difference = (value >> 1).to_i64()
+  if value & 1 == 1 { from - difference } else { from + difference }
+}
+
+priv fn place(value: i64) -> u64 fails { BadMap } {
+  if value < 0 { fail BadMap { message: "the mappings have a place before the start" } }
+  value.to_u64()
+}
+
+/// Reads `mappings`. Each item is a line of the output, with its segments in order.
+pub fn decode(text: [u8]) -> Vec<Vec<Segment>> fails { BadMap } {
+  let lines: Vec<Vec<Segment>> = []
+  let line: Vec<Segment> = []
+  let (generated, source, row, column, name) = (0i64, 0i64, 0i64, 0i64, 0i64)
+  let at = 0u64
+  while at < text.len() {
+    if text[at] == ',' {
+      at += 1
+      continue
+    }
+    if text[at] == ';' {
+      at += 1
+      lines.push(sorted(line))
+      line = []
+      generated = 0
+      continue
+    }
+    generated = read_difference(text, mut at, generated)?
+    let segment = Segment { generated: place(generated)? }
+    if has_more(text, at) {
+      source = read_difference(text, mut at, source)?
+      row = read_difference(text, mut at, row)?
+      column = read_difference(text, mut at, column)?
+      segment.source = .Some(place(source)?)
+      segment.line = place(row)?
+      segment.column = place(column)?
+      if has_more(text, at) {
+        name = read_difference(text, mut at, name)?
+        segment.name = .Some(place(name)?)
+      }
+    }
+    line.push(segment)
+  }
+  lines.push(sorted(line))
+  lines
+}
+
+priv fn has_more(text: [u8], at: u64) -> bool { at < text.len() && text[at] != ',' && text[at] != ';' }
+
+priv fn sorted(line: Vec<Segment>) -> Vec<Segment> {
+  let out = line.clone()
+  for i in 1..out.len() {
+    if out[i].generated >= out[i - 1].generated { continue }
+    out.sort_by_key({ segment => segment.generated })
+    break
+  }
+  out
+}

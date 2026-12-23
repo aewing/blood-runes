@@ -1,11 +1,15 @@
 namespace runes.sourcemap
 
-/// A source map with one source, as a compiler makes it.
 pub struct SourceMap {
+  /// The name of the output file.
   pub file: Option<str> = .None
-  pub source: str
+  pub sources: Vec<str>
+  /// The text of the first source.
   pub content: Vec<u8>
+  pub names: Vec<str> = []
   pub mappings: Vec<u8>
+  /// Sources that debuggers should skip. Only merged maps have it.
+  pub ignore_list: Option<Vec<u64>> = .None
 }
 
 pub fn SourceMap.to_json(map: SourceMap) -> str {
@@ -13,10 +17,11 @@ pub fn SourceMap.to_json(map: SourceMap) -> str {
   w.object { mut w =>
     w.field_u64("version", 3)
     if map.file is .Some(file) { w.field_str("file", file) }
-    w.field_array("sources") { mut w => w.str(map.source) }
+    w.field_array("sources") { mut w => for source in map.sources { w.str(source) } }
     w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(map.content)) }
-    w.field_array("names") { _ => () }
+    w.field_array("names") { mut w => for name in map.names { w.str(name) } }
     w.field_str("mappings", std.text.from_utf8_lossy(map.mappings))
+    if map.ignore_list is .Some(list) { w.field_array("ignoreList") { mut w => for item in list { w.u64(item) } } }
   }
   w.finish()
 }

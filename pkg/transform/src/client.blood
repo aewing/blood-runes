@@ -210,7 +210,7 @@ pub fn Context.style_object_of(mut c: Context) -> u32 fails { runes.diagnostics.
   if c.a.component.css is .Some(tree) && c.a.style is .Some(style) {
     let source = c.a.component.js.source
     let output = runes.css.render(tree, source, style, runes.css.RenderOptions { hash: c.options.css_hash.clone(), inject: true, dev: c.a.options.dev })?
-    if c.a.options.dev { output.embed_source_map(output.source_map(c.options.source, c.a.options.filename ?? "", c.options.css_output_filename)) }
+    if c.a.options.dev { output.embed_source_map(output.source_map(c.options.source, c.a.options.filename ?? "", c.options.css_output_filename).to_json()) }
     code = output.code.clone()
   }
   let hash = c.string(std.bytes.of_str(c.options.css_hash))

@@ -43,17 +43,15 @@ pub fn hash(text: [u8]) -> str {
   std.text.from_utf8_lossy(digits)
 }
 
-/// The source map as JSON. The file names are the `filename` and `cssOutputFilename` options, or
-/// empty. Maps of preprocessors, which the `sourcemap` option has, are not merged into it.
-pub fn Output.source_map(output: Output, source: [u8], filename: str, output_filename: str) -> str {
+/// The source map. The file names are the `filename` and `cssOutputFilename` options, or empty.
+pub fn Output.source_map(output: Output, source: [u8], filename: str, output_filename: str) -> runes.sourcemap.SourceMap {
   let file = if output_filename.is_empty() { filename.clone() } else { output_filename.clone() }
-  let map = runes.sourcemap.SourceMap {
+  runes.sourcemap.SourceMap {
     file: if file.is_empty() { .None } else { .Some(runes.sourcemap.file_name(file)) },
-    source: if filename.is_empty() { file.clone() } else { runes.sourcemap.relative_path(file, filename) },
+    sources: [if filename.is_empty() { file.clone() } else { runes.sourcemap.relative_path(file, filename) }],
     content: source.to_vec(),
     mappings: output.mappings.clone(),
   }
-  map.to_json()
 }
 
 /// Adds the source map to the code, which is what `dev` does with styles that are injected.

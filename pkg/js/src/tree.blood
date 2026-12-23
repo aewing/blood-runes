@@ -516,3 +516,15 @@ pub fn Tree.text(tree: Tree, atom: u32) -> [u8] { tree.atoms.text(atom) }
 pub fn Tree.slice(tree: Tree, span: Span) -> [u8] {
   tree.source[span.start.to_u64()..span.end.to_u64()]
 }
+
+/// Where source maps say that the node ends. The node can be a changed copy of one from the source.
+pub fn Tree.mapped_end(tree: Tree, id: u32) -> u32 {
+  if id == NONE { return Span.nowhere().end }
+  let node = tree.node(id)
+  if !node.has(FLAG_MOVED) { return node.span.end }
+  if tree.moved.lookup(id) is .Some(end) { return end }
+  for original in tree.moved.keys() {
+    if tree.node(original).span == node.span { return tree.moved.lookup(original) ?? node.span.end }
+  }
+  node.span.end
+}

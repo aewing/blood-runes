@@ -53,7 +53,7 @@ test "maps the output to the source" {
   let tree = parse_style(source, 0, 7, false)?
   let a = analyze(tree, source)?
   let result = render(tree, source, a, RenderOptions { hash: "s-1", dev: true })?
-  let map = result.source_map(source, "src/A.svelte", "out/A.css")
+  let map = result.source_map(source, "src/A.svelte", "out/A.css").to_json()
   assert map.contains("\"file\":\"A.css\",\"sources\":[\"../src/A.svelte\"]")
   assert map.contains("\"mappings\":\";YACA;\"")
 }

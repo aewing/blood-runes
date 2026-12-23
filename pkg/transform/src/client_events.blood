@@ -162,6 +162,7 @@ pub fn Context.client_let(mut c: Context, id: u32, directive: runes.template.Dir
   // It was parsed as an expression.
   let pattern = c.js(directive.expression)
   pattern.kind = if pattern.kind == .Object { .ObjectPattern } else { .ArrayPattern }
+  pattern.span = runes.js.Span.nowhere()
   let body = c.block([c.let_(c.add(pattern), value), c.return_(c.object(properties))])
   c.collect(s.let_directives, c.const_(c.name(object), c.call("$$.derived", [c.thunk(body)])))
 }

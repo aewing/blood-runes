@@ -24,7 +24,7 @@ priv fn visit(tree: runes.js.Tree, mut w: Printer, id: u32) {
   w.parent = id
   mark(mut w, node.span.start, 0)
   print_node(tree, mut w, id, node)
-  mark(mut w, node.span.end, 0)
+  mark(mut w, tree.mapped_end(id), 0)
   w.parent = outer
   for _ in 0..casts { write(mut w, ")") }
 }
@@ -35,7 +35,7 @@ priv fn visit_wrapped(tree: runes.js.Tree, mut w: Printer, id: u32, wrapped: boo
   write(mut w, "(")
   visit(tree, mut w, id)
   write(mut w, ")")
-  mark(mut w, end_of(tree, id), 0)
+  mark(mut w, tree.mapped_end(id), 0)
 }
 
 priv fn start_of(tree: runes.js.Tree, id: u32) -> u32 { if id == runes.js.NONE { NOWHERE } else { tree.node(id).span.start } }
