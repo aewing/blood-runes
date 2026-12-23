@@ -66,7 +66,7 @@
 		if (!stage || !result?.js) return;
 		stage.textContent = '';
 		if (result.is_blood) {
-			stage.textContent = 'Blood components can’t run in this playground: Blood’s compiler is a native program, and a browser can’t start one. The other tabs have the JavaScript around the Blood code. The page “Blood components” has some that run.';
+			stage.textContent = 'Blood components can’t run in this playground: making WebAssembly from Blood takes Clang, which is a native program. The other tabs have the JavaScript around the Blood code. The page “Blood components” has some that run.';
 			return;
 		}
 		// a module made from text can't import, so it gets the runtime this way. This page has set it up already

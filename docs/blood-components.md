@@ -103,7 +103,7 @@ The first build of a component takes some seconds. After that, only components t
 
 `blood()` has two options: `blood`, the path of the program, and `optimize`, which is `'z'` for a small result unless you choose `'s'`, `'1'`, `'2'` or `'3'`. In our examples `'3'` was larger and not faster.
 
-**The playground on this site can't run Blood components.** Blood's compiler is a native program, and a browser can't start one. The playground only shows the JavaScript around the Blood code.
+**The playground on this site can't run Blood components.** Blood can check and interpret code in a browser, with [`blood-web`](https://www.npmjs.com/package/blood-web), but making WebAssembly takes Clang and a linker, which are native programs. The playground only shows the JavaScript around the Blood code.
 
 ## Writing a component
 

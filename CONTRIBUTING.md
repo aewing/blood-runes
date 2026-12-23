@@ -112,7 +112,7 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 `site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`. `npm run images` draws the picture for shared links again.
 
-The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours. It can't run those, because Blood's compiler is a native program.
+The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours. It can't run those, because `blood build` needs Clang and a linker to make WebAssembly.
 
 `docs/blood-components.md` has examples that run: a line that is only a link to a file in `docs/examples` becomes the component with its source. So `npm run build` needs Blood on the PATH, and Clang. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
 
