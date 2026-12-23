@@ -28,7 +28,7 @@ priv struct Checked {
 priv fn written(a: Analysis, id: u32) -> Written {
   let .Attribute(attribute) = a.data(id) else { return .Unknown }
   if attribute.value is .True { return .True }
-  if text_value(a, attribute.value) is .Some(part) { .Text(std.text.from_utf8_lossy(a.component.data(part))) } else { .Unknown }
+  if text_value(a, attribute.value) is .Some(part) { .Text(runes.js.readable(a.component.data(part))) } else { .Unknown }
 }
 
 priv fn Checked.has(c: Checked, name: str) -> bool { c.attributes.contains(name) }
@@ -98,11 +98,11 @@ priv fn split_spaces(text: str) -> Vec<str> {
       i += runes.js.decode(bytes, i).width
       continue
     }
-    out.push(std.text.from_utf8_lossy(bytes[start..i]))
+    out.push(runes.js.readable(bytes[start..i]))
     start = end
     i = end
   }
-  out.push(std.text.from_utf8_lossy(bytes[start..]))
+  out.push(runes.js.readable(bytes[start..]))
   out
 }
 
@@ -113,7 +113,7 @@ priv fn role_tokens(value: str) -> Vec<str> {
   let start = 0u64
   for i in 0..bytes.len() + 1 {
     if i < bytes.len() && !is_html_blank(bytes[i..i + 1]) { continue }
-    if i > start { out.push(std.text.from_utf8_lossy(bytes[start..i])) }
+    if i > start { out.push(runes.js.readable(bytes[start..i])) }
     start = i + 1
   }
   out
@@ -135,7 +135,7 @@ priv fn has_attributes(a: Analysis, c: Checked, attributes: str) -> bool {
     if word.is_empty() { continue }
     let at = std.bytes.find_byte(word, 0, word.len(), '=')
     let fits = if at == word.len() { c.has(word) } else {
-      c.is(a, std.text.from_utf8_lossy(part(word, 0, at)), std.text.from_utf8_lossy(part(word, at + 1, word.len())))
+      c.is(a, runes.js.readable(part(word, 0, at)), runes.js.readable(part(word, at + 1, word.len())))
     }
     if !fits { return false }
   }
@@ -255,7 +255,7 @@ priv fn has_media_attribute(a: Analysis, c: Checked, name: str, scope: u32) -> b
 }
 
 priv fn is_valid_autocomplete(value: str) -> bool {
-  let tokens = split_spaces(std.text.lower(std.text.from_utf8_lossy(runes.js.trim_white_space(value))))
+  let tokens = split_spaces(std.text.lower(runes.js.readable(runes.js.trim_white_space(value))))
   let i = 0u64
   if tokens[0].starts_with("section-") { i += 1 }
   if i < tokens.len() && in_words(ADDRESS_TYPE_TOKENS, tokens[i]) { i += 1 }
@@ -305,7 +305,7 @@ priv fn check_accessibility(mut a: Analysis, id: u32, element: runes.template.El
   let c = Checked {
     id,
     element,
-    name: std.text.from_utf8_lossy(a.component.slice(element.name)),
+    name: runes.js.readable(a.component.slice(element.name)),
     attributes: Map.new(),
     all: [],
     handlers: [],
@@ -315,7 +315,7 @@ priv fn check_accessibility(mut a: Analysis, id: u32, element: runes.template.El
   for item in a.component.siblings(element.attributes) {
     match a.data(item) {
       .Attribute(attribute) => {
-        let name = std.text.from_utf8_lossy(a.component.slice(attribute.name))
+        let name = runes.js.readable(a.component.slice(attribute.name))
         if is_event(a, attribute) { add_word(mut c.handlers, a.component.slice(attribute.name)[2..]) } else {
           c.all.push(item)
           c.attributes.insert(name, item)
@@ -382,18 +382,18 @@ priv fn check_accessibility(mut a: Analysis, id: u32, element: runes.template.El
 }
 
 priv fn add_word(mut list: Vec<str>, word: [u8]) {
-  let text = std.text.from_utf8_lossy(word)
+  let text = runes.js.readable(word)
   if !list.any({ known => known == text }) { list.push(text) }
 }
 
 priv fn check_attribute(mut a: Analysis, c: Checked, item: u32, attribute: runes.template.Attribute, own: RoleKind) {
   let node = a.component.node(item)
   let here = Ref.Template(item)
-  let name = std.text.lower(std.text.from_utf8_lossy(a.component.slice(attribute.name)))
+  let name = std.text.lower(runes.js.readable(a.component.slice(attribute.name)))
   let value = written(a, item)
   if name.starts_with("aria-") {
     if in_words(INVISIBLE_ELEMENTS, c.name) { a.warn(here, runes.diagnostics.warnings.a11y_aria_attributes(node.start, node.end, c.name)) }
-    let kind = std.text.from_utf8_lossy(part(name, 5, name.len()))
+    let kind = runes.js.readable(part(name, 5, name.len()))
     if !in_words(ARIA_ATTRIBUTES, kind) {
       let suggestion = fuzzy_match(kind, to_words(ARIA_ATTRIBUTES))
       a.warn(here, runes.diagnostics.warnings.a11y_unknown_aria_attribute(node.start, node.end, kind, suggestion))
@@ -533,7 +533,7 @@ priv fn check_role_properties(mut a: Analysis, c: Checked, role: str, is_written
   let i = std.slice.find_index(ROLES) { known => known.name == role } ?? return
   for item in c.all {
     let .Attribute(attribute) = a.data(item) else { continue }
-    let name = std.text.from_utf8_lossy(a.component.slice(attribute.name))
+    let name = runes.js.readable(a.component.slice(attribute.name))
     let is_property = std.slice.any(ARIA_PROPERTIES, { property => property.name == name })
     if !is_property || in_words(ROLES[i].properties, name) { continue }
     let node = a.component.node(item)

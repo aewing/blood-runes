@@ -74,7 +74,7 @@ priv fn visit_all(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   }
   if a.event_directive != NONE && a.uses_event_attributes && a.data(a.event_directive) is .Directive(directive) {
     let node = a.component.node(a.event_directive)
-    let name = std.text.from_utf8_lossy(a.component.slice(directive.name))
+    let name = runes.js.readable(a.component.slice(directive.name))
     fail runes.diagnostics.errors.mixed_event_handler_syntaxes(node.start, node.end, name)
   }
   if a.uses_render_tags && (a.uses_slots || !a.custom_element && a.slot_names.len() > 0) { fail slot_conflict(a) }
@@ -206,7 +206,7 @@ priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
     let uses = a.scopes.scopes[module.to_u64()].references.get_cloned(atom) ?? []
     let first = a.js(uses[0]).span
     if name.len() == 1 || name.starts_with("$$$$") { fail runes.diagnostics.errors.global_reference_invalid(first.start, first.end, name) }
-    let store_name = std.text.from_utf8_lossy(a.text(atom)[1..])
+    let store_name = runes.js.readable(a.text(atom)[1..])
     let store = a.intern(store_name)
     let declared = a.scopes.get(instance, store)
     if is_rune_name(name) && !refuses_runes(a) && !hides_rune(a, name, declared) { continue }
@@ -310,12 +310,12 @@ priv fn name_from_file(filename: [u8]) -> str {
   if base.len() < filename.len() { folder = file_name(filename[..filename.len() - base.len() - 1]) }
   let name = base.clone()
   let end = std.bytes.find(base, 0, base.len(), b".svelte")
-  if end < base.len() { name = "${std.text.from_utf8_lossy(part(base, 0, end))}${std.text.from_utf8_lossy(part(base, end + 7, base.len()))}" }
+  if end < base.len() { name = "${runes.js.readable(part(base, 0, end))}${runes.js.readable(part(base, end + 7, base.len()))}" }
   if name == "index" && folder.len() > 0 && folder != "src" { name = folder }
   let width = 0u64
   if name.len() > 0 { width = runes.js.decode(name, 0).width }
-  let start = std.text.from_utf8_lossy(part(name, 0, width))
-  let rest = std.text.from_utf8_lossy(part(name, width, name.len()))
+  let start = runes.js.readable(part(name, 0, width))
+  let rest = runes.js.readable(part(name, width, name.len()))
   "${std.text.upper(start)}$rest"
 }
 

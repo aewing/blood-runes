@@ -120,7 +120,7 @@ priv fn visit_element(mut a: Analysis, id: u32, element: runes.template.Element,
 priv fn file_name(bytes: [u8]) -> str {
   let start = 0u64
   for i in 0..bytes.len() { if bytes[i] == '/' || bytes[i] == '\\' { start = i + 1 } }
-  std.text.from_utf8_lossy(bytes[start..])
+  runes.js.readable(bytes[start..])
 }
 
 /// `<svelte:self>` has to be able to stop.
@@ -137,7 +137,7 @@ priv fn check_self_placement(a: Analysis, id: u32) fails { runes.diagnostics.Dia
 
 /// `<svelte:window>`, `<svelte:document>` and `<svelte:body>`.
 priv fn visit_global(mut a: Analysis, id: u32, element: runes.template.Element, s: State) fails { runes.diagnostics.Diagnostic } {
-  let name = std.text.from_utf8_lossy(a.component.slice(element.name))
+  let name = runes.js.readable(a.component.slice(element.name))
   check_renderer(a, id, "<$name>")?
   let children = a.component.siblings(a.component.first(element.fragment))
   if children.len() > 0 {
@@ -224,7 +224,7 @@ priv fn validate_slot(mut a: Analysis, id: u32, item: u32, attribute: runes.temp
   let value = a.component.data(part).to_vec()
   let name = a.intern(value)
   if a.filled_slots[s.slots.to_u64()].contains(name) {
-    let shown = std.text.from_utf8_lossy(a.component.slice(component.name))
+    let shown = runes.js.readable(a.component.slice(component.name))
     fail runes.diagnostics.errors.slot_attribute_duplicate(node.start, node.end, a.name(name), shown)
   }
   warn_slot_attribute(mut a, id, item)
@@ -372,7 +372,7 @@ priv fn validate_plain_attribute(mut a: Analysis, id: u32, item: u32, attribute:
     if expression != NONE { check_sequence(a, expression)? }
   }
   if name.len() > 0 && is_illegal_name(name) {
-    fail runes.diagnostics.errors.attribute_invalid_name(node.start, node.end, std.text.from_utf8_lossy(name))
+    fail runes.diagnostics.errors.attribute_invalid_name(node.start, node.end, runes.js.readable(name))
   }
   if name[..].starts_with("on") && name.len() > 2 {
     if expression == NONE { fail runes.diagnostics.errors.attribute_invalid_event_handler(node.start, node.end) }
@@ -453,7 +453,7 @@ priv fn visit_regular(mut a: Analysis, id: u32, element: runes.template.Element,
     mark_dynamic(mut a, .Template(id))
   }
   let node = a.component.node(id)
-  let shown = std.text.from_utf8_lossy(name)
+  let shown = runes.js.readable(name)
   let binding = find_binding(a, s.scope, name)
   if binding != NONE && a.scopes.bindings[binding.to_u64()].declaration == .Import && a.scopes.bindings[binding.to_u64()].references.is_empty() {
     a.warn(.Template(id), runes.diagnostics.warnings.component_name_lowercase(node.start, node.end, shown))

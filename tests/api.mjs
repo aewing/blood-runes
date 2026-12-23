@@ -60,10 +60,10 @@ if (isMainThread) {
 	// Svelte's own tests write there
 	files = files.filter((file) => !file.includes('/_output/')).sort().filter((_, i) => i % sample === 0);
 
-	// Our messages are UTF-8, so half a character of the source is `�` in them, like on a terminal. Acorn
-	// joins such a half with whatever comes next.
+	// Our messages are UTF-8, so half a character of the source is one `�` in them. Acorn joins such a half
+	// with whatever comes next.
 	const without_halves = (json) =>
-		json.replace(/^.*https:\/\/svelte\.dev\/e\/.*$/gm, (line) => line.replace(/(?:\\ud[89a-f]\w\w|\ufffd|(?<=character ')[^\0-\uffff](?='))+/gu, '\ufffd'));
+		json.replace(/^.*https:\/\/svelte\.dev\/e\/.*$/gm, (line) => line.replace(/\\ud[89a-f]\w\w|(?<=character ')(?:[^\0-\uffff]|\ufffd+)(?=')/gu, '\ufffd'));
 	/** Everything in a result, as text. */
 	const describe_trees = (compiler, source, options) => {
 		const { modern, loose, ast, ...others } = options();
@@ -134,7 +134,7 @@ if (isMainThread) {
 			let column = 0;
 			while (a[line]?.[column] !== undefined && a[line][column] === b[line]?.[column]) column++;
 			const around = (lines) => (lines[line] ?? '').slice(Math.max(0, column - 60), column + 200);
-			text = `--- ${file}\noptions: ${JSON.stringify(options()).slice(0, 700)}\nSvelte: ${around(a)}\nours:   ${around(b)}\n`;
+			text = `--- ${file}\noptions: ${JSON.stringify(options()).slice(0, 700)}\n${damage ? `source: ${JSON.stringify(source.slice(0, 1000))}\n` : ''}Svelte: ${around(a)}\nours:   ${around(b)}\n`;
 		}
 		const has = [];
 		if (trees) {

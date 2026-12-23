@@ -28,3 +28,9 @@ test "loose mode goes on after unfinished code" {
   // Closing more blocks than there are is still an error.
   assert (try { let _ = tree_of("{#if a}{:else if b}{:else if c}{/x}", true)?; "" } catch { runes.diagnostics.Diagnostic { code, .. } => code }) == "block_unexpected_close"
 }
+
+test "the old tree of a style inside an element" {
+  let json = std.text.from_utf8_lossy(Component.legacy_json(tree_of("<p><style foo=\"a\">b</style></p>", false)?))
+  assert json.contains("{\"start\":15,\"end\":16,\"type\":\"Text\",\"raw\":\"a\",\"data\":\"a\"}")
+  assert json.contains("{\"type\":\"Text\",\"start\":18,\"end\":19,\"data\":\"b\"}")
+}

@@ -594,7 +594,7 @@ priv fn modifiers_of(a: Analysis, list: u32) -> Vec<str> {
   let positions = a.component.list(list)
   let i = 0u64
   while i + 1 < positions.len() {
-    out.push(std.text.from_utf8_lossy(a.component.slice(runes.js.Span { start: positions[i], end: positions[i + 1] })))
+    out.push(runes.js.readable(a.component.slice(runes.js.Span { start: positions[i], end: positions[i + 1] })))
     i += 2
   }
   out
@@ -645,7 +645,7 @@ priv fn transition_name(kind: runes.template.DirectiveKind) -> str {
 priv fn visit_on(mut a: Analysis, id: u32, directive: runes.template.Directive, s: State) fails { runes.diagnostics.Diagnostic } {
   check_renderer(a, id, "on:")?
   let node = a.component.node(id)
-  let name = std.text.from_utf8_lossy(a.component.slice(directive.name))
+  let name = runes.js.readable(a.component.slice(directive.name))
   let modifiers = modifiers_of(a, directive.modifiers)
   let capture = modifiers.any({ modifier => modifier == "capture" })
   let passive = modifiers.any({ modifier => modifier == "passive" })
@@ -677,11 +677,11 @@ priv fn visit_let(mut a: Analysis, id: u32, directive: runes.template.Directive)
   let .Some(element) = element_of(a, node.parent) else { return }
   // A `children` snippet takes the place of the default slot, so nothing would be passed.
   if element.kind.is_component() && slot_name(mut a, node.parent) is .None && has_children_snippet(a, element.fragment) {
-    let name = std.text.from_utf8_lossy(a.component.slice(directive.name))
+    let name = runes.js.readable(a.component.slice(directive.name))
     let expression = a.js(directive.expression)
     if directive.expression != NONE && !(expression.kind == .Identifier && a.text(expression.a).eq(name)) {
       name.push(": ")
-      name.push(std.text.from_utf8_lossy(a.component.slice(expression.span)))
+      name.push(runes.js.readable(a.component.slice(expression.span)))
     }
     fail runes.diagnostics.errors.let_directive_snippet_conflict(node.start, node.end, name)
   }

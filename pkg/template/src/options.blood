@@ -69,7 +69,7 @@ priv fn read_options(c: Component, raw: u32) -> Options fails { runes.diagnostic
     let node = c.node(id)
     let .Attribute(attribute) = node.data else { fail runes.diagnostics.errors.svelte_options_invalid_attribute(node.start, node.end) }
     let value = static_value_of(c, attribute.value)
-    let name = std.text.from_utf8_lossy(c.slice(attribute.name))
+    let name = runes.js.readable(c.slice(attribute.name))
     match name {
       "runes" => options.runes = .Some(read_boolean(value, node)?)
       "tag" => fail runes.diagnostics.errors.svelte_options_deprecated_tag(node.start, node.end)
@@ -109,7 +109,7 @@ priv fn literal_value(c: Component, id: u32) -> StaticValue {
   let node = c.js.node(id)
   if c.js.cast_around(id) is .Some(_) { return .Unknown }
   match node.kind {
-    .String => .Text(std.text.from_utf8_lossy(c.js.text(node.a)))
+    .String => .Text(runes.js.readable(c.js.text(node.a)))
     .Boolean => .Boolean(node.has(runes.js.FLAG_TRUE))
     .Null => .Null
     .Number | .BigInt | .Regex => .Literal
@@ -125,7 +125,7 @@ priv fn static_value_of(c: Component, value: Value) -> StaticValue {
   let node = c.node(id)
   if node.next != NONE { return .Unknown }
   match node.data {
-    .Text(_) => .Text(std.text.from_utf8_lossy(c.data(id)))
+    .Text(_) => .Text(runes.js.readable(c.data(id)))
     .ExpressionTag { expression } => literal_value(c, expression)
     _ => .Unknown
   }
@@ -172,7 +172,7 @@ priv fn read_custom_element(c: Component, node: Node, value: Value) -> Option<Cu
   for id in c.js.list(object.a) {
     let property = c.js.node(id)
     if !is_plain_property(c, property) { fail invalid }
-    match std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)) {
+    match runes.js.readable(c.js.text(c.js.node(property.a).a)) {
       "tag" if !seen[0] => {
         seen[0] = true
         tag = property.b
@@ -232,12 +232,12 @@ priv fn read_props(c: Component, id: u32) -> Option<Vec<CustomElementProp>> {
     if !is_plain_property(c, property) { return .None }
     let settings = c.js.node(property.b)
     if settings.kind != .Object || c.js.cast_around(property.b) is .Some(_) { return .None }
-    let prop = CustomElementProp { name: std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)), settings: property.b }
+    let prop = CustomElementProp { name: runes.js.readable(c.js.text(c.js.node(property.a).a)), settings: property.b }
     for id in c.js.list(settings.a) {
       let setting = c.js.node(id)
       if !is_plain_property(c, setting) { return .None }
       let value = literal_value(c, setting.b)
-      match std.text.from_utf8_lossy(c.js.text(c.js.node(setting.a).a)) {
+      match runes.js.readable(c.js.text(c.js.node(setting.a).a)) {
         "type" => {
           let .Text(kind) = value else { return .None }
           if !contains(["String", "Number", "Boolean", "Array", "Object"], kind) { return .None }

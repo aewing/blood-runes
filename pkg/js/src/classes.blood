@@ -324,7 +324,7 @@ priv fn ts_parse_class_field(mut p: Parser, node: Node, mut fact: Fact, private:
 priv fn member_text(p: Parser, node: Node) -> str {
   let key = node_at(p, node.a)
   if key.kind == .Identifier && !node.has(FLAG_COMPUTED) { return atom_text(p, key.a) }
-  let text = std.text.from_utf8_lossy(p.source.view_of()[key.span.start.to_u64()..key.span.end.to_u64()])
+  let text = readable(p.source.view_of()[key.span.start.to_u64()..key.span.end.to_u64()])
   "[$text]"
 }
 

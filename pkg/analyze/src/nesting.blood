@@ -16,7 +16,7 @@ priv struct Rules {
 }
 
 priv fn rules_of(name: [u8]) -> Option<Rules> {
-  .Some(match std.text.from_utf8_lossy(name) {
+  .Some(match runes.js.readable(name) {
     "li" => Rules { direct: "li" }
     "dt" | "dd" => Rules { descendant: "dt dd", reset_by: "dl" }
     "p" => Rules {
@@ -25,7 +25,7 @@ priv fn rules_of(name: [u8]) -> Option<Rules> {
     "rt" | "rp" => Rules { descendant: "rt rp" }
     "optgroup" => Rules { descendant: "optgroup" }
     "option" => Rules { descendant: "option optgroup" }
-    "form" | "a" | "button" => Rules { descendant: std.text.from_utf8_lossy(name) }
+    "form" | "a" | "button" => Rules { descendant: runes.js.readable(name) }
     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Rules { descendant: "h1 h2 h3 h4 h5 h6" }
     "td" | "th" => Rules { direct: "td th tr" }
     "tr" => Rules { only: "th td style script template" }
@@ -61,14 +61,14 @@ priv fn descendant_problem(name: [u8], ancestors: [Vec<u8>]) -> Option<str> {
     }
   }
   if !in_words(rules.descendant, name) { return .None }
-  .Some("`<${std.text.from_utf8_lossy(name)}>` cannot be a descendant of `<${std.text.from_utf8_lossy(ancestor)}>`")
+  .Some("`<${runes.js.readable(name)}>` cannot be a descendant of `<${runes.js.readable(ancestor)}>`")
 }
 
 /// What is wrong with an element, or with `#text`, right inside another.
 priv fn child_problem(name: [u8], parent: [u8]) -> Option<str> {
   if has_dash(name) || has_dash(parent) || parent.eq("template") { return .None }
-  let child = "`<${std.text.from_utf8_lossy(name)}>`"
-  let outer = "`<${std.text.from_utf8_lossy(parent)}>`"
+  let child = "`<${runes.js.readable(name)}>`"
+  let outer = "`<${runes.js.readable(parent)}>`"
   if rules_of(parent) is .Some(rules) {
     if in_words(rules.direct, name) { return .Some("$child cannot be a direct child of $outer") }
     if in_words(rules.descendant, name) { return .Some("$child cannot be a child of $outer") }
@@ -79,7 +79,7 @@ priv fn child_problem(name: [u8], parent: [u8]) -> Option<str> {
       return .Some("$child cannot be a child of $outer. $outer only allows these children: $list")
     }
   }
-  match std.text.from_utf8_lossy(name) {
+  match runes.js.readable(name) {
     "body" | "caption" | "col" | "colgroup" | "frameset" | "frame" | "head" | "html" => .Some("$child cannot be a child of $outer")
     "thead" | "tbody" | "tfoot" => .Some("$child must be the child of a `<table>`, not a $outer")
     "td" | "th" => .Some("$child must be the child of a `<tr>`, not a $outer")

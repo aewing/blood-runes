@@ -99,7 +99,7 @@ pub fn Analysis.literal(a: Analysis, id: u32) -> Value {
     .Number => .Number(a.component.js.numbers[node.a.to_u64()])
     .String => Value.text(a.text(node.a))
     .BigInt => {
-      let digits = std.text.from_utf8_lossy(a.text(node.a))
+      let digits = runes.js.readable(a.text(node.a))
       .BigInt(std.bigint.BigInt.parse(digits) ?? return .Unknown)
     }
     .Regex => {

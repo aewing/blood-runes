@@ -156,7 +156,8 @@ priv fn write_old_text(input: Input, mut w: std.json.Writer, id: u32, data: [u8]
     write_node(input, mut w, id)
     return
   }
-  let is_style = input.c.node(input.c.node(node.parent).parent).data is .Element(element) && element.kind == .Regular && input.c.slice(element.name).eq("style")
+  // The text in an attribute of a `<style>` is like any other.
+  let is_style = is_in_raw_element(input.c, node) && input.c.node(input.c.node(node.parent).parent).data is .Element(element) && element.kind == .Regular && input.c.slice(element.name).eq("style")
   let positions_first = has_positions_first(input.c, node) && !is_style
   w.begin_object()
   if positions_first { write_span(input, mut w, node.start, node.end) }

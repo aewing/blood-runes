@@ -402,7 +402,7 @@ priv fn warn_selectors(s: Sheet, a: Analysis, list: u32, outer_used: bool, mut w
     let node = s.tree.node(id)
     let used = a.used.get(id.to_u64())
     if !used && outer_used {
-      let text = std.text.from_utf8_lossy(s.source[node.start.to_u64()..node.end.to_u64()])
+      let text = runes.js.readable(s.source[node.start.to_u64()..node.end.to_u64()])
       warnings.push(runes.diagnostics.warnings.css_unused_selector(node.start, node.end, text))
     }
     for relative_selector in s.tree.list(node.a) {

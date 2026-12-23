@@ -103,3 +103,10 @@ test('works where a simulated browser has replaced the classes of Node', () => {
 		Object.assign(globalThis, { Uint8Array, URL });
 	}
 });
+
+test('half of a character pair counts as one character in suggestions', () => {
+	assert.throws(() => compile('<input bind:group\ud83d={a} />', {}), {
+		code: 'bind_invalid_name',
+		message: /Did you mean 'group'\?/
+	});
+});

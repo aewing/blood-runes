@@ -34,6 +34,24 @@ pub fn write_text(mut w: std.json.Writer, text: [u8]) {
   write_raw(mut w, out)
 }
 
+/// Text for a message. A lone surrogate becomes one replacement character, because it is one character
+/// in JavaScript, and the three that `from_utf8_lossy` gives would change its length.
+pub fn readable(text: [u8]) -> str {
+  if !has_lone_surrogate(text) { return std.text.from_utf8_lossy(text) }
+  let out: Vec<u8> = []
+  let i = 0u64
+  while i < text.len() {
+    if text[i] == 0xed && i + 2 < text.len() && text[i + 1] >= 0xa0 {
+      push_scalar(mut out, REPLACEMENT)
+      i += 3
+    } else {
+      out.push(text[i])
+      i += 1
+    }
+  }
+  std.text.from_utf8_lossy(out)
+}
+
 /// Adds text as it is inside a JSON string.
 priv fn push_quoted(mut out: Vec<u8>, text: [u8]) {
   let w = std.json.Writer.new()
