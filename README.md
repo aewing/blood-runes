@@ -5,20 +5,20 @@
 	</picture>
 </h1>
 
-Blood Runes compiles [Svelte 5](https://svelte.dev) components. It is a port of Svelte's own compiler to [Blood](https://github.com/anomalyco/blood), a new systems language, and it takes the place of `svelte/compiler` in a Vite or SvelteKit app. The code it generates is the same as Svelte's, byte for byte.
+Blood Runes replaces `svelte/compiler` in a Vite or SvelteKit app. It is a port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.com/anomalyco/blood), a new typed language that compiles to native code and WebAssembly. It generates the same code as Svelte's compiler, byte for byte, in about a quarter of the time.
 
 | | Svelte's compiler | Blood Runes |
 |---|---:|---:|
 | Compile 1,213 components | 3.3 s | 0.9 s |
 | Build a Vite app with 695 components | 4.5 s | 2.3 s |
 
-These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GHz, from [benchmarks you can run](docs/benchmarks.md). The components are those of published libraries. A real app also has other code, so it gains less, and in a small one you won't notice the difference.
+These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GHz, from [benchmarks you can run](docs/benchmarks.md). The components come from published libraries. A real app also contains other code, so it gains less, and in a small app you won't notice the difference.
 
 **Before you try it:**
 
-- It follows one version of Svelte at a time, now 5.63.0.
-- It is days old. The first commit is from 22 December 2026, and we know of no app that uses it in production.
-- Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). [How we know that it works](docs/questions.md#how-can-code-written-by-ai-be-trusted) explains what checks it.
+- It supports one version of Svelte at a time, currently 5.63.0.
+- It is days old. The first commit is from 22 December 2026, and we don't know of any app that uses it in production.
+- Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). You can [check the result yourself](docs/questions.md#how-can-code-written-by-ai-be-trusted).
 
 ## Try it
 
@@ -37,19 +37,19 @@ export default defineConfig({
 });
 ```
 
-With SvelteKit, write `sveltekit({ compiler })`. To go back to Svelte's compiler, take the option out again.
+With SvelteKit, write `sveltekit({ compiler })`. To switch back to Svelte's compiler, remove the option.
 
-There is a playground on [the site](https://runes.vibes.dev/), which compiles in your browser.
+You can also try it in the playground on [runes.vibes.dev](https://runes.vibes.dev/), which compiles in your browser.
 
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
-- [Blood components](docs/blood-components.md): `<script lang="blood">`, experimental
-- [Questions](docs/questions.md): why it exists, and how it compares with the ports in Rust
-- [What differs](docs/differences.md) from Svelte's compiler
-- [How it is checked](docs/checks.md)
+- [Blood components](docs/blood-components.md), with `<script lang="blood">` (experimental)
+- [The `runes` command](docs/command.md) and the [API](docs/api.md)
+- [Questions](docs/questions.md), such as whether your build gets faster and how it compares with the Rust ports
 - [Benchmarks](docs/benchmarks.md)
-- [API](docs/api.md) and [the `runes` command](docs/command.md)
+- [How it is tested](docs/checks.md)
+- [Differences from Svelte](docs/differences.md)
 
 [DESIGN.md](DESIGN.md) has the architecture and the plans, and [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
 

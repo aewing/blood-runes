@@ -101,3 +101,55 @@ td {
 th {
 	font-weight: 600;
 }
+
+/* Code with a button that copies it, see lib/copy.js. */
+.code {
+	position: relative;
+	margin: 0 0 1.25rem;
+}
+
+.code .shiki {
+	background: var(--raised) !important;
+	border: 1px solid var(--edge);
+	padding: 1rem;
+	overflow-x: auto;
+	line-height: 1.55;
+}
+
+.copy {
+	position: absolute;
+	top: 0.5rem;
+	right: 0.5rem;
+	font: inherit;
+	font-size: 0.875rem;
+	color: var(--ink-soft);
+	background: var(--raised);
+	border: 1px solid var(--edge);
+	padding: 0.125rem 0.625rem;
+	cursor: pointer;
+}
+
+.copy:hover {
+	color: var(--ink);
+	border-color: var(--stone);
+}
+
+/* Lines run up to the edge here, so the button gets a line of its own. */
+@media (max-width: 40rem) {
+	.code .shiki {
+		padding-top: 2.75rem;
+	}
+}
+
+/* What a component in the playground doesn't style itself. It has to win against this. */
+:where(.stage) :where(button, input:not([type])) {
+	font: inherit;
+	color: inherit;
+	background: none;
+	border: 1px solid currentColor;
+	padding: 0.25rem 0.75rem;
+}
+
+:where(.stage) :where(button) {
+	cursor: pointer;
+}

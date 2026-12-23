@@ -2,7 +2,7 @@
 	/** @type {{ rows: { label: string, svelte: number, runes: number }[] }} */
 	let { rows } = $props();
 	const most = $derived(Math.max(...rows.flatMap((row) => [row.svelte, row.runes])));
-	const names = { svelte: "Svelte's compiler", runes: 'Blood Runes' };
+	const names = { svelte: 'Svelte’s compiler', runes: 'Blood Runes' };
 	const shown = (/** @type {number} */ time) => `${Math.round(time).toLocaleString('en')} ms`;
 </script>
 

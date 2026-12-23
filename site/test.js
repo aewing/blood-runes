@@ -26,6 +26,7 @@ after(async () => {
 
 test('every link goes somewhere', async () => {
 	const seen = new Set();
+	const fragments = new Set();
 	const open = [start];
 	while (open.length) {
 		const url = open.pop();
@@ -35,11 +36,16 @@ test('every link goes somewhere', async () => {
 		assert.equal(await page.locator('h1').count(), 1, url);
 		for (const link of await page.locator('a').evaluateAll((all) => all.map((a) => a.href))) {
 			const [address, id] = link.split('#');
-			if (address === url && id) assert.equal(await page.locator(`[id="${id}"]`).count(), 1, link);
+			if (id && address.startsWith(start)) fragments.add(link);
 			if (address.startsWith(start) && !seen.has(address)) open.push(address);
 		}
 	}
 	assert.equal(seen.size, pages.length + 1);
+	for (const link of fragments) {
+		const [address, id] = link.split('#');
+		if (page.url().split('#')[0] !== address) await page.goto(address);
+		assert.equal(await page.locator(`[id="${id}"]`).count(), 1, link);
+	}
 	assert.deepEqual(problems, []);
 });
 
@@ -65,6 +71,22 @@ test('every page says what it is', async () => {
 	assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [1200, 630]);
 	assert.ok(image.length < 300_000);
 	assert.equal((await page.request.get(`${start}touch-icon.png`)).status(), 200);
+});
+
+test('code can be copied, and a phone gets a menu that opens', async () => {
+	const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, permissions: ['clipboard-read', 'clipboard-write'] });
+	await phone.goto(`${start}docs/getting-started/`, { waitUntil: 'networkidle' });
+	const button = phone.getByRole('button', { name: 'Copy' }).first();
+	await button.click();
+	await phone.getByRole('button', { name: 'Copied' }).waitFor();
+	assert.match(await phone.evaluate(() => navigator.clipboard.readText()), /^npm install -D blood-runes svelte@[\d.]+$/);
+	const link = phone.locator('.narrow').getByRole('link', { name: 'Benchmarks', includeHidden: true });
+	assert.equal(await link.isVisible(), false);
+	await phone.getByText('Menu', { exact: true }).click();
+	await link.click();
+	await phone.getByRole('heading', { level: 1, name: 'Benchmarks' }).waitFor();
+	assert.equal(await phone.locator('.narrow').getByText('Evaluating it').isVisible(), false);
+	await phone.close();
 });
 
 test('the editor is only loaded for those who use it', async () => {
@@ -131,6 +153,8 @@ test('the example runs', async () => {
 	await page.goto(start, { waitUntil: 'networkidle' });
 	await page.getByLabel('Rune', { exact: true }).fill('law');
 	await page.getByRole('button', { name: 'Carve' }).click();
+	await page.getByText('4 runes').waitFor();
+	await page.getByRole('button', { name: 'chaos' }).click();
 	await page.getByText('3 runes').waitFor();
 });
 

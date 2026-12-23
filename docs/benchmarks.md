@@ -1,21 +1,27 @@
 # Benchmarks
 
-There are two. The first times the compiler alone, and the second a whole production build, which is what you wait for.
+Blood Runes compiles components almost four times as fast as Svelte's compiler. A whole Vite build of our example app is only twice as fast, because Vite also has to bundle and minify. Expect less in your own app: this one consists almost entirely of components.
+
+## Results
+
+[The numbers](../bench/results.json)
+
+## The whole build
+
+This is the time you actually wait for. Vite builds an app that imports everything from four libraries: `bits-ui`, `flowbite-svelte`, `layerchart` and `svelte-sonner`. Together they have 695 components.
+
+Both builds use the same settings, and only the compiler changes. The two bundles have to be identical, or the benchmark stops.
+
+Component libraries suit a fast compiler. The more plain JavaScript, images and plugins your app has, the smaller the difference.
 
 ## The compiler alone
 
-It compiles the components of six libraries as they are on npm: `bits-ui`, `flowbite-svelte`, `layerchart`, `svelte-sonner`, `@skeletonlabs/skeleton-svelte` and `@threlte/extras`. It compares this compiler with the one in the published `svelte` package.
+The other rows compile 1,213 components without Vite. They come from the same four libraries plus `@skeletonlabs/skeleton-svelte` and `@threlte/extras`, exactly as published on npm.
 
-- **Same work.** Both compilers get the same files and options, and both make source maps. The benchmark stops if they disagree about the code of any file.
-- **New processes.** A build compiles each file once, while JavaScript gets faster the longer it runs. So most numbers come from a new process that compiles every file once. One row shows the 12th time, for a server that has run for a while.
-- **Taking turns.** The two compilers alternate, so that a busy moment of the machine does not hurt only one.
-- **The native command** reads and writes files as well, and so does the script around Svelte's compiler that it is compared with. Svelte's compiler uses one thread, so there is a row for one thread too.
-
-## A whole build
-
-Vite builds an app that imports everything from `bits-ui`, `flowbite-svelte`, `layerchart` and `svelte-sonner`, which is 695 components. It bundles and minifies as usual, so only the compiler changes. The benchmark stops if the two bundles are not the same, byte for byte.
-
-Libraries are a good case for a compiler, because they are mostly components. The more other code, images and plugins an app has, the smaller the gain.
+- **Both compilers do the same work.** They get the same files and options, and both make source maps. The benchmark stops if any generated code differs.
+- **Each run starts a new process.** JavaScript speeds up as it runs, but a build compiles each file only once. The row for the 12th time shows a process that has warmed up, like a dev server.
+- **The compilers take turns**, so if the machine is briefly busy, it affects both.
+- **The native command also reads and writes files.** It is compared with a script that does the same using Svelte's compiler, on one thread. That is why it has a row for one thread as well.
 
 ## Run them yourself
 
@@ -26,3 +32,5 @@ blood build runes.cli.main --release -o out/runes
 node bench/run.mjs
 node bench/build.mjs
 ```
+
+We have also compared it with [the ports in Rust](questions.md#why-not-one-of-the-ports-in-rust).

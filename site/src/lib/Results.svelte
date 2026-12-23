@@ -5,26 +5,25 @@
 	const all = $derived({ ...results, whole: build.whole, compiling: build.compiling });
 
 	const rows = {
-		whole: ['Whole Vite build', 'ms'],
-		compiling: ['The part of it spent compiling', 'ms'],
-		client: ['Compile for the browser, once', 'ms'],
-		server: ['Compile for the server, once', 'ms'],
+		whole: ['The whole Vite build', 'ms'],
+		compiling: ['Its compiling part', 'ms'],
+		client: ['Compile for the browser', 'ms'],
+		server: ['Compile for the server', 'ms'],
 		warm: ['Compile for the browser, 12th time', 'ms'],
-		start: ['Load the compiler', 'ms'],
+		start: ['Start the compiler', 'ms'],
 		one_thread: ['Native command, 1 thread', 'ms'],
 		folder: ['Native command, all threads', 'ms'],
-		memory: ['Most memory in use', 'MB']
+		memory: ['Peak memory', 'MB']
 	};
 	const number = (/** @type {number} */ value) => Math.round(value).toLocaleString('en');
 </script>
 
-<h2 id="results">Results</h2>
 <p>
-	{about.date}, on {about.machine}, with Node {about.node.slice(1)} and Svelte {about.svelte}. {number(about.files)} components with {number(about.lines)} lines. Each number is the middle one of {about.rounds} runs{about.warm_rounds ? ` (${about.warm_rounds} for the 12th time, ${build.rounds} for the build)` : ''}, with the lowest and highest below it.
+	Each time is the median, with the fastest and slowest run below it.
 </p>
 <div class="table">
 	<table>
-		<thead><tr><th></th><th>Svelte</th><th>Blood Runes</th><th>Ratio</th></tr></thead>
+		<thead><tr><th></th><th>Svelte</th><th>Blood Runes</th><th>Improvement</th></tr></thead>
 		<tbody>
 			{#each Object.entries(rows) as [key, [label, unit]] (key)}
 				{@const { svelte, runes } = all[key]}
@@ -39,6 +38,9 @@
 		</tbody>
 	</table>
 </div>
+<p>
+	Measured on {new Date(about.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} with Node {about.node.slice(1)} and Svelte {about.svelte}, on an {about.machine.replace(/\(R\)|Processor /g, '')}. The compiler alone gets {number(about.files)} components with {number(about.lines)} lines. There were {about.rounds} runs, or {build.rounds} for the whole build{about.warm_rounds ? ` and ${about.warm_rounds} for the 12th time` : ''}.
+</p>
 
 <style>
 	.number {

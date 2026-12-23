@@ -1,22 +1,28 @@
-# How it is checked
+# How it is tested
 
-A port has one advantage over a new program: the right answer is always known. The tests give the same file to Svelte's compiler and to this one, and compare the results as text. One different character in the code, a source map, the CSS, a warning or the position of an error is a failure.
+A port has an advantage over a new program: for every input, the right answer is already known. Our tests give the same file to Svelte's compiler and to ours, then compare the results as text. A single different character fails the test, whether it is in the code, a source map, the CSS, a warning or the position of an error.
 
-Only the tests use Svelte's compiler. The package doesn't contain it.
+All of the checks below run on GitHub for every pull request.
 
 | Check | What it compares |
 |---|---|
-| Every part by itself | Trees, scopes, analysis, printing and CSS, on Svelte's own files |
-| Whole results | Every component of Svelte's tests, with options picked at random |
-| Broken files | The same components with pieces taken out, doubled or replaced. Errors have to be the same too |
-| Svelte's own tests | Svelte's suites, in simulated and real browsers, with this compiler in place of Svelte's |
-| Published libraries | Components from more than 70 npm packages, such as `bits-ui`, `layerchart` and `flowbite-svelte`. Eight of them are libraries in the syntax of Svelte 4 |
-| A whole app | A SvelteKit app: every file of its build, every module of its dev server, and what a browser shows while a component is edited and broken |
-| Blood components | They are built by Vite and run in a browser and on a server. One is compared with the same component in JavaScript after every click. Broken ones have to give an error, never a crash |
-| The command | Whole folders, compared file by file |
+| Compiler stages | Parsing, scopes, analysis, printing and CSS, each on its own, with Svelte's source files |
+| Whole components | Every component from Svelte's tests, with randomly chosen options |
+| Broken components | The same files with pieces removed, repeated or replaced. The errors have to match too |
+| Svelte's own tests | Svelte's test suites, in simulated and real browsers, using our compiler instead of Svelte's |
+| Published libraries | Components from more than 70 npm packages, such as `bits-ui`, `layerchart` and `flowbite-svelte`. Eight of them use the Svelte 4 syntax |
+| A whole app | A SvelteKit app: every file of its build, every module from its dev server, and what the browser shows while a component is edited and broken |
+| Blood components | Built with Vite, then run in a browser and on a server. One is compared with its JavaScript twin after every click, and broken ones have to give an error instead of a crash |
+| The `runes` command | Whole folders, file by file |
 
-All of these run on GitHub for every pull request, and so does the build of this site.
+[The known differences](differences.md) are the only ones the tests accept. They recognise each kind by name and print how often it came up.
 
-A few differences are on purpose, and [they are listed](differences.md). The comparison knows each kind by name and prints how often it came up.
+## Tests on more code
 
-To run the checks yourself, see [CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md).
+Some comparisons are too large to run for every change. The biggest covers 191,944 components from 3,225 npm packages, and found no differences. We have also built two large apps, GitButler and svelte.dev. [Does it work for real apps?](questions.md#does-it-work-for-real-apps) has the details.
+
+## What this can't show
+
+Tests only cover the code that they run. Yours may contain something that nobody has tried, so build your app with each compiler and compare the two output folders before you rely on this one.
+
+[CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md) explains how to run the tests yourself. Only the tests use Svelte's compiler. The package never does.

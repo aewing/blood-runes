@@ -20,3 +20,6 @@ const colored = (code, lang) =>
 		lang: highlighter.getLoadedLanguages().includes(lang) ? lang : 'text',
 		themes: { light: 'github-light-high-contrast', dark: 'github-dark' }
 	});
+
+/** The same with a button, which needs `copy_buttons`. */
+export const copyable = (code, lang) => `<div class="code">${highlight(code, lang)}<button type="button" class="copy" aria-live="polite">Copy</button></div>\n`;

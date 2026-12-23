@@ -6,7 +6,7 @@
 	/** @type {{ example: string, first: Record<'source' | 'js' | 'server' | 'css', string> }} */
 	let { example, first } = $props();
 
-	const tabs = { result: 'Result', js: 'Browser', server: 'Server', css: 'CSS' };
+	const tabs = { result: 'Result', js: 'Client JS', server: 'Server JS', css: 'CSS' };
 
 	// svelte-ignore state_referenced_locally
 	let source = $state(example);
@@ -29,7 +29,7 @@
 			loading.then(
 				() => (status = ''),
 				() => {
-					status = 'The compiler could not be loaded. Check the connection, then change something to try again.';
+					status = 'The compiler didn’t load. Check your connection, then edit the code to try again.';
 					loading = undefined;
 				}
 			);
@@ -70,14 +70,14 @@
 		if (!stage || !result?.js) return;
 		stage.textContent = '';
 		if (result.is_blood) {
-			stage.textContent = 'Blood components can’t run in this playground: making WebAssembly from Blood takes Clang, which is a native program. The other tabs have the JavaScript around the Blood code. The page “Blood components” has some that run.';
+			stage.textContent = 'Blood components can’t run in this playground, because turning Blood into WebAssembly takes Clang, a native program. The other tabs show the JavaScript around the Blood code, and the “Blood components” page has live examples.';
 			return;
 		}
 		// a module made from text can't import, so it gets the runtime this way. This page has set it up already
 		globalThis.__svelte_runtime = runtime;
 		const code = result.js.replace("import 'svelte/internal/init-operations';\n", '').replace(legacy_flag, '').replace(/^import \* as \$ from 'svelte\/internal\/client';$/m, 'const $ = globalThis.__svelte_runtime;');
 		if (/^import\b/m.test(code)) {
-			stage.textContent = 'This component imports something, so it can be compiled here but not run.';
+			stage.textContent = 'This component has imports. The playground can compile it, but not run it.';
 			return;
 		}
 		const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
@@ -93,7 +93,7 @@
 			const { default: App } = await import(/* @vite-ignore */ url);
 			component = mount(App, { target: stage });
 		} catch (error) {
-			stage.textContent = `It stopped with an error: ${error.message}`;
+			stage.textContent = `The component stopped with an error: ${error.message}`;
 		} finally {
 			URL.revokeObjectURL(url);
 		}
@@ -161,7 +161,7 @@
 				Compiled in {result.time.toFixed(1)} ms.
 				{#if result.warnings?.length}{result.warnings.join(' ')}{/if}
 			{:else if !result}
-				Change the component to compile it in this page.
+				Edit the code. Blood Runes compiles it right here in your browser.
 			{/if}
 		</p>
 	</div>
@@ -171,7 +171,7 @@
 	.playground {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-		height: 35rem;
+		height: 36rem;
 		background: var(--raised);
 		border: 1px solid var(--edge);
 	}

@@ -1,44 +1,48 @@
 # Blood components
 
-A Svelte component can have its script in [Blood](https://github.com/anomalyco/blood) instead of JavaScript, a typed language that compiles to WebAssembly. Its template and styles are the same as in any other component, and it works next to components in JavaScript and TypeScript.
+You can write the script of a Svelte component in [Blood](https://github.com/anomalyco/blood) instead of JavaScript. Blood is a typed language that compiles to WebAssembly. The template and styles stay the same, and the component works alongside your JavaScript and TypeScript ones.
 
-**This is experimental, and Blood itself is pre-alpha.** Both can change in ways that break your component.
+**This is experimental, and Blood itself is pre-alpha.** Updates to either can break your component.
 
-The three examples below are running. The site was built from the files that you see, by this compiler.
+The three examples below run live on this page, compiled by Blood Runes from the source next to them.
 
 ## A counter
 
 [Counter.svelte](examples/Counter.svelte)
 
-`$state` and `$derived` work as you know them. What is new is the types: `i64` is a whole number.
+`$state` and `$derived` work as you know them. The difference is that they have types: `i64` is a whole number.
 
 ## A list that you can edit
 
 [Groceries.svelte](examples/Groceries.svelte)
 
-`bind:value={item.name}` and `item.count += 1` change the item in the list. The animation is Svelte's own, imported from JavaScript, and `struct Flip` has its options.
+`bind:value={item.name}` and `item.count += 1` change the item inside the list. The animation is Svelte's own `flip`, imported from JavaScript, and `struct Flip` holds its options.
 
 ## A computation over many numbers
 
 [Numbers.svelte](examples/Numbers.svelte)
 
-Move a slider, and Blood makes up to a million numbers, sorts them and counts them for the chart. JavaScript only gets the 40 bars and three results.
+When you move a slider, Blood generates up to a million numbers, sorts them and counts them for the chart. JavaScript only receives the 40 bars and three results.
 
 ## Should you use it?
 
-Use it for a component that computes a lot over numbers or lists, or because you want to write Blood. Otherwise write JavaScript: the component is much smaller, and nobody needs another toolchain.
+Use it if a component does heavy computation on numbers or lists, or if you simply want to write Blood. Otherwise, stay with JavaScript: the component will be much smaller, and nobody on your team needs another toolchain.
 
-This is what a page loads for one component, in kB with gzip, without Svelte's runtime:
+### Size
 
-| Component | In JavaScript | In Blood | of which WebAssembly |
+This is what the browser downloads for one component, in kB with gzip and without Svelte's runtime:
+
+| Component | In JavaScript | In Blood | WebAssembly part |
 |---|---:|---:|---:|
 | Counter | 0.3 | 12.7 | 9.0 |
 | Groceries | 1.1 | 25.1 | 20.7 |
 | Numbers | 1.0 | 21.5 | 17.3 |
 
-About 3.5 kB of that is JavaScript that all Blood components share. The WebAssembly of each component brings the parts of Blood's library that it uses, also when another component has them too.
+About 3.5 kB of the Blood version is JavaScript that all Blood components share. The WebAssembly isn't shared: each component includes the parts of Blood's library that it uses, even if another component has them too.
 
-And this is the time in milliseconds from an event until the page has changed, before the browser draws it:
+### Speed
+
+This is the time in milliseconds from an event until the page has changed, before the browser draws it:
 
 | | JavaScript | Blood |
 |---|---:|---:|
@@ -47,25 +51,26 @@ And this is the time in milliseconds from an event until the page has changed, b
 | Create 1,000 rows | 8.3 | 5.7 |
 | Change every 10th of 1,000 rows | 0.2 | 0.5 |
 | Remove one of 1,000 rows | 1.9 | 0.4 |
-| 1,000,000 numbers, as in the example | 187 | 43 |
+| Process 1,000,000 numbers, as in the example | 187 | 43 |
 
-- **Small updates are slower in Blood**, because each one crosses between JavaScript and WebAssembly.
-- **Lists are about even.** The JavaScript here uses `$state`, which wraps each row. With `$state.raw` and copied lists, it creates 1,000 rows in 5.4 ms and removes one in 0.2 ms.
+- **Computation is much faster in Blood.**
+- **Small updates are slower**, because each one crosses between JavaScript and WebAssembly.
+- **Lists are about even.** The JavaScript version here uses `$state`, which wraps every row. With `$state.raw` and copied lists, JavaScript creates 1,000 rows in 5.4 ms and removes one in 0.2 ms.
 
-These are medians of five runs in Chromium on Linux, on an Intel Xeon at 2.1 GHz. `node bench.js` in `tests/blood` measures them again.
+These are medians of five runs in Chromium on Linux, on an Intel Xeon at 2.1 GHz. To repeat them, run `node bench.js` in `tests/blood`.
 
 ## What you need
 
-Only the machine that builds your app needs these. The result runs in any current browser.
+You only need these on the machine that builds your app. The result runs in any current browser.
 
-- **Blood 0.0.19.** Unpack [the release for your system](https://github.com/anomalyco/blood/releases/tag/v0.0.19), and put `blood` on the PATH or at `~/.blood/bin/blood`.
-- **Clang 21 or newer.** If it has an unusual name, put that into the variable `BLOOD_CC`.
-- **`wasm-ld`, at least as new as Clang.** It is a part of LLD. The one inside a Rust toolchain also works, and is found by itself.
-- **Vite 8**, or SvelteKit with it.
+- **Blood 0.0.19.** Unpack [the release for your system](https://github.com/anomalyco/blood/releases/tag/v0.0.19), and put `blood` on your PATH or at `~/.blood/bin/blood`.
+- **Clang 21 or newer.** If yours has an unusual name, set the environment variable `BLOOD_CC` to it.
+- **`wasm-ld`, at least as new as your Clang.** It is part of LLD. If you have a Rust toolchain, the one inside it is found automatically.
+- **Vite 8**, with or without SvelteKit.
 
-This is tested on Linux. macOS should work, and Windows does not yet.
+We test this on Linux. macOS should work, but Windows doesn't yet.
 
-If one of them is missing, the build stops and says so. Without Blood there is nothing to fall back on.
+If something is missing, the build stops and tells you what.
 
 ## Set it up
 
@@ -73,7 +78,7 @@ If one of them is missing, the build stops and says so. Without Blood there is n
 npm install -D blood-runes svelte@5.63.0
 ```
 
-Then add the plugin `blood()`, which runs Blood for you. With SvelteKit:
+Then add the `blood()` plugin, which runs Blood for you. With SvelteKit:
 
 ```js
 // vite.config.js
@@ -87,17 +92,20 @@ export default defineConfig({
 });
 ```
 
-With Vite alone, write `svelte({ compiler })` in place of `sveltekit({ compiler })`.
+Without SvelteKit, write `svelte({ compiler })` instead of `sveltekit({ compiler })`.
 
-The first build of a component takes some seconds. After that, only components that changed are built again.
+The first build of a component takes a few seconds. After that, only the components you change are built again.
 
-`blood()` has two options: `blood`, the path of the program, and `optimize`, which is `'z'` for a small result unless you choose `'s'`, `'1'`, `'2'` or `'3'`. In our examples `'3'` was larger and not faster.
+`blood()` takes two options:
 
-**The playground on this site can't run Blood components.** Blood can check and interpret code in a browser, with [`blood-web`](https://www.npmjs.com/package/blood-web), but making WebAssembly takes Clang and a linker, which are native programs. The playground only shows the JavaScript around the Blood code.
+- `blood` is the path of the Blood program.
+- `optimize` is `'z'` by default, which gives the smallest result. You can also set `'s'`, `'1'`, `'2'` or `'3'`. In our examples `'3'` was larger and no faster.
+
+**The playground on this site can't run Blood components.** Turning Blood into WebAssembly takes Clang and a linker, and those are native programs. The playground only shows the JavaScript that surrounds the Blood code.
 
 ## Writing a component
 
-If Blood is new to you, `blood guide language` prints a short introduction.
+If you are new to Blood, run `blood guide language` for a short introduction.
 
 ### State
 
@@ -118,11 +126,11 @@ If Blood is new to you, `blood guide language` prints a short introduction.
 </script>
 ```
 
-- `$state` and `$derived` need a type, unless a `$state` starts with a plain number, text, `true` or `false`.
-- State is an ordinary value. There are no proxies, so `$state.raw` doesn't exist.
-- A `let` without a rune, like `next`, is kept for the component, and the page does not follow it.
-- Functions of the script can use and change the state by its name.
-- `$derived({ … })` can hold a block of code whose last line is the value.
+- Every `$state` and `$derived` needs a type. You can leave it out if a `$state` starts as a plain number, text, `true` or `false`.
+- State is an ordinary value without proxies, so there is no `$state.raw`.
+- A `let` without a rune, like `next`, keeps its value for the life of the component, but changing it doesn't update the page.
+- Functions in the script read and change state by its name.
+- `$derived({ … })` can hold a block of code. Its last line is the value.
 
 ### Effects
 
@@ -136,7 +144,7 @@ If Blood is new to you, `blood guide language` prints a short introduction.
 </script>
 ```
 
-An effect is a block, without an arrow. `$effect.pre` works too. The import is JavaScript, and has to come before everything else.
+An effect is a block, without an arrow function. `$effect.pre` works too. Imports are JavaScript, and they have to come first in the script.
 
 ### Props
 
@@ -155,10 +163,10 @@ An effect is a block, without an arrow. `$effect.pre` works too. The import is J
 {@render children()}
 ```
 
-- Every prop needs a type. A `struct` of the script can hold them, as in `let { label }: Props = $props()`.
-- A prop that can be missing needs a default, or an `Option` type.
-- Callbacks have a type like `(i64, str) -> ()`. They can't return anything.
-- A parent in JavaScript passes the same props as to any component. A value of the wrong type is an error that names the prop.
+- Every prop needs a type. You can also declare them in a `struct`, as in `let { label }: Props = $props()`.
+- An optional prop needs a default value or an `Option` type.
+- A callback has a type like `(i64, str) -> ()`. It can't return anything.
+- A JavaScript parent passes props as it would to any component. If a value has the wrong type, you get an error that names the prop.
 
 ### Events
 
@@ -168,16 +176,16 @@ An effect is a block, without an arrow. `$effect.pre` works too. The import is J
 <input onkeydown={(event) => if event.key == "Enter" { event.preventDefault(); add() }} />
 ```
 
-A handler is the name of a function without parameters, or an arrow with Blood after it. Blood can read these of an event, and call `preventDefault()`, `stopPropagation()` and `stopImmediatePropagation()`:
+A handler is either the name of a function without parameters, or an arrow followed by Blood code. It can call `preventDefault()`, `stopPropagation()` and `stopImmediatePropagation()` on the event, and read these properties:
 
 - **Keys:** `key`, `code`, `repeat`, `isComposing`, `ctrlKey`, `shiftKey`, `altKey`, `metaKey`
-- **Pointer:** `clientX`, `offsetX`, `pageX`, `screenX`, `movementX`, `deltaX` and the same with `Y`, `button`, `buttons`, `detail`, `pressure`, `pointerId`, `pointerType`, `isPrimary`
+- **Pointer:** `clientX`, `offsetX`, `pageX`, `screenX`, `movementX`, `deltaX` and their `Y` counterparts, `button`, `buttons`, `detail`, `pressure`, `pointerId`, `pointerType`, `isPrimary`
 - **Element:** `value`, `checked`, `valueAsNumber`, `id`, `name`, `scrollTop` and `scrollLeft` of `currentTarget` or `target`
 - **Other:** `type`, `inputType`, `animationName`, `propertyName`, `timeStamp`, `defaultPrevented`
 
 ### Templates
 
-Expressions in the template are Blood, and everything around them is Svelte's.
+Expressions in the template are Blood. Everything around them is ordinary Svelte.
 
 ```svelte
 {#if user is .Some(person)}<p>{person.name}</p>{/if}
@@ -187,56 +195,56 @@ Expressions in the template are Blood, and everything around them is Svelte's.
 {#snippet row(item: Item)}<td>{item.name}</td>{/snippet}
 ```
 
-- The parameters of a snippet need types.
-- Actions, transitions, animations and attachments have to be imported from JavaScript. Their options can be a `struct`.
-- `bind:` takes a variable or a part of one. If a number is bound to an input that is empty, it keeps its last value. With `Option<f64>` it becomes `.None`.
+- Snippet parameters need types.
+- Actions, transitions, animations and attachments have to come from JavaScript. You can pass their options as a `struct`.
+- `bind:` takes a variable, or a field or item inside one. When someone empties an input that is bound to a number, the number keeps its last value. With `Option<f64>` it becomes `.None`.
 
-### Which values can cross
+### Passing values to JavaScript
 
-Values cross between Blood and JavaScript in props, callbacks, snippets, imported functions and text.
+Props, callbacks, snippets, imported functions and text all pass values between Blood and JavaScript. These types can cross:
 
 | Blood | JavaScript |
 |---|---|
 | Numbers | `number`, or `bigint` for whole numbers that `number` can't hold exactly |
 | `bool`, `str` | `boolean`, `string` |
-| `Option<T>` | the value, or `undefined`. `null` also becomes `.None` |
+| `Option<T>` | the value or `undefined`. `null` also becomes `.None` |
 | `Vec<T>`, tuples of 2 or 3 | an array |
-| A `struct` of the script | an object with the same names |
-| An `enum` of the script without fields | the name, as a string |
+| A `struct` from the script | an object with the same names |
+| An `enum` from the script, without fields | the name, as a string |
 
-Values are copied. Something else, such as a `Map`, can be used inside the component but not cross.
+Values are copied when they cross. You can use other types, such as `Map`, inside the component.
 
-## What is different from Svelte
+## How it differs from JavaScript components
 
-- **JavaScript runs last.** A call to an imported function or a callback happens when the Blood function that made it has returned. So it can't give a value back.
-- **Dependencies come from the source.** `$effect { if a { save(b) } }` also runs when `b` changes while `a` is false. In JavaScript it wouldn't.
-- **A value that ends up the same is no change.** If a handler sets a number, `bool` or `str` to something else and back, effects don't run.
-- **Numbers don't wrap or turn into others.** An overflow, an index out of range or a division by zero stops the component with an error that names it. That copy of the program is given up. Components that are created later work.
+- **JavaScript runs last.** When Blood calls an imported function or a callback, the call happens after the Blood function has returned. That is why it can't give a value back.
+- **Effects depend on everything they mention.** `$effect { if a { save(b) } }` runs again when `b` changes, even while `a` is false. In JavaScript it wouldn't.
+- **Changing a value and changing it back does nothing.** If one handler does both to a number, `bool` or `str`, no effect runs.
+- **Mistakes with numbers stop the component.** An overflow, an index out of range or a division by zero gives an error that says what happened, and that component stops working. Components created afterwards are fine.
 
 ## What doesn't work
 
-Each of these is an error at its place in the file:
+The compiler reports each of these as an error and shows where it is:
 
-| Not supported | Instead |
+| Not supported | Use instead |
 |---|---|
 | `{#await}`, promises | Wait in a JavaScript component, and pass the result as a prop |
 | `bind:this`, `bind:files` | `use:` or `{@attach}` with an imported function |
-| `bind:group`, `bind:` with a pair of functions | The value and an event |
-| Spread attributes, `...rest` props | Name each one |
+| `bind:group`, `bind:` with a pair of functions | The value together with an event handler |
+| Spread attributes, `...rest` props | Each attribute or prop by name |
 | `$inspect`, `{@debug}` | `$effect { console.log(value) }` |
 | `$state.raw`, `$derived.by`, `$effect.root`, `$effect.tracking`, `$props.id`, `$host` | See [State](#state) and [Effects](#effects) |
-| A function that an effect returns, to clean up | None yet |
+| A cleanup function returned from an effect | Nothing yet |
 | `<slot>`, `on:click`, `let:`, `<svelte:component>` | Snippets, `onclick`, `{#if}` |
 | Custom elements | A JavaScript component around it |
 | `export` from the script | A callback, or a prop with `$bindable()` |
-| `<script module lang="blood">` | Types and functions can be in the other script. A `<script module>` in JavaScript works |
-| Blood packages other than the standard library | None yet |
-| Files, network and clock in Blood | An imported function |
-| `parse` of a Blood component, and [the `runes` command](command.md) for its output | The command can check the component |
-| More than 64 variables or 64 deriveds in a component | A `struct` |
+| `<script module lang="blood">` | Put types and functions in the main script. A `<script module>` in JavaScript works |
+| Blood packages other than the standard library | Nothing yet |
+| Files, network and clock from Blood | An imported JavaScript function |
+| `parse`, and writing output with [the `runes` command](command.md) | The command can still check the component for errors |
+| More than 64 variables or 64 `$derived` values | A `struct` that groups them |
 
-Editors don't know about this yet. The Svelte extension reports the script as broken JavaScript, and so does `svelte-check`.
+Editors don't support Blood components yet. The Svelte extension and `svelte-check` both report the script as broken JavaScript.
 
 ## How it works
 
-The compiler splits the component in two: a Blood program that holds the state, and an ordinary Svelte component that shows it. `compile` gives you both, as `js.code` and `blood.code`. The [design](https://github.com/aewing/blood-runes/blob/master/DESIGN.md#stage-2-blood-components) explains how they work together, and why.
+The compiler splits the component in two: a Blood program that holds the state, and an ordinary Svelte component that displays it. `compile` returns both, as `blood.code` and `js.code`. [DESIGN.md](https://github.com/aewing/blood-runes/blob/master/DESIGN.md#stage-2-blood-components) explains how the two work together and why we built it this way.
