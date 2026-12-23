@@ -7,6 +7,7 @@ A Svelte app has two parts from the `svelte` package. The **compiler** turns `.s
 - **Your components use runes**, such as `$state`, `$derived` and `$props`. Components with `export let` or `$:` are in the older syntax and [need rewriting first](#components-in-the-older-syntax).
 - **So do your component libraries.** Vite compiles them too. [Here is how to check](questions.md#will-my-component-library-work).
 - **You can use Svelte 5.63.0**, exactly. The compiler and the runtime have to be the same version.
+- **You can use version 7.4.0 or newer of `@sveltejs/vite-plugin-svelte`**, which needs Vite 8. Older ones don't have the `compiler` option. They only print `invalid plugin option` and go on with Svelte's compiler.
 - **You have [Node](https://nodejs.org) 20 or newer.**
 
 ## Install it
@@ -15,7 +16,7 @@ A Svelte app has two parts from the `svelte` package. The **compiler** turns `.s
 npm install -D blood-runes svelte@5.63.0
 ```
 
-If npm stops with `ERESOLVE`, another version of `svelte` is installed or asked for.
+If npm stops with `ERESOLVE`, your app asks for another version of `svelte`, or for an older `@sveltejs/vite-plugin-svelte`.
 
 ## With SvelteKit
 
@@ -29,6 +30,8 @@ export default defineConfig({
 	plugins: [sveltekit({ compiler })]
 });
 ```
+
+This works in SvelteKit 3 and in the latest versions of SvelteKit 2. If your SvelteKit 2 app has a `svelte.config.js`, you can also put `vitePlugin: { compiler }` there.
 
 ## With Vite alone
 
@@ -44,6 +47,17 @@ export default defineConfig({
 ```
 
 Then start your app as usual. Hot reload, error messages and source maps work as before.
+
+## Your other tools
+
+Only what goes through the Vite plugin uses Blood Runes: builds, the dev server, Vitest, and the components in Storybook. These have Svelte's compiler built into how they work. They run as before, and don't get faster:
+
+- `svelte-check`, `eslint-plugin-svelte`, `prettier-plugin-svelte` and the editor extensions
+- `svelte-package`
+- Storybook, for the `.stories.svelte` files themselves
+- SvelteKit and `@sveltejs/enhanced-img`, which read some CSS and markup with it
+
+Both compilers give the same errors and warnings in runes mode, so these tools agree with your build. Set `compilerOptions: { runes: true }`, and `svelte-check` reports the old syntax that Blood Runes doesn't take.
 
 ## Going back
 
