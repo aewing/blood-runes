@@ -1,0 +1,433 @@
+let a: string, b: number = 1, c!: boolean, d: any;
+=====
+let { a, b: [c] = [], ...rest }: { a: string; b?: number[] } = x, [y, , ...z]: [string, number?, ...boolean[]] = w;
+=====
+const f = (a: string, b?: number, ...c: any[]): void => {};
+=====
+const f = async (a: string): Promise<void> => { await a; };
+=====
+const f = async <T,>(a: T): Promise<T> => a, g = <const T extends object = {}>(x: T) => x, h = <T>(x) => x;
+=====
+const f = async<T>(x), g = async <T>(x: T) => x, h = async < T;
+=====
+function f<T, U extends keyof T = keyof T>(this: Window, a: T, b?: U, ...rest: Array<T>): asserts a is NonNullable<T> {}
+=====
+function f(x: unknown): x is string { return true }
+function g(x: unknown): asserts x { }
+function h(this: Foo): asserts this is Bar { }
+function i(x): this is string { }
+=====
+function overloaded(a: string): void;
+function overloaded(a: number): void;
+function overloaded(a: any) { return a }
+export function out(a: string): void;
+export function out(a?: any) {}
+export default function over(): void;
+export default function over(x?) {}
+=====
+x as string; x as const; x as any as T[]; (x as T).y; x! as T; x as unknown === y;
+=====
+x as T < y;
+=====
+x satisfies T; x satisfies T as U; ({ a: 1 } satisfies Foo).a; [1, 2] as const satisfies readonly number[];
+=====
+a!; a!.b!.c; a![0]!; a!(); a?.b!.c; a?.b!; (a?.b)!.c; a!?.b; new a!(); a! + b!; a!++; delete a!.b; a! = 1;
+=====
+<T>x; <T>(x); <const>['a']; <any>x.y; <T><U>x; (<T>x).y;
+=====
+f<T>(x); f<T, U>(x, y); new Foo<T>(x); new Foo<T>; f<T>`x`; a.b<T>(); a?.b<T>(); f<T>;
+=====
+a?.<T>();
+=====
+f<T>.x;
+=====
+const a = f<T>, b = f<string>; a < b > (c); a<b>c; f(a<b, c>(d)); f<<T>(x: T) => T>(y); a << b >> c; a < b, c > d;
+=====
+(a as T) = 1; (a satisfies T) = 2; (<T>a) = 3; [a as T] = b; (a!) = 1;
+=====
+for ((a as T) of b) {}
+=====
+({ a: b as T } = c);
+=====
+for (a as T of b) {}
+=====
+let x: string | number, y: | string | number, z: A & B, w: & A & B, v: (string | number)[], u: A | B & C;
+=====
+let a: string[], b: string[][], c: [], d: [string], e: [a: string, b?: number, ...c: boolean[]], f: [string?, ...number[]], g: readonly string[], h: readonly [x: 1, y: 2];
+=====
+let a: { b: string; c?: number, readonly d: 1; e(): void; f?(x: string): void; [key: string]: any; new (x: string): Foo; (): void; <T>(x: T): T; get g(): string; set g(x: string); 'h': 1; 2: 3; [Symbol.iterator](): any; readonly [index: number]: string }
+=====
+let a: { get: string; set: number; get(): void; set(x): void; readonly: 1; readonly readonly: 2; new: 3; get?: 1; async: 1; static: 2; type: 3 }
+=====
+let a: { b }, c: { b, d; e }, f: {}, g: { -readonly [K in T]?: U }, h: { +readonly [K in keyof T]+?: T[K] }, i: { [K in T as `get${K}`]-?: U }, j: { readonly [K in T] }, k: { [K in T]; };
+=====
+let a: () => void, b: (x: string) => void, c: new () => Foo, d: abstract new (...args: any) => any, e: <T>(x: T) => T, f: (() => void)[], g: (this: Foo, x?: number, { a, b }: C, [d]: E) => F;
+=====
+let a: T extends U ? X : Y, b: T extends (infer U)[] ? U : never, c: T extends infer U extends string ? U : V, d: T extends { a: infer A; b: infer B } ? [A, B] : T extends () => infer R ? R : any;
+=====
+let a: keyof T, b: keyof typeof x, c: unique symbol, d: typeof x.y.z, e: typeof x<string>, f: typeof import('x'), g: typeof this.x, h: readonly T[], i: keyof T[];
+=====
+let a: import('x'), b: import('x').Y, c: import('x').Y.Z<string>, d: T['a'], e: T[number]['b'], f: T[], g: this, h: this['x'], i: void, j: undefined, k: null, l: never, m: unknown, n: bigint, o: symbol, p: object;
+=====
+let a: 1, b: -1, c: 'x', d: `x`, e: `a${string}b${number}`, f: true, g: false, h: 1n, i: -1n;
+=====
+let a: A.B.C, b: A<B>, c: A.B<C, D>, d: A<B<C<D>>>, e: A<B<C>>, f: Array<{ x: 1 }>, g: Map<string, () => void>, h: A<B>[], i: A<B>['c'];
+=====
+type A = string;
+type B<T> = T | null;
+type C<T extends object = {}, U = T> = { [K in keyof T]: U };
+type D = typeof a
+type E = intrinsic
+type
+F = 1
+=====
+type type = 1;
+=====
+type as = 3
+=====
+type of = 2;
+=====
+type B = 1; interface C {} export type A = string; export type { B }; export type { C, D as E } from 'x'; export type * from 'y'; export type * as F from 'z'; export { type G, H, type I as J } from 'w';let type, as; export { type as as, type as }; 
+=====
+import type A from 'a'; import type { B } from 'b'; import type * as C from 'c'; import { type D, E, type F as G } from 'd'; import type, { H } from 'e'; import { type as t } from 'h'; import { type as as } from 'i'; import { type as as x } from 'j'; import {} from 'k'; import type {} from 'l'; import 'm';
+=====
+import type from 'f';
+=====
+import a = require('a'); import type b = require('b'); import c = d.e.f; export import g = h.i; import type = require('x');
+=====
+import x from './x.json' with { type: 'json' }; export * from 'y' with { a: 'b', 'c': 'd' }; export { z } from 'z' with { type: 'css' }; import('q', { with: { type: 'json' } }); import('r'); import.meta.url;
+=====
+export = foo;
+=====
+export as namespace Foo;
+=====
+interface A {}
+interface B extends A, C.D<E> { a: string }
+interface F<T extends object = {}> extends G<T> { (x: T): void; new <U>(x: U): T; method<V>(this: V): V; readonly a?: 1, b; }
+export interface H { a(): void }
+export default interface I { b: 1 }
+=====
+interface
+A
+{}
+=====
+interface A
+{}
+=====
+abstract
+class A {}
+=====
+declare
+let x;
+=====
+enum A { B, C = 1, D = 'x', 'E-F', G = A.B | A.C, }
+const enum H { I }
+declare enum J {}
+declare const enum K { L = 1 }
+export enum M {}
+export const enum N {}
+=====
+namespace A { }
+namespace A.B.C { export type X = 1 }
+module D { }
+declare module 'x' { export const a: string; export default a; import b from 'c'; }
+declare module 'y';
+declare global { interface Window { a: 1 } var b: string }
+export namespace E { const x = 1 }
+export declare namespace F { let y: number }
+=====
+namespace A { interface B {} type C = 1; declare let x; export interface D {} }
+=====
+declare let a: string, b;
+declare const c: number, d = 1, e = 'x', f = -1, g = `x`, h = true;
+declare var i;
+declare function j(x: string): void;
+declare function k<T>(x?: T): T
+declare class L { a: string; b(): void; constructor(x: string); static c: 1; private d; get e(): string; set e(v); [f: string]: any }
+declare abstract class M { abstract n(): void }
+export declare const p: string;
+export declare function q(): void;
+export declare class R {}
+export declare abstract class S {}
+=====
+declare async function o(): Promise<void>;
+=====
+declare type A = 1; declare interface B { } declare namespace C { function d(): void; const e: 1 } export declare type D = 1; export declare interface E {}
+=====
+type; declare; namespace; module; abstract; global; type = 1; declare(1); namespace.x; module['y']; abstract++; declare
+x; type
+y
+=====
+interface: x;
+=====
+var type, of, as, satisfies, declare, namespace, module, abstract, global, readonly, keyof, is, asserts, infer, unique, any, string, override, out, accessor;
+=====
+abstract class A<T> extends B<T> implements C, D.E<T> {
+	abstract a: string;
+	abstract b(): void;
+	abstract get c(): string;
+	abstract set c(v: string);
+	protected abstract readonly d: number;
+	public static e = 1;
+	private static readonly f: string = 'x';
+	declare g: string;
+	override h(): void {}
+	i!: number;
+	j?: string;
+	k?(): void;
+	l?() {}
+	readonly m = 1;
+	'n'?: 1;
+	[o]?: 2;
+	3!: 4;
+	#p: string;
+	#q?: number;
+	static #r<T>(): T {}
+	async s<T>(x: T): Promise<T> { return x }
+	*t(): Generator<number> {}
+	async *u<T>() {}
+}
+=====
+class A extends B {
+	constructor(private a, public readonly b: string, protected c = 1, readonly d?: number, override e, public f: string = 'x', @dec private g) { super() }
+	constructor(a: string);
+	constructor();
+}
+=====
+class A {
+	constructor(x: string);
+	constructor(x: any) { this.x = x }
+	method(): void;
+	method(a?: string): void {}
+	static method(): void;
+	get a(): string { return '' }
+	set a(v: string) {}
+	static async *[b]<T>(x: T) {}
+}
+=====
+class A { [key: string]: any; static [key: number]: string; readonly [x: string]: 1; [a]: string; [b] = 1; [c](): void {} }
+=====
+class A { static; readonly; declare; abstract; public; private; override; accessor; get; set; async; static static; readonly readonly; declare declare; static async; public get; get get() { return 1 } }
+=====
+class A { static: 1; readonly = 2; declare() {} abstract?: 3; public<T>() {} private!: 4; get?: 5; set() {} async = 6; static static() {} static { this.x = 1 } }
+=====
+class A { accessor a = 1; static accessor b; accessor #c: string; private accessor d; accessor; accessor() {} accessor = 1; declare accessor e }
+=====
+class A implements B {} class C extends D implements E, F {} (class implements G {}); (class H<T> extends I.J<T> implements K<T> {}); (class<T> {});
+=====
+class extends<T> {};
+=====
+(class H extends I<T>.J {});
+=====
+class A extends B<string> {} class C extends (D as E) {} class F extends g<T>() {} class H extends I.J<K> {}
+=====
+@dec class A {}
+@dec() @a.b.c() @(x || y) class B {}
+export @dec class C {}
+@dec export class D {}
+@dec export default class E {}
+@dec abstract class F {}
+export default @dec class G {}
+=====
+class A { @dec a = 1; @dec() b() {} @a.b static c; @(x) get d() { return 1 } constructor(@a b, @c() d: string, @e private f) {} @g @h i; @dec
+j; @readonly readonly k; @x [l] = 1; @y async m() {} }
+=====
+const a = @dec class {}, b = { @dec c() {} };
+=====
+({ a<T>(x: T): T { return x }, get b(): string { return '' }, set b(v: string) {}, async c<T>() {}, *d<T>() {}, [e]<T>() {}, 'f'<T>() {}, async *g(): any {}, h: <T>(x) => x, i: x as T, j, k: l!, m(this: Foo) {} });
+=====
+({ a = 1 } as T); ({ a = 1 }: T) => a; ([a, b]: T) => a; ({ a, b }?: T) => a; (a = 1, { b } = {}, [c] = []) => a; (a?) => a; (a?, b?) => a; (a?: string = 'x') => a;
+=====
+a ? (b) : c => d; a ? (b): c => d : e; a ? (b, c) : d; a ? (b) => (c) : d; a ? (b?) => c : d; a ? async (b): c => d : e; a ? (b : c) : d;
+=====
+a ? b : (c): d => e;
+=====
+a ? (b) : (c) : d;
+=====
+(a: string) => a; (a: string, b); (a, b: string) => b; async (a: string) => a; async (a: string); (a: string);
+=====
+(x: any): x is string => true; (x): asserts x => {}; (x): asserts x is T => {}; function f(this) {} function g(this, a) {}
+=====
+try { } catch (e: unknown) { } try { } catch (e: any) { } try { } catch { } try {} catch ({ message }: Error) {}
+=====
+for (const x: string of y) {} for (let i: number = 0; i < 1; i++) {} for (const k in o as T) {} for (const v of <T[]>o) {} for await (const x of y as T) {}
+=====
+if (a < b || c > d) {} if (a < (b >> 1)) {} a < b > c; a<b>>c; a<b>>>c; a>=b; a >>= b; a >>>= b; x<y>=z;
+=====
+label: for (const a of b) { continue label } switch (a as T) { case <T>b: break; case c!: default: }
+=====
+let x = y as
+string; let z = y
+as; let w = y!
+z
+=====
+let a = b
+!c
+let d = e
+satisfies
+=====
+function f(a, b,): void {} f(a, b,); type A<T,> = 1; f<T,>(); class B<T,> {} interface C<T,> {} type D = [a, b,]; const x = <T,>() => {}; type E = F<G,>;
+=====
+type A<in T, out U, in out V> = 1; interface B<in T> {} class C<in out T, const U> {} function d<const T extends string>() {}
+=====
+type Getters<T> = { [K in keyof T as `get${Capitalize<string & K>}`]: () => T[K] };
+type DeepPartial<T> = T extends object ? { [P in keyof T]?: DeepPartial<T[P]> } : T;
+type Fn = typeof fn extends (...args: infer A) => infer R ? (...args: A) => R : never;
+type U = (A extends B ? C : D)[]; type V = A extends B ? C extends D ? 1 : 2 : 3;
+=====
+let x: (a: string) => a is string, y: (a) => asserts a, z: (a) => asserts a is string, w: (this: T) => this is U, v: asserts, u: is, t: asserts.x;
+=====
+let a: (b), c: ((d)), e: (f)[], g: (string), h: ({ i }) => void, j: ([k]) => void, l: (...m) => void, n: (o, p) => q, r: (s?) => t;
+=====
+/* a */ type /* b */ A /* c */ = /* d */ string /* e */; // f
+/* g */ interface B { /* h */ a: 1; /* i */ } /* j */
+let x /* k */ : /* l */ T /* m */ = /* n */ (/* o */ y /* p */) /* q */ as /* r */ T /* s */;
+=====
+// before
+function f(/* a */ x: /* b */ string /* c */, /* d */): /* e */ void /* f */ { /* g */ }
+/*
+ * block
+ */
+const a = [ 1, /* one */ 2 /* two */, /* three */ ], b = { c /* d */, /* e */ };
+// after
+=====
+	/**
+	 * Indented
+	 *   text
+	 */
+	const f = <T,>(/* a */) => { return; /* b */
+	/* c
+	   d */
+	};
+=====
+async <T>(x: T) => { await x }; async <T>(x); async<T, U>(x, y: number) => 1; (async <T>(x)) ; async
+<T>(x);
+=====
+let f = function <T>(x: T): T { return x }, g = function* named<T>() {}, h = async function <T>(): Promise<T> {};
+=====
+export default abstract class A { abstract b: 1 } 
+=====
+export default class<T> implements B {}
+=====
+export default <T>(x: T) => x;
+=====
+export default x as T;
+=====
+export default { a: 1 } satisfies B;
+=====
+export default class { constructor(private x) {} @dec y; accessor z }
+=====
+export abstract class A {} export async function b<T>() {} export const c: string = 'x', { d }: E = f; export class G<T> extends H<T> {}
+=====
+export { a, b as c, d as default, e as 'f' }; var a, b, d, e; export { default } from 'x'; export { default as g, 'h' as i, 'j' } from 'y'; export * as k from 'z'; export * as 'l m' from 'w'; export * from 'v';
+=====
+class A { private a?; private b!; private static c: 1; private e() {} private async f() {} private get g() { return 1 } private *h() {} private readonly i }
+=====
+class A { static private d }
+=====
+class A extends B { private static override readonly a = 1; static override c; override readonly d; declare readonly e: 1; readonly declare f }
+=====
+class A { public abstract b }
+=====
+class A { override b }
+=====
+class A { x: string
+y = 1
+z
+*w() {}
+get
+v() { return 1 }
+static
+u
+declare
+t }
+=====
+let x: { a: string
+b: number
+c(): void
+[d: string]: any }
+=====
+var x: typeof y
+var z: A
+[0]
+type B = C
+[1]
+=====
+a.b.c<D>['e']; a<b>['c']; new A<B>['c'](); a<b>?.(); a?.b<c>(d)?.e; this.g<T>(); class F extends G { h() { super.f<T>() } }
+=====
+class A { static { let x: string = 1; type B = 1; } }
+=====
+class A { static { await } }
+=====
+function f() { return <T>x; return <T>(y); return x as T; return
+<T>z } function* g() { yield <T>x; yield x as T; yield
+as } async function h() { await <T>x; await x as T; await x!; }
+=====
+typeof x as T; void 0 as T; !x as T; -x as T; x ** y as T; x + y as T; x as T + y; x as T || y; x ? y as T : z as U; x, y as T; x = y as T; x as T, y;
+=====
+x as T[] ; x as T | U; x as (T); x as { a: 1 }; x as () => void; x as T extends U ? 1 : 2; x as typeof y; x as keyof T; x as `a`; x as 'a' | 'b'; x as T.U<V>; x as [];
+=====
+let as = 1, satisfies = 2; as as as; satisfies satisfies satisfies; (as); as.x; as(satisfies); as
+as
+=====
+if (x) type A = 1; else interface B {}
+=====
+while (x) { type A = 1; interface B {} enum C {} namespace D {} declare let e; abstract class F {} }
+=====
+let v: A<typeof b>, w: A<B<typeof c.d>>, x: Promise<[a: string, b: number]>, y: A<-1>, z: A<'x' | 1 | true>;
+=====
+let a = <T extends U>(x: T): x is V => y, b = <T, U>(x) => <V>(y) => z, c = <T,>({ d }: T) => d, e = <T extends { f: 1 }>() => {};
+=====
+x = (y): z => ({}); x = (y): { a: 1 } => ({ a: 1 }); x = (y): (() => void) => () => {}; x = (y): y is z => 1; x = ({ a }): [b] => c;
+=====
+function f({ a, b }: { a: 1; b: 2 } = {}, [c]: d[] = [], e: f = g, h?: i, ...{ length }: any[]) {}
+=====
+new Map<string, Array<number>>(); new Map<string, Array<Array<number>>>(); new (Foo<T>)(); new Foo<T>().bar<U>().baz; new Foo.Bar<T>(); new Foo<T>
+=====
+const { a = <T>b, c = d as e, ...f } = g!, [h = i!, j = k satisfies l] = m;
+=====
+var { a, b: { c }, d = 1 } = {}, [e, [f], , g = 2, ...h] = [], i;
+[a, b.c, d[0], ...e] = f; ({ a, b: c.d, e: [f] = [], ...g } = h); [a = 1, { b }] = c;
+=====
+a ||= b; a &&= c; a ??= d; a **= 2; a ?? b; (a ?? b) || c; a?.b?.[c]?.(d).e; a?.[0]; delete a?.b; `a${b}c${`d${e}`}`; a`b\u`; function f() { new.target }
+=====
+new.target;
+=====
+0x1f; 0b11; 0o17; 1_000; .5; 5.; 1e3; 1E-3; 10n; 0xfn; 'a\n\x41\u0041\u{1F600}\
+b'; "\0"; '\u{d800}'; '\ud83d\ude00'; 'é😀'; /a[/]b\/c/giu; /(?<n>a)\k<n>/v; /[\p{L}--[a-z]]/v; /(?i:a)/;
+=====
+class A { static #a = 1; #b; get #c() { return this.#b } set #c(v) { #b in this } static async *#d() {} static { A.#a } 'constructor'() {} static constructor() {} static 'x' = 1; 0 = 1; [y] = z; }
+=====
+async function* f() { for await (const x of y) yield* x; await (async () => {})(); yield; yield
+1; } function* g() { const x = yield; yield [yield] }
+=====
+a: b: for (;;) { break a; continue b } do x++; while (x) y; if (a) ; else ; with_: { } switch (a) { default: case 1: } throw new Error('x')
+=====
+var async; async = 1; async (x); async x => x; async (x) => x; async function f() {} async
+function g() {} ({ async, async a() {}, async: 1, async() {}, async *b() {} }); let get, set, of; for (async of => 1;;) {} for (let of of of) {}
+=====
+/(?<a>.)|(?<a>.)/; /((?<a>.)|b)|(?<a>.)\k<a>/; /(?<year>\d{4})-(?<month>\d\d)/u; /[^\P{ASCII}]/iu; /(?-i:a)(?i-ms:b)/; /\u{1F600}/u; /[\u{1F600}-\u{1F64F}]/u; /\cA[\cB]\0\x41/; /(?<!a)b(?<=c)d(?!e)/; /a{1}b{2,}c{3,4}?/; /[\q{ab|c}&&[a-z]]/v; /\p{RGI_Emoji}/v; /😀/; /😀/u;
+=====
+/(?<a>.)(b|(?<a>.))/;
+=====
+/a{2,1}/;
+=====
+/(?ii:a)/;
+=====
+/\1/u;
+=====
+/]/u;
+=====
+/[\d-a]/u;
+=====
+/\p{foo}/u;
+=====
+/[^\q{ab}]/v;
+=====
+/[(]/v;
+=====
+/(?<a>.)\k<b>/;
+=====
+/a/gg;
+=====
+/a/uv;

@@ -18,12 +18,13 @@ blood show SYMBOL --sig         # look up a definition, in our code or std
 blood map --sig std.text        # signatures of a namespace
 blood guide language            # also: std, ownership, effects, packages
 node tests/printer.mjs SVELTE DIR...    # our parser and printer against acorn and esrap
+node tests/js-parser.mjs SVELTE DIR...  # the JavaScript and TypeScript parser, add --erase to compare without types
 node tests/template.mjs SVELTE DIR...   # the template parser, add --outline to skip what is inside scripts
 node tests/css-parse.mjs SVELTE         # the CSS parser
 node tests/css-output.mjs SVELTE        # scoped CSS, source maps and unused selectors
 node tests/css-prune.mjs SVELTE         # which selectors match an element
 node tests/values.mjs SVELTE            # constant values of random expressions
-node tests/analysis.mjs SVELTE DIR... --phase analysis --javascript   # everything the analysis finds out
+node tests/analysis.mjs SVELTE DIR... --phase analysis   # everything the analysis finds out
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```

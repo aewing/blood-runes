@@ -1,7 +1,7 @@
 namespace runes.js
 
 @repr(u8)
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Ord, Show)
 pub enum NodeKind {
   None
   Program
@@ -83,6 +83,74 @@ pub enum NodeKind {
   AssignPattern
   Rest
   Error
+
+  // TypeScript, only in trees that keep types, except for the few that Svelte can't erase either.
+  Parenthesized
+  TypeCast
+  AsExpression
+  SatisfiesExpression
+  NonNull
+  TypeAssertion
+  Instantiation
+  ParameterProperty
+  Decorator
+  DeclareFunction
+  DeclareMethod
+  InterfaceDeclaration
+  InterfaceBody
+  Heritage
+  TypeAlias
+  EnumDeclaration
+  EnumMember
+  ModuleDeclaration
+  ModuleBlock
+  ImportEquals
+  ExternalModule
+  ExportAssignment
+  NamespaceExport
+  TypeAnnotation
+  TypeParameters
+  TypeParameter
+  TypeArguments
+  KeywordType
+  ThisType
+  LiteralType
+  TypeReference
+  QualifiedName
+  TypeQuery
+  ImportType
+  TypeLiteral
+  PropertySignature
+  MethodSignature
+  CallSignature
+  ConstructSignature
+  IndexSignature
+  FunctionType
+  ConstructorType
+  ArrayType
+  TupleType
+  NamedTupleMember
+  OptionalType
+  RestType
+  UnionType
+  IntersectionType
+  TypeOperator
+  IndexedAccessType
+  ConditionalType
+  InferType
+  ParenthesizedType
+  MappedType
+  TypePredicate
+}
+
+/// Whether the node is in the tree only because of TypeScript.
+pub fn NodeKind.is_typescript(kind: NodeKind) -> bool {
+  kind > NodeKind.Parenthesized && kind != .Decorator
+}
+
+/// Whether it wraps an expression that means the same without it.
+pub fn NodeKind.is_type_wrapper(kind: NodeKind) -> bool {
+  kind == .AsExpression || kind == .SatisfiesExpression || kind == .NonNull || kind == .TypeAssertion
 }
 
 @repr(u8)
@@ -137,7 +205,57 @@ pub enum Op {
   ImportMeta
 }
 
-pub const FLAG_PARENTHESIZED: u16 = 1
+/// How the operator or word is written.
+pub fn Op.text(op: Op) -> str {
+  match op {
+    .None | .NewTarget | .ImportMeta => ""
+    .Add | .Plus => "+"
+    .Subtract | .Minus => "-"
+    .Multiply => "*"
+    .Divide => "/"
+    .Remainder => "%"
+    .Exponent => "**"
+    .ShiftLeft => "<<"
+    .ShiftRight => ">>"
+    .ShiftRightUnsigned => ">>>"
+    .BitAnd => "&"
+    .BitOr => "|"
+    .BitXor => "^"
+    .And => "&&"
+    .Or => "||"
+    .Coalesce => "??"
+    .Equal => "=="
+    .NotEqual => "!="
+    .StrictEqual => "==="
+    .StrictNotEqual => "!=="
+    .Less => "<"
+    .LessEqual => "<="
+    .Greater => ">"
+    .GreaterEqual => ">="
+    .In => "in"
+    .Instanceof => "instanceof"
+    .Not => "!"
+    .BitNot => "~"
+    .Typeof => "typeof"
+    .Void => "void"
+    .Delete => "delete"
+    .Increment => "++"
+    .Decrement => "--"
+    .Init => "init"
+    .Get => "get"
+    .Set => "set"
+    .Method => "method"
+    .Constructor => "constructor"
+    .Var => "var"
+    .Let => "let"
+    .Const => "const"
+    .Using => "using"
+    .AwaitUsing => "await using"
+  }
+}
+
+/// The end of the node was changed after acorn set its `loc`, which `Tree.moved` still has.
+pub const FLAG_MOVED: u16 = 1
 pub const FLAG_COMPUTED: u16 = 2
 pub const FLAG_SHORTHAND: u16 = 4
 pub const FLAG_STATIC: u16 = 8
@@ -154,12 +272,32 @@ pub const FLAG_TAIL: u16 = 512
 pub const FLAG_UNCOOKED: u16 = 1024
 pub const FLAG_DIRECTIVE: u16 = 512
 pub const FLAG_MODULE: u16 = 512
-pub const FLAG_TRAILING_COMMA: u16 = 1024
 pub const FLAG_METHOD: u16 = 1024
 pub const FLAG_DERIVED: u16 = 2048
 
 /// A node the template parser made, which has no `loc` in Svelte's own tree.
 pub const FLAG_BARE: u16 = 4096
+
+/// The node has a row in `Tree.facts`.
+pub const FLAG_FACTS: u16 = 8192
+
+/// `import type`, `export type` and the like.
+pub const FLAG_TYPE_ONLY: u16 = 16384
+
+/// `export import a = b`.
+pub const FLAG_EXPORTED: u16 = 512
+
+/// `declare global`.
+pub const FLAG_GLOBAL: u16 = 512
+
+/// `asserts x` in a type predicate.
+pub const FLAG_ASSERTS: u16 = 512
+
+/// A type member called `new`, for which acorn-typescript sets no `computed`.
+pub const FLAG_KEYWORD_NAME: u16 = 512
+
+/// `c` of a member or call that can't have a `?.`, for which acorn-typescript sets no `optional`.
+priv const NEVER_OPTIONAL: u32 = 1
 
 // `b` of an identifier the template parser made. It decides which keys the JSON has, and their order.
 priv const MADE_READ: u32 = 1
@@ -192,12 +330,153 @@ pub struct Comment {
   pub block: bool
   /// Whether the text keeps the indentation of its lines.
   pub verbatim: bool = false
+  /// Where the script around it starts. Svelte replaces what is in front of that by spaces.
+  pub script: u32 = 0
 }
 
 @derive(Eq, Show)
 pub struct Error {
   pub span: Span
   pub message: str
+}
+
+/// What TypeScript adds to nodes that JavaScript has too. Few nodes have any of it, so it is kept
+/// beside them.
+@derive(Copy, Eq)
+pub struct Fact {
+  /// The type of a name, pattern or field, or what a function returns.
+  pub annotation: u32 = NONE
+  pub type_parameters: u32 = NONE
+  /// Of a call, or of the class that a class extends.
+  pub type_arguments: u32 = NONE
+  /// A list: what a class implements or an interface extends.
+  pub heritage: u32 = 0
+  /// A list.
+  pub decorators: u32 = 0
+  pub marks: Marks = Marks {}
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Mark {
+  None
+  Public
+  Private
+  Protected
+  Static
+  Override
+  Abstract
+  Readonly
+  Declare
+  Accessor
+  Const
+  In
+  Out
+  Optional
+  Definite
+  /// Not a modifier: what follows it was found after the rest of the node.
+  Late
+}
+
+/// Modifiers in the order they were found, which is the order of the keys in the JSON.
+@derive(Copy, Eq)
+pub struct Marks {
+  priv packed: u64 = 0
+}
+
+fn Marks.of(mark: Mark) -> Marks {
+  let marks = Marks {}
+  marks.add(mark)
+  marks
+}
+
+pub fn Marks.at(marks: Marks, index: u64) -> Mark {
+  Mark.of(marks.packed >> (index * 4) & 15)
+}
+
+pub fn Marks.len(marks: Marks) -> u64 {
+  let count: u64 = 0
+  while count < 16 && marks.packed >> (count * 4) != 0 { count += 1 }
+  count
+}
+
+pub fn Marks.has(marks: Marks, mark: Mark) -> bool {
+  for i in 0..marks.len() {
+    if marks.at(i) == mark { return true }
+  }
+  false
+}
+
+fn Marks.add(mut marks: Marks, mark: Mark) {
+  let index = marks.len()
+  if index < 16 && (mark == .Late || !marks.has(mark)) { marks.packed |= mark.index() << (index * 4) }
+}
+
+/// The access modifier, or `None`.
+fn Marks.access(marks: Marks) -> Mark {
+  if marks.has(.Public) { return .Public }
+  if marks.has(.Private) { return .Private }
+  if marks.has(.Protected) { .Protected } else { .None }
+}
+
+pub fn Mark.text(mark: Mark) -> str {
+  match mark {
+    .None | .Late => ""
+    .Public => "public"
+    .Private => "private"
+    .Protected => "protected"
+    .Static => "static"
+    .Override => "override"
+    .Abstract => "abstract"
+    .Readonly => "readonly"
+    .Declare => "declare"
+    .Accessor => "accessor"
+    .Const => "const"
+    .In => "in"
+    .Out => "out"
+    .Optional => "optional"
+    .Definite => "definite"
+  }
+}
+
+/// Syntax that can't be erased.
+@derive(Copy, Eq, Show)
+pub enum Feature {
+  Enums
+  Decorators
+  AccessorFields
+  ParameterProperties
+  Namespaces
+  // Svelte says nothing about these. It prints the first three as they are, and dies of the last.
+  ImportAssignments
+  ExportAssignments
+  NamespaceExports
+  TypeCasts
+}
+
+/// The words for it in Svelte's `typescript_invalid_feature` error.
+pub fn Feature.text(feature: Feature) -> str {
+  match feature {
+    .Enums => "enums"
+    .Decorators => "decorators (related TSC proposal is not stage 4 yet)"
+    .AccessorFields => "accessor fields (related TSC proposal is not stage 4 yet)"
+    .ParameterProperties => "accessibility modifiers on constructor parameters"
+    .Namespaces => "namespaces with non-type nodes"
+    .ImportAssignments => "`import x = y`"
+    .ExportAssignments => "`export = x`"
+    .NamespaceExports => "`export as namespace`"
+    .TypeCasts => "casts like `(x: T)`"
+  }
+}
+
+/// The first such place in a parsed piece. Svelte looks for them once the whole component is parsed,
+/// in the template before the scripts.
+@derive(Copy)
+pub struct Unsupported {
+  pub feature: Feature
+  pub span: Span
+  /// The node of the piece, as the session returned it.
+  pub piece: u32
 }
 
 pub struct Tree {
@@ -207,6 +486,14 @@ pub struct Tree {
   pub numbers: Vec<f64>
   pub atoms: Atoms
   pub comments: Vec<Comment>
+  pub facts: Map<u32, Fact>
+  /// The ends that nodes had before Svelte changed them, which their `loc` keeps.
+  priv moved: Map<u32, u32>
+  /// Which nodes the comments belong to.
+  pub attached: Attached
+  /// One for each piece that has any. Empty in a tree that keeps types.
+  pub unsupported: Vec<Unsupported>
+  pub typescript: bool
   pub root: u32
 }
 
@@ -214,9 +501,14 @@ pub fn Node.has(node: Node, flag: u16) -> bool { node.flags & flag != 0 }
 
 pub fn Tree.node(tree: Tree, id: u32) -> Node { tree.nodes[id.to_u64()] }
 
-pub fn Tree.list(tree: Tree, id: u32) -> [u32] {
+/// What TypeScript adds to a node.
+pub fn Tree.fact(tree: Tree, id: u32) -> Fact { if tree.node(id).has(FLAG_FACTS) { tree.facts.lookup(id) ?? Fact {} } else { Fact {} } }
+
+pub fn Tree.list(tree: Tree, id: u32) -> [u32] { list_of(tree.extra, id) }
+
+priv fn list_of(extra: [u32], id: u32) -> [u32] {
   let start = id.to_u64()
-  tree.extra[start + 1..start + 1 + tree.extra[start].to_u64()]
+  extra[start + 1..start + 1 + extra[start].to_u64()]
 }
 
 pub fn Tree.text(tree: Tree, atom: u32) -> [u8] { tree.atoms.text(atom) }

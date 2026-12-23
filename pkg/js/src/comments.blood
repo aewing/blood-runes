@@ -1,8 +1,8 @@
 namespace runes.js
 
-// Which node each comment belongs to, by the rules of Svelte's parser.
+// Which node each comment belongs to, as `add_comments` decides it in Svelte's `acorn.js`.
 
-/// For each node, the comments right before and after it, as indexes into `Tree.comments`.
+/// For each node, the comments right before and after it, as places in `Tree.comments`.
 pub struct Attached {
   pub leading: Map<u32, Vec<u32>>
   pub trailing: Map<u32, Vec<u32>>
@@ -10,81 +10,146 @@ pub struct Attached {
 
 pub fn Attached.new() -> Attached { Attached { leading: Map.new(), trailing: Map.new() } }
 
-/// Divides the comments in front of `root` and inside it among its nodes. `root` is a program or
-/// an expression of the template.
+/// The comments that Svelte calls the node's `leadingComments`.
+pub fn Tree.leading_comments(tree: Tree, id: u32) -> Vec<u32> { tree.attached.leading.lookup(id) ?? [] }
+
+/// The same for its `trailingComments`.
+pub fn Tree.trailing_comments(tree: Tree, id: u32) -> Vec<u32> { tree.attached.trailing.lookup(id) ?? [] }
+
+/// Adds the comments of `root` and the nodes inside it to `out`. They were attached when the piece was
+/// parsed, as Svelte does it: with the types and parentheses that may be gone from the tree by now.
 pub fn Tree.attach_comments(tree: Tree, root: u32, mut out: Attached) {
-  let span = tree.node(root).span
-  if tree.comments.is_empty() || span.start == NOWHERE { return }
-  let first = std.slice.partition_point(tree.comments) { comment => comment.span.start < span.start }
-  let limit = span.start
-  while first > 0 {
-    let before = tree.comments[first - 1].span
-    if before.end > limit { break }
-    let between = tree.source[before.end.to_u64()..limit.to_u64()]
-    if !std.slice.all(between, { byte => byte == '(' || std.text.is_ascii_space(byte) }) { break }
-    limit = before.start
-    first -= 1
-  }
-  let end = std.slice.partition_point(tree.comments) { comment => comment.span.start < span.end }
-  if first == end { return }
-  let next = first
-  attach(tree, root, NONE, end, mut next, mut out)
-  for i in next..end { out.trailing.push_entry(root, i.to_u32()) }
-}
-
-priv fn attach(tree: Tree, id: u32, parent: u32, end: u64, mut next: u64, mut out: Attached) {
-  let span = tree.node(id).span
-  while next < end && tree.comments[next].span.start < span.start {
-    out.leading.push_entry(id, next.to_u32())
-    next += 1
-  }
-  if next == end { return }
+  if tree.attached.leading.is_empty() && tree.attached.trailing.is_empty() { return }
   let children: Vec<u32> = []
-  tree.children(id, mut children)
-  for child in children { attach(tree, child, id, end, mut next, mut out) }
-  if next == end || parent != NONE && tree.node(parent).span.end == span.end { return }
-  if parent != NONE && is_last_item(tree, id, parent) {
-    while next < end && tree.comments[next].span.start < tree.node(parent).span.end {
-      out.trailing.push_entry(id, next.to_u32())
-      next += 1
-    }
-    return
+  let waiting: Vec<u32> = [root]
+  while waiting.try_pop() is .Some(id) {
+    if tree.attached.leading.lookup(id) is .Some(list) { out.leading.insert(id, move list) }
+    if tree.attached.trailing.lookup(id) is .Some(list) { out.trailing.insert(id, move list) }
+    children.clear()
+    tree.children(id, mut children)
+    waiting.append_copy(children)
   }
-  let start = tree.comments[next].span.start
-  if span.end > start { return }
-  let between = tree.source[span.end.to_u64()..start.to_u64()]
-  if std.slice.all(between, { byte => byte == ',' || byte == ')' || byte == ' ' || byte == '\t' }) {
-    out.trailing.insert(id, [next.to_u32()])
-    next += 1
-  }
-}
-
-/// Whether a node is the last statement, element or property of its parent.
-priv fn is_last_item(tree: Tree, id: u32, parent: u32) -> bool {
-  let node = tree.node(parent)
-  if !(node.kind is .Program | .Block | .Array | .Object) { return false }
-  let items = tree.list(node.a)
-  items.len() > 0 && items[items.len() - 1] == id
 }
 
 /// The text of a comment. The lines of a block lose the indentation that its first line has.
 pub fn Tree.comment_text(tree: Tree, comment: Comment) -> Vec<u8> {
   let start = comment.span.start.to_u64()
-  let end = if comment.block { comment.span.end.to_u64() - 2 } else { comment.span.end.to_u64() }
+  let end = comment.span.end.to_u64()
+  // Between attributes, a block may go on to the end of the source.
+  if comment.block && end - start >= 4 && tree.source[start..end].ends_with(b"*/") { end -= 2 }
   let text = tree.source[start + 2..end]
   if !comment.block || comment.verbatim || std.bytes.find_byte_opt(text, '\n') is .None { return text.to_vec() }
   let line = start
   while line > 0 && tree.source[line - 1] != '\n' { line -= 1 }
-  let stop = line
-  while tree.source[stop] == ' ' || tree.source[stop] == '\t' { stop += 1 }
-  let indentation = tree.source[line..stop]
+  let indentation: Vec<u8> = []
+  // One space for each UTF-16 unit of what Svelte blanks out, such as `<script>`.
+  while line < comment.script.to_u64() {
+    let scalar = decode(tree.source, line)
+    indentation.push(' ')
+    if scalar.value > 0xffff { indentation.push(' ') }
+    line += scalar.width
+  }
+  while tree.source[line] is ' ' | '\t' {
+    indentation.push(tree.source[line])
+    line += 1
+  }
   let out: Vec<u8> = []
   let i = 0u64
+  let fresh = true
   while i < text.len() {
-    if (i == 0 || text[i - 1] == '\n') && text[i..].starts_with(indentation) { i += indentation.len() }
+    if fresh && text[i..].starts_with(indentation) { i += indentation.len() }
     if i == text.len() { break }
-    out.push(text[i])
-    i += 1
+    let scalar = decode(text, i)
+    out.push_bytes(text[i..i + scalar.width])
+    fresh = is_line_terminator(scalar.value)
+    i += scalar.width
   }
   out
+}
+
+@derive(Copy)
+priv struct Visit {
+  id: u32
+  parent: u32
+  /// Whether it is the last statement of a block, or the last item of an array or object.
+  last: bool = false
+  /// Whether its children are behind us.
+  done: bool = false
+}
+
+/// Gives the comments from `start` on to nodes, as `add_comments` does in Svelte's `acorn.js`.
+priv fn attach_comments(mut p: Parser, root: u32, start: u32) {
+  let waiting: Vec<u32> = []
+  for i in 0..p.comments.len() {
+    if p.comments[i].span.start >= start { waiting.push(i.to_u32()) }
+  }
+  let next = 0u64
+  let children: Vec<u32> = []
+  let visits: Vec<Visit> = [Visit { id: root, parent: NONE }]
+  while next < waiting.len() && visits.try_pop() is .Some(visit) {
+    let node = node_at(p, visit.id)
+    if visit.done {
+      let count = attach_after(mut p, visit, node, waiting.view_of()[next..])
+      next += count
+      continue
+    }
+    while next < waiting.len() && comment_start(p, waiting[next]) < node.span.start {
+      add_comment_to(mut p.attached.leading, visit.id, waiting[next])
+      next += 1
+    }
+    visits.push(Visit { done: true, ..visit })
+    children.clear()
+    add_children(p.nodes, p.extra, p.facts, visit.id, mut children)
+    let last = if node.kind is .Block | .Program | .Array | .Object { last_item(p, node.a) } else { NONE }
+    for i in 0..children.len() {
+      let id = children[children.len() - 1 - i]
+      visits.push(Visit { id, parent: visit.id, last: id == last })
+    }
+  }
+  // What is left stands behind the piece, or in a program without statements.
+  let node = node_at(p, root)
+  if next < waiting.len() && (node.kind == .Program || comment_start(p, waiting[next]) >= node.span.end) {
+    for i in next..waiting.len() { add_comment_to(mut p.attached.trailing, root, waiting[i]) }
+  }
+}
+
+/// Gives a node the comments behind it, and says how many it took.
+priv fn attach_after(mut p: Parser, visit: Visit, node: Node, waiting: [u32]) -> u64 {
+  let end = if visit.parent == NONE { NOWHERE } else { node_at(p, visit.parent).span.end }
+  if node.span.end == end { return 0 }
+  if visit.last {
+    let count = 0u64
+    while count < waiting.len() && comment_start(p, waiting[count]) < end {
+      add_comment_to(mut p.attached.trailing, visit.id, waiting[count])
+      count += 1
+    }
+    return count
+  }
+  let start = comment_start(p, waiting[0])
+  if node.span.end > start { return 0 }
+  let between = p.source.view_of()[node.span.end.to_u64()..start.to_u64()]
+  if !between.all({ byte => byte is ',' | ')' | ' ' | '\t' }) { return 0 }
+  p.attached.trailing.insert(visit.id, [waiting[0]])
+  1
+}
+
+priv fn comment_start(p: Parser, comment: u32) -> u32 { p.comments[comment.to_u64()].span.start }
+
+priv fn last_item(p: Parser, list: u32) -> u32 {
+  let count = list_length(p, list)
+  if count == 0 { NONE } else { list_item(p, list, count - 1) }
+}
+
+priv fn add_comment_to(mut lists: Map<u32, Vec<u32>>, id: u32, comment: u32) {
+  let list = lists.lookup(id) ?? []
+  list.push(comment)
+  lists.insert(id, move list)
+}
+
+/// Gives a node the comments of two others.
+priv fn join_comments(mut lists: Map<u32, Vec<u32>>, id: u32, first: u32, second: u32) {
+  if lists.is_empty() { return }
+  let list = lists.lookup(first) ?? []
+  list.append_copy(lists.lookup(second) ?? [])
+  if !list.is_empty() { lists.insert(id, move list) }
 }

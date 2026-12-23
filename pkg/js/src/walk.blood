@@ -2,79 +2,170 @@ namespace runes.js
 
 /// Adds the children of a node to `out`, in the order in which Svelte's walker visits them. That is
 /// the order in which acorn sets the properties, and it decides which error comes first.
-pub fn Tree.children(tree: Tree, id: u32, mut out: Vec<u32>) {
-  let node = tree.node(id)
+pub fn Tree.children(tree: Tree, id: u32, mut out: Vec<u32>) { add_children(tree.nodes, tree.extra, tree.facts, id, mut out) }
+
+priv fn add_children(nodes: [Node], extra: [u32], facts: Map<u32, Fact>, id: u32, mut out: Vec<u32>) {
+  let node = nodes[id.to_u64()]
+  let fact = if node.has(FLAG_FACTS) { facts.lookup(id) ?? Fact {} } else { Fact {} }
+  let late = fact.marks.has(.Late)
   match node.kind {
-    .None | .Error | .Empty | .Debugger | .This | .Super | .MetaProperty | .TemplateElement => {}
-    .Null | .Boolean | .Number | .String | .BigInt | .Regex | .Identifier | .PrivateName => {}
-    .Program | .Block | .ClassBody | .StaticBlock | .VariableDeclaration | .Array | .ArrayPattern | .Object | .ObjectPattern | .Sequence
-      => add_children(tree, node.a, mut out)
-    .ExpressionStatement | .Return | .Throw | .Spread | .Rest | .Await | .Yield | .Unary | .Update | .Chain | .Continue | .Break
-      | .ImportDefault | .ImportNamespace | .ExportDefault => add_child(node.a, mut out)
-    .If | .Conditional | .ForIn | .ForOf | .Try | .ClassDeclaration | .ClassExpression => {
+    .None | .Error | .Empty | .Debugger | .This | .Super | .MetaProperty | .TemplateElement | .PrivateName => {}
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex | .KeywordType | .ThisType => {}
+    .Identifier => add_child(fact.annotation, mut out)
+    .Program | .Block | .ClassBody | .StaticBlock | .VariableDeclaration | .Array | .Object | .Sequence | .ModuleBlock | .InterfaceBody
+      | .TypeParameters | .TypeArguments | .TypeLiteral | .TupleType | .UnionType | .IntersectionType => add_items(extra, node.a, mut out)
+    .ArrayPattern | .ObjectPattern => {
+      add_items(extra, node.a, mut out)
+      add_child(fact.annotation, mut out)
+    }
+    .ExpressionStatement | .Return | .Throw | .Spread | .Await | .Yield | .Unary | .Update | .Chain | .Continue | .Break
+      | .ImportDefault | .ImportNamespace | .ExportDefault | .Parenthesized | .NonNull | .Decorator | .ExternalModule
+      | .ExportAssignment | .NamespaceExport | .TypeAnnotation | .LiteralType | .ArrayType | .OptionalType | .RestType
+      | .TypeOperator | .InferType | .ParenthesizedType | .ParameterProperty => add_child(node.a, mut out)
+    .Rest => {
+      add_child(node.a, mut out)
+      add_child(fact.annotation, mut out)
+    }
+    .If | .Conditional | .ForIn | .ForOf | .Try | .ImportType | .MappedType => {
       add_child(node.a, mut out)
       add_child(node.b, mut out)
       add_child(node.c, mut out)
     }
     .For => {
-      add_children(tree, node.a, mut out)
+      add_items(extra, node.a, mut out)
       add_child(node.c, mut out)
     }
-    .While | .DoWhile | .With | .CatchClause | .Declarator | .ImportSpecifier | .ImportAttribute | .TaggedTemplate
-      | .Property | .Method | .Field | .Binary | .Logical | .Assign | .AssignPattern | .Member | .Index | .ImportCall => {
+    .While | .DoWhile | .With | .CatchClause | .Declarator | .ImportSpecifier | .ImportAttribute | .Binary | .Logical | .Assign
+      | .AssignPattern | .Property | .Member | .Index | .ImportCall | .TypeCast | .AsExpression | .SatisfiesExpression
+      | .Instantiation | .Heritage | .EnumMember | .ModuleDeclaration | .ImportEquals | .TypeReference | .QualifiedName | .TypeQuery
+      | .NamedTupleMember | .IndexedAccessType | .TypePredicate => {
       add_child(node.a, mut out)
       if node.b != node.a { add_child(node.b, mut out) }
+      if node.kind == .AssignPattern { add_child(fact.annotation, mut out) }
     }
-    // In `export { a }` both names are one node for Svelte, which visits it twice. Here they are two.
+    .TypeAssertion => {
+      add_child(node.b, mut out)
+      add_child(node.a, mut out)
+    }
+    // Its name is only text.
+    .TypeParameter => {
+      add_child(node.b, mut out)
+      add_child(node.c, mut out)
+    }
+    .ConditionalType => {
+      add_child(node.a, mut out)
+      add_child(node.b, mut out)
+      add_items(extra, node.c, mut out)
+    }
+    // In `export { a }` both names are one node, which Svelte visits twice.
     .ExportSpecifier => {
       add_child(node.a, mut out)
-      add_child(if tree.node(node.b).span == tree.node(node.a).span { node.a } else { node.b }, mut out)
+      add_child(node.b, mut out)
     }
     .Labeled => {
       add_child(node.b, mut out)
       add_child(node.a, mut out)
     }
-    .Switch | .Call | .New => {
+    .Switch | .Call | .TaggedTemplate => {
       add_child(node.a, mut out)
-      add_children(tree, node.b, mut out)
+      if node.kind == .TaggedTemplate { add_child(node.b, mut out) } else { add_items(extra, node.b, mut out) }
+      add_child(fact.type_arguments, mut out)
+    }
+    .New => {
+      add_child(node.a, mut out)
+      add_child(fact.type_arguments, mut out)
+      add_items(extra, node.b, mut out)
     }
     .SwitchCase => {
-      add_children(tree, node.b, mut out)
+      add_items(extra, node.b, mut out)
       add_child(node.a, mut out)
     }
-    .FunctionDeclaration | .FunctionExpression | .Arrow => {
+    .Method | .Field => {
       add_child(node.a, mut out)
-      add_children(tree, node.b, mut out)
+      add_child(fact.type_parameters, mut out)
+      add_child(fact.annotation, mut out)
+      add_child(node.b, mut out)
+    }
+    .PropertySignature => {
+      add_child(node.a, mut out)
+      add_child(fact.annotation, mut out)
+    }
+    .FunctionDeclaration | .FunctionExpression | .DeclareFunction | .DeclareMethod => {
+      add_child(node.a, mut out)
+      if !late { add_child(fact.type_parameters, mut out) }
+      add_items(extra, node.b, mut out)
+      add_child(fact.annotation, mut out)
+      add_child(node.c, mut out)
+      if late { add_child(fact.type_parameters, mut out) }
+    }
+    // The return type is found before the arrow, and so before the parameters are known as such, except
+    // in `async <T>() => x`.
+    .Arrow => {
+      let generic = fact.type_parameters != NONE && !late
+      add_child(if generic { fact.type_parameters } else { fact.annotation }, mut out)
+      add_items(extra, node.b, mut out)
+      if generic { add_child(fact.annotation, mut out) }
+      add_child(node.c, mut out)
+      if late { add_child(fact.type_parameters, mut out) }
+    }
+    .FunctionType | .ConstructorType | .CallSignature | .ConstructSignature | .MethodSignature => {
+      add_child(node.a, mut out)
+      add_child(fact.type_parameters, mut out)
+      add_items(extra, node.b, mut out)
       add_child(node.c, mut out)
     }
-    .Import | .ExportAll => {
-      if node.kind == .Import { add_children(tree, node.a, mut out) } else { add_child(node.a, mut out) }
+    .IndexSignature => {
+      add_child(node.a, mut out)
+      add_child(fact.annotation, mut out)
+    }
+    .ClassDeclaration | .ClassExpression => {
+      add_items(extra, fact.decorators, mut out)
+      add_child(node.a, mut out)
+      add_child(fact.type_parameters, mut out)
       add_child(node.b, mut out)
-      add_children(tree, node.c, mut out)
+      add_child(fact.type_arguments, mut out)
+      add_items(extra, fact.heritage, mut out)
+      add_child(node.c, mut out)
+    }
+    .InterfaceDeclaration | .TypeAlias => {
+      add_child(node.a, mut out)
+      add_child(fact.type_parameters, mut out)
+      add_items(extra, fact.heritage, mut out)
+      add_child(node.b, mut out)
+    }
+    .EnumDeclaration => {
+      add_child(node.a, mut out)
+      add_items(extra, node.b, mut out)
+    }
+    .Import | .ExportAll => {
+      if node.kind == .Import { add_items(extra, node.a, mut out) } else { add_child(node.a, mut out) }
+      add_child(node.b, mut out)
+      add_items(extra, node.c, mut out)
     }
     .ExportNamed => {
       add_child(node.a, mut out)
-      add_children(tree, node.b, mut out)
+      add_items(extra, node.b, mut out)
       if node.c != NONE {
-        let from = tree.list(node.c)
+        let from = list_of(extra, node.c)
         add_child(from[0], mut out)
-        add_children(tree, from[1], mut out)
+        add_items(extra, from[1], mut out)
       }
     }
     .Template => {
-      add_children(tree, node.b, mut out)
-      add_children(tree, node.a, mut out)
+      add_items(extra, node.b, mut out)
+      add_items(extra, node.a, mut out)
     }
   }
+  if !(node.kind is .ClassDeclaration | .ClassExpression) { add_items(extra, fact.decorators, mut out) }
 }
 
 priv fn add_child(id: u32, mut out: Vec<u32>) {
   if id != NONE { out.push(id) }
 }
 
-priv fn add_children(tree: Tree, list: u32, mut out: Vec<u32>) {
+priv fn add_items(extra: [u32], list: u32, mut out: Vec<u32>) {
   if list == NONE { return }
-  for id in tree.list(list) { add_child(id, mut out) }
+  for id in list_of(extra, list) { add_child(id, mut out) }
 }
 
 /// Whether an identifier is read or written as a variable by its parent, and is not just a name, as

@@ -1,67 +1,49 @@
 namespace runes.js
 
+// A port of acorn's parser, and of acorn-typescript when `typescript` is on. Functions follow theirs
+// in name and order of work, because the first error has to have the same message and position.
+
 @derive(Copy, Eq)
 pub enum SourceKind { Script, Module }
+
+/// What becomes of TypeScript syntax. `Erase` gives the tree Svelte compiles, without types. `Keep`
+/// gives the one that `parse()` hands to users.
+@derive(Copy, Eq, Show)
+pub enum Types { Erase, Keep }
 
 pub struct Options {
   pub kind: SourceKind = SourceKind.Script
   pub typescript: bool = false
-  pub jsx: bool = false
+  pub types: Types = Types.Erase
   /// `using` declarations, which Svelte's parser does not know yet.
   pub explicit_resources: bool = false
   pub strict: bool = false
-  pub new_target: bool = false
-  pub super_property: bool = false
-  pub super_call: bool = false
-  pub field_initializer: bool = false
-  pub private_names: Vec<str> = []
 }
 
 pub struct Output {
   pub tree: Tree
+  /// At most one: parsing stops at the first error.
   pub errors: Vec<Error>
 }
 
+/// Says that parsing failed. The parser holds the error itself.
 @derive(Copy)
 priv struct Bail {}
 
 priv const PADDING: u64 = 4
 priv const MAX_DEPTH: u32 = 1000
+/// How many nodes may be inside each other. What comes after the parser needs stack for each of them.
+priv const MAX_HEIGHT: u32 = 1500
+/// The number of links that a chain such as `a + b + c` or `a.b.c` needs to matter for that.
+priv const MANY_LINKS: u32 = 500
 priv const NO_POSITION: u32 = 0xffff_ffff
-
-@derive(Copy)
-priv struct Context {
-  strict: bool = false
-  module: bool = false
-  function: bool = false
-  generator: bool = false
-  asynchronous: bool = false
-  new_target: bool = false
-  super_property: bool = false
-  super_call: bool = false
-  field_initializer: bool = false
-  static_block: bool = false
-}
-
-@derive(Copy)
-priv struct Cover {
-  shorthand: u32 = NO_POSITION
-  prototype: u32 = NO_POSITION
-}
-
-@derive(Copy)
-priv struct Scope {
-  id: u32
-  function: bool
-  module: bool = false
-  body: bool = false
-}
 
 @derive(Copy, Eq)
 priv enum LabelKind { Plain, Loop, Switch }
 
 @derive(Copy)
 priv struct Label {
+  /// `ATOM_EMPTY` for the loop or `switch` itself.
   atom: u32
   kind: LabelKind
   start: u32
@@ -70,289 +52,347 @@ priv struct Label {
 @derive(Copy)
 priv struct NameUse {
   atom: u32
-  span: Span
+  start: u32
 }
 
-priv struct PrivateScope {
-  declared: Map<u32, u8>
-  used: Vec<NameUse>
+/// Everything about where the parser is, apart from the lists it has filled. It is copied to try
+/// something and to look ahead.
+@derive(Copy)
+priv struct State {
+  position: u64 = 0
+  token: Token
+  /// The start of the token being read.
+  start: u32 = 0
+  /// Whether there was a line break in front of it.
+  newline: bool = false
+  last_start: u32 = 0
+  last_end: u32 = 0
+  context: u32 = 0
+  expression_allowed: bool = true
+  /// Whether the last word had an escape in it.
+  escaped: bool = false
+  strict: bool = false
+  /// The first label of the function.
+  label_base: u32 = 0
+  /// Where an arrow function may start.
+  arrow_at: u32 = NO_POSITION
+  arrow_in_for_await: bool = false
+  /// The last `yield`, `await` and name `await` in what may be parameters, or 0.
+  yield_at: u32 = 0
+  await_at: u32 = 0
+  await_name_at: u32 = 0
+  depth: u32 = 0
+
+  // TypeScript
+  lookahead: bool = false
+  in_type: bool = false
+  ambient: bool = false
+  abstract_class: bool = false
+  /// Inside the `extends` part of a conditional type.
+  no_conditional_types: bool = false
+  arrow_parameters: bool = false
+  type_only: bool = false
 }
 
 priv struct Parser {
   source: Vec<u8>
   length: u64
-  position: u64
-  token: Token
-  previous_end: u32
+  module: bool
   typescript: bool
-  jsx: bool
+  types: Types
   explicit_resources: bool
+  /// Whether this is a component, whose scripts may export names they don't declare.
   component: bool = false
+  /// Whether this is the expression of an `{#each}` block, which ends before an `as` that has no type after it.
+  each: bool = false
+  preserve_parens: bool = false
+  /// How often a node was put around the one before it without `descend`.
+  links: u32 = 0
+  in_template: bool = false
+  /// Where the `<script>` being read starts, or 0.
+  script: u32 = 0
+  state: State
+  error: Option<Error> = Option.None
+  contexts: Vec<ContextLink> = []
+  nodes: Vec<Node> = []
+  extra: Vec<u32> = [0]
+  pending: Vec<u32> = []
+  numbers: Vec<f64> = []
+  atoms: Atoms
+  comments: Vec<Comment> = []
+  scratch: Vec<u8> = []
+  scopes: Vec<Scope> = []
+  scope_count: u32 = 0
+  bindings: Map<u64, u8>
+  /// Bindings to put back, kept while something is being tried.
+  undo: Vec<Undo> = []
+  trying: u32 = 0
+  labels: Vec<Label> = []
+  classes: Vec<ClassNames> = []
+  private_names: Vec<PrivateName> = []
+  private_uses: Vec<NameUse> = []
+  exports: Set<u32>
+  missing_exports: Vec<NameUse> = []
+  facts: Map<u32, Fact>
+  moved: Map<u32, u32>
+  /// The parameter names seen so far, to find one that is there twice.
+  clashes: Vec<u32> = []
+  decorators: Vec<u32> = []
+  decorator_base: u64 = 0
+  imports: Vec<u32> = []
+  import_base: u64 = 0
+  attached: Attached
+  unsupported: Vec<Unsupported> = []
   saw_typescript: bool = false
   saw_type_cast: bool = false
-  context: Context
-  cover: Cover
-  yield_at: u32
-  await_at: u32
-  await_name_at: u32
-  arrow_at: u32
-  label_base: u64
-  depth: u32
-  halted: bool
-  scope_count: u32
-  nodes: Vec<Node>
-  extra: Vec<u32>
-  pending: Vec<u32>
-  numbers: Vec<f64>
-  atoms: Atoms
-  comments: Vec<Comment>
-  errors: Vec<Error>
-  scratch: Vec<u8>
-  scopes: Vec<Scope>
-  bindings: Map<u64, u8>
-  labels: Vec<Label>
-  private_scopes: Vec<PrivateScope>
-  exports: Map<u32, bool>
-  unresolved_exports: Vec<NameUse>
-}
-
-priv struct Checkpoint {
-  position: u64
-  token: Token
-  previous_end: u32
-  nodes: u64
-  extra: u64
-  pending: u64
-  errors: u64
-  depth: u32
-  context: Context
-  cover: Cover
-  yield_at: u32
-  await_at: u32
-  await_name_at: u32
 }
 
 pub fn parse(source: str, options: Options) -> Output { parse_bytes(source, options) }
 
 pub fn parse_bytes(source: [u8], options: Options) -> Output {
   let p = new_parser(source, options)
-  let root = parse_program(mut p)
-  let Parser { source, length, nodes, extra, numbers, atoms, comments, errors, .. } = move p
+  start_at(mut p, 0)
+  let root = try { parse_file(mut p)? } catch { Bail {} => NONE }
+  let Parser { source, length, nodes, extra, numbers, atoms, comments, error, facts, moved, attached, unsupported, typescript, .. } = move p
   source.truncate(length)
-  errors.sort_by { a, b => a.span.start.cmp(b.span.start) }
-  Output {
-    tree: Tree { source, nodes, extra, numbers, atoms, comments, root },
-    errors,
-  }
+  let errors: Vec<Error> = []
+  if move error is .Some(e) { errors.push(move e) }
+  Output { tree: Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, attached, unsupported, typescript, root }, errors }
+}
+
+priv fn parse_file(mut p: Parser) -> u32 fails { Bail } {
+  if p.source[0] == '#' && p.source[1] == '!' { skip_line_comment(mut p, 2) }
+  read_next(mut p)?
+  let root = parse_top_level(mut p, 0)?
+  finish_piece(mut p, root, 0, 0)?
+  finish_types(mut p, root, 0, NOWHERE)
+  root
 }
 
 priv fn new_parser(source: [u8], options: Options) -> Parser {
-  let module = options.kind == .Module
   let bytes = Vec.with_capacity<u8>(source.len() + PADDING)
   bytes.push_bytes(source)
   for _ in 0..PADDING { bytes.push(0) }
   let p = Parser {
     source: bytes,
     length: source.len(),
-    position: 0,
-    token: Token { kind: .End, start: 0, end: 0 },
-    previous_end: 0,
+    module: options.kind == .Module,
     typescript: options.typescript,
-    jsx: options.jsx,
+    types: options.types,
     explicit_resources: options.explicit_resources,
-    context: Context {
-      strict: module || options.strict,
-      module,
-      asynchronous: module,
-      new_target: options.new_target,
-      super_property: options.super_property,
-      super_call: options.super_call,
-      field_initializer: options.field_initializer,
-    },
-    cover: Cover {},
-    yield_at: NO_POSITION,
-    await_at: NO_POSITION,
-    await_name_at: NO_POSITION,
-    arrow_at: NO_POSITION,
-    label_base: 0,
-    depth: 0,
-    halted: false,
-    scope_count: 0,
+    state: State { token: Token { kind: .End, start: 0, end: 0 }, strict: options.strict },
     nodes: Vec.with_capacity<Node>(source.len() / 8 + 16),
-    extra: [0],
-    pending: [],
-    numbers: [],
     atoms: Atoms.new(),
-    comments: [],
-    errors: [],
-    scratch: [],
-    scopes: [],
     bindings: Map.new(),
-    labels: [],
-    private_scopes: [],
-    exports: Map.new(),
-    unresolved_exports: [],
+    exports: Set.new(),
+    facts: Map.new(),
+    moved: Map.new(),
+    attached: Attached.new(),
   }
   p.nodes.push(Node { kind: .None, span: Span { start: 0, end: 0 } })
-  if options.private_names.len() > 0 {
-    let declared: Map<u32, u8> = Map.new()
-    for name in options.private_names {
-      declared.insert(p.atoms.intern(name), PRIVATE_OTHER)
-    }
-    p.private_scopes.push(PrivateScope { declared, used: [] })
-  }
   p
 }
 
-priv fn checkpoint(p: Parser) -> Checkpoint {
+/// Makes the parser as good as new for a piece that starts here. The tree so far stays.
+priv fn start_at(mut p: Parser, start: u32) {
+  p.state = State {
+    token: Token { kind: .End, start, end: start },
+    position: start.to_u64(),
+    start,
+    last_start: start,
+    last_end: start,
+    strict: p.module || p.state.strict,
+  }
+  p.contexts.clear()
+  start_context(mut p, .StatementBrace)
+  if !p.state.strict { p.state.strict = strict_directive(p, start.to_u64()) }
+  p.error = .None
+  p.in_template = false
+  p.pending.clear()
+  p.scopes.clear()
+  p.bindings.clear()
+  p.undo.clear()
+  p.trying = 0
+  p.labels.clear()
+  p.classes.clear()
+  p.private_names.clear()
+  p.private_uses.clear()
+  p.exports.clear()
+  p.missing_exports.clear()
+  p.decorators.clear()
+  p.decorator_base = 0
+  p.imports.clear()
+  p.import_base = 0
+  enter_scope(mut p, SCOPE_TOP)
+}
+
+// Errors
+
+priv fn raise(mut p: Parser, at: u32, move message: str) -> Bail {
+  p.error = .Some(Error { span: Span { start: at, end: at }, message })
+  Bail {}
+}
+
+priv fn unexpected(mut p: Parser) -> Bail { unexpected_at(mut p, p.state.token.start) }
+
+priv fn unexpected_at(mut p: Parser, at: u32) -> Bail { raise(mut p, at, "Unexpected token") }
+
+/// Counts a level of nesting. acorn runs out of stack at some depth too, but a much deeper one.
+priv fn descend(mut p: Parser) fails { Bail } {
+  p.state.depth += 1
+  if p.state.depth > MAX_DEPTH { fail raise(mut p, p.state.token.start, "source is nested too deeply") }
+}
+
+// Trying
+
+@derive(Copy)
+priv struct Checkpoint {
+  state: State
+  nodes: u64
+  extra: u64
+  pending: u64
+  numbers: u64
+  comments: u64
+  contexts: u64
+  scopes: u64
+  undo: u64
+  labels: u64
+  classes: u64
+  private_names: u64
+  private_uses: u64
+  missing_exports: u64
+  decorators: u64
+  decorator_base: u64
+  imports: u64
+  import_base: u64
+}
+
+/// Remembers the place, to come back to if what follows turns out to be something else. Every call
+/// needs a `commit` or a `rollback`.
+priv fn checkpoint(mut p: Parser) -> Checkpoint {
+  p.trying += 1
   Checkpoint {
-    position: p.position,
-    token: p.token,
-    previous_end: p.previous_end,
+    state: p.state,
     nodes: p.nodes.len(),
     extra: p.extra.len(),
     pending: p.pending.len(),
-    errors: p.errors.len(),
-    depth: p.depth,
-    context: p.context,
-    cover: p.cover,
-    yield_at: p.yield_at,
-    await_at: p.await_at,
-    await_name_at: p.await_name_at,
+    numbers: p.numbers.len(),
+    comments: p.comments.len(),
+    contexts: p.contexts.len(),
+    scopes: p.scopes.len(),
+    undo: p.undo.len(),
+    labels: p.labels.len(),
+    classes: p.classes.len(),
+    private_names: p.private_names.len(),
+    private_uses: p.private_uses.len(),
+    missing_exports: p.missing_exports.len(),
+    decorators: p.decorators.len(),
+    decorator_base: p.decorator_base,
+    imports: p.imports.len(),
+    import_base: p.import_base,
   }
 }
 
-priv fn restore(mut p: Parser, saved: Checkpoint) {
-  p.position = saved.position
-  p.token = saved.token
-  p.previous_end = saved.previous_end
+priv fn commit(mut p: Parser) {
+  p.trying -= 1
+  if p.trying == 0 { p.undo.clear() }
+}
+
+/// Goes back, and takes the error that ended the attempt out of the parser.
+priv fn rollback(mut p: Parser, saved: Checkpoint) -> Option<Error> {
+  p.state = saved.state
   p.nodes.truncate(saved.nodes)
   p.extra.truncate(saved.extra)
   p.pending.truncate(saved.pending)
-  p.errors.truncate(saved.errors)
-  p.depth = saved.depth
-  p.context = saved.context
-  p.cover = saved.cover
-  p.yield_at = saved.yield_at
-  p.await_at = saved.await_at
-  p.await_name_at = saved.await_name_at
-}
-
-priv fn report(mut p: Parser, start: u32, end: u32, move message: str) {
-  if p.halted { return }
-  p.errors.push(Error { span: Span { start, end }, message })
-}
-
-priv fn report_node(mut p: Parser, id: u32, move message: str) {
-  let span = p.nodes[id.to_u64()].span
-  report(mut p, span.start, span.end, move message)
-}
-
-priv fn report_token(mut p: Parser, move message: str) {
-  let token = p.token
-  report(mut p, token.start, token.end, move message)
-}
-
-priv fn describe_token(p: Parser) -> str {
-  match p.token.kind {
-    .Identifier | .EscapedKeyword => {
-      let text = std.text.from_utf8_lossy(p.source.view_of()[p.token.start.to_u64()..p.token.end.to_u64()])
-      "`$text`"
-    }
-    _ => p.token.kind.describe()
+  p.numbers.truncate(saved.numbers)
+  p.comments.truncate(saved.comments)
+  p.contexts.truncate(saved.contexts)
+  p.scopes.truncate(saved.scopes)
+  while p.undo.len() > saved.undo {
+    let last = p.undo[p.undo.len() - 1]
+    p.undo.truncate(p.undo.len() - 1)
+    p.bindings.insert(last.key, last.bits)
   }
+  p.labels.truncate(saved.labels)
+  p.classes.truncate(saved.classes)
+  p.private_names.truncate(saved.private_names)
+  p.private_uses.truncate(saved.private_uses)
+  p.missing_exports.truncate(saved.missing_exports)
+  p.decorators.truncate(saved.decorators)
+  p.decorator_base = saved.decorator_base
+  p.imports.truncate(saved.imports)
+  p.import_base = saved.import_base
+  p.trying -= 1
+  std.mem.replace(mut p.error, .None)
 }
 
-priv fn unexpected(mut p: Parser) {
-  let found = describe_token(p)
-  report_token(mut p, "unexpected $found")
-}
+// Tokens
 
-priv fn halt(mut p: Parser) {
-  p.halted = true
-  p.position = p.length
-  p.token = Token { kind: .End, start: p.length.to_u32(), end: p.length.to_u32() }
-}
+priv fn at(p: Parser, kind: TokenKind) -> bool { p.state.token.kind == kind }
 
-priv fn descend(mut p: Parser) fails { Bail } {
-  p.depth += 1
-  if p.depth > MAX_DEPTH {
-    report_token(mut p, "source is nested too deeply")
-    halt(mut p)
-    fail Bail {}
-  }
-}
-
-priv fn at(p: Parser, kind: TokenKind) -> bool { p.token.kind == kind }
-
+/// Whether the token is this word, written without an escape. The words that TypeScript gives a kind
+/// of their own never match.
 priv fn at_name(p: Parser, atom: u32) -> bool {
-  p.token.kind == .Identifier && p.token.atom == atom && p.token.flags & TOKEN_ESCAPED == 0
+  p.state.token.kind == .Name && p.state.token.atom == atom && !p.state.token.has(TOKEN_ESCAPED)
 }
 
-priv fn newline_before(p: Parser) -> bool { p.token.flags & TOKEN_NEWLINE != 0 }
+/// The same for a word that has its own kind in TypeScript.
+priv fn at_word(p: Parser, kind: TokenKind) -> bool { p.state.token.kind == kind && !p.state.token.has(TOKEN_ESCAPED) }
 
-priv fn advance(mut p: Parser) fails { Bail } {
-  p.previous_end = p.token.end
-  scan(mut p)?
-}
+priv fn newline_before(p: Parser) -> bool { p.state.token.has(TOKEN_NEWLINE) }
 
 priv fn eat(mut p: Parser, kind: TokenKind) -> bool fails { Bail } {
-  if p.token.kind != kind { return false }
-  advance(mut p)?
+  if p.state.token.kind != kind { return false }
+  next(mut p)?
   true
 }
 
 priv fn eat_name(mut p: Parser, atom: u32) -> bool fails { Bail } {
   if !at_name(p, atom) { return false }
-  advance(mut p)?
+  next(mut p)?
   true
 }
 
 priv fn expect(mut p: Parser, kind: TokenKind) fails { Bail } {
-  if p.token.kind != kind {
-    let wanted = kind.describe()
-    let found = describe_token(p)
-    report_token(mut p, "expected $wanted, found $found")
-    fail Bail {}
-  }
-  advance(mut p)?
+  if !eat(mut p, kind)? { fail unexpected(mut p) }
 }
 
 priv fn expect_name(mut p: Parser, atom: u32) fails { Bail } {
-  if !eat_name(mut p, atom)? {
-    let wanted = std.text.from_utf8_lossy(p.atoms.text(atom))
-    let found = describe_token(p)
-    report_token(mut p, "expected `$wanted`, found $found")
-    fail Bail {}
-  }
+  if !eat_name(mut p, atom)? { fail unexpected(mut p) }
 }
 
-priv fn can_insert_semicolon(p: Parser) -> bool {
-  p.token.kind == .End || p.token.kind == .RightBrace || newline_before(p)
-}
+priv fn can_insert_semicolon(p: Parser) -> bool { at(p, .End) || at(p, .RightBrace) || newline_before(p) }
 
 priv fn semicolon(mut p: Parser) fails { Bail } {
-  if eat(mut p, .Semicolon)? || can_insert_semicolon(p) { return }
-  let found = describe_token(p)
-  report_token(mut p, "expected `;`, found $found")
-  fail Bail {}
+  if !eat(mut p, .Semicolon)? && !can_insert_semicolon(p) { fail unexpected(mut p) }
 }
 
-priv fn peek(mut p: Parser) -> Token {
-  let position = p.position
-  let token = p.token
-  let errors = p.errors.len()
-  let peeked = try {
-    scan(mut p)?
-    p.token
-  } catch {
-    Bail {} => Token { kind: .End, start: token.end, end: token.end }
-  }
-  p.errors.truncate(errors)
-  p.position = position
-  p.token = token
-  peeked
+/// The token `count` places further on. Nothing changes, and comments on the way are left for later.
+priv fn lookahead(mut p: Parser, count: u64) -> Token fails { Bail } {
+  let saved = p.state
+  let contexts = p.contexts.len()
+  start_context(mut p, current_context(p))
+  p.state.lookahead = true
+  for _ in 0..count { read_next(mut p)? }
+  let token = p.state.token
+  p.state = saved
+  p.contexts.truncate(contexts)
+  token
 }
+
+// Text
+
+priv fn atom_text(p: Parser, atom: u32) -> str { std.text.from_utf8_lossy(p.atoms.text(atom)) }
+
+/// Whether this word stands at a position, not as the start of a longer one.
+priv fn word_at(p: Parser, start: u64, word: str) -> bool {
+  let end = start + word.len()
+  end <= p.length && p.source.view_of()[start..end].eq(word) && !(end < p.length && is_identifier_part(decode(p.source, end).value))
+}
+
+// Nodes
+
+priv fn node_at(p: Parser, id: u32) -> Node { p.nodes[id.to_u64()] }
 
 priv fn push_node(mut p: Parser, node: Node) -> u32 {
   let id = p.nodes.len().to_u32()
@@ -360,7 +400,8 @@ priv fn push_node(mut p: Parser, node: Node) -> u32 {
   id
 }
 
-priv fn since(p: Parser, start: u32) -> Span { Span { start, end: p.previous_end } }
+/// From a start to the end of the last token.
+priv fn since(p: Parser, start: u32) -> Span { Span { start, end: p.state.last_end } }
 
 priv fn take_list(mut p: Parser, mark: u64) -> u32 {
   let count = p.pending.len() - mark
@@ -375,5 +416,3 @@ priv fn take_list(mut p: Parser, mark: u64) -> u32 {
 priv fn list_length(p: Parser, list: u32) -> u64 { p.extra[list.to_u64()].to_u64() }
 
 priv fn list_item(p: Parser, list: u32, index: u64) -> u32 { p.extra[list.to_u64() + 1 + index] }
-
-priv fn node_at(p: Parser, id: u32) -> Node { p.nodes[id.to_u64()] }

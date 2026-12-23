@@ -1,215 +1,209 @@
 namespace runes.js
 
-@derive(Copy)
-priv struct Frame {
-  context: Context
-  positions: Positions
-  label_base: u64
+/// What a function stands for, which decides how it is named.
+@derive(Copy, Eq)
+priv enum FunctionPlace {
+  Expression
+  Statement
+  /// The body of an `if` or a label, where nothing is declared.
+  Hanging
+  /// `export default`, where the name may be missing.
+  Default
 }
 
-priv fn enter_function(mut p: Parser, context: Context) -> Frame {
-  let frame = Frame { context: p.context, positions: take_positions(mut p), label_base: p.label_base }
-  p.context = context
-  p.label_base = p.labels.len()
-  enter_scope(mut p, true)
-  frame
-}
-
-priv fn leave_function(mut p: Parser, frame: Frame) {
-  exit_scope(mut p)
-  p.labels.truncate(p.label_base)
-  p.label_base = frame.label_base
-  p.context = frame.context
-  put_positions(mut p, frame.positions)
-}
-
-priv fn function_context(p: Parser, generator: bool, asynchronous: bool) -> Context {
-  Context {
-    strict: p.context.strict,
-    module: p.context.module,
-    function: true,
-    generator,
-    asynchronous,
-    new_target: true,
-  }
-}
-
-priv fn function_flags(generator: bool, asynchronous: bool) -> u16 {
-  (if generator { FLAG_GENERATOR } else { 0 }) | (if asynchronous { FLAG_ASYNC } else { 0 })
-}
-
-priv fn parse_function_expression(mut p: Parser, start: u32, asynchronous: bool) -> u32 fails { Bail } {
-  advance(mut p)?
+/// Reads a function whose `function` word is behind us.
+priv fn parse_function(mut p: Parser, start: u32, place: FunctionPlace, asynchronous: bool, for_init: ForInit) -> u32 fails { Bail } {
+  if at(p, .Star) && place == .Hanging { fail unexpected(mut p) }
   let generator = eat(mut p, .Star)?
-  let context = function_context(p, generator, asynchronous)
-  let id = if at(p, .LeftParen) {
-    NONE
+  let expression = place == .Expression
+  let a = if expression || place == .Default && !at(p, .Name) { NONE } else { parse_ident(mut p, false)? }
+  let binding: Binding = if !p.state.strict && !generator && !asynchronous {
+    .Function
+  } else if functions_are_vars(p, current_scope(p)) {
+    .Var
   } else {
-    let outer = p.context
-    p.context = context
-    let id = parse_binding_identifier(mut p)?
-    p.context = outer
-    id
+    .Lexical
   }
-  parse_function_rest(mut p, .FunctionExpression, start, id, function_flags(generator, asynchronous), context)?
-}
-
-priv fn parse_function_declaration(mut p: Parser, start: u32, asynchronous: bool, optional: bool, plain: bool) -> u32 fails { Bail } {
-  expect(mut p, .Function)?
-  let generator = at(p, .Star)
-  if generator {
-    if plain { report_token(mut p, "generator cannot be declared here") }
-    advance(mut p)?
-  }
-  let id = if optional && at(p, .LeftParen) {
-    NONE
-  } else {
-    let id = parse_binding_identifier(mut p)?
-    let simple = !p.context.strict && !generator && !asynchronous
-    let binding: Binding = if simple { .Function } else if functions_are_vars(p) { .Var } else { .Lexical }
-    let name = node_at(p, id)
-    declare(mut p, name.a, binding, name.span)
-    id
-  }
-  let context = function_context(p, generator, asynchronous)
-  parse_function_rest(mut p, .FunctionDeclaration, start, id, function_flags(generator, asynchronous), context)?
-}
-
-priv fn parse_function_rest(mut p: Parser, kind: NodeKind, start: u32, id: u32, flags: u16, context: Context) -> u32 fails { Bail } {
-  let frame = enter_function(mut p, context)
-  let b = parse_parameters(mut p)?
-  check_parameter_expressions(mut p)
-  let c = parse_function_body(mut p, id, b, flags & FLAG_METHOD != 0)?
-  let strict: u16 = if p.context.strict { FLAG_STRICT } else { 0 }
-  leave_function(mut p, frame)
-  let span = since(p, start)
-  push_node(mut p, Node { kind, flags: flags | strict, span, a: id, b, c })
-}
-
-priv fn parse_parameters(mut p: Parser) -> u32 fails { Bail } {
+  let declares = a != NONE && place != .Hanging
+  if declares && !p.typescript { check_simple(mut p, a, binding, false)? }
+  let saved = take_suspensions(mut p)
+  let arrow_parameters = p.state.arrow_parameters
+  p.state.arrow_parameters = false
+  enter_scope(mut p, function_flags(asynchronous, generator))
+  if expression && at(p, .Name) { a = parse_ident(mut p, false)? }
+  let fact = Fact {}
+  if p.typescript && at_less(p) { fact.type_parameters = parse_type_parameters(mut p, .Constant)? }
   expect(mut p, .LeftParen)?
-  let mark = p.pending.len()
-  while !at(p, .RightParen) {
-    let rest = at(p, .Ellipsis)
-    let id = if rest { parse_rest(mut p, false)? } else { parse_binding_element(mut p)? }
-    p.pending.push(id)
-    if rest || !eat(mut p, .Comma)? { break }
+  let b = parse_parameters(mut p, false)?
+  let node = Node { kind: if expression { .FunctionExpression } else { .FunctionDeclaration }, flags: suspension_flags(asynchronous, generator), span: Span { start, end: start }, a, b }
+  parse_function_body(mut p, mut node, mut fact, if p.typescript && !expression { .DeclareFunction } else { .None }, for_init)?
+  put_suspensions(mut p, saved)
+  if a != NONE && !expression && p.typescript {
+    let name = node_at(p, a)
+    if p.state.ambient && current_scope(p).flags & SCOPE_TOP != 0 { declare_name(mut p, name.a, .Ambient, name.span.start)? }
+    if declares { check_simple(mut p, a, if node.c != NONE { binding } else { .None }, false)? }
   }
-  expect(mut p, .RightParen)?
+  p.state.arrow_parameters = arrow_parameters
+  node.span = since(p, start)
+  push_with(mut p, node, fact)
+}
+
+priv fn suspension_flags(asynchronous: bool, generator: bool) -> u16 {
+  (if asynchronous { FLAG_ASYNC } else { 0 }) | (if generator { FLAG_GENERATOR } else { 0 })
+}
+
+/// Reads parameters whose opening parenthesis is behind us, and the closing one.
+priv fn parse_parameters(mut p: Parser, modifiers: bool) -> u32 fails { Bail } {
+  let mark = p.pending.len()
+  parse_binding_list(mut p, .RightParen, false, modifiers)?
+  check_yield_await_in_defaults(mut p)?
   take_list(mut p, mark)
 }
 
-priv fn is_simple(p: Parser, parameters: u32) -> bool {
-  for i in 0..list_length(p, parameters) {
-    if node_at(p, list_item(p, parameters, i)).kind != .Identifier { return false }
-  }
-  true
+/// Reads the function of a method, from its parameters on.
+priv fn parse_method(mut p: Parser, method: MethodKind) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let saved = take_suspensions(mut p)
+  enter_scope(mut p, function_flags(method.asynchronous, method.generator) | SCOPE_SUPER | (if method.direct_super { SCOPE_DIRECT_SUPER } else { 0 }))
+  expect(mut p, .LeftParen)?
+  // acorn-typescript also takes type parameters here, and drops them.
+  if p.typescript && at_less(p) { let _ = parse_type_parameters(mut p, .Plain)? }
+  let b = parse_parameters(mut p, p.typescript)?
+  let flags = FLAG_METHOD | suspension_flags(method.asynchronous, method.generator) | (if method.direct_super { FLAG_DERIVED } else { 0 })
+  let node = Node { kind: .FunctionExpression, flags, span: Span { start, end: start }, b }
+  let fact = Fact {}
+  parse_function_body(mut p, mut node, mut fact, if p.typescript && method.in_class { .DeclareMethod } else { .None }, .No)?
+  put_suspensions(mut p, saved)
+  node.span = since(p, start)
+  push_with(mut p, node, fact)
 }
 
-priv fn declare_parameters(mut p: Parser, names: Vec<u32>) -> u32 {
-  let scope = p.scopes[p.scopes.len() - 1].id
-  let duplicate = NONE
-  for name in names {
-    let node = node_at(p, name)
-    if bound_in(p, scope, node.a) != 0 && duplicate == NONE { duplicate = name }
-    declare(mut p, node.a, .Parameter, node.span)
-  }
-  duplicate
+/// Turns the items from `mark` on into the parameters of an arrow function, whose arrow is behind us,
+/// and reads its body.
+priv fn parse_arrow(mut p: Parser, start: u32, mark: u64, asynchronous: bool, for_init: ForInit, fact: Fact) -> u32 fails { Bail } {
+  let fact = fact
+  if p.typescript && at(p, .Colon) { fact.annotation = parse_type_annotation(mut p, true)? }
+  let saved = take_suspensions(mut p)
+  let arrow_parameters = p.state.arrow_parameters
+  enter_scope(mut p, function_flags(asynchronous, false) | SCOPE_ARROW_FUNCTION)
+  to_parameters(mut p, mark)?
+  p.state.arrow_parameters = false
+  let b = take_list(mut p, mark)
+  let node = Node { kind: .Arrow, flags: suspension_flags(asynchronous, false), span: Span { start, end: start }, b }
+  parse_function_body(mut p, mut node, mut fact, .None, for_init)?
+  put_suspensions(mut p, saved)
+  p.state.arrow_parameters = arrow_parameters
+  node.span = since(p, start)
+  push_with(mut p, node, fact)
 }
 
-priv fn parameter_names(p: Parser, parameters: u32) -> Vec<u32> {
-  let names: Vec<u32> = []
-  for i in 0..list_length(p, parameters) { collect_names(p, list_item(p, parameters, i), mut names) }
-  names
-}
-
-priv fn check_parameters(mut p: Parser, names: Vec<u32>, duplicate: u32, unique: bool, was_strict: bool) {
-  if duplicate != NONE && (unique || p.context.strict) { report_node(mut p, duplicate, "duplicate parameter name") }
-  if !p.context.strict { return }
-  for name in names {
-    check_strict_name(mut p, name, was_strict)
-  }
-}
-
-priv fn check_strict_name(mut p: Parser, id: u32, was_strict: bool) {
-  let node = node_at(p, id)
-  check_binding_name(mut p, id)
-  if !was_strict && node.a != ATOM_AWAIT { check_identifier(mut p, node.a, node.span) }
-}
-
-priv fn parse_function_body(mut p: Parser, id: u32, parameters: u32, unique: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  let simple = is_simple(p, parameters)
-  let names = parameter_names(p, parameters)
-  let duplicate = declare_parameters(mut p, names)
-  let was_strict = p.context.strict
-  expect(mut p, .LeftBrace)?
-  let mark = p.pending.len()
-  parse_directives(mut p, simple)?
-  check_parameters(mut p, names, duplicate, unique || !simple, was_strict)
-  if p.context.strict && id != NONE { check_strict_name(mut p, id, was_strict) }
-  parse_statement_list(mut p)
-  expect(mut p, .RightBrace)?
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Block, span, a })
-}
-
-priv fn parse_directives(mut p: Parser, simple: bool) fails { Bail } {
-  let octal = NO_POSITION
-  while at(p, .String) {
-    let token = p.token
-    let id = parse_statement(mut p, .List)?
-    p.pending.push(id)
-    let node = node_at(p, id)
-    if node.kind != .ExpressionStatement { return }
-    let expression = node_at(p, node.a)
-    if expression.kind != .String || expression.has(FLAG_PARENTHESIZED) { return }
-    p.nodes[id.to_u64()].flags |= FLAG_DIRECTIVE
-    if token.flags & TOKEN_OCTAL != 0 && octal == NO_POSITION { octal = token.start }
-    if p.source.view_of()[token.start.to_u64() + 1..token.end.to_u64() - 1].eq("use strict") {
-      p.context.strict = true
-      if !simple { report(mut p, token.start, token.end, "`use strict` is not allowed with non-simple parameters") }
-      if octal != NO_POSITION { report(mut p, octal, octal + 1, "legacy octal is not allowed in strict mode") }
+/// Reads the body, checks the parameters and leaves the scope. `bodiless` is what the function becomes
+/// when it has no body, or `None` where it needs one.
+priv fn parse_function_body(mut p: Parser, mut node: Node, mut fact: Fact, bodiless: NodeKind, for_init: ForInit) fails { Bail } {
+  if p.typescript {
+    if at(p, .Colon) { fact.annotation = parse_return_type(mut p, .Colon)? }
+    if bodiless != .None && !at(p, .LeftBrace) && at_line_end(mut p)? {
+      exit_scope(mut p)
+      node.kind = bodiless
+      return
+    }
+    if bodiless == .DeclareFunction && p.state.ambient {
+      fail raise(mut p, node.span.start, "An implementation cannot be declared in ambient contexts.")
     }
   }
+  let arrow = node.kind == .Arrow
+  if arrow && !at(p, .LeftBrace) {
+    node.c = parse_assign(mut p, for_init)?
+    node.flags |= FLAG_EXPRESSION | strict_flag(p)
+    check_parameters(mut p, node.b, true)?
+    exit_scope(mut p)
+    return
+  }
+  let simple = has_simple_parameters(p, node.b)
+  let was_strict = p.state.strict
+  let becomes_strict = false
+  if !was_strict || !simple {
+    becomes_strict = strict_directive(p, p.state.token.end.to_u64())
+    if becomes_strict && !simple {
+      fail raise(mut p, node.span.start, "Illegal 'use strict' directive in function with non-simple parameter list")
+    }
+  }
+  let label_base = p.state.label_base
+  p.state.label_base = p.labels.len().to_u32()
+  if becomes_strict { p.state.strict = true }
+  node.flags |= strict_flag(p)
+  let duplicates = !p.state.strict && !arrow && !node.has(FLAG_METHOD) && simple
+  check_parameters(mut p, node.b, !duplicates)?
+  if p.state.strict && node.a != NONE { check_simple(mut p, node.a, .Outside, false)? }
+  node.c = parse_block(mut p, false, becomes_strict && !was_strict)?
+  mark_directives(mut p, node_at(p, node.c).a)
+  p.state.label_base = label_base
+  exit_scope(mut p)
 }
 
-priv fn parse_arrow(mut p: Parser, start: u32, parameters: u32, asynchronous: bool, no_in: bool) -> u32 fails { Bail } {
-  advance(mut p)?
-  let frame = enter_function(mut p, Context { function: true, generator: false, asynchronous, static_block: false, ..p.context })
-  let expression = !at(p, .LeftBrace)
-  let c = if expression {
-    let names = parameter_names(p, parameters)
-    let duplicate = declare_parameters(mut p, names)
-    check_parameters(mut p, names, duplicate, true, true)
-    parse_assign(mut p, no_in)?
-  } else {
-    parse_function_body(mut p, NONE, parameters, true)?
-  }
-  let strict: u16 = if p.context.strict { FLAG_STRICT } else { 0 }
-  let await_name_at = p.await_name_at
-  leave_function(mut p, frame)
-  if p.await_name_at == NO_POSITION { p.await_name_at = await_name_at }
-  let flags = strict | function_flags(false, asynchronous) | (if expression { FLAG_EXPRESSION } else { 0 })
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Arrow, flags, span, b: parameters, c })
+priv fn strict_flag(p: Parser) -> u16 { if p.state.strict { FLAG_STRICT } else { 0 } }
+
+priv fn has_simple_parameters(p: Parser, list: u32) -> bool {
+  list_of(p.extra, list).all { id => node_at(p, id).kind == .Identifier }
 }
 
-priv fn parse_method(mut p: Parser, modifiers: Modifiers, constructor: bool, derived: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  let context = Context {
-    super_property: true,
-    super_call: constructor && derived,
-    ..function_context(p, modifiers.generator, modifiers.asynchronous)
+/// Declares the parameters, and refuses one name twice when `unique`.
+priv fn check_parameters(mut p: Parser, list: u32, unique: bool) fails { Bail } {
+  p.clashes.clear()
+  for i in 0..list_length(p, list) { check_inner_pattern(mut p, list_item(p, list, i), .Var, unique)? }
+}
+
+// Directives
+
+/// Whether the statements that start here begin with `"use strict"`, perhaps after other directives.
+priv fn strict_directive(p: Parser, from: u64) -> bool {
+  let at_ = skip_trivia(p, from)
+  while true {
+    let end = quoted_end(p, at_)
+    if end == at_ { return false }
+    let strict = p.source.view_of()[at_ + 1..end - 1].eq("use strict")
+    at_ = skip_trivia(p, end)
+    let byte = p.source[at_]
+    if strict {
+      if byte == ';' || byte == '}' && at_ < p.length { return true }
+      return has_line_break(p, end, at_) && !continues_expression(p, at_)
+    }
+    if byte == ';' { at_ = skip_trivia(p, at_ + 1) }
   }
-  let flags = FLAG_METHOD | function_flags(modifiers.generator, modifiers.asynchronous) | (if derived { FLAG_DERIVED } else { 0 })
-  let id = parse_function_rest(mut p, .FunctionExpression, start, NONE, flags, context)?
-  let parameters = node_at(p, id).b
-  let count = list_length(p, parameters)
-  if modifiers.op == .Get && count != 0 { report_node(mut p, id, "getter cannot have parameters") }
-  if modifiers.op == .Set && (count != 1 || node_at(p, list_item(p, parameters, 0)).kind == .Rest) {
-    report_node(mut p, id, "setter must have exactly one parameter")
+  false
+}
+
+/// The end of the string literal that starts here, or the start if there is none.
+priv fn quoted_end(p: Parser, start: u64) -> u64 {
+  let quote = p.source[start]
+  if quote != '"' && quote != '\'' { return start }
+  let at_ = start + 1
+  while at_ < p.length {
+    let byte = p.source[at_]
+    if byte == quote { return at_ + 1 }
+    at_ += if byte == '\\' { 2 } else { 1 }
   }
-  id
+  start
+}
+
+/// Whether what stands here goes on with an expression from the line before.
+priv fn continues_expression(p: Parser, at_: u64) -> bool {
+  match p.source[at_] {
+    '(' | '`' | '.' | '[' | '+' | '-' | '/' | '*' | '%' | '<' | '>' | '=' | ',' | '?' | '^' | '&' => true
+    '!' => p.source[at_ + 1] == '='
+    'i' => word_at(p, at_, "in") || word_at(p, at_, "instanceof")
+    _ => false
+  }
+}
+
+/// Marks the directives at the start of a list of statements.
+priv fn mark_directives(mut p: Parser, list: u32) {
+  for i in 0..list_length(p, list) {
+    let id = list_item(p, list, i)
+    let node = node_at(p, id)
+    if node.kind != .ExpressionStatement || node_at(p, node.a).kind != .String { return }
+    let byte = p.source[node.span.start.to_u64()]
+    if byte != '"' && byte != '\'' { return }
+    p.nodes[id.to_u64()].flags |= FLAG_DIRECTIVE
+  }
 }

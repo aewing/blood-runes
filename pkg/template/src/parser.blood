@@ -76,7 +76,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool) -> Compo
   let length = trimmed_length(source)
   let nowhere = runes.js.Span { start: 0, end: 0 }
   let p = Parser {
-    js: runes.js.Session.new(source[0..length], typescript),
+    js: runes.js.Session.with_types(source[0..length], typescript, if options.keep_types { .Keep } else { .Erase }),
     source: source[0..length].to_vec(),
     typescript,
     loose: options.loose,

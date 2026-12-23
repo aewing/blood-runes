@@ -1,44 +1,404 @@
 namespace runes.js
 
-priv fn is_well_formed(text: [u8]) -> bool {
-  for i in 1..std.num.max(text.len(), 1) {
-    if text[i - 1] == 0xed && text[i] >= 0xa0 { return false }
+// `import` and `export`. acorn-typescript has its own versions of both, which differ in more than
+// types: it never reports a name exported twice, and it reads import attributes in its own way.
+
+priv fn parse_import(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let a: u32 = 0
+  if !at(p, .String) {
+    a = parse_import_specifiers(mut p)?
+    expect_name(mut p, ATOM_FROM)?
   }
-  true
+  let b = parse_source(mut p)?
+  let c = parse_attributes(mut p)?
+  semicolon(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Import, span, a, b, c })
+}
+
+/// Reads the text a module is known by.
+priv fn parse_source(mut p: Parser) -> u32 fails { Bail } {
+  if !at(p, .String) { fail unexpected(mut p) }
+  parse_literal(mut p)?
+}
+
+priv fn parse_import_specifiers(mut p: Parser) -> u32 fails { Bail } {
+  let mark = p.pending.len()
+  if if p.typescript { p.state.token.kind.is_identifier() } else { at(p, .Name) } {
+    let id = parse_import_name(mut p, p.state.token.start, .ImportDefault)?
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? { return take_list(mut p, mark) }
+  }
+  if at(p, .Star) {
+    let start = p.state.token.start
+    next(mut p)?
+    expect_name(mut p, ATOM_AS)?
+    let id = parse_import_name(mut p, start, .ImportNamespace)?
+    p.pending.push(id)
+    return take_list(mut p, mark)
+  }
+  expect(mut p, .LeftBrace)?
+  let first = true
+  while !eat(mut p, .RightBrace)? {
+    if first {
+      first = false
+    } else {
+      expect(mut p, .Comma)?
+      if eat(mut p, .RightBrace)? { break }
+    }
+    let id = parse_import_specifier(mut p)?
+    p.pending.push(id)
+  }
+  take_list(mut p, mark)
+}
+
+/// Reads the name of a default or namespace import.
+priv fn parse_import_name(mut p: Parser, start: u32, kind: NodeKind) -> u32 fails { Bail } {
+  let a = parse_ident(mut p, false)?
+  check_simple(mut p, a, .Lexical, false)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind, span, a })
+}
+
+priv fn parse_import_specifier(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let typed = p.typescript && at_word(p, .Type)
+  let a = parse_module_name(mut p)?
+  let pair = SpecifierPair { left: a, right: a }
+  if typed {
+    pair = parse_type_specifier(mut p, a, true)?
+  } else if eat_name(mut p, ATOM_AS)? {
+    pair.right = parse_ident(mut p, false)?
+  } else {
+    check_export_name(mut p, a)?
+  }
+  check_simple(mut p, pair.right, .Lexical, false)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ImportSpecifier, flags: if pair.type_only { FLAG_TYPE_ONLY } else { 0 }, span, a: pair.left, b: pair.right })
+}
+
+/// Refuses a word that can't name something in this file.
+priv fn check_export_name(mut p: Parser, id: u32) fails { Bail } {
+  let node = node_at(p, id)
+  if node.kind == .Identifier { check_unreserved(mut p, node.a, node.span.start)? }
 }
 
 priv fn parse_module_name(mut p: Parser) -> u32 fails { Bail } {
-  if !at(p, .String) { return parse_property_identifier(mut p)? }
-  let atom = p.token.atom
-  if !is_well_formed(p.atoms.text(atom)) { report_token(mut p, "module export name must be well-formed unicode") }
-  parse_literal(mut p)?
+  if !at(p, .String) { return parse_ident(mut p, true)? }
+  let token = p.state.token
+  let id = parse_literal(mut p)?
+  if has_lone_surrogate(p.atoms.text(token.atom)) { fail raise(mut p, token.start, "An export name cannot include a lone surrogate.") }
+  id
 }
 
-priv fn parse_module_source(mut p: Parser) -> u32 fails { Bail } {
-  if !at(p, .String) {
-    let found = describe_token(p)
-    report_token(mut p, "expected a module specifier, found $found")
-    fail Bail {}
+/// Lone surrogates are kept as the three bytes they would have in UTF-8 if that allowed them.
+priv fn has_lone_surrogate(text: [u8]) -> bool {
+  for i in 1..text.len() {
+    if text[i - 1] == 0xed && text[i] >= 0xa0 { return true }
   }
-  parse_literal(mut p)?
+  false
 }
 
 priv fn parse_attributes(mut p: Parser) -> u32 fails { Bail } {
   if !eat(mut p, .With)? { return 0 }
   expect(mut p, .LeftBrace)?
   let mark = p.pending.len()
-  let seen: Vec<u32> = []
-  while !at(p, .RightBrace) {
-    let start = p.token.start
-    let a = if at(p, .String) { parse_literal(mut p)? } else { parse_property_identifier(mut p)? }
-    let atom = node_at(p, a).a
-    if seen.contains(atom) { report_node(mut p, a, "duplicate import attribute") }
-    seen.push(atom)
-    expect(mut p, .Colon)?
-    if !at(p, .String) {
-      report_token(mut p, "import attribute must be a string")
-      fail Bail {}
+  let names: Vec<u32> = []
+  while !eat(mut p, .RightBrace)? {
+    if !names.is_empty() {
+      expect(mut p, .Comma)?
+      if eat(mut p, .RightBrace)? { break }
     }
+    let start = p.state.token.start
+    let a = if at(p, .String) { parse_literal(mut p)? } else { parse_ident(mut p, true)? }
+    expect(mut p, .Colon)?
+    let b = parse_source(mut p)?
+    let span = since(p, start)
+    let id = push_node(mut p, Node { kind: .ImportAttribute, span, a, b })
+    let key = node_at(p, a)
+    if names.contains(key.a) {
+      let name = atom_text(p, key.a)
+      fail raise(mut p, key.span.start, "Duplicate attribute key '$name'")
+    }
+    names.push(key.a)
+    p.pending.push(id)
+  }
+  take_list(mut p, mark)
+}
+
+priv fn parse_export(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  if eat(mut p, .Star)? { return parse_export_all(mut p, start)? }
+  if eat(mut p, .Default)? {
+    add_export(mut p, ATOM_DEFAULT, p.state.last_start)?
+    let a = parse_export_default(mut p)?
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .ExportDefault, span, a })
+  }
+  let node = Node { kind: .ExportNamed, span: Span { start, end: start } }
+  if starts_export(p) {
+    node.a = parse_statement(mut p, .List, false)?
+    let declaration = node_at(p, node.a)
+    if declaration.kind == .VariableDeclaration {
+      for i in 0..list_length(p, declaration.a) { export_pattern(mut p, node_at(p, list_item(p, declaration.a, i)).a)? }
+    } else {
+      export_pattern(mut p, declaration.a)?
+    }
+  } else {
+    node.b = parse_export_specifiers(mut p)?
+    if eat_name(mut p, ATOM_FROM)? {
+      let source = parse_source(mut p)?
+      let attributes = parse_attributes(mut p)?
+      node.c = push_list(mut p, [source, attributes])
+    } else {
+      check_local_exports(mut p, node.b)?
+    }
+    semicolon(mut p)?
+  }
+  node.span = since(p, start)
+  push_node(mut p, node)
+}
+
+priv fn push_list(mut p: Parser, items: [u32]) -> u32 {
+  let list = p.extra.len().to_u32()
+  p.extra.push(items.len().to_u32())
+  for item in items { p.extra.push(item) }
+  list
+}
+
+priv fn starts_export(p: Parser) -> bool {
+  p.state.token.kind is .Var | .Const | .Class | .Function || is_let(p, .List) || is_async_function(p)
+}
+
+priv fn parse_export_all(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let a = NONE
+  if eat_name(mut p, ATOM_AS)? {
+    a = parse_module_name(mut p)?
+    if !p.typescript { add_export(mut p, node_at(p, a).a, p.state.last_start)? }
+  }
+  expect_name(mut p, ATOM_FROM)?
+  let b = parse_source(mut p)?
+  let c = if p.typescript { ts_parse_attributes(mut p)? } else { parse_attributes(mut p)? }
+  semicolon(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExportAll, span, a, b, c })
+}
+
+priv fn parse_export_default(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let asynchronous = is_async_function(p)
+  if asynchronous || at(p, .Function) {
+    if asynchronous { next(mut p)? }
+    next(mut p)?
+    return parse_function(mut p, start, .Default, asynchronous, .No)?
+  }
+  if at(p, .Class) { return parse_class(mut p, start, .Default, Marks {})? }
+  let id = parse_assign(mut p, .No)?
+  semicolon(mut p)?
+  id
+}
+
+priv fn parse_export_specifiers(mut p: Parser) -> u32 fails { Bail } {
+  expect(mut p, .LeftBrace)?
+  let mark = p.pending.len()
+  let first = true
+  while !eat(mut p, .RightBrace)? {
+    if first {
+      first = false
+    } else {
+      expect(mut p, .Comma)?
+      if eat(mut p, .RightBrace)? { break }
+    }
+    let id = parse_export_specifier(mut p)?
+    p.pending.push(id)
+  }
+  take_list(mut p, mark)
+}
+
+priv fn parse_export_specifier(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let typed = p.typescript && at_word(p, .Type)
+  let a = parse_module_name(mut p)?
+  let pair = SpecifierPair { left: a, right: a }
+  if typed {
+    pair = parse_type_specifier(mut p, a, false)?
+  } else if eat_name(mut p, ATOM_AS)? {
+    pair.right = parse_module_name(mut p)?
+  }
+  if !p.typescript {
+    let name = node_at(p, pair.right)
+    add_export(mut p, name.a, name.span.start)?
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExportSpecifier, flags: if pair.type_only { FLAG_TYPE_ONLY } else { 0 }, span, a: pair.left, b: pair.right })
+}
+
+/// Checks the names in an `export { }` that has no `from`.
+priv fn check_local_exports(mut p: Parser, list: u32) fails { Bail } {
+  for i in 0..list_length(p, list) {
+    let local = node_at(p, list_item(p, list, i)).a
+    let node = node_at(p, local)
+    if node.kind == .String { fail raise(mut p, node.span.start, "A string literal cannot be used as an exported binding without `from`.") }
+    check_export_name(mut p, local)?
+    check_local_export(mut p, local)
+  }
+}
+
+priv fn add_export(mut p: Parser, atom: u32, start: u32) fails { Bail } {
+  if p.exports.contains(atom) {
+    let name = atom_text(p, atom)
+    fail raise(mut p, start, "Duplicate export '$name'")
+  }
+  let _ = p.exports.insert(atom)
+}
+
+/// Exports every name in a pattern.
+priv fn export_pattern(mut p: Parser, id: u32) fails { Bail } {
+  if id == NONE { return }
+  let node = node_at(p, id)
+  match node.kind {
+    .Identifier => add_export(mut p, node.a, node.span.start)?
+    .ObjectPattern | .ArrayPattern => {
+      for i in 0..list_length(p, node.a) { export_pattern(mut p, list_item(p, node.a, i))? }
+    }
+    .Property => export_pattern(mut p, node.b)?
+    .AssignPattern | .Rest => export_pattern(mut p, node.a)?
+    _ => {}
+  }
+}
+
+// TypeScript
+
+/// The two names of a specifier, which are one node when there is no `as`.
+@derive(Copy)
+priv struct SpecifierPair {
+  left: u32
+  right: u32
+  type_only: bool = false
+}
+
+/// Goes on with a specifier whose first word is `type`, which may be a name or say that a type follows.
+priv fn parse_type_specifier(mut p: Parser, type_: u32, imports: bool) -> SpecifierPair fails { Bail } {
+  let pair = SpecifierPair { left: type_, right: NONE }
+  let as_follows = true
+  if at_name(p, ATOM_AS) {
+    let first = parse_ident(mut p, false)?
+    if at_name(p, ATOM_AS) {
+      let second = parse_ident(mut p, false)?
+      if p.state.token.kind.is_word() {
+        pair = SpecifierPair { left: first, right: parse_specifier_name(mut p, imports)?, type_only: true }
+      } else {
+        pair.right = second
+      }
+      as_follows = false
+    } else if p.state.token.kind.is_word() {
+      pair.right = parse_specifier_name(mut p, imports)?
+      as_follows = false
+    } else {
+      pair = SpecifierPair { left: first, right: NONE, type_only: true }
+    }
+  } else if p.state.token.kind.is_word() {
+    pair.type_only = true
+    pair.left = parse_module_name(mut p)?
+    if imports && !at_name(p, ATOM_AS) { check_export_name(mut p, pair.left)? }
+  }
+  if pair.type_only && p.state.type_only {
+    let word = if imports { "import" } else { "export" }
+    fail raise(mut p, node_at(p, type_).span.start, "The 'type' modifier cannot be used on a named $word when '$word type' is used on its $word statement.")
+  }
+  if as_follows && eat_name(mut p, ATOM_AS)? { pair.right = parse_specifier_name(mut p, imports)? }
+  if pair.right == NONE { pair.right = push_node(mut p, node_at(p, pair.left)) }
+  pair
+}
+
+priv fn parse_specifier_name(mut p: Parser, imports: bool) -> u32 fails { Bail } {
+  if imports { parse_ident(mut p, false)? } else { parse_module_name(mut p)? }
+}
+
+priv fn is_plain_word(token: Token, kind: TokenKind) -> bool { token.kind == kind && !token.has(TOKEN_ESCAPED) }
+
+priv fn is_plain_name(token: Token, atom: u32) -> bool { is_plain_word(token, .Name) && token.atom == atom }
+
+priv fn ts_parse_import(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let head = lookahead(mut p, 1)?
+  let type_only = false
+  if head.kind.is_identifier() {
+    let ahead = lookahead(mut p, 2)?
+    if ahead.kind != .Comma && !is_plain_name(ahead, ATOM_FROM) && ahead.kind != .Equal && is_plain_word(head, .Type) {
+      type_only = true
+      next(mut p)?
+      head = lookahead(mut p, 1)?
+      ahead = lookahead(mut p, 2)?
+    }
+    if head.kind.is_identifier() && ahead.kind == .Equal {
+      next(mut p)?
+      return parse_import_equals(mut p, start, type_only, false)?
+    }
+  }
+  p.state.type_only = type_only
+  next(mut p)?
+  let a: u32 = 0
+  if !at(p, .String) {
+    a = parse_import_specifiers(mut p)?
+    expect_name(mut p, ATOM_FROM)?
+  }
+  let b = parse_source(mut p)?
+  let c = ts_parse_attributes(mut p)?
+  semicolon(mut p)?
+  p.state.type_only = false
+  if type_only && list_length(p, a) > 1 && node_at(p, list_item(p, a, 0)).kind == .ImportDefault {
+    fail raise(mut p, start, "A type-only import can specify a default import or named bindings, but not both.")
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Import, flags: if type_only { FLAG_TYPE_ONLY } else { 0 }, span, a, b, c })
+}
+
+/// Reads `name = require('x')` or `name = a.b`.
+priv fn parse_import_equals(mut p: Parser, start: u32, type_only: bool, exports: bool) -> u32 fails { Bail } {
+  let a = parse_ident(mut p, false)?
+  check_simple(mut p, a, .Lexical, false)?
+  expect(mut p, .Equal)?
+  let reference = p.state.token.start
+  let external = at_name(p, ATOM_REQUIRE) && next_byte(p) == '('
+  let b = if external { parse_external_module(mut p)? } else { parse_entity_name(mut p, false)? }
+  if type_only && !external { fail raise(mut p, reference, "An import alias can not use 'import type'.") }
+  semicolon(mut p)?
+  let flags = (if type_only { FLAG_TYPE_ONLY } else { 0 }) | (if exports { FLAG_EXPORTED } else { 0 })
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ImportEquals, flags, span, a, b })
+}
+
+priv fn parse_external_module(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  expect(mut p, .LeftParen)?
+  let a = parse_source(mut p)?
+  expect(mut p, .RightParen)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ExternalModule, span, a })
+}
+
+/// Import attributes as acorn-typescript reads them. It looks at neither the colon nor, in a key that is
+/// a string, the name, so two such keys clash. Its errors stand after the token they are about.
+priv fn ts_parse_attributes(mut p: Parser) -> u32 fails { Bail } {
+  if !(p.state.token.kind is .With | .Assert) { return 0 }
+  next(mut p)?
+  expect(mut p, .LeftBrace)?
+  let mark = p.pending.len()
+  let names: Vec<u32> = []
+  while !at(p, .RightBrace) {
+    let start = p.state.token.start
+    let quoted = at(p, .String)
+    let a = if quoted { parse_literal(mut p)? } else { parse_ident(mut p, true)? }
+    next(mut p)?
+    let name = if quoted { NO_POSITION } else { node_at(p, a).a }
+    if names.contains(name) { fail raise(mut p, p.state.position.to_u32(), "Duplicated key in attributes") }
+    names.push(name)
+    if !at(p, .String) { fail raise(mut p, p.state.position.to_u32(), "Only string is supported as an attribute value") }
     let b = parse_literal(mut p)?
     let span = since(p, start)
     let id = push_node(mut p, Node { kind: .ImportAttribute, span, a, b })
@@ -46,222 +406,118 @@ priv fn parse_attributes(mut p: Parser) -> u32 fails { Bail } {
     if !eat(mut p, .Comma)? { break }
   }
   expect(mut p, .RightBrace)?
-  take_list(mut p, mark)
+  // An empty list is still a list here, while no `with` at all is none.
+  if p.pending.len() == mark { push_list(mut p, []) } else { take_list(mut p, mark) }
 }
 
-priv fn parse_import_binding(mut p: Parser) -> u32 fails { Bail } {
-  let id = parse_binding_identifier(mut p)?
-  declare_pattern(mut p, id, .Lexical)
+priv fn ts_parse_export(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let head = lookahead(mut p, 1)?
+  if head.kind == .Import {
+    next(mut p)?
+    next(mut p)?
+    let type_only = at_word(p, .Type) && next_byte(p) != '='
+    if type_only { next(mut p)? }
+    return parse_import_equals(mut p, start, type_only, true)?
+  }
+  if head.kind == .Equal {
+    next(mut p)?
+    next(mut p)?
+    let a = parse_expression(mut p)?
+    semicolon(mut p)?
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .ExportAssignment, span, a })
+  }
+  if is_plain_name(head, ATOM_AS) {
+    next(mut p)?
+    next(mut p)?
+    if !at_word(p, .Namespace) { fail unexpected(mut p) }
+    next(mut p)?
+    let a = parse_ident(mut p, false)?
+    semicolon(mut p)?
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .NamespaceExport, span, a })
+  }
+  let ahead = lookahead(mut p, 2)?
+  let type_only = is_plain_word(head, .Type) && ahead.kind is .LeftBrace | .Star
+  if type_only { next(mut p)? }
+  p.state.type_only = type_only
+  next(mut p)?
+  let id = ts_parse_export_rest(mut p, start, mut type_only)?
+  p.state.type_only = false
+  if type_only { p.nodes[id.to_u64()].flags |= FLAG_TYPE_ONLY }
   id
 }
 
-priv fn parse_import(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let mark = p.pending.len()
-  advance(mut p)?
-  if !at(p, .String) {
-    parse_import_clause(mut p)?
-    expect_name(mut p, ATOM_FROM)?
-  }
-  let a = take_list(mut p, mark)
-  let b = parse_module_source(mut p)?
-  let c = parse_attributes(mut p)?
-  semicolon(mut p)?
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Import, span, a, b, c })
-}
-
-priv fn parse_import_clause(mut p: Parser) fails { Bail } {
-  if at(p, .Identifier) {
-    let start = p.token.start
-    let a = parse_import_binding(mut p)?
+priv fn ts_parse_export_rest(mut p: Parser, start: u32, mut type_only: bool) -> u32 fails { Bail } {
+  if eat(mut p, .Star)? { return parse_export_all(mut p, start)? }
+  if eat(mut p, .Default)? {
+    let a = ts_parse_export_default(mut p)?
     let span = since(p, start)
-    let id = push_node(mut p, Node { kind: .ImportDefault, span, a })
-    p.pending.push(id)
-    if !eat(mut p, .Comma)? { return }
+    return push_node(mut p, Node { kind: .ExportDefault, span, a })
   }
-  let start = p.token.start
-  if eat(mut p, .Star)? {
-    expect_name(mut p, ATOM_AS)?
-    let a = parse_import_binding(mut p)?
-    let span = since(p, start)
-    let id = push_node(mut p, Node { kind: .ImportNamespace, span, a })
-    p.pending.push(id)
-    return
-  }
-  expect(mut p, .LeftBrace)?
-  while !at(p, .RightBrace) {
-    let id = parse_import_specifier(mut p)?
-    p.pending.push(id)
-    if !eat(mut p, .Comma)? { break }
-  }
-  expect(mut p, .RightBrace)?
-}
-
-priv fn parse_import_specifier(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  let a = parse_module_name(mut p)?
-  let b = if eat_name(mut p, ATOM_AS)? {
-    parse_import_binding(mut p)?
+  let node = Node { kind: .ExportNamed, span: Span { start, end: start } }
+  if ts_starts_export(p) {
+    node.a = parse_export_declaration(mut p, mut type_only)?
+    let declaration = node_at(p, node.a)
+    let named = declaration.kind is .VariableDeclaration | .FunctionDeclaration | .DeclareFunction | .ClassDeclaration
+      | .InterfaceDeclaration | .TypeAlias | .EnumDeclaration | .ModuleDeclaration
+    if !named || declaration.a == NONE {
+      fail raise(mut p, declaration.span.start, CRASH.clone())
+    }
   } else {
-    if token.kind != .Identifier {
-      report(mut p, token.start, token.end, "import must be renamed to a valid binding with `as`")
-      fail Bail {}
+    node.b = parse_export_specifiers(mut p)?
+    if eat_name(mut p, ATOM_FROM)? {
+      let source = parse_source(mut p)?
+      let attributes = ts_parse_attributes(mut p)?
+      node.c = push_list(mut p, [source, attributes])
+    } else {
+      check_local_exports(mut p, node.b)?
     }
-    check_identifier(mut p, token.atom, Span { start: token.start, end: token.end })
-    let id = push_node(mut p, node_at(p, a))
-    declare_pattern(mut p, id, .Lexical)
-    id
+    semicolon(mut p)?
   }
-  let span = since(p, token.start)
-  push_node(mut p, Node { kind: .ImportSpecifier, span, a, b })
+  node.span = since(p, start)
+  push_node(mut p, node)
 }
 
-priv fn add_export(mut p: Parser, atom: u32, span: Span) {
-  if p.exports.contains(atom) {
-    let name = std.text.from_utf8_lossy(p.atoms.text(atom))
-    report(mut p, span.start, span.end, "`$name` has already been exported")
+priv fn ts_parse_export_default(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if starts_abstract_class(mut p)? {
+    next(mut p)?
+    return parse_class(mut p, start, .Statement, Marks.of(.Abstract))?
   }
-  p.exports.insert(atom, true)
+  if at(p, .Interface) {
+    let id = parse_interface(mut p, start, Marks {})?
+    if id != NONE { return id }
+  }
+  parse_export_default(mut p)?
 }
 
-priv fn finish_exports(mut p: Parser) {
-  let unresolved = std.mem.take(mut p.unresolved_exports)
-  // A component script may export snippets, which its template declares.
-  if p.component { return }
-  for name in unresolved {
-    if bound_in(p, 1, name.atom) == 0 {
-      let text = std.text.from_utf8_lossy(p.atoms.text(name.atom))
-      report(mut p, name.span.start, name.span.end, "exported name `$text` is not defined")
-    }
-  }
+priv fn starts_type_declaration(p: Parser) -> bool {
+  p.state.token.kind is .Abstract | .Declare | .Enum | .Module | .Namespace | .Interface | .Type
 }
 
-priv fn parse_export(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  match p.token.kind {
-    .Star => parse_export_all(mut p, start)?
-    .Default => parse_export_default(mut p, start)?
-    .LeftBrace => parse_export_list(mut p, start)?
-    _ => parse_export_declaration(mut p, start)?
-  }
-}
+priv fn ts_starts_export(p: Parser) -> bool { starts_type_declaration(p) || at(p, .At) || starts_export(p) }
 
-priv fn parse_export_all(mut p: Parser, start: u32) -> u32 fails { Bail } {
-  advance(mut p)?
-  let a = if eat_name(mut p, ATOM_AS)? {
-    let id = parse_module_name(mut p)?
-    let node = node_at(p, id)
-    add_export(mut p, node.a, node.span)
-    id
-  } else {
-    NONE
-  }
-  expect_name(mut p, ATOM_FROM)?
-  let b = parse_module_source(mut p)?
-  let c = parse_attributes(mut p)?
-  semicolon(mut p)?
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .ExportAll, span, a, b, c })
-}
-
-priv fn parse_export_default(mut p: Parser, start: u32) -> u32 fails { Bail } {
-  let token = p.token
-  add_export(mut p, token.atom, Span { start: token.start, end: token.end })
-  advance(mut p)?
-  let inner = p.token.start
-  let a = match p.token.kind {
-    .Function => parse_function_declaration(mut p, inner, false, true, false)?
-    .Class => parse_class(mut p, inner, .ClassDeclaration, true)?
-    _ => {
-      let next = if at_name(p, ATOM_ASYNC) { peek(mut p) } else { p.token }
-      if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
-        advance(mut p)?
-        parse_function_declaration(mut p, inner, true, true, false)?
-      } else {
-        let value = parse_assign(mut p, false)?
-        semicolon(mut p)?
-        value
-      }
+priv fn parse_export_declaration(mut p: Parser, mut type_only: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let ambient = p.state.ambient
+  let declares = at_word(p, .Declare)
+  if declares {
+    p.state.ambient = true
+    next(mut p)?
+    if at_word(p, .Declare) || !ts_starts_export(p) {
+      fail raise(mut p, p.state.token.start, "'export declare' must be followed by an ambient declaration.")
     }
   }
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .ExportDefault, span, a })
-}
-
-priv fn parse_export_list(mut p: Parser, start: u32) -> u32 fails { Bail } {
-  advance(mut p)?
-  let mark = p.pending.len()
-  let locals: Vec<Token> = []
-  while !at(p, .RightBrace) {
-    let token = p.token
-    let a = parse_module_name(mut p)?
-    let b = if eat_name(mut p, ATOM_AS)? { parse_module_name(mut p)? } else { push_node(mut p, node_at(p, a)) }
-    let exported = node_at(p, b)
-    add_export(mut p, exported.a, exported.span)
-    locals.push(token)
-    let span = since(p, token.start)
-    let id = push_node(mut p, Node { kind: .ExportSpecifier, span, a, b })
-    p.pending.push(id)
-    if !eat(mut p, .Comma)? { break }
+  let token = p.state.token
+  let id = if token.kind.is_identifier() { parse_declaration(mut p, token.start, token.atom, true)? } else { NONE }
+  if id == NONE { id = parse_statement(mut p, .List, false)? }
+  p.state.ambient = ambient
+  if declares || node_at(p, id).kind is .InterfaceDeclaration | .TypeAlias { type_only = true }
+  if declares {
+    p.nodes[id.to_u64()].span.start = start
+    mark_declared(mut p, id)
   }
-  expect(mut p, .RightBrace)?
-  let b = take_list(mut p, mark)
-  let source = if eat_name(mut p, ATOM_FROM)? { parse_module_source(mut p)? } else { NONE }
-  if source == NONE {
-    for token in locals {
-      let span = Span { start: token.start, end: token.end }
-      if token.kind != .Identifier {
-        report(mut p, span.start, span.end, "expected a local name to export")
-      } else {
-        check_identifier(mut p, token.atom, span)
-        p.unresolved_exports.push(NameUse { atom: token.atom, span })
-      }
-    }
-  }
-  let attributes = if source == NONE { 0 } else { parse_attributes(mut p)? }
-  semicolon(mut p)?
-  let c = export_source(mut p, source, attributes)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .ExportNamed, span, b, c })
-}
-
-priv fn export_source(mut p: Parser, source: u32, attributes: u32) -> u32 {
-  if source == NONE { return 0 }
-  let mark = p.pending.len()
-  p.pending.push(source)
-  p.pending.push(attributes)
-  take_list(mut p, mark)
-}
-
-priv fn parse_export_declaration(mut p: Parser, start: u32) -> u32 fails { Bail } {
-  let declares = match p.token.kind {
-    .Var | .Const | .Function | .Class => true
-    .Identifier => at_name(p, ATOM_LET) || at_name(p, ATOM_ASYNC)
-    _ => false
-  }
-  if !declares {
-    unexpected(mut p)
-    fail Bail {}
-  }
-  let a = parse_statement_at(mut p, .List)?
-  let node = node_at(p, a)
-  match node.kind {
-    .FunctionDeclaration | .ClassDeclaration => {
-      let name = node_at(p, node.a)
-      add_export(mut p, name.a, name.span)
-    }
-    .VariableDeclaration => {
-      let names: Vec<u32> = []
-      for i in 0..list_length(p, node.a) { collect_names(p, node_at(p, list_item(p, node.a, i)).a, mut names) }
-      for name in names {
-        let node = node_at(p, name)
-        add_export(mut p, node.a, node.span)
-      }
-    }
-    _ => report_node(mut p, a, "expected a declaration after `export`")
-  }
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .ExportNamed, span, a })
+  id
 }

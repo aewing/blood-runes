@@ -320,7 +320,7 @@ priv fn parse_script(mut p: Parser, start: u32) fails { runes.diagnostics.Diagno
   }
   if end == p.source.len() {
     let length = p.source.len().to_u32()
-    if p.index >= p.source.len() { fail unexpected_end(p) }
+    if p.index >= p.source.len() && !p.loose { fail unexpected_end(p) }
     fail runes.diagnostics.errors.element_unclosed(length, length, "script")
   }
   let program = try { p.js.program(from, end.to_u32())? } catch { runes.js.Error { span, message } => { fail js_error(p, span.start, message, true) } }

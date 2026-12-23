@@ -1,0 +1,952 @@
+namespace runes.js
+
+// The tree as JSON, the way Svelte's `parse(source, { modern: true })` returns it: the same keys in the
+// same order. A regular expression's `value` is `{}`, as it is in JavaScript's own JSON, and the
+// `value` of a BigInt is `null`, as there it can't be written at all.
+
+/// Turns places in the source, which are bytes here, into what JavaScript calls them.
+pub struct Positions {
+  /// The UTF-16 offset of every byte.
+  pub offsets: Vec<u32>
+  /// The byte at which each line starts.
+  lines: Vec<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Location {
+  pub line: u32
+  pub column: u32
+  /// The UTF-16 offset.
+  pub character: u32
+}
+
+pub fn Positions.new(source: [u8]) -> Positions {
+  let lines: Vec<u32> = [0]
+  let at_ = 0u64
+  while std.bytes.find_byte_opt(source[at_..], '\n') is .Some(length) {
+    at_ += length + 1
+    lines.push(at_.to_u32())
+  }
+  Positions { offsets: utf16_offsets(source), lines }
+}
+
+/// The UTF-16 offset of a byte. Places past the end of the source count on from it.
+pub fn Positions.offset(positions: Positions, at: u32) -> u32 {
+  let last = positions.offsets.len() - 1
+  let index = std.num.min(at.to_u64(), last)
+  positions.offsets[index] + (at.to_u64() - index).to_u32()
+}
+
+pub fn Positions.location(positions: Positions, at: u32) -> Location {
+  let line = std.slice.partition_point(positions.lines) { start => start <= at }
+  let character = positions.offset(at)
+  Location { line: line.to_u32(), column: character - positions.offset(positions.lines[line - 1]), character }
+}
+
+pub fn utf16_offsets(source: [u8]) -> Vec<u32> {
+  let offsets = Vec.with_capacity<u32>(source.len() + 1)
+  let units: u32 = 0
+  for i in 0..source.len() {
+    let byte = source[i]
+    offsets.push(units)
+    if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2 } else { 1 } }
+  }
+  offsets.push(units)
+  offsets
+}
+
+// Values
+
+/// Writes text as a string. Lone surrogates, which are kept as if UTF-8 allowed them, are escaped.
+pub fn write_text(mut w: std.json.Writer, text: [u8]) {
+  if !has_lone_surrogate(text) {
+    w.str(std.text.from_utf8_lossy(text))
+    return
+  }
+  let out: Vec<u8> = []
+  out.push('"')
+  let start = 0u64
+  let i = 0u64
+  while i < text.len() {
+    let lone = text[i] == 0xed && i + 2 < text.len() && text[i + 1] >= 0xa0
+    if !lone {
+      i += 1
+      continue
+    }
+    push_quoted(mut out, text[start..i])
+    let unit = 0xd000 | (text[i + 1] & 0x3f).to_u32() << 6 | (text[i + 2] & 0x3f).to_u32()
+    out.push_bytes("\\u")
+    out.push_hex(unit.to_u64(), 4, .Lower)
+    i += 3
+    start = i
+  }
+  push_quoted(mut out, text[start..])
+  out.push('"')
+  write_raw(mut w, out)
+}
+
+/// Adds text as it is inside a JSON string.
+priv fn push_quoted(mut out: Vec<u8>, text: [u8]) {
+  let w = std.json.Writer.new()
+  w.str(std.text.from_utf8_lossy(text))
+  let quoted = w.view_of()
+  out.push_bytes(quoted[1..quoted.len() - 1])
+}
+
+priv fn write_raw(mut w: std.json.Writer, json: [u8]) {
+  // It is always JSON, since it is made here.
+  try { w.raw(std.text.from_utf8_lossy(json))? } catch { std.json.Bad { .. } => w.null() }
+}
+
+priv fn text_field(mut w: std.json.Writer, key: str, text: [u8]) {
+  w.key(key)
+  write_text(mut w, text)
+}
+
+// Positions
+
+priv fn write_span(mut w: std.json.Writer, positions: Positions, span: Span) {
+  w.field_u64("start", positions.offset(span.start).to_u64())
+  w.field_u64("end", positions.offset(span.end).to_u64())
+}
+
+/// Writes a `loc`. `character` is there when Svelte made it, and not acorn.
+pub fn write_loc(mut w: std.json.Writer, positions: Positions, span: Span, character: bool) {
+  w.key("loc")
+  w.begin_object()
+  for i in 0..2 {
+    let location = positions.location(if i == 0 { span.start } else { span.end })
+    w.key(if i == 0 { "start" } else { "end" })
+    w.begin_object()
+    w.field_u64("line", location.line.to_u64())
+    w.field_u64("column", location.column.to_u64())
+    if character { w.field_u64("character", location.character.to_u64()) }
+    w.end_object()
+  }
+  w.end_object()
+}
+
+// Comments
+
+/// Writes the keys that every comment has. Those that Svelte read itself have the text last.
+priv fn write_comment(tree: Tree, mut w: std.json.Writer, positions: Positions, comment: Comment, text_last: bool) {
+  w.field_str("type", if comment.block { "Block" } else { "Line" })
+  if text_last { write_span(mut w, positions, comment.span) }
+  text_field(mut w, "value", tree.comment_text(comment))
+  if !text_last { write_span(mut w, positions, comment.span) }
+}
+
+/// Writes every comment as an array, which Svelte has as the `comments` of a component.
+pub fn Tree.write_comments(tree: Tree, mut w: std.json.Writer, positions: Positions) {
+  w.begin_array()
+  for comment in tree.comments {
+    w.begin_object()
+    write_comment(tree, mut w, positions, comment, comment.verbatim)
+    write_loc(mut w, positions, comment.span, comment.verbatim)
+    w.end_object()
+  }
+  w.end_array()
+}
+
+priv fn write_attached(tree: Tree, mut w: std.json.Writer, positions: Positions, key: str, comments: [u32]) {
+  if comments.is_empty() { return }
+  w.key(key)
+  w.begin_array()
+  for id in comments {
+    w.begin_object()
+    write_comment(tree, mut w, positions, tree.comments[id.to_u64()], false)
+    w.end_object()
+  }
+  w.end_array()
+}
+
+// Nodes
+
+/// A comment in the markup in front of a script.
+@derive(Copy)
+pub struct MarkupComment {
+  pub span: Span
+  pub text: Span
+}
+
+/// Writes the program of a `<script>`. Svelte gives it the `loc` of the whole element, and turns the
+/// comments in front of that into line comments, in the place of the program's own.
+pub fn Tree.write_script(tree: Tree, mut w: std.json.Writer, positions: Positions, id: u32, element: Span, comments: [MarkupComment]) {
+  w.begin_object()
+  w.field_str("type", "Program")
+  write_span(mut w, positions, tree.node(id).span)
+  write_loc(mut w, positions, element, false)
+  write_program(tree, mut w, positions, id)
+  if comments.is_empty() {
+    write_attached(tree, mut w, positions, "leadingComments", tree.leading_comments(id))
+    write_attached(tree, mut w, positions, "trailingComments", tree.trailing_comments(id))
+  } else {
+    write_attached(tree, mut w, positions, "trailingComments", tree.trailing_comments(id))
+    w.key("leadingComments")
+    w.begin_array()
+    for comment in comments {
+      w.begin_object()
+      w.field_str("type", "Line")
+      text_field(mut w, "value", tree.slice(comment.text))
+      write_span(mut w, positions, comment.span)
+      w.end_object()
+    }
+    w.end_array()
+  }
+  w.end_object()
+}
+
+/// Writes one node with everything in it, or `null` for `NONE`.
+pub fn Tree.write_json(tree: Tree, mut w: std.json.Writer, positions: Positions, id: u32) {
+  if id == NONE {
+    w.null()
+    return
+  }
+  let node = tree.node(id)
+  let name = node_name(node)
+  w.begin_object()
+  if node.kind == .Identifier && node.b != NONE {
+    write_made(tree, mut w, positions, id, node)
+    w.end_object()
+    return
+  }
+  w.field_str("type", name)
+  if node.span.start != NOWHERE {
+    if !(node.kind is .VariableDeclaration | .Declarator && node.has(FLAG_BARE)) { write_span(mut w, positions, node.span) }
+    if !node.has(FLAG_BARE) {
+      let end = if node.has(FLAG_MOVED) { tree.moved.lookup(id) ?? node.span.end } else { node.span.end }
+      write_loc(mut w, positions, Span { start: node.span.start, end }, false)
+    }
+    write_fields(tree, mut w, positions, id, node)
+    write_attached(tree, mut w, positions, "leadingComments", tree.leading_comments(id))
+    write_attached(tree, mut w, positions, "trailingComments", tree.trailing_comments(id))
+  }
+  w.end_object()
+}
+
+/// Writes an identifier that the template parser made itself.
+priv fn write_made(tree: Tree, mut w: std.json.Writer, positions: Positions, id: u32, node: Node) {
+  let name = tree.text(node.a)
+  if node.b == MADE_DIRECTIVE {
+    write_span(mut w, positions, node.span)
+    w.field_str("type", "Identifier")
+    text_field(mut w, "name", name)
+    return
+  }
+  w.field_str("type", "Identifier")
+  if node.b == MADE_LOOSE {
+    write_span(mut w, positions, node.span)
+    text_field(mut w, "name", name)
+    return
+  }
+  text_field(mut w, "name", name)
+  write_span(mut w, positions, node.span)
+  if node.b == MADE_READ { write_loc(mut w, positions, node.span, true) }
+  write_optional(tree, mut w, positions, "typeAnnotation", tree.fact(id).annotation)
+}
+
+/// Writes a key with a node.
+priv fn write_child(tree: Tree, mut w: std.json.Writer, positions: Positions, key: str, id: u32) {
+  w.key(key)
+  tree.write_json(mut w, positions, id)
+}
+
+/// Writes a key only if there is a node.
+priv fn write_optional(tree: Tree, mut w: std.json.Writer, positions: Positions, key: str, id: u32) {
+  if id != NONE { write_child(tree, mut w, positions, key, id) }
+}
+
+priv fn write_children(tree: Tree, mut w: std.json.Writer, positions: Positions, key: str, list: u32) {
+  w.key(key)
+  w.begin_array()
+  for id in tree.list(list) { tree.write_json(mut w, positions, id) }
+  w.end_array()
+}
+
+priv fn write_items(tree: Tree, mut w: std.json.Writer, positions: Positions, key: str, list: u32) {
+  if list != NONE { write_children(tree, mut w, positions, key, list) }
+}
+
+/// Writes a modifier as the key it sets.
+priv fn write_mark(mut w: std.json.Writer, mark: Mark) {
+  match mark {
+    .None | .Late => {}
+    .Public | .Private | .Protected => w.field_str("accessibility", mark.text())
+    _ => w.field_bool(mark.text(), true)
+  }
+}
+
+/// Writes the modifiers in the order they came in, up to one that was found later. Those after it are
+/// written by a second call, at the end.
+priv fn write_marks(mut w: std.json.Writer, marks: Marks, late: bool) {
+  let behind = false
+  for i in 0..marks.len() {
+    let mark = marks.at(i)
+    if mark == .Late { behind = true }
+    if behind == late && !(mark is .Optional | .Definite) { write_mark(mut w, mark) }
+  }
+}
+
+priv fn write_program(tree: Tree, mut w: std.json.Writer, positions: Positions, id: u32) {
+  let node = tree.node(id)
+  write_children(tree, mut w, positions, "body", node.a)
+  w.field_str("sourceType", if node.has(FLAG_MODULE) { "module" } else { "script" })
+}
+
+priv fn write_literal(tree: Tree, mut w: std.json.Writer, node: Node) {
+  w.key("value")
+  match node.kind {
+    .Boolean => w.bool(node.has(FLAG_TRUE))
+    .Number => {
+      let value = tree.numbers[node.a.to_u64()]
+      if value.is_finite() { write_raw(mut w, number_text(value)) } else { w.null() }
+    }
+    .String => write_text(mut w, tree.text(node.a))
+    .Regex => {
+      w.begin_object()
+      w.end_object()
+    }
+    _ => w.null()
+  }
+  text_field(mut w, "raw", tree.slice(node.span))
+  if node.kind == .BigInt { text_field(mut w, "bigint", tree.text(node.a)) }
+  if node.kind == .Regex {
+    w.key("regex")
+    w.begin_object()
+    text_field(mut w, "pattern", tree.text(node.a))
+    text_field(mut w, "flags", tree.text(node.b))
+    w.end_object()
+  }
+}
+
+/// Writes the keys of a node after its `loc`.
+priv fn write_fields(tree: Tree, mut w: std.json.Writer, positions: Positions, id: u32, node: Node) {
+  let fact = tree.fact(id)
+  match node.kind {
+    .None | .Error | .Empty | .Debugger | .This | .Super | .KeywordType | .ThisType => {}
+    .Program => write_program(tree, mut w, positions, id)
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => write_literal(tree, mut w, node)
+    .Identifier | .PrivateName => {
+      text_field(mut w, "name", tree.text(node.a))
+      write_pattern_facts(tree, mut w, positions, fact)
+    }
+    .Block | .ClassBody | .StaticBlock | .ModuleBlock | .InterfaceBody => write_children(tree, mut w, positions, "body", node.a)
+    .ExpressionStatement => {
+      write_child(tree, mut w, positions, "expression", node.a)
+      if node.has(FLAG_DIRECTIVE) {
+        let span = tree.node(node.a).span
+        text_field(mut w, "directive", tree.slice(Span { start: span.start + 1, end: span.end - 1 }))
+      }
+    }
+    .Chain | .Parenthesized | .NonNull | .Decorator | .ExternalModule | .ExportAssignment => write_child(tree, mut w, positions, "expression", node.a)
+    .If | .Conditional => {
+      write_child(tree, mut w, positions, "test", node.a)
+      write_child(tree, mut w, positions, "consequent", node.b)
+      write_child(tree, mut w, positions, "alternate", node.c)
+    }
+    .For => {
+      let head = tree.list(node.a)
+      write_child(tree, mut w, positions, "init", head[0])
+      write_child(tree, mut w, positions, "test", head[1])
+      write_child(tree, mut w, positions, "update", head[2])
+      write_child(tree, mut w, positions, "body", node.c)
+    }
+    .ForIn | .ForOf => {
+      if node.kind == .ForOf { w.field_bool("await", node.has(FLAG_AWAIT)) }
+      write_child(tree, mut w, positions, "left", node.a)
+      write_child(tree, mut w, positions, "right", node.b)
+      write_child(tree, mut w, positions, "body", node.c)
+    }
+    .While => {
+      write_child(tree, mut w, positions, "test", node.a)
+      write_child(tree, mut w, positions, "body", node.b)
+    }
+    .DoWhile => {
+      write_child(tree, mut w, positions, "body", node.a)
+      write_child(tree, mut w, positions, "test", node.b)
+    }
+    .Continue | .Break => write_child(tree, mut w, positions, "label", node.a)
+    .Return | .Throw | .Spread | .Await => write_child(tree, mut w, positions, "argument", node.a)
+    .Rest => {
+      write_child(tree, mut w, positions, "argument", node.a)
+      write_pattern_facts(tree, mut w, positions, fact)
+    }
+    .Yield => {
+      w.field_bool("delegate", node.has(FLAG_DELEGATE))
+      write_child(tree, mut w, positions, "argument", node.a)
+    }
+    .With => {
+      write_child(tree, mut w, positions, "object", node.a)
+      write_child(tree, mut w, positions, "body", node.b)
+    }
+    .Switch => {
+      write_child(tree, mut w, positions, "discriminant", node.a)
+      write_children(tree, mut w, positions, "cases", node.b)
+    }
+    .SwitchCase => {
+      write_children(tree, mut w, positions, "consequent", node.b)
+      write_child(tree, mut w, positions, "test", node.a)
+    }
+    .Labeled => {
+      write_child(tree, mut w, positions, "body", node.b)
+      write_child(tree, mut w, positions, "label", node.a)
+    }
+    .Try => {
+      write_child(tree, mut w, positions, "block", node.a)
+      write_child(tree, mut w, positions, "handler", node.b)
+      write_child(tree, mut w, positions, "finalizer", node.c)
+    }
+    .CatchClause => {
+      write_child(tree, mut w, positions, "param", node.a)
+      write_child(tree, mut w, positions, "body", node.b)
+    }
+    .VariableDeclaration => {
+      if node.has(FLAG_BARE) { w.field_str("kind", node.op.text()) }
+      write_marks(mut w, fact.marks, false)
+      write_children(tree, mut w, positions, "declarations", node.a)
+      if node.has(FLAG_BARE) { write_span(mut w, positions, node.span) } else { w.field_str("kind", node.op.text()) }
+      write_marks(mut w, fact.marks, true)
+    }
+    .Declarator => {
+      write_child(tree, mut w, positions, "id", node.a)
+      if fact.marks.has(.Definite) { w.field_bool("definite", true) }
+      write_child(tree, mut w, positions, "init", node.b)
+      if node.has(FLAG_BARE) { write_span(mut w, positions, node.span) }
+    }
+    .FunctionDeclaration | .FunctionExpression | .DeclareFunction | .DeclareMethod | .Arrow => write_function(tree, mut w, positions, node, fact)
+    .ClassDeclaration | .ClassExpression => write_class(tree, mut w, positions, node, fact)
+    .Import => {
+      if tree.typescript { write_type_kind(mut w, "importKind", node) }
+      write_children(tree, mut w, positions, "specifiers", node.a)
+      write_child(tree, mut w, positions, "source", node.b)
+      write_attributes(tree, mut w, positions, node.c)
+    }
+    .ImportSpecifier => {
+      write_child(tree, mut w, positions, "imported", node.a)
+      write_child(tree, mut w, positions, "local", node.b)
+      if tree.typescript { write_type_kind(mut w, "importKind", node) }
+    }
+    .ImportDefault | .ImportNamespace => write_child(tree, mut w, positions, "local", node.a)
+    .ImportAttribute => {
+      write_child(tree, mut w, positions, "key", node.a)
+      write_child(tree, mut w, positions, "value", node.b)
+    }
+    .ExportNamed => {
+      let from: [u32] = if node.c == NONE { [NONE, 0] } else { tree.list(node.c) }
+      if tree.typescript { write_type_kind(mut w, "exportKind", node) }
+      write_child(tree, mut w, positions, "declaration", node.a)
+      write_children(tree, mut w, positions, "specifiers", node.b)
+      write_child(tree, mut w, positions, "source", from[0])
+      write_attributes(tree, mut w, positions, from[1])
+    }
+    .ExportSpecifier => {
+      write_child(tree, mut w, positions, "local", node.a)
+      write_child(tree, mut w, positions, "exported", node.b)
+      if tree.typescript { write_type_kind(mut w, "exportKind", node) }
+    }
+    .ExportDefault => {
+      if tree.typescript { write_type_kind(mut w, "exportKind", node) }
+      write_child(tree, mut w, positions, "declaration", node.a)
+    }
+    .ExportAll => {
+      if tree.typescript { write_type_kind(mut w, "exportKind", node) }
+      write_child(tree, mut w, positions, "exported", node.a)
+      write_child(tree, mut w, positions, "source", node.b)
+      write_attributes(tree, mut w, positions, node.c)
+    }
+    .Template => {
+      write_children(tree, mut w, positions, "expressions", node.b)
+      write_children(tree, mut w, positions, "quasis", node.a)
+    }
+    .TemplateElement => {
+      w.key("value")
+      w.begin_object()
+      text_field(mut w, "raw", tree.text(node.b))
+      if node.has(FLAG_UNCOOKED) { w.field_null("cooked") } else { text_field(mut w, "cooked", tree.text(node.a)) }
+      w.end_object()
+      w.field_bool("tail", node.has(FLAG_TAIL))
+    }
+    .TaggedTemplate => {
+      write_child(tree, mut w, positions, "tag", node.a)
+      write_child(tree, mut w, positions, "quasi", node.b)
+      write_optional(tree, mut w, positions, "typeArguments", fact.type_arguments)
+    }
+    .Array | .ArrayPattern => {
+      write_children(tree, mut w, positions, "elements", node.a)
+      write_pattern_facts(tree, mut w, positions, fact)
+    }
+    .Object | .ObjectPattern => {
+      write_children(tree, mut w, positions, "properties", node.a)
+      write_pattern_facts(tree, mut w, positions, fact)
+    }
+    .Property => {
+      w.field_bool("method", node.has(FLAG_METHOD))
+      w.field_bool("shorthand", node.has(FLAG_SHORTHAND))
+      w.field_bool("computed", node.has(FLAG_COMPUTED))
+      write_child(tree, mut w, positions, "key", node.a)
+      // Where acorn-typescript has its own version, the kind is set before the function is read.
+      let early = tree.typescript && (node.op != .Init || node.has(FLAG_METHOD) && tree.fact(node.b).type_parameters != NONE)
+      if early { w.field_str("kind", node.op.text()) }
+      write_child(tree, mut w, positions, "value", node.b)
+      if !early { w.field_str("kind", node.op.text()) }
+      write_items(tree, mut w, positions, "decorators", fact.decorators)
+    }
+    .Method | .Field => write_member(tree, mut w, positions, node, fact)
+    .Unary | .Update => {
+      w.field_str("operator", node.op.text())
+      w.field_bool("prefix", node.kind == .Unary || node.has(FLAG_PREFIX))
+      write_child(tree, mut w, positions, "argument", node.a)
+    }
+    .Binary | .Logical => {
+      write_child(tree, mut w, positions, "left", node.a)
+      w.field_str("operator", node.op.text())
+      write_child(tree, mut w, positions, "right", node.b)
+    }
+    .Assign => {
+      w.field_str("operator", "${node.op.text()}=")
+      write_child(tree, mut w, positions, "left", node.a)
+      write_child(tree, mut w, positions, "right", node.b)
+    }
+    .AssignPattern => {
+      write_child(tree, mut w, positions, "left", node.a)
+      write_child(tree, mut w, positions, "right", node.b)
+      write_pattern_facts(tree, mut w, positions, fact)
+    }
+    .Sequence => write_children(tree, mut w, positions, "expressions", node.a)
+    .Member | .Index => {
+      write_child(tree, mut w, positions, "object", node.a)
+      write_child(tree, mut w, positions, "property", node.b)
+      w.field_bool("computed", node.kind == .Index)
+      if node.c != NEVER_OPTIONAL { w.field_bool("optional", node.has(FLAG_OPTIONAL)) }
+    }
+    .Call => {
+      write_child(tree, mut w, positions, "callee", node.a)
+      write_children(tree, mut w, positions, "arguments", node.b)
+      write_optional(tree, mut w, positions, "typeArguments", fact.type_arguments)
+      if node.c != NEVER_OPTIONAL { w.field_bool("optional", node.has(FLAG_OPTIONAL)) }
+    }
+    .New => {
+      write_child(tree, mut w, positions, "callee", node.a)
+      write_optional(tree, mut w, positions, "typeArguments", fact.type_arguments)
+      write_children(tree, mut w, positions, "arguments", node.b)
+    }
+    .ImportCall => {
+      write_child(tree, mut w, positions, "source", node.a)
+      if !tree.typescript {
+        write_child(tree, mut w, positions, "options", node.b)
+      } else if node.b != NONE {
+        w.key("arguments")
+        w.begin_array()
+        tree.write_json(mut w, positions, node.b)
+        w.end_array()
+      }
+    }
+    .MetaProperty => {
+      let target = node.op == .NewTarget
+      let first = if target { "new" } else { "import" }
+      let second = if target { "target" } else { "meta" }
+      let span = node.span
+      write_name(mut w, positions, "meta", first, Span { start: span.start, end: span.start + first.len().to_u32() })
+      write_name(mut w, positions, "property", second, Span { start: span.end - second.len().to_u32(), end: span.end })
+    }
+    _ => write_type(tree, mut w, positions, node, fact)
+  }
+}
+
+/// Writes an identifier that has no node.
+priv fn write_name(mut w: std.json.Writer, positions: Positions, key: str, name: str, span: Span) {
+  w.key(key)
+  w.begin_object()
+  w.field_str("type", "Identifier")
+  write_span(mut w, positions, span)
+  write_loc(mut w, positions, span, false)
+  w.field_str("name", name)
+  w.end_object()
+}
+
+/// Writes what TypeScript can add to a name or pattern.
+priv fn write_pattern_facts(tree: Tree, mut w: std.json.Writer, positions: Positions, fact: Fact) {
+  if fact.marks.has(.Optional) { w.field_bool("optional", true) }
+  write_optional(tree, mut w, positions, "typeAnnotation", fact.annotation)
+  write_items(tree, mut w, positions, "decorators", fact.decorators)
+}
+
+priv fn write_type_kind(mut w: std.json.Writer, key: str, node: Node) { w.field_str(key, if node.has(FLAG_TYPE_ONLY) { "type" } else { "value" }) }
+
+/// Writes import attributes. acorn-typescript leaves them out where there is no `with`.
+priv fn write_attributes(tree: Tree, mut w: std.json.Writer, positions: Positions, list: u32) {
+  if !tree.typescript || list != NONE { write_children(tree, mut w, positions, "attributes", list) }
+}
+
+priv fn write_function(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
+  let late = fact.marks.has(.Late)
+  let generic = fact.type_parameters != NONE && !late
+  write_marks(mut w, fact.marks, false)
+  if node.kind == .Arrow {
+    if generic {
+      // `async <T>() => x` is read as a whole.
+      write_child(tree, mut w, positions, "typeParameters", fact.type_parameters)
+      write_children(tree, mut w, positions, "params", node.b)
+    }
+    write_optional(tree, mut w, positions, "returnType", fact.annotation)
+  }
+  write_child(tree, mut w, positions, "id", node.a)
+  w.field_bool("expression", node.has(FLAG_EXPRESSION))
+  w.field_bool("generator", node.has(FLAG_GENERATOR))
+  w.field_bool("async", node.has(FLAG_ASYNC))
+  if node.kind == .Arrow {
+    if !generic { write_children(tree, mut w, positions, "params", node.b) }
+  } else {
+    if generic { write_child(tree, mut w, positions, "typeParameters", fact.type_parameters) }
+    write_children(tree, mut w, positions, "params", node.b)
+    write_optional(tree, mut w, positions, "returnType", fact.annotation)
+  }
+  write_optional(tree, mut w, positions, "body", node.c)
+  if late { write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters) }
+  write_marks(mut w, fact.marks, true)
+}
+
+priv fn write_class(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
+  write_marks(mut w, fact.marks, false)
+  write_items(tree, mut w, positions, "decorators", fact.decorators)
+  // In `class implements A {}`, acorn-typescript stops before it says there is no name.
+  let nameless = node.kind == .ClassExpression && fact.heritage != 0 && node.a == NONE && node.b == NONE && fact.type_parameters == NONE
+  if !nameless { write_child(tree, mut w, positions, "id", node.a) }
+  write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters)
+  write_child(tree, mut w, positions, "superClass", node.b)
+  write_optional(tree, mut w, positions, "superTypeParameters", fact.type_arguments)
+  write_items(tree, mut w, positions, "implements", fact.heritage)
+  write_child(tree, mut w, positions, "body", node.c)
+  write_marks(mut w, fact.marks, true)
+}
+
+priv fn write_member(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
+  write_marks(mut w, fact.marks, false)
+  if !fact.marks.has(.Static) { w.field_bool("static", node.has(FLAG_STATIC)) }
+  w.field_bool("computed", node.has(FLAG_COMPUTED))
+  write_child(tree, mut w, positions, "key", node.a)
+  if fact.marks.has(.Optional) { w.field_bool("optional", true) }
+  if fact.marks.has(.Definite) { w.field_bool("definite", true) }
+  if node.kind == .Method { w.field_str("kind", node.op.text()) }
+  write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters)
+  write_optional(tree, mut w, positions, "typeAnnotation", fact.annotation)
+  write_child(tree, mut w, positions, "value", node.b)
+  write_items(tree, mut w, positions, "decorators", fact.decorators)
+}
+
+/// Writes the keys of a node that only TypeScript has.
+priv fn write_type(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
+  match node.kind {
+    .AsExpression | .SatisfiesExpression | .TypeCast => {
+      write_child(tree, mut w, positions, "expression", node.a)
+      write_child(tree, mut w, positions, "typeAnnotation", node.b)
+    }
+    .TypeAssertion => {
+      write_child(tree, mut w, positions, "typeAnnotation", node.b)
+      write_child(tree, mut w, positions, "expression", node.a)
+    }
+    .Instantiation => {
+      write_child(tree, mut w, positions, "expression", node.a)
+      write_child(tree, mut w, positions, "typeArguments", node.b)
+    }
+    .Heritage => {
+      write_child(tree, mut w, positions, "expression", node.a)
+      write_optional(tree, mut w, positions, "typeParameters", node.b)
+    }
+    .ParameterProperty => {
+      write_mark(mut w, fact.marks.access())
+      for mark in [Mark.Readonly, Mark.Override] {
+        if fact.marks.has(mark) { write_mark(mut w, mark) }
+      }
+      write_child(tree, mut w, positions, "parameter", node.a)
+    }
+    .InterfaceDeclaration => {
+      write_marks(mut w, fact.marks, false)
+      write_child(tree, mut w, positions, "id", node.a)
+      write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters)
+      write_items(tree, mut w, positions, "extends", fact.heritage)
+      write_child(tree, mut w, positions, "body", node.b)
+      write_marks(mut w, fact.marks, true)
+    }
+    .TypeAlias => {
+      write_child(tree, mut w, positions, "id", node.a)
+      write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters)
+      write_child(tree, mut w, positions, "typeAnnotation", node.b)
+      write_marks(mut w, fact.marks, true)
+    }
+    .EnumDeclaration => {
+      write_marks(mut w, fact.marks, false)
+      write_child(tree, mut w, positions, "id", node.a)
+      write_children(tree, mut w, positions, "members", node.b)
+      write_marks(mut w, fact.marks, true)
+    }
+    .EnumMember => {
+      write_child(tree, mut w, positions, "id", node.a)
+      write_optional(tree, mut w, positions, "initializer", node.b)
+    }
+    .ModuleDeclaration => {
+      if node.has(FLAG_GLOBAL) { w.field_bool("global", true) }
+      write_child(tree, mut w, positions, "id", node.a)
+      write_optional(tree, mut w, positions, "body", node.b)
+      write_marks(mut w, fact.marks, true)
+    }
+    .ImportEquals => {
+      write_type_kind(mut w, "importKind", node)
+      w.field_bool("isExport", node.has(FLAG_EXPORTED))
+      write_child(tree, mut w, positions, "id", node.a)
+      write_child(tree, mut w, positions, "moduleReference", node.b)
+    }
+    .NamespaceExport => write_child(tree, mut w, positions, "id", node.a)
+    .TypeAnnotation | .ParenthesizedType | .OptionalType | .RestType => write_child(tree, mut w, positions, "typeAnnotation", node.a)
+    .TypeParameters | .TypeArguments => {
+      write_children(tree, mut w, positions, "params", node.a)
+      if node.b != 0 {
+        w.key("extra")
+        w.begin_object()
+        w.field_u64("trailingComma", positions.offset(node.b - 1).to_u64())
+        w.end_object()
+      }
+    }
+    .TypeParameter => {
+      write_marks(mut w, fact.marks, false)
+      text_field(mut w, "name", tree.text(node.a))
+      write_optional(tree, mut w, positions, "constraint", node.b)
+      write_optional(tree, mut w, positions, "default", node.c)
+    }
+    .LiteralType => write_child(tree, mut w, positions, "literal", node.a)
+    .TypeReference => {
+      write_child(tree, mut w, positions, "typeName", node.a)
+      write_optional(tree, mut w, positions, "typeArguments", node.b)
+    }
+    .TypeQuery => {
+      write_child(tree, mut w, positions, "exprName", node.a)
+      write_optional(tree, mut w, positions, "typeArguments", node.b)
+    }
+    .QualifiedName => {
+      write_child(tree, mut w, positions, "left", node.a)
+      write_child(tree, mut w, positions, "right", node.b)
+    }
+    .ImportType => {
+      write_child(tree, mut w, positions, "argument", node.a)
+      write_optional(tree, mut w, positions, "qualifier", node.b)
+      write_optional(tree, mut w, positions, "typeArguments", node.c)
+    }
+    .TypeLiteral => write_children(tree, mut w, positions, "members", node.a)
+    .PropertySignature | .MethodSignature => write_member_signature(tree, mut w, positions, node, fact)
+    .CallSignature | .ConstructSignature | .FunctionType | .ConstructorType => {
+      if node.kind == .ConstructorType { w.field_bool("abstract", fact.marks.has(.Abstract)) }
+      write_signature(tree, mut w, positions, node, fact)
+    }
+    .IndexSignature => {
+      write_marks(mut w, fact.marks, false)
+      w.key("parameters")
+      w.begin_array()
+      tree.write_json(mut w, positions, node.a)
+      w.end_array()
+      write_optional(tree, mut w, positions, "typeAnnotation", fact.annotation)
+      write_items(tree, mut w, positions, "decorators", fact.decorators)
+    }
+    .ArrayType => write_child(tree, mut w, positions, "elementType", node.a)
+    .TupleType => write_children(tree, mut w, positions, "elementTypes", node.a)
+    .NamedTupleMember => {
+      write_child(tree, mut w, positions, "label", node.a)
+      w.field_bool("optional", node.has(FLAG_OPTIONAL))
+      write_child(tree, mut w, positions, "elementType", node.b)
+    }
+    .UnionType | .IntersectionType => write_children(tree, mut w, positions, "types", node.a)
+    .TypeOperator => {
+      text_field(mut w, "operator", tree.text(node.b))
+      write_child(tree, mut w, positions, "typeAnnotation", node.a)
+    }
+    .IndexedAccessType => {
+      write_child(tree, mut w, positions, "objectType", node.a)
+      write_child(tree, mut w, positions, "indexType", node.b)
+    }
+    .ConditionalType => {
+      let branches = tree.list(node.c)
+      write_child(tree, mut w, positions, "checkType", node.a)
+      write_child(tree, mut w, positions, "extendsType", node.b)
+      write_child(tree, mut w, positions, "trueType", branches[0])
+      write_child(tree, mut w, positions, "falseType", branches[1])
+    }
+    .InferType => write_child(tree, mut w, positions, "typeParameter", node.a)
+    .MappedType => {
+      write_mapped_modifier(mut w, "readonly", node.flags & 3)
+      write_child(tree, mut w, positions, "typeParameter", node.a)
+      write_child(tree, mut w, positions, "nameType", node.b)
+      write_mapped_modifier(mut w, "optional", node.flags >> MAPPED_OPTIONAL_SHIFT & 3)
+      write_optional(tree, mut w, positions, "typeAnnotation", node.c)
+    }
+    .TypePredicate => {
+      write_child(tree, mut w, positions, "parameterName", node.a)
+      if node.b != NONE { write_child(tree, mut w, positions, "typeAnnotation", node.b) }
+      w.field_bool("asserts", node.has(FLAG_ASSERTS))
+      if node.b == NONE { w.field_null("typeAnnotation") }
+    }
+    _ => {}
+  }
+}
+
+priv fn write_mapped_modifier(mut w: std.json.Writer, key: str, change: u16) {
+  match change {
+    MAPPED_SET => w.field_bool(key, true)
+    MAPPED_ADD => w.field_str(key, "+")
+    MAPPED_REMOVE => w.field_str(key, "-")
+    _ => {}
+  }
+}
+
+priv fn write_signature(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
+  write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters)
+  write_children(tree, mut w, positions, "parameters", node.b)
+  write_optional(tree, mut w, positions, "typeAnnotation", node.c)
+}
+
+priv fn write_member_signature(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
+  write_marks(mut w, fact.marks, false)
+  if !node.has(FLAG_KEYWORD_NAME) { w.field_bool("computed", node.has(FLAG_COMPUTED)) }
+  write_child(tree, mut w, positions, "key", node.a)
+  if node.op != .Method { w.field_str("kind", node.op.text()) }
+  if fact.marks.has(.Optional) { w.field_bool("optional", true) }
+  if node.kind == .PropertySignature {
+    write_optional(tree, mut w, positions, "typeAnnotation", fact.annotation)
+    return
+  }
+  write_signature(tree, mut w, positions, node, fact)
+  if node.op == .Method { w.field_str("kind", "method") }
+}
+
+/// The `type` of a node.
+priv fn node_name(node: Node) -> str {
+  match node.kind {
+    .None | .Error => "Error"
+    .Program => "Program"
+    .Block => "BlockStatement"
+    .Empty => "EmptyStatement"
+    .ExpressionStatement => "ExpressionStatement"
+    .If => "IfStatement"
+    .For => "ForStatement"
+    .ForIn => "ForInStatement"
+    .ForOf => "ForOfStatement"
+    .While => "WhileStatement"
+    .DoWhile => "DoWhileStatement"
+    .Continue => "ContinueStatement"
+    .Break => "BreakStatement"
+    .Return => "ReturnStatement"
+    .With => "WithStatement"
+    .Switch => "SwitchStatement"
+    .SwitchCase => "SwitchCase"
+    .Labeled => "LabeledStatement"
+    .Throw => "ThrowStatement"
+    .Try => "TryStatement"
+    .CatchClause => "CatchClause"
+    .Debugger => "DebuggerStatement"
+    .VariableDeclaration => "VariableDeclaration"
+    .Declarator => "VariableDeclarator"
+    .FunctionDeclaration => "FunctionDeclaration"
+    .ClassDeclaration => "ClassDeclaration"
+    .Import => "ImportDeclaration"
+    .ImportSpecifier => "ImportSpecifier"
+    .ImportDefault => "ImportDefaultSpecifier"
+    .ImportNamespace => "ImportNamespaceSpecifier"
+    .ImportAttribute => "ImportAttribute"
+    .ExportNamed => "ExportNamedDeclaration"
+    .ExportSpecifier => "ExportSpecifier"
+    .ExportDefault => "ExportDefaultDeclaration"
+    .ExportAll => "ExportAllDeclaration"
+    .Identifier => "Identifier"
+    .PrivateName => "PrivateIdentifier"
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => "Literal"
+    .This => "ThisExpression"
+    .Super => "Super"
+    .Template => "TemplateLiteral"
+    .TemplateElement => "TemplateElement"
+    .TaggedTemplate => "TaggedTemplateExpression"
+    .Array => "ArrayExpression"
+    .Object => "ObjectExpression"
+    .Property => "Property"
+    .Spread => "SpreadElement"
+    .FunctionExpression => "FunctionExpression"
+    .Arrow => "ArrowFunctionExpression"
+    .ClassExpression => "ClassExpression"
+    .ClassBody => "ClassBody"
+    .Method => "MethodDefinition"
+    .Field => "PropertyDefinition"
+    .StaticBlock => "StaticBlock"
+    .Unary => "UnaryExpression"
+    .Update => "UpdateExpression"
+    .Binary => "BinaryExpression"
+    .Logical => "LogicalExpression"
+    .Assign => "AssignmentExpression"
+    .Conditional => "ConditionalExpression"
+    .Sequence => "SequenceExpression"
+    .Yield => "YieldExpression"
+    .Await => "AwaitExpression"
+    .Member | .Index => "MemberExpression"
+    .Call => "CallExpression"
+    .New => "NewExpression"
+    .Chain => "ChainExpression"
+    .ImportCall => "ImportExpression"
+    .MetaProperty => "MetaProperty"
+    .ArrayPattern => "ArrayPattern"
+    .ObjectPattern => "ObjectPattern"
+    .AssignPattern => "AssignmentPattern"
+    .Rest => "RestElement"
+    .Parenthesized => "ParenthesizedExpression"
+    .TypeCast => "TSTypeCastExpression"
+    .AsExpression => "TSAsExpression"
+    .SatisfiesExpression => "TSSatisfiesExpression"
+    .NonNull => "TSNonNullExpression"
+    .TypeAssertion => "TSTypeAssertion"
+    .Instantiation => "TSInstantiationExpression"
+    .ParameterProperty => "TSParameterProperty"
+    .Decorator => "Decorator"
+    .DeclareFunction => "TSDeclareFunction"
+    .DeclareMethod => "TSDeclareMethod"
+    .InterfaceDeclaration => "TSInterfaceDeclaration"
+    .InterfaceBody => "TSInterfaceBody"
+    .Heritage => "TSExpressionWithTypeArguments"
+    .TypeAlias => "TSTypeAliasDeclaration"
+    .EnumDeclaration => "TSEnumDeclaration"
+    .EnumMember => "TSEnumMember"
+    .ModuleDeclaration => "TSModuleDeclaration"
+    .ModuleBlock => "TSModuleBlock"
+    .ImportEquals => "TSImportEqualsDeclaration"
+    .ExternalModule => "TSExternalModuleReference"
+    .ExportAssignment => "TSExportAssignment"
+    .NamespaceExport => "TSNamespaceExportDeclaration"
+    .TypeAnnotation => "TSTypeAnnotation"
+    .TypeParameters => "TSTypeParameterDeclaration"
+    .TypeParameter => "TSTypeParameter"
+    .TypeArguments => "TSTypeParameterInstantiation"
+    .KeywordType => if node.a == ATOM_INTERFACE { "TSIntrinsicKeyword" } else { keyword_type(node.a) }
+    .ThisType => "TSThisType"
+    .LiteralType => "TSLiteralType"
+    .TypeReference => "TSTypeReference"
+    .QualifiedName => "TSQualifiedName"
+    .TypeQuery => "TSTypeQuery"
+    .ImportType => "TSImportType"
+    .TypeLiteral => "TSTypeLiteral"
+    .PropertySignature => "TSPropertySignature"
+    .MethodSignature => "TSMethodSignature"
+    .CallSignature => "TSCallSignatureDeclaration"
+    .ConstructSignature => "TSConstructSignatureDeclaration"
+    .IndexSignature => "TSIndexSignature"
+    .FunctionType => "TSFunctionType"
+    .ConstructorType => "TSConstructorType"
+    .ArrayType => "TSArrayType"
+    .TupleType => "TSTupleType"
+    .NamedTupleMember => "TSNamedTupleMember"
+    .OptionalType => "TSOptionalType"
+    .RestType => "TSRestType"
+    .UnionType => "TSUnionType"
+    .IntersectionType => "TSIntersectionType"
+    .TypeOperator => "TSTypeOperator"
+    .IndexedAccessType => "TSIndexedAccessType"
+    .ConditionalType => "TSConditionalType"
+    .InferType => "TSInferType"
+    .ParenthesizedType => "TSParenthesizedType"
+    .MappedType => "TSMappedType"
+    .TypePredicate => "TSTypePredicate"
+  }
+}

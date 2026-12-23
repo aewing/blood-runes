@@ -144,7 +144,7 @@ priv fn parse_each(mut p: Parser, start: u32) fails { runes.diagnostics.Diagnost
     require_white_space(mut p)?
     block.pattern = read_pattern(mut p)?
   } else {
-    p.index = p.js.node(parsed.node).span.end.to_u64()
+    p.index = parsed.end.to_u64()
   }
   skip_white_space(mut p)
   if eat(mut p, ",") {

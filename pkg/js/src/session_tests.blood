@@ -6,12 +6,15 @@ test "pieces of a component share one tree" {
   let script = s.program(8, 37)?
   assert s.node(script).span.start == 8 && s.node(script).span.end == 37
   let sum = s.expression(50)?
+  // The parentheses are gone, and the comment counts as part of the piece.
   assert s.node(sum.node).span.start == 51 && s.node(sum.node).span.end == 56
+  assert sum.end == 67
   let list = s.expression(77)?
   let item = s.pattern(82)?
   assert s.node(list.node).kind == .Identifier && s.node(item.node).kind == .ObjectPattern
   let tree = s.finish()
   assert tree.comments.len() == 1
+  assert tree.trailing_comments(sum.node) == [0]
   assert tree.node(tree.node(sum.node).a).a == tree.node(list.node).a
 }
 
@@ -25,6 +28,47 @@ test "a piece that does not parse" {
   }
   assert at == 4
   assert (try { s.expression(1)?.end } catch { Error { .. } => 99 }) == 99
+}
+
+/// What `each_expression` makes of the text behind `{#each `, as whether it is a name, its end, and where
+/// the template goes on.
+priv fn each(source: str, types: Types) -> str {
+  let s = Session.with_types(source, true, types)
+  try {
+    let parsed = s.each_expression(0)?
+    let name = if s.node(parsed.node).kind == .Identifier { "Identifier" } else { "other" }
+    "$name ${s.node(parsed.node).span.end} ${parsed.end}"
+  } catch { Error { message, .. } => message }
+}
+
+test "the expression of an each block gives back its `as`" {
+  assert each("items as item}", .Erase) == "Identifier 5 6"
+  assert each("items as item}", .Keep) == "Identifier 5 6"
+  assert each("items as { a = 1 }}", .Keep) == "Identifier 5 5"
+  assert each("items as T[] as item}", .Keep) == "other 12 13"
+  assert each("items as T[] as item}", .Erase) == "Identifier 5 13"
+  assert each("a, b}", .Erase) == "Identifier 1 1"
+}
+
+test "types are erased or kept" {
+  let source = "f<T>(x as T, y!)"
+  let s = Session.new(source, true)
+  let call = s.expression(0)?.node
+  assert s.saw_typescript()
+  for id in s.list(s.node(call).b) { assert s.node(id).kind == .Identifier }
+  s = Session.with_types(source, true, .Keep)
+  call = s.expression(0)?.node
+  assert s.node(s.list(s.node(call).b)[0]).kind == .AsExpression
+  assert s.finish().fact(call).type_arguments != NONE
+}
+
+test "types that can't be erased are reported" {
+  let source = "enum A {} class B { constructor(private c) {} }"
+  let s = Session.new(source, true)
+  let script = s.program(0, source.len().to_u32())?
+  let tree = s.finish()
+  assert tree.unsupported.len() == 1
+  assert tree.unsupported[0].feature == .Enums && tree.unsupported[0].piece == script
 }
 
 test "nodes the template parser makes" {

@@ -1,23 +1,26 @@
 namespace runes.js
 
-test "errors" {
+/// The first error, or nothing.
+priv fn error_of(source: str, options: Options) -> str {
+  let errors = parse(source, options).errors
+  if errors.is_empty() { "" } else { "${errors[0].span.start}: ${errors[0].message}" }
+}
+
+test "errors have acorn's text and place" {
   let cases = [
-    ("foo bar", "4..7: expected `;`, found `bar`"),
-    ("a ?? b || c", "0..11: `??` cannot be mixed with `&&` or `||` without parentheses"),
-    ("({ a = 1 })", "5..6: shorthand property initializer is only allowed in a pattern"),
-    ("let a; let a", "11..12: `a` has already been declared"),
-    ("'use strict'; let yield", "18..23: `yield` is reserved here"),
-    ("class A { a = arguments }", "14..23: `arguments` is not allowed in a class initializer"),
-    ("class A { b() { this.#a } }", "21..23: private name `#a` is not declared"),
-    ("function f(a = 1) { 'use strict' }", "20..32: `use strict` is not allowed with non-simple parameters"),
-    ("/(/", "0..3: invalid regular expression: unterminated group"),
-    ("new.target", "0..10: `new.target` is only allowed in a function"),
+    ("foo bar", "4: Unexpected token"),
+    ("a ?? b || c", "7: Logical expressions and coalesce expressions cannot be mixed. Wrap either by parentheses"),
+    ("({ a = 1 })", "5: Shorthand property assignments are valid only in destructuring patterns"),
+    ("let a; let a", "11: Identifier 'a' has already been declared"),
+    ("'use strict'; let yield", "18: The keyword 'yield' is reserved"),
+    ("class A { a = arguments }", "14: Cannot use 'arguments' in class field initializer"),
+    ("class A { b() { this.#a } }", "21: Private field '#a' must be declared in an enclosing class"),
+    ("function f(a = 1) { 'use strict' }", "0: Illegal 'use strict' directive in function with non-simple parameter list"),
+    ("/(/", "1: Invalid regular expression: /(/: Unterminated group"),
+    ("new.target", "0: 'new.target' can only be used in functions and class static block"),
   ]
   for case in cases {
-    let errors = parse(case.0, Options {}).errors
-    assert errors.len() == 1
-    let error = errors[0]
-    assert "${error.span.start}..${error.span.end}: ${error.message}" == case.1
+    assert error_of(case.0, Options {}) == case.1
   }
 }
 
@@ -31,18 +34,34 @@ test "ambiguous syntax" {
     "async (a) => await a",
     "async\n(a)",
     "let\na",
-    "f() = 1",
     "for (let of of a);",
   ]
   for source in sources {
-    assert parse(source, Options {}).errors.is_empty()
+    assert error_of(source, Options {}) == ""
+  }
+}
+
+test "ambiguous types" {
+  let sources = [
+    "a < b > (c); a<b>(c); a < b, c > d",
+    "a ? (b): c => d : e",
+    "async <T>(x: T) => x; async<T>(x); async < T",
+    "type A = 1; type\nB\nabstract\nclass C {}",
+    "x as T; let as = 1; as as as",
+    "let a = b\n!c",
+  ]
+  for source in sources {
+    assert error_of(source, Options { kind: .Module, typescript: true }) == ""
   }
 }
 
 test "deep nesting is an error" {
-  for source in ["(".repeat(100000), "(()=>{".repeat(1000)] {
+  let chain = "a${"+a".repeat(100000)}"
+  let members = "a${".b".repeat(3000)}"
+  for source in ["(".repeat(100000), "(()=>{".repeat(1000), chain, members] {
     let errors = parse(source, Options {}).errors
     assert errors.len() == 1
     assert errors[0].message == "source is nested too deeply"
   }
+  assert error_of("a${"+a".repeat(1000)}", Options {}) == ""
 }

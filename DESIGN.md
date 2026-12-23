@@ -8,7 +8,7 @@ Blood Runes is Svelte 5 written in [Blood](https://github.com/anomalyco/blood). 
 
 The compiler is the core and comes first. It has an exact definition of correct (the official compiler's output), it is useful by itself, and the later stages need its parser and analysis.
 
-Status: the JavaScript printer and the template parser are done, TypeScript and CSS are in progress, and analysis has started. Nothing compiles a component yet, and the Blood snippets below are sketches. [README.md](README.md) has the state of each part.
+Status: the parsers, the printer, CSS, analysis, client output and server output work. JavaScript source maps and the package for npm have not started, and the Blood snippets below are sketches. [README.md](README.md) has the state of each part.
 
 ## What the research found
 

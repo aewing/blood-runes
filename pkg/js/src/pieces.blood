@@ -1,0 +1,60 @@
+namespace runes.js
+
+// What happens to a piece of JavaScript once it is read: comments go to the nodes they belong to,
+// parentheses disappear, and in a tree that is made for compiling, so do types.
+
+/// Puts the content of `inner` in the place of the node around it, so that whatever leads to `outer`
+/// now leads to it.
+priv fn unwrap_node(mut p: Parser, outer: u32, inner: u32) {
+  let node = node_at(p, inner)
+  p.nodes[outer.to_u64()] = node
+  if node.has(FLAG_FACTS) { p.facts.insert(outer, fact_of(p, inner)) }
+}
+
+/// Takes the parentheses out of the nodes from `first` on. Comments on them move to what is inside.
+priv fn remove_parentheses(mut p: Parser, first: u64) {
+  // What is inside is always made before its parentheses, so it is finished by then.
+  for i in first..p.nodes.len() {
+    if p.nodes[i].kind != .Parenthesized { continue }
+    let outer = i.to_u32()
+    let inner = p.nodes[i].a
+    unwrap_node(mut p, outer, inner)
+    join_comments(mut p.attached.leading, outer, outer, inner)
+    join_comments(mut p.attached.trailing, outer, inner, outer)
+  }
+}
+
+/// Finishes the nodes from `first` on, which belong to a piece that starts at `start`.
+priv fn finish_piece(mut p: Parser, root: u32, start: u32, first: u64) fails { Bail } {
+  if p.links > MANY_LINKS { check_height(mut p, root)? }
+  p.links = 0
+  attach_comments(mut p, root, start)
+  if p.preserve_parens { remove_parentheses(mut p, first) }
+}
+
+/// Deals with the types in the nodes from `first` on. Those from `end` on are no longer part of the piece.
+priv fn finish_types(mut p: Parser, root: u32, first: u64, end: u32) {
+  if !p.typescript { return }
+  for i in first..p.nodes.len() {
+    let node = p.nodes[i]
+    if node.span.start >= end { continue }
+    if node.kind == .TypeCast { p.saw_type_cast = true }
+    if node.kind.is_typescript() { p.saw_typescript = true }
+  }
+  if p.types == .Erase { erase_types(mut p, root, first) }
+}
+
+/// Fails if nodes are too deep inside each other. `descend` only counts the nesting of the parser,
+/// which goes along a chain without getting deeper.
+priv fn check_height(mut p: Parser, root: u32) fails { Bail } {
+  let level: Vec<u32> = [root]
+  let below: Vec<u32> = []
+  let height: u32 = 0
+  while !level.is_empty() {
+    if height > MAX_HEIGHT { fail raise(mut p, node_at(p, level[0]).span.start, "source is nested too deeply") }
+    for id in level { add_children(p.nodes, p.extra, p.facts, id, mut below) }
+    std.mem.swap(mut level, mut below)
+    below.clear()
+    height += 1
+  }
+}

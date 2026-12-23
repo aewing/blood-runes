@@ -1,370 +1,411 @@
 namespace runes.js
 
-priv fn fatal_at(mut p: Parser, start: u64, end: u64, move message: str) fails { Bail } {
-  report(mut p, start.to_u32(), std.num.min(end, p.length).to_u32(), move message)
-  fail Bail {}
-}
+// acorn's tokenizer. It decides between a regular expression and a division, and between the braces of
+// a block and of an object, from the tokens before, so a token is read only when the parser asks for it.
 
-priv fn skip_line_comment(mut p: Parser) {
-  let start = p.position
-  while p.position < p.length {
-    let byte = p.source[p.position]
-    if byte == '\n' || byte == '\r' { break }
-    if byte == 0xe2 && is_line_terminator(decode(p.source, p.position).value) { break }
-    p.position += 1
+priv const QUOTED_STOPS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"'\"\\\n\r")
+priv const TEMPLATE_STOPS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"`$$\\\r")
+
+priv fn next(mut p: Parser) fails { Bail } {
+  let token = p.state.token
+  if token.has(TOKEN_ESCAPED) && token.kind.is_keyword() {
+    let word = atom_text(p, token.atom)
+    fail raise(mut p, token.start, "Escape sequence in keyword $word")
   }
-  push_comment(mut p, start, false)
+  next_after_keyword(mut p)?
 }
 
-priv fn push_comment(mut p: Parser, start: u64, block: bool) {
-  let start = start.to_u32()
-  let count = p.comments.len()
-  if count == 0 || p.comments[count - 1].span.start < start {
-    p.comments.push(Comment { span: Span { start, end: p.position.to_u32() }, block })
+/// Goes on to the next token even when the current one is a keyword written with an escape.
+priv fn next_after_keyword(mut p: Parser) fails { Bail } {
+  p.state.last_start = p.state.token.start
+  p.state.last_end = p.state.token.end
+  read_next(mut p)?
+}
+
+priv fn read_next(mut p: Parser) fails { Bail } {
+  let quoted = current_context(p) == .Template
+  p.state.newline = false
+  if !quoted { skip_space(mut p)? }
+  p.state.start = p.state.position.to_u32()
+  if p.state.position >= p.length { return finish_token(mut p, .End) }
+  if quoted { return read_template_token(mut p)? }
+  read_token(mut p)?
+}
+
+priv fn read_token(mut p: Parser) fails { Bail } {
+  let byte = p.source[p.state.position]
+  if is_ascii_start(byte) || byte == '\\' || byte >= 0x80 && is_identifier_start(decode(p.source, p.state.position).value) {
+    return read_word(mut p)?
   }
-}
-
-priv fn skip_block_comment(mut p: Parser) -> bool fails { Bail } {
-  let start = p.position
-  let newline = false
-  p.position += 2
-  while true {
-    if p.position >= p.length {
-      fatal_at(mut p, start, p.length, "unterminated comment")?
+  if p.typescript {
+    if !p.state.in_type {
+      if byte == '<' && p.state.expression_allowed && p.source[p.state.position + 1] != '!' {
+        return finish_operator(mut p, .Relational, .Less, 1)
+      }
+      if byte == '@' { return finish_punctuation(mut p, .At, 1) }
+    } else if byte == '<' {
+      return finish_operator(mut p, .Relational, .Less, 1)
+    } else if byte == '>' {
+      return finish_operator(mut p, .Relational, .Greater, 1)
     }
-    let byte = p.source[p.position]
-    if byte == '*' && p.source[p.position + 1] == '/' {
-      p.position += 2
-      break
-    }
-    if byte == '\n' || byte == '\r' {
-      newline = true
-    } else if byte == 0xe2 && is_line_terminator(decode(p.source, p.position).value) {
-      newline = true
-    }
-    p.position += 1
   }
-  push_comment(mut p, start, true)
-  newline
+  read_punctuation(mut p, byte)?
 }
 
-priv fn skip_trivia(mut p: Parser) -> bool fails { Bail } {
-  let newline = p.position == 0
-  if newline && p.source[0] == '#' && p.source[1] == '!' { skip_line_comment(mut p) }
-  while p.position < p.length {
-    let byte = p.source[p.position]
+// Space and comments
+
+priv fn skip_space(mut p: Parser) fails { Bail } {
+  while p.state.position < p.length {
+    let byte = p.source[p.state.position]
     match byte {
-      ' ' | '\t' | 0x0b | 0x0c => p.position += 1
+      ' ' | '\t' | 0x0b | 0x0c => p.state.position += 1
       '\n' | '\r' => {
-        newline = true
-        p.position += 1
+        p.state.newline = true
+        p.state.position += 1
       }
       '/' => {
-        let next = p.source[p.position + 1]
-        if next == '/' {
-          skip_line_comment(mut p)
-        } else if next == '*' {
-          if skip_block_comment(mut p)? { newline = true }
-        } else {
-          break
+        match p.source[p.state.position + 1] {
+          '/' => skip_line_comment(mut p, 2)
+          '*' => skip_block_comment(mut p)?
+          _ => break
         }
-      }
-      '<' => {
-        if p.context.module || p.source[p.position + 1] != '!' || p.source[p.position + 2] != '-' || p.source[p.position + 3] != '-' {
-          break
-        }
-        skip_line_comment(mut p)
-      }
-      '-' => {
-        if p.context.module || !newline || p.source[p.position + 1] != '-' || p.source[p.position + 2] != '>' {
-          break
-        }
-        skip_line_comment(mut p)
       }
       _ => {
         if byte < 0x80 { break }
-        let scalar = decode(p.source, p.position)
+        let scalar = decode(p.source, p.state.position)
         if is_line_terminator(scalar.value) {
-          newline = true
+          p.state.newline = true
         } else if !is_space(scalar.value) {
           break
         }
-        p.position += scalar.width
+        p.state.position += scalar.width
       }
     }
   }
-  newline
 }
 
-priv fn scan(mut p: Parser) fails { Bail } {
-  let newline = skip_trivia(mut p)?
-  let start = p.position
-  p.token = Token {
-    kind: .End,
-    flags: if newline { TOKEN_NEWLINE } else { 0 },
-    start: start.to_u32(),
-    end: start.to_u32(),
+priv fn skip_line_comment(mut p: Parser, width: u64) {
+  let start = p.state.position
+  p.state.position = line_end(p, std.num.min(start + width, p.length))
+  push_comment(mut p, start, false)
+}
+
+priv fn skip_block_comment(mut p: Parser) fails { Bail } {
+  let start = p.state.position
+  let close = std.bytes.find(p.source, start + 2, p.length, b"*/")
+  if close == p.length { fail raise(mut p, start.to_u32(), "Unterminated comment") }
+  p.state.position = close + 2
+  if line_end(p, start) < close { p.state.newline = true }
+  push_comment(mut p, start, true)
+}
+
+/// The next line break at or after a position, or the end of the source.
+priv fn line_end(p: Parser, from: u64) -> u64 {
+  let at = from
+  while true {
+    at = std.bytes.find_byte3(p.source, at, p.length, '\n', '\r', 0xe2)
+    if at == p.length || p.source[at] != 0xe2 || is_line_terminator(decode(p.source, at).value) { return at }
+    at += 1
   }
-  if start >= p.length { return }
-  let byte = p.source[start]
-  if is_ascii_start(byte) || byte == '\\' || byte >= 0x80 {
-    scan_identifier(mut p)?
-  } else if is_digit(byte) || byte == '.' && is_digit(p.source[start + 1]) {
-    scan_number(mut p)?
-  } else {
-    scan_punctuator(mut p, byte)?
+  at
+}
+
+priv fn push_comment(mut p: Parser, start: u64, block: bool) {
+  if p.state.lookahead { return }
+  p.comments.push(Comment { span: Span { start: start.to_u32(), end: p.state.position.to_u32() }, block, script: p.script })
+}
+
+/// Skips space and comments without reading them as tokens.
+priv fn skip_trivia(p: Parser, from: u64) -> u64 {
+  let at = from
+  while at < p.length {
+    let byte = p.source[at]
+    if byte == '/' {
+      if p.source[at + 1] == '/' {
+        at = line_end(p, at)
+        continue
+      }
+      if p.source[at + 1] != '*' { break }
+      let close = std.bytes.find(p.source, at + 2, p.length, b"*/")
+      if close == p.length { break }
+      at = close + 2
+      continue
+    }
+    if byte < 0x80 {
+      if byte != ' ' && !(byte >= '\t' && byte <= '\r') { break }
+      at += 1
+      continue
+    }
+    let scalar = decode(p.source, at)
+    if !is_space(scalar.value) && !is_line_terminator(scalar.value) { break }
+    at += scalar.width
   }
-  p.token.end = p.position.to_u32()
+  at
 }
 
-@inline
-priv fn punctuate(mut p: Parser, kind: TokenKind, width: u64) {
-  p.token.kind = kind
-  p.position += width
+/// Whether there is a line break between two positions.
+priv fn has_line_break(p: Parser, from: u64, to: u64) -> bool { line_end(p, from) < to }
+
+// Finishing tokens
+
+priv fn finish(mut p: Parser, token: Token) {
+  let previous = p.state.token.kind
+  let newline = if p.state.newline { TOKEN_NEWLINE } else { 0 }
+  p.state.token = Token { start: p.state.start, end: p.state.position.to_u32(), flags: token.flags | newline, ..token }
+  if !p.state.lookahead { update_context(mut p, previous) }
 }
 
-priv fn scan_punctuator(mut p: Parser, byte: u8) fails { Bail } {
-  let start = p.position
-  let next = p.source[start + 1]
-  let third = p.source[start + 2]
+priv fn finish_token(mut p: Parser, kind: TokenKind) { finish(mut p, Token { kind, start: 0, end: 0 }) }
+
+priv fn finish_punctuation(mut p: Parser, kind: TokenKind, width: u64) {
+  p.state.position += width
+  finish(mut p, Token { kind, start: 0, end: 0 })
+}
+
+priv fn finish_operator(mut p: Parser, kind: TokenKind, op: Op, width: u64) {
+  p.state.position += width
+  finish(mut p, Token { kind, op, start: 0, end: 0 })
+}
+
+// Punctuation
+
+priv fn unexpected_character(mut p: Parser) -> Bail {
+  let at = p.state.position
+  // At the end acorn has no character to show, and shows this one.
+  let value = if at < p.length { decode(p.source, at).value } else { 0x10000 }
+  let text = std.text.from_scalar(value)
+  raise(mut p, at.to_u32(), "Unexpected character '$text'")
+}
+
+priv fn read_punctuation(mut p: Parser, byte: u8) fails { Bail } {
+  let at = p.state.position
+  let second = p.source[at + 1]
+  let third = p.source[at + 2]
   match byte {
-    '(' => punctuate(mut p, .LeftParen, 1)
-    ')' => punctuate(mut p, .RightParen, 1)
-    '{' => punctuate(mut p, .LeftBrace, 1)
-    '}' => punctuate(mut p, .RightBrace, 1)
-    '[' => punctuate(mut p, .LeftBracket, 1)
-    ']' => punctuate(mut p, .RightBracket, 1)
-    ';' => punctuate(mut p, .Semicolon, 1)
-    ',' => punctuate(mut p, .Comma, 1)
-    ':' => punctuate(mut p, .Colon, 1)
-    '~' => punctuate(mut p, .Tilde, 1)
-    '@' => punctuate(mut p, .At, 1)
-    '"' | '\'' => scan_string(mut p, byte)?
-    '`' => scan_template(mut p)?
-    '#' => {
-      if !is_ascii_start(next) && next != '\\' && next < 0x80 {
-        fatal_at(mut p, start, start + 1, "unexpected `#`")?
-      }
-      p.position += 1
-      scan_identifier(mut p)?
-      p.token.kind = .PrivateName
-    }
+    '(' => finish_punctuation(mut p, .LeftParen, 1)
+    ')' => finish_punctuation(mut p, .RightParen, 1)
+    '{' => finish_punctuation(mut p, .LeftBrace, 1)
+    '}' => finish_punctuation(mut p, .RightBrace, 1)
+    '[' => finish_punctuation(mut p, .LeftBracket, 1)
+    ']' => finish_punctuation(mut p, .RightBracket, 1)
+    ';' => finish_punctuation(mut p, .Semicolon, 1)
+    ',' => finish_punctuation(mut p, .Comma, 1)
+    ':' => finish_punctuation(mut p, .Colon, 1)
+    '`' => finish_punctuation(mut p, .BackQuote, 1)
+    '~' => finish_operator(mut p, .Prefix, .BitNot, 1)
+    '"' | '\'' => read_string(mut p, byte)?
+    '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => read_number(mut p)?
     '.' => {
-      if next == '.' && third == '.' {
-        punctuate(mut p, .Ellipsis, 3)
+      if is_digit(second) {
+        read_number(mut p)?
+      } else if second == '.' && third == '.' {
+        finish_punctuation(mut p, .Ellipsis, 3)
       } else {
-        punctuate(mut p, .Dot, 1)
+        finish_punctuation(mut p, .Dot, 1)
       }
     }
-    '?' => {
-      if next == '?' {
-        if third == '=' { punctuate(mut p, .QuestionQuestionEqual, 3) } else { punctuate(mut p, .QuestionQuestion, 2) }
-      } else if next == '.' && !is_digit(third) {
-        punctuate(mut p, .QuestionDot, 2)
-      } else {
-        punctuate(mut p, .Question, 1)
-      }
-    }
-    '=' => {
-      if next == '=' {
-        if third == '=' { punctuate(mut p, .EqualEqualEqual, 3) } else { punctuate(mut p, .EqualEqual, 2) }
-      } else if next == '>' {
-        punctuate(mut p, .Arrow, 2)
-      } else {
-        punctuate(mut p, .Equal, 1)
-      }
-    }
-    '!' => {
-      if next == '=' {
-        if third == '=' { punctuate(mut p, .BangEqualEqual, 3) } else { punctuate(mut p, .BangEqual, 2) }
-      } else {
-        punctuate(mut p, .Bang, 1)
-      }
-    }
-    '+' => {
-      if next == '+' { punctuate(mut p, .PlusPlus, 2) } else if next == '=' { punctuate(mut p, .PlusEqual, 2) } else { punctuate(mut p, .Plus, 1) }
-    }
-    '-' => {
-      if next == '-' { punctuate(mut p, .MinusMinus, 2) } else if next == '=' { punctuate(mut p, .MinusEqual, 2) } else { punctuate(mut p, .Minus, 1) }
-    }
-    '*' => {
-      if next == '*' {
-        if third == '=' { punctuate(mut p, .StarStarEqual, 3) } else { punctuate(mut p, .StarStar, 2) }
-      } else if next == '=' {
-        punctuate(mut p, .StarEqual, 2)
-      } else {
-        punctuate(mut p, .Star, 1)
-      }
+    '#' => {
+      p.state.position += 1
+      if !at_identifier_start(p) { fail unexpected_character(mut p) }
+      let atom = read_name(mut p)?
+      finish(mut p, Token { kind: .PrivateId, start: 0, end: 0, atom })
     }
     '/' => {
-      if next == '=' { punctuate(mut p, .SlashEqual, 2) } else { punctuate(mut p, .Slash, 1) }
+      if p.state.expression_allowed {
+        read_regex(mut p)?
+      } else if second == '=' {
+        finish_operator(mut p, .Assign, .Divide, 2)
+      } else {
+        finish_operator(mut p, .Slash, .Divide, 1)
+      }
     }
     '%' => {
-      if next == '=' { punctuate(mut p, .PercentEqual, 2) } else { punctuate(mut p, .Percent, 1) }
+      if second == '=' { finish_operator(mut p, .Assign, .Remainder, 2) } else { finish_operator(mut p, .Modulo, .Remainder, 1) }
     }
-    '&' => {
-      if next == '&' {
-        if third == '=' { punctuate(mut p, .AmpersandAmpersandEqual, 3) } else { punctuate(mut p, .AmpersandAmpersand, 2) }
-      } else if next == '=' {
-        punctuate(mut p, .AmpersandEqual, 2)
+    '*' => {
+      if second == '*' {
+        if third == '=' { finish_operator(mut p, .Assign, .Exponent, 3) } else { finish_operator(mut p, .StarStar, .Exponent, 2) }
+      } else if second == '=' {
+        finish_operator(mut p, .Assign, .Multiply, 2)
       } else {
-        punctuate(mut p, .Ampersand, 1)
+        finish_operator(mut p, .Star, .Multiply, 1)
       }
     }
     '|' => {
-      if next == '|' {
-        if third == '=' { punctuate(mut p, .PipePipeEqual, 3) } else { punctuate(mut p, .PipePipe, 2) }
-      } else if next == '=' {
-        punctuate(mut p, .PipeEqual, 2)
+      if second == '|' {
+        if third == '=' { finish_operator(mut p, .Assign, .Or, 3) } else { finish_operator(mut p, .LogicalOr, .Or, 2) }
+      } else if second == '=' {
+        finish_operator(mut p, .Assign, .BitOr, 2)
       } else {
-        punctuate(mut p, .Pipe, 1)
+        finish_operator(mut p, .BitOr, .BitOr, 1)
+      }
+    }
+    '&' => {
+      if second == '&' {
+        if third == '=' { finish_operator(mut p, .Assign, .And, 3) } else { finish_operator(mut p, .LogicalAnd, .And, 2) }
+      } else if second == '=' {
+        finish_operator(mut p, .Assign, .BitAnd, 2)
+      } else {
+        finish_operator(mut p, .BitAnd, .BitAnd, 1)
       }
     }
     '^' => {
-      if next == '=' { punctuate(mut p, .CaretEqual, 2) } else { punctuate(mut p, .Caret, 1) }
+      if second == '=' { finish_operator(mut p, .Assign, .BitXor, 2) } else { finish_operator(mut p, .BitXor, .BitXor, 1) }
+    }
+    '+' => {
+      if second == '+' {
+        finish_operator(mut p, .IncDec, .Increment, 2)
+      } else if second == '=' {
+        finish_operator(mut p, .Assign, .Add, 2)
+      } else {
+        finish_operator(mut p, .PlusMin, .Add, 1)
+      }
+    }
+    '-' => {
+      if second == '-' {
+        if !p.module && third == '>' && (p.state.last_end == 0 || p.state.newline) { return skip_html_comment(mut p, 3)? }
+        finish_operator(mut p, .IncDec, .Decrement, 2)
+      } else if second == '=' {
+        finish_operator(mut p, .Assign, .Subtract, 2)
+      } else {
+        finish_operator(mut p, .PlusMin, .Subtract, 1)
+      }
     }
     '<' => {
-      if next == '<' {
-        if third == '=' { punctuate(mut p, .LessLessEqual, 3) } else { punctuate(mut p, .LessLess, 2) }
-      } else if next == '=' {
-        punctuate(mut p, .LessEqual, 2)
+      if second == '<' {
+        if third == '=' { finish_operator(mut p, .Assign, .ShiftLeft, 3) } else { finish_operator(mut p, .BitShift, .ShiftLeft, 2) }
+      } else if second == '!' && !p.module && third == '-' && p.source[at + 3] == '-' {
+        skip_html_comment(mut p, 4)?
+      } else if second == '=' {
+        finish_operator(mut p, .Relational, .LessEqual, 2)
       } else {
-        punctuate(mut p, .Less, 1)
+        finish_operator(mut p, .Relational, .Less, 1)
       }
     }
     '>' => {
-      if next == '>' {
-        if third == '>' {
-          if p.source[start + 3] == '=' { punctuate(mut p, .GreaterGreaterGreaterEqual, 4) } else { punctuate(mut p, .GreaterGreaterGreater, 3) }
-        } else if third == '=' {
-          punctuate(mut p, .GreaterGreaterEqual, 3)
-        } else {
-          punctuate(mut p, .GreaterGreater, 2)
-        }
-      } else if next == '=' {
-        punctuate(mut p, .GreaterEqual, 2)
+      if second == '>' {
+        let width: u64 = if third == '>' { 3 } else { 2 }
+        let op: Op = if width == 3 { .ShiftRightUnsigned } else { .ShiftRight }
+        if p.source[at + width] == '=' { finish_operator(mut p, .Assign, op, width + 1) } else { finish_operator(mut p, .BitShift, op, width) }
+      } else if second == '=' {
+        finish_operator(mut p, .Relational, .GreaterEqual, 2)
       } else {
-        punctuate(mut p, .Greater, 1)
+        finish_operator(mut p, .Relational, .Greater, 1)
       }
     }
-    _ => fatal_at(mut p, start, start + 1, "unexpected character")?
+    '=' => {
+      if second == '=' {
+        if third == '=' { finish_operator(mut p, .Equality, .StrictEqual, 3) } else { finish_operator(mut p, .Equality, .Equal, 2) }
+      } else if second == '>' {
+        finish_punctuation(mut p, .Arrow, 2)
+      } else {
+        finish_operator(mut p, .Equal, .None, 1)
+      }
+    }
+    '!' => {
+      if second == '=' {
+        if third == '=' { finish_operator(mut p, .Equality, .StrictNotEqual, 3) } else { finish_operator(mut p, .Equality, .NotEqual, 2) }
+      } else {
+        finish_operator(mut p, .Prefix, .Not, 1)
+      }
+    }
+    '?' => {
+      if second == '.' && !is_digit(third) {
+        finish_punctuation(mut p, .QuestionDot, 2)
+      } else if second == '?' {
+        if third == '=' { finish_operator(mut p, .Assign, .Coalesce, 3) } else { finish_operator(mut p, .Coalesce, .Coalesce, 2) }
+      } else {
+        finish_punctuation(mut p, .Question, 1)
+      }
+    }
+    _ => fail unexpected_character(mut p)
   }
 }
 
-priv fn scan_identifier(mut p: Parser) fails { Bail } {
-  let start = p.position
-  while is_ascii_part(p.source[p.position]) { p.position += 1 }
-  let byte = p.source[p.position]
-  let escaped = false
-  let atom = if byte == '\\' || byte >= 0x80 {
-    escaped = scan_identifier_slow(mut p, start)?
-    p.atoms.intern(p.scratch)
-  } else {
-    p.atoms.intern(p.source.view_of()[start..p.position])
-  }
-  p.token.atom = atom
-  if escaped { p.token.flags |= TOKEN_ESCAPED }
-  p.token.kind = if atom == ATOM_EMPTY || atom > KEYWORDS.len().to_u32() {
-    .Identifier
-  } else if escaped {
-    .EscapedKeyword
-  } else {
-    KEYWORDS[atom.to_u64() - 1]
-  }
+/// `<!--` and `-->` start a comment in scripts, but not in modules.
+priv fn skip_html_comment(mut p: Parser, width: u64) fails { Bail } {
+  skip_line_comment(mut p, width)
+  let newline = p.state.newline
+  read_next(mut p)?
+  if newline { p.state.token.flags |= TOKEN_NEWLINE }
 }
 
-priv fn scan_identifier_slow(mut p: Parser, start: u64) -> bool fails { Bail } {
-  let escaped = false
+// Words
+
+priv fn read_word(mut p: Parser) fails { Bail } {
+  let atom = read_name(mut p)?
+  let kind = word_kind(atom, p.typescript)
+  let escaped = p.state.escaped
+  finish(mut p, Token { kind, flags: if escaped { TOKEN_ESCAPED } else { 0 }, start: 0, end: 0, atom })
+}
+
+priv fn read_name(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.position
+  let at = start
+  while is_ascii_part(p.source[at]) { at += 1 }
+  p.state.position = at
+  p.state.escaped = false
+  if at < p.length && (p.source[at] == '\\' || p.source[at] >= 0x80) {
+    read_name_slow(mut p, start)?
+    return p.atoms.intern(p.scratch)
+  }
+  p.atoms.intern(p.source.view_of()[start..at])
+}
+
+priv fn read_name_slow(mut p: Parser, start: u64) fails { Bail } {
   p.scratch.clear()
-  p.scratch.push_bytes(p.source.view_of()[start..p.position])
-  while p.position < p.length {
-    let at = p.position
-    let first = p.scratch.len() == 0
-    let byte = p.source[at]
-    let scalar = if byte == '\\' {
-      escaped = true
-      if p.source[at + 1] != 'u' {
-        fatal_at(mut p, at, at + 1, "expected a unicode escape sequence")?
-      }
-      p.position += 2
-      let value = scan_unicode_escape(mut p)
-      if value is .None {
-        fatal_at(mut p, at, p.position, "invalid unicode escape sequence")?
-      }
-      Scalar { value: value ?? 0, width: 0 }
-    } else {
-      decode(p.source, at)
+  p.scratch.push_bytes(p.source.view_of()[start..p.state.position])
+  while p.state.position < p.length {
+    let at = p.state.position
+    if p.source[at] != '\\' {
+      let scalar = decode(p.source, at)
+      if !is_identifier_part(scalar.value) { break }
+      push_scalar(mut p.scratch, scalar.value)
+      p.state.position += scalar.width
+      continue
     }
-    let valid = if first { is_identifier_start(scalar.value) } else { is_identifier_part(scalar.value) }
-    if !valid {
-      if byte == '\\' || first {
-        fatal_at(mut p, at, std.num.max(at + scalar.width, p.position), "invalid character in identifier")?
-      }
+    p.state.escaped = true
+    p.state.position += 1
+    if p.state.position >= p.length || p.source[p.state.position] != 'u' {
+      fail raise(mut p, p.state.position.to_u32(), "Expecting Unicode escape sequence \\uXXXX")
+    }
+    p.state.position += 1
+    let value = read_code_point(mut p)?
+    let valid = if p.scratch.is_empty() { is_identifier_start(value) } else { is_identifier_part(value) }
+    if !valid { fail raise(mut p, at.to_u32(), "Invalid Unicode escape") }
+    push_scalar(mut p.scratch, value)
+  }
+}
+
+// Numbers
+
+/// Skips digits and, unless `count` limits them, the separators between them. Says whether there were any,
+/// or exactly `count`.
+priv fn read_digits(mut p: Parser, radix: u32, legacy: bool) -> bool fails { Bail } {
+  let start = p.state.position
+  let legacy_octal = legacy && p.source[start] == '0'
+  let last: u8 = 0
+  while p.state.position < p.length {
+    let at = p.state.position
+    let byte = p.source[at]
+    if byte == '_' {
+      if legacy_octal { fail raise(mut p, at.to_u32(), "Numeric separator is not allowed in legacy octal numeric literals") }
+      if last == '_' { fail raise(mut p, at.to_u32(), "Numeric separator must be exactly one underscore") }
+      if at == start { fail raise(mut p, at.to_u32(), "Numeric separator is not allowed at the first of digits") }
+    } else if hex_value(byte) >= radix {
       break
     }
-    p.position += scalar.width
-    push_scalar(mut p.scratch, scalar.value)
+    last = byte
+    p.state.position += 1
   }
-  escaped
+  if last == '_' { fail raise(mut p, (p.state.position - 1).to_u32(), "Numeric separator is not allowed at the last of digits") }
+  p.state.position > start
 }
 
-@overflow(wrap)
-priv fn scan_unicode_escape(mut p: Parser) -> Option<u32> {
-  if p.source[p.position] == '{' {
-    let at = p.position + 1
-    let value: u32 = 0
-    let digits: u64 = 0
-    while at < p.length {
-      let digit = hex_value(p.source[at])
-      if digit > 15 { break }
-      value = value * 16 + digit
-      if value > 0x10ffff { return .None }
-      digits += 1
-      at += 1
-    }
-    if digits == 0 || p.source[at] != '}' { return .None }
-    p.position = at + 1
-    return .Some(value)
-  }
-  scan_hex(mut p, 4)
-}
-
-@overflow(wrap)
-priv fn scan_hex(mut p: Parser, count: u64) -> Option<u32> {
-  let value: u32 = 0
-  for i in 0..count {
-    if p.position + i >= p.length { return .None }
-    let digit = hex_value(p.source[p.position + i])
-    if digit > 15 { return .None }
-    value = value * 16 + digit
-  }
-  p.position += count
-  .Some(value)
-}
-
-priv fn scan_digits(mut p: Parser, radix: u32) fails { Bail } {
-  let separated = true
-  while p.position < p.length {
-    let byte = p.source[p.position]
-    if byte == '_' {
-      if separated {
-        fatal_at(mut p, p.position, p.position + 1, "numeric separator must be between digits")?
-      }
-      separated = true
-    } else {
-      if hex_value(byte) >= radix { break }
-      separated = false
-    }
-    p.position += 1
-  }
-  if separated && p.position > 0 && p.source[p.position - 1] == '_' {
-    fatal_at(mut p, p.position - 1, p.position, "numeric separator must be between digits")?
-  }
-}
-
+/// Copies a number to `scratch` without its separators.
 priv fn digits_text(mut p: Parser, start: u64) {
   p.scratch.clear()
-  for at in start..p.position {
+  for at in start..p.state.position {
     let byte = p.source[at]
     if byte != '_' { p.scratch.push(byte) }
   }
@@ -416,301 +457,297 @@ pub fn parse_decimal(digits: [u8]) -> f64 {
   std.num.parse_f64(text) ?? std.f64.NAN
 }
 
-priv fn scan_number(mut p: Parser) fails { Bail } {
-  let start = p.position
-  let next = p.source[start + 1]
+priv fn at_identifier_start(p: Parser) -> bool {
+  p.state.position < p.length && is_identifier_start(decode(p.source, p.state.position).value)
+}
+
+priv fn read_number(mut p: Parser) fails { Bail } {
+  let start = p.state.position
   let radix: u32 = if p.source[start] != '0' {
     10
   } else {
-    match next | 0x20 {
+    match p.source[start + 1] | 0x20 {
       'x' => 16
       'o' => 8
       'b' => 2
       _ => 10
     }
   }
-  if radix != 10 {
-    p.position += 2
-    let digits = p.position
-    scan_digits(mut p, radix)?
-    if p.position == digits {
-      fatal_at(mut p, start, p.position, "expected digits after radix prefix")?
-    }
-    if p.source[p.position] == 'n' { return scan_bigint(mut p, start)? }
-    digits_text(mut p, digits)
-    p.token.number = radix_value(p.scratch, if radix == 16 { 4 } else if radix == 8 { 3 } else { 1 })
-    return finish_number(mut p)?
+  if radix != 10 { return read_radix_number(mut p, radix)? }
+  let dot = p.source[start] == '.'
+  if !dot { let _ = read_digits(mut p, 10, true)? }
+  let octal = p.state.position - start >= 2 && p.source[start] == '0'
+  if octal && p.state.strict { fail raise(mut p, start.to_u32(), "Invalid number") }
+  if !octal && !dot && p.source[p.state.position] == 'n' {
+    digits_text(mut p, start)
+    p.state.position += 1
+    if at_identifier_start(p) { fail raise(mut p, p.state.position.to_u32(), "Identifier directly after number") }
+    return finish_bigint(mut p)
   }
-  if p.source[start] == '0' && (is_digit(next) || next == '_') {
-    return scan_legacy_number(mut p)?
+  if octal && std.slice.any(p.source.view_of()[start..p.state.position], { byte => byte >= '8' }) { octal = false }
+  if p.source[p.state.position] == '.' && !octal {
+    p.state.position += 1
+    let _ = read_digits(mut p, 10, false)?
   }
-  if p.source[start] != '.' { scan_digits(mut p, 10)? }
-  if p.source[p.position] == 'n' { return scan_bigint(mut p, start)? }
-  scan_fraction(mut p, start)?
-}
-
-priv fn scan_fraction(mut p: Parser, start: u64) fails { Bail } {
-  if p.source[p.position] == '.' {
-    p.position += 1
-    if is_digit(p.source[p.position]) || p.source[p.position] == '_' { scan_digits(mut p, 10)? }
+  if p.source[p.state.position] | 0x20 == 'e' && !octal {
+    p.state.position += 1
+    if p.source[p.state.position] == '+' || p.source[p.state.position] == '-' { p.state.position += 1 }
+    if !read_digits(mut p, 10, false)? { fail raise(mut p, start.to_u32(), "Invalid number") }
   }
-  if p.source[p.position] | 0x20 == 'e' {
-    p.position += 1
-    if p.source[p.position] == '+' || p.source[p.position] == '-' { p.position += 1 }
-    if !is_digit(p.source[p.position]) {
-      fatal_at(mut p, start, p.position, "expected digits in exponent")?
-    }
-    scan_digits(mut p, 10)?
-  }
+  if at_identifier_start(p) { fail raise(mut p, p.state.position.to_u32(), "Identifier directly after number") }
   digits_text(mut p, start)
-  p.token.number = parse_decimal(p.scratch)
-  finish_number(mut p)?
+  let number = if octal { radix_value(p.scratch, 3) } else { parse_decimal(p.scratch) }
+  finish(mut p, Token { kind: .Number, start: 0, end: 0, number })
 }
 
-priv fn scan_legacy_number(mut p: Parser) fails { Bail } {
-  let start = p.position
-  let octal = true
-  while is_digit(p.source[p.position]) {
-    if p.source[p.position] >= '8' { octal = false }
-    p.position += 1
+priv fn read_radix_number(mut p: Parser, radix: u32) fails { Bail } {
+  let start = p.state.position
+  p.state.position += 2
+  if !read_digits(mut p, radix, false)? { fail raise(mut p, start.to_u32() + 2, "Expected number in radix $radix") }
+  if p.source[p.state.position] == 'n' {
+    digits_text(mut p, start + 2)
+    let digits = std.text.from_utf8_lossy(p.scratch)
+    let value = std.bigint.BigInt.parse_radix(digits, radix) ?? std.bigint.BigInt.zero()
+    p.scratch.clear()
+    p.scratch.push_bytes(value.to_str())
+    p.state.position += 1
+    return finish_bigint(mut p)
   }
-  if p.source[p.position] == '_' {
-    fatal_at(mut p, p.position, p.position + 1, "numeric separator is not allowed after a leading zero")?
-  }
-  p.token.flags |= TOKEN_OCTAL
-  if !octal { return scan_fraction(mut p, start)? }
-  digits_text(mut p, start)
-  p.token.number = radix_value(p.scratch, 3)
-  finish_number(mut p)?
+  if at_identifier_start(p) { fail raise(mut p, p.state.position.to_u32(), "Identifier directly after number") }
+  digits_text(mut p, start + 2)
+  let number = radix_value(p.scratch, if radix == 16 { 4 } else if radix == 8 { 3 } else { 1 })
+  finish(mut p, Token { kind: .Number, start: 0, end: 0, number })
 }
 
-priv fn scan_bigint(mut p: Parser, start: u64) fails { Bail } {
-  digits_text(mut p, start)
-  p.token.atom = p.atoms.intern(p.scratch)
-  p.position += 1
-  finish_number(mut p)?
-  p.token.kind = .BigInt
+/// Ends a BigInt whose decimal digits are in `scratch`.
+priv fn finish_bigint(mut p: Parser) {
+  let atom = p.atoms.intern(p.scratch)
+  finish(mut p, Token { kind: .Number, flags: TOKEN_BIGINT, start: 0, end: 0, atom })
 }
 
-priv fn finish_number(mut p: Parser) fails { Bail } {
-  let at = p.position
-  let byte = p.source[at]
-  if is_ascii_part(byte) || byte == '\\' || byte >= 0x80 && is_identifier_start(decode(p.source, at).value) {
-    fatal_at(mut p, at, at + 1, "identifier directly after number")?
-  }
-  p.token.kind = .Number
+// Strings and templates
+
+/// An escape that is not valid. In a template it only leaves the text without a value.
+priv fn bad_escape(mut p: Parser, at: u64, move message: str) -> Bail {
+  if p.in_template { return Bail {} }
+  raise(mut p, at.to_u32(), move message)
 }
 
-@derive(Copy, Eq)
-priv enum Escape { Valid, Octal, Invalid }
+priv fn read_hex(mut p: Parser, count: u64) -> u32 fails { Bail } {
+  let start = p.state.position
+  let value: u32 = 0
+  while p.state.position < p.length && p.state.position - start < count {
+    let digit = hex_value(p.source[p.state.position])
+    if digit > 15 { break }
+    // Anything past the last code point is out of bounds, whatever follows.
+    value = std.num.min(value * 16 + digit, 0x110000)
+    p.state.position += 1
+  }
+  if p.state.position == start || p.state.position - start != count { fail bad_escape(mut p, start, "Bad character escape sequence") }
+  value
+}
 
-priv fn scan_escape(mut p: Parser) -> Escape {
-  let byte = p.source[p.position + 1]
-  p.position += 2
-  let simple: u8 = match byte {
-    'n' => '\n'
-    't' => '\t'
-    'r' => '\r'
-    'b' => 0x08
-    'v' => 0x0b
-    'f' => 0x0c
-    _ => 0
-  }
-  if simple != 0 {
-    p.scratch.push(simple)
-    return .Valid
-  }
+priv fn read_code_point(mut p: Parser) -> u32 fails { Bail } {
+  if p.source[p.state.position] != '{' { return read_hex(mut p, 4)? }
+  p.state.position += 1
+  let start = p.state.position
+  let close = std.bytes.find_byte(p.source, std.num.min(start, p.length), p.length, '}')
+  if close == p.length { fail bad_escape(mut p, start, "Bad character escape sequence") }
+  let value = read_hex(mut p, close - start)?
+  p.state.position += 1
+  if value > 0x10ffff { fail bad_escape(mut p, start, "Code point out of bounds") }
+  value
+}
+
+/// Reads an escape sequence, starting at its backslash, and adds what it stands for to `scratch`.
+priv fn read_escape(mut p: Parser) fails { Bail } {
+  p.state.position += 1
+  let scalar = decode(p.source, p.state.position)
+  let byte = p.source[p.state.position]
+  p.state.position += scalar.width
   match byte {
-    '\r' => {
-      if p.source[p.position] == '\n' { p.position += 1 }
-      .Valid
-    }
-    '\n' => .Valid
+    'n' => p.scratch.push('\n')
+    'r' => p.scratch.push('\r')
+    't' => p.scratch.push('\t')
+    'b' => p.scratch.push(0x08)
+    'v' => p.scratch.push(0x0b)
+    'f' => p.scratch.push(0x0c)
     'x' => {
-      let value = scan_hex(mut p, 2)
-      if value is .Some(value) {
-        push_scalar(mut p.scratch, value)
-        .Valid
-      } else {
-        .Invalid
-      }
+      let value = read_hex(mut p, 2)?
+      push_scalar(mut p.scratch, value)
     }
     'u' => {
-      let value = scan_unicode_escape(mut p)
-      if value is .Some(value) {
-        push_scalar(mut p.scratch, value)
-        .Valid
-      } else {
-        .Invalid
-      }
+      let value = read_code_point(mut p)?
+      push_scalar(mut p.scratch, value)
     }
-    _ => {
-      if is_digit(byte) { return scan_octal_escape(mut p, byte) }
-      let scalar = decode(p.source, p.position - 1)
-      p.position += scalar.width - 1
-      if !is_line_terminator(scalar.value) { push_scalar(mut p.scratch, scalar.value) }
-      .Valid
+    '\r' => {
+      if p.source[p.state.position] == '\n' { p.state.position += 1 }
     }
-  }
-}
-
-priv fn scan_octal_escape(mut p: Parser, byte: u8) -> Escape {
-  if byte >= '8' {
-    p.scratch.push(byte)
-    return .Octal
-  }
-  let next = p.source[p.position]
-  if byte == '0' && !is_digit(next) {
-    p.scratch.push(0)
-    return .Valid
-  }
-  let value = (byte - '0').to_u32()
-  let limit: u64 = if byte <= '3' { 2 } else { 1 }
-  for _ in 0..limit {
-    let digit = p.source[p.position]
-    if digit < '0' || digit > '7' { break }
-    value = value * 8 + (digit - '0').to_u32()
-    p.position += 1
-  }
-  push_scalar(mut p.scratch, value)
-  .Octal
-}
-
-priv fn scan_string(mut p: Parser, quote: u8) fails { Bail } {
-  let start = p.position
-  p.position += 1
-  let body = p.position
-  while true {
-    let byte = p.source[p.position]
-    if byte == quote || byte == '\\' || byte == '\n' || byte == '\r' || p.position >= p.length { break }
-    p.position += 1
-  }
-  p.token.kind = .String
-  if p.source[p.position] == quote {
-    p.token.atom = p.atoms.intern(p.source.view_of()[body..p.position])
-    p.position += 1
-    return
-  }
-  p.scratch.clear()
-  p.scratch.push_bytes(p.source.view_of()[body..p.position])
-  while true {
-    let byte = p.source[p.position]
-    if p.position >= p.length || byte == '\n' || byte == '\r' {
-      fatal_at(mut p, start, p.position, "unterminated string")?
-    }
-    if byte == quote { break }
-    if byte == '\\' {
-      let at = p.position
-      match scan_escape(mut p) {
-        .Valid => {}
-        .Octal => p.token.flags |= TOKEN_OCTAL
-        .Invalid => fatal_at(mut p, at, p.position, "invalid escape sequence")?
-      }
-    } else {
-      copy_scalar(mut p)
-    }
-  }
-  p.position += 1
-  p.token.atom = p.atoms.intern(p.scratch)
-}
-
-@inline
-priv fn copy_scalar(mut p: Parser) {
-  let byte = p.source[p.position]
-  if byte < 0x80 {
-    p.scratch.push(byte)
-    p.position += 1
-  } else {
-    let scalar = decode(p.source, p.position)
-    push_scalar(mut p.scratch, scalar.value)
-    p.position += scalar.width
-  }
-}
-
-priv fn scan_template(mut p: Parser) fails { Bail } {
-  let start = p.position
-  p.position += 1
-  let body = p.position
-  p.scratch.clear()
-  while true {
-    if p.position >= p.length {
-      fatal_at(mut p, start, p.position, "unterminated template")?
-    }
-    let byte = p.source[p.position]
-    if byte == '`' {
-      p.token.flags |= TOKEN_TAIL
-      break
-    }
-    if byte == '$' && p.source[p.position + 1] == '{' { break }
-    if byte == '\\' {
-      if scan_escape(mut p) != .Valid { p.token.flags |= TOKEN_UNCOOKED }
-    } else if byte == '\r' {
-      p.scratch.push('\n')
-      p.position += if p.source[p.position + 1] == '\n' { 2 } else { 1 }
-    } else {
-      copy_scalar(mut p)
-    }
-  }
-  p.token.kind = .Template
-  p.token.atom = p.atoms.intern(p.scratch)
-  p.scratch.clear()
-  let at = body
-  while at < p.position {
-    let byte = p.source[at]
-    at += 1
-    if byte == '\r' {
-      if p.source[at] == '\n' { at += 1 }
-      p.scratch.push('\n')
-    } else {
+    '\n' => {}
+    '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => read_octal_escape(mut p, byte)?
+    '8' | '9' => {
+      if p.state.strict { fail bad_escape(mut p, p.state.position - 1, "Invalid escape sequence") }
+      if p.in_template { fail bad_escape(mut p, p.state.position - 1, "Invalid escape sequence in template string") }
       p.scratch.push(byte)
     }
+    _ => {
+      // A backslash at the very end stands for nothing, and the text has no end either.
+      if p.state.position > p.length { p.state.position = p.length } else if !is_line_terminator(scalar.value) { push_scalar(mut p.scratch, scalar.value) }
+    }
   }
-  p.token.raw = p.atoms.intern(p.scratch)
-  p.position += if p.token.flags & TOKEN_TAIL != 0 { 1 } else { 2 }
 }
 
-priv fn rescan_template(mut p: Parser) fails { Bail } {
-  p.position = p.token.start.to_u64()
-  p.token.flags = 0
-  scan_template(mut p)?
-  p.token.end = p.position.to_u32()
+priv fn read_octal_escape(mut p: Parser, first: u8) fails { Bail } {
+  let start = p.state.position - 1
+  let value = (first - '0').to_u32()
+  let limit: u64 = if first <= '3' { 2 } else { 1 }
+  for _ in 0..limit {
+    let digit = p.source[p.state.position]
+    if digit < '0' || digit > '7' { break }
+    value = value * 8 + (digit - '0').to_u32()
+    p.state.position += 1
+  }
+  let next = p.source[p.state.position]
+  let plain = first == '0' && p.state.position == start + 1 && next != '8' && next != '9'
+  if !plain && (p.state.strict || p.in_template) {
+    fail bad_escape(mut p, start - 1, if p.in_template { "Octal literal in template string" } else { "Octal literal in strict mode" })
+  }
+  push_scalar(mut p.scratch, value)
 }
 
-priv fn rescan_regex(mut p: Parser) fails { Bail } {
-  let start = p.token.start.to_u64()
-  p.position = start + 1
+/// The next byte of a set at or after a position, or the end of the source.
+priv fn find_stop(p: Parser, stops: std.bytes.ByteSet) -> u64 {
+  std.num.min(stops.find_first(p.source, p.state.position) ?? p.length, p.length)
+}
+
+priv fn read_string(mut p: Parser, quote: u8) fails { Bail } {
+  p.state.position += 1
+  let chunk = p.state.position
+  let plain = true
+  while true {
+    p.state.position = find_stop(p, QUOTED_STOPS)
+    if p.state.position >= p.length { fail raise(mut p, p.state.start, "Unterminated string constant") }
+    let byte = p.source[p.state.position]
+    if byte == quote { break }
+    if byte == '\\' {
+      if plain { p.scratch.clear() }
+      plain = false
+      p.scratch.push_bytes(p.source.view_of()[chunk..p.state.position])
+      read_escape(mut p)?
+      chunk = p.state.position
+    } else if byte == '\n' || byte == '\r' {
+      fail raise(mut p, p.state.start, "Unterminated string constant")
+    } else {
+      p.state.position += 1
+    }
+  }
+  let atom = if plain {
+    p.atoms.intern(p.source.view_of()[chunk..p.state.position])
+  } else {
+    p.scratch.push_bytes(p.source.view_of()[chunk..p.state.position])
+    p.atoms.intern(p.scratch)
+  }
+  p.state.position += 1
+  finish(mut p, Token { kind: .String, start: 0, end: 0, atom })
+}
+
+priv fn read_template_token(mut p: Parser) fails { Bail } {
+  let previous = p.state.token.kind
+  if previous == .Template || previous == .InvalidTemplate {
+    let byte = p.source[p.state.position]
+    if byte == '`' { return finish_punctuation(mut p, .BackQuote, 1) }
+    if byte == '$' && p.source[p.state.position + 1] == '{' { return finish_punctuation(mut p, .DollarBrace, 2) }
+  }
+  p.in_template = true
+  let read = try {
+    read_template_text(mut p)?
+    true
+  } catch {
+    Bail {} => false
+  }
+  p.in_template = false
+  if read { return }
+  if p.error is .Some(_) { fail Bail {} }
+  read_invalid_template(mut p)?
+}
+
+priv fn read_template_text(mut p: Parser) fails { Bail } {
+  let chunk = p.state.position
+  p.scratch.clear()
+  while true {
+    p.state.position = find_stop(p, TEMPLATE_STOPS)
+    if p.state.position >= p.length { fail raise(mut p, p.state.start, "Unterminated template") }
+    match p.source[p.state.position] {
+      '`' => break
+      '$' => {
+        if p.source[p.state.position + 1] == '{' { break }
+        p.state.position += 1
+      }
+      '\\' => {
+        p.scratch.push_bytes(p.source.view_of()[chunk..p.state.position])
+        read_escape(mut p)?
+        chunk = p.state.position
+      }
+      _ => {
+        // A carriage return, alone or before a line feed, counts as a line feed.
+        p.scratch.push_bytes(p.source.view_of()[chunk..p.state.position])
+        p.scratch.push('\n')
+        p.state.position += if p.source[p.state.position + 1] == '\n' { 2 } else { 1 }
+        chunk = p.state.position
+      }
+    }
+  }
+  p.scratch.push_bytes(p.source.view_of()[chunk..p.state.position])
+  let atom = p.atoms.intern(p.scratch)
+  finish(mut p, Token { kind: .Template, start: 0, end: 0, atom })
+}
+
+priv fn read_invalid_template(mut p: Parser) fails { Bail } {
+  while p.state.position < p.length {
+    match p.source[p.state.position] {
+      '\\' => p.state.position += 1
+      '`' => return finish_token(mut p, .InvalidTemplate)
+      '$' => {
+        if p.source[p.state.position + 1] == '{' { return finish_token(mut p, .InvalidTemplate) }
+      }
+      _ => {}
+    }
+    p.state.position += decode(p.source, p.state.position).width
+  }
+  fail raise(mut p, p.state.start, "Unterminated template")
+}
+
+// Regular expressions
+
+priv fn read_regex(mut p: Parser) fails { Bail } {
+  p.state.position += 1
+  let start = p.state.position
+  let escaped = false
   let class = false
   while true {
-    let byte = p.source[p.position]
-    if p.position >= p.length || byte == '\n' || byte == '\r' || byte == 0xe2 && is_line_terminator(decode(p.source, p.position).value) {
-      fatal_at(mut p, start, p.position, "unterminated regular expression")?
+    let at = p.state.position
+    if at >= p.length || line_break_at(p, at) { fail raise(mut p, start.to_u32(), "Unterminated regular expression") }
+    let byte = p.source[at]
+    if escaped {
+      escaped = false
+    } else {
+      if byte == '[' { class = true } else if byte == ']' { class = false } else if byte == '/' && !class { break }
+      escaped = byte == '\\'
     }
-    if byte == '\\' {
-      p.position += 1
-      let next = p.source[p.position]
-      if next == '\n' || next == '\r' || next == 0xe2 { continue }
-    } else if byte == '[' {
-      class = true
-    } else if byte == ']' {
-      class = false
-    } else if byte == '/' && !class {
-      break
-    }
-    p.position += 1
+    p.state.position += decode(p.source, at).width
   }
-  let body = p.position
-  p.position += 1
-  let flags = p.position
-  while p.position < p.length {
-    let scalar = decode(p.source, p.position)
-    if scalar.value == '\\' {
-      fatal_at(mut p, p.position, p.position + 1, "invalid regular expression flag")?
-    }
-    if !is_identifier_part(scalar.value) { break }
-    p.position += scalar.width
-  }
-  p.token.kind = .Regex
-  p.token.end = p.position.to_u32()
-  p.token.atom = p.atoms.intern(p.source.view_of()[start + 1..body])
-  p.token.raw = p.atoms.intern(p.source.view_of()[flags..p.position])
+  let end = p.state.position
+  p.state.position += 1
+  let flags = p.state.position
+  let raw = read_name(mut p)?
+  if p.state.escaped { fail unexpected_at(mut p, flags.to_u32()) }
+  let message = validate_regex(p.source.view_of()[start..end], p.atoms.text(raw))
+  if !message.is_empty() { fail raise(mut p, start.to_u32(), message) }
+  let atom = p.atoms.intern(p.source.view_of()[start..end])
+  finish(mut p, Token { kind: .Regex, start: 0, end: 0, atom, raw })
+}
+
+priv fn line_break_at(p: Parser, at: u64) -> bool {
+  let byte = p.source[at]
+  byte == '\n' || byte == '\r' || byte == 0xe2 && is_line_terminator(decode(p.source, at).value)
 }

@@ -80,7 +80,7 @@ pub fn Context.client_member(mut c: Context, id: u32, s: State) -> u32 {
     let member = c.visit_receiver(id, s)
     // The value can be read without a function while the object is being made.
     if s.in_constructor && field.rune.is_state() { return c.member(member, "v") }
-    if field.getter is .Some(getter) && c.is_optional_chain(member) { return c.with_b(member, c.name(getter)) }
+    if field.getter is .Some(getter) && c.is_optional_chain(member) { return c.with_b(member, c.private_name(getter)) }
     return c.get_value(member)
   }
   c.visit_children(id, s)
@@ -527,7 +527,7 @@ pub fn Context.client_class(mut c: Context, id: u32, s: State) -> u32 {
   for (_, field) in c.a.classes[i].private.entries() {
     if field.getter is .Some(getter) {
       let member = c.member_of(c.this(), c.private_name(field.key))
-      body.push(c.method(.Get, c.name(getter), [], [c.return_(c.get_value(member))], false))
+      body.push(c.method(.Get, c.private_name(getter), [], [c.return_(c.get_value(member))], false))
     }
   }
   for (name, field) in c.a.classes[i].public.entries() {

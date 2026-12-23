@@ -1,9 +1,8 @@
 // Compares our analysis of components with Svelte's, or the first error of both. The phases after
 // `analysis` turn on an option: `dev`, `experimental.customRenderer` or `customElement`.
 // `module` compares JavaScript files, as for `.svelte.js`.
-// usage: node tests/analysis.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase scopes|analysis|analysis-dev|analysis-renderer|analysis-element|module] [--show N] [--sample N] [--known N] [--javascript]
-// Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file, and
-// --javascript leaves out files with TypeScript.
+// usage: node tests/analysis.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase scopes|analysis|analysis-dev|analysis-renderer|analysis-element|module] [--show N] [--sample N] [--known N]
+// Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,8 +18,6 @@ const show = +option('--show', 5);
 const sample = +option('--sample', 1);
 // The number of differences that are left for now.
 const known = +option('--known', 0);
-const at = args.indexOf('--javascript');
-const javascript = at >= 0 && !!args.splice(at, 1);
 const [svelte, ...inputs] = args;
 const load = (file) => import(pathToFileURL(path.join(path.resolve(svelte), 'src/compiler', file)));
 const { parse } = await load('phases/1-parse/index.js');
@@ -41,7 +38,7 @@ const add = (file) => {
 };
 inputs.forEach(add);
 // Loose mode is for editors, and they don't go on to the analysis.
-files = files.filter((file) => !file.includes('/loose-') && !(javascript && /lang=["']?ts/.test(fs.readFileSync(file, 'utf8')))).sort().filter((_, i) => i % sample === 0);
+files = files.filter((file) => !file.includes('/loose-')).sort().filter((_, i) => i % sample === 0);
 
 const position = (node) => (node?.start === undefined ? '-' : `${node.start}:${node.end}`);
 
@@ -87,15 +84,17 @@ function dump({ module, instance, template }) {
 	return lines;
 }
 
-function parse_component(source) {
-	const root = parse(source);
+function without_types(root) {
 	if (!root.metadata.ts) return root;
-	return {
+	const result = {
 		...root,
 		fragment: root.fragment && remove_typescript_nodes(root.fragment),
 		instance: root.instance && remove_typescript_nodes(root.instance),
 		module: root.module && remove_typescript_nodes(root.module)
 	};
+	const custom_element = root.options?.customElement;
+	if (custom_element?.extend) custom_element.extend = remove_typescript_nodes(custom_element.extend);
+	return result;
 }
 
 function find_components(ast) {
@@ -111,7 +110,7 @@ function find_components(ast) {
 }
 
 function find_scopes(source) {
-	const root = parse_component(source);
+	const root = without_types(parse(source));
 	const scope_root = new ScopeRoot();
 	const scopes_of = (ast, reactive, parent) => {
 		const result = create_scopes(ast ?? { type: 'Program', sourceType: 'module', start: -1, end: -1, body: [] }, scope_root, reactive, parent);
@@ -202,7 +201,7 @@ function dump_analysis(root, a) {
 	for (const { name, alias } of a.exports) lines.push(`export ${name} ${alias ?? '-'}`);
 	for (const [name, node] of a.slot_names) lines.push(`slot ${name} ${position(node)}`);
 	const nodes = (title, list) => {
-		if (list.length) lines.push([title, ...list.map((node) => position(node.start === undefined ? node.declarations[0] : node))].join(' '));
+		if (list.length) lines.push([title, ...list.map((node) => position(node.start === undefined ? node.declarations?.[0] : node))].join(' '));
 	};
 	nodes('hoisted statements', a.instance_body.hoisted);
 	nodes('sync', a.instance_body.sync);
@@ -228,12 +227,13 @@ function analyze(source, filename) {
 		{ filename, runes: true, dev: phase === 'analysis-dev', customElement: phase === 'analysis-element', experimental: { async: true, customRenderer } },
 		''
 	);
-	const root = parse_component(source);
-	const { customElement, customRenderer: renderer, ...own } = root.options ?? {};
+	const parsed = parse(source);
+	const { customElement, customRenderer: renderer, ...own } = parsed.options ?? {};
 	if (renderer !== undefined) {
-		if (!customRenderer) svelte_options_customrenderer_disabled(root.options.attributes.find(({ name }) => name === 'customRenderer'));
+		if (!customRenderer) svelte_options_customrenderer_disabled(parsed.options.attributes.find(({ name }) => name === 'customRenderer'));
 		options.experimental.customRenderer = () => renderer;
 	}
+	const root = without_types(parsed);
 	const analysis = analyze_component(root, source, {
 		...options,
 		...own,

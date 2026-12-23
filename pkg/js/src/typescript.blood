@@ -1,0 +1,624 @@
+namespace runes.js
+
+// What acorn-typescript adds to statements and expressions.
+
+/// Where acorn-typescript reads a property of something that isn't there, and dies of it.
+priv const CRASH: str = "this syntax is not supported by the TypeScript parser"
+
+// Facts
+
+priv fn fact_of(p: Parser, id: u32) -> Fact { if node_at(p, id).has(FLAG_FACTS) { p.facts.lookup(id) ?? Fact {} } else { Fact {} } }
+
+priv fn set_fact(mut p: Parser, id: u32, fact: Fact) {
+  p.nodes[id.to_u64()].flags |= FLAG_FACTS
+  p.facts.insert(id, fact)
+}
+
+/// Adds a node together with its facts, if it has any.
+priv fn push_with(mut p: Parser, node: Node, fact: Fact) -> u32 {
+  let id = push_node(mut p, node)
+  if fact != (Fact {}) { set_fact(mut p, id, fact) }
+  id
+}
+
+priv fn set_annotation(mut p: Parser, id: u32, annotation: u32) {
+  let fact = fact_of(p, id)
+  fact.annotation = annotation
+  set_fact(mut p, id, fact)
+}
+
+priv fn mark_optional(mut p: Parser, id: u32) {
+  if node_at(p, id).kind is .Member | .Index | .Call {
+    p.nodes[id.to_u64()].flags |= FLAG_OPTIONAL
+    return
+  }
+  let fact = fact_of(p, id)
+  fact.marks.add(.Optional)
+  set_fact(mut p, id, fact)
+}
+
+/// Marks a declaration after `declare`, unless it was marked before it was read.
+priv fn mark_declared(mut p: Parser, id: u32) {
+  let fact = fact_of(p, id)
+  if fact.marks.has(.Declare) { return }
+  fact.marks.add(.Late)
+  fact.marks.add(.Declare)
+  set_fact(mut p, id, fact)
+}
+
+/// Gives a function type parameters that its JSON has at the end, as they are set last.
+priv fn set_late_type_parameters(mut p: Parser, id: u32, type_parameters: u32) {
+  let fact = fact_of(p, id)
+  fact.type_parameters = type_parameters
+  fact.marks.add(.Late)
+  set_fact(mut p, id, fact)
+}
+
+// Looking ahead
+
+/// Whether the statement ends here. Reads the semicolon if there is one.
+priv fn at_line_end(mut p: Parser) -> bool fails { Bail } { eat(mut p, .Semicolon)? || can_insert_semicolon(p) }
+
+/// Whether a line break, or a comment with one in it, comes before the next token.
+priv fn line_break_follows(p: Parser) -> bool {
+  let at_ = p.state.token.end.to_u64()
+  while at_ < p.length {
+    let byte = p.source[at_]
+    if byte == '/' && p.source[at_ + 1] == '/' {
+      return line_end(p, at_) <= p.length
+    }
+    if byte == '/' && p.source[at_ + 1] == '*' {
+      let close = std.bytes.find(p.source, at_ + 2, p.length, b"*/")
+      if close == p.length || line_end(p, at_) < close { return true }
+      at_ = close + 2
+      continue
+    }
+    if line_break_at(p, at_) { return true }
+    let scalar = decode(p.source, at_)
+    if !is_space(scalar.value) { return false }
+    at_ += scalar.width
+  }
+  true
+}
+
+priv fn starts_abstract_class(mut p: Parser) -> bool fails { Bail } { at_word(p, .Abstract) && lookahead(mut p, 1)?.kind == .Class }
+
+/// Whether `declare class` or `declare abstract class` is here.
+priv fn starts_declared_class(p: Parser) -> bool {
+  if !at_word(p, .Declare) { return false }
+  let at_ = skip_trivia(p, p.state.position)
+  word_at(p, at_, "class") || word_at(p, at_, "abstract") && word_at(p, skip_trivia(p, at_ + 8), "class")
+}
+
+// Statements
+
+/// Reads a statement that only TypeScript has. Gives `NONE` when something else is here.
+priv fn parse_typescript_statement(mut p: Parser) -> u32 fails { Bail } {
+  if at(p, .At) { parse_decorators(mut p, true)? }
+  let start = p.state.token.start
+  if at_const_enum(p) {
+    next(mut p)?
+    return parse_enum(mut p, start, Marks.of(.Const))?
+  }
+  if at_word(p, .Enum) { return parse_enum(mut p, start, Marks {})? }
+  if at_word(p, .Interface) { return parse_interface(mut p, start, Marks {})? }
+  NONE
+}
+
+priv fn at_const_enum(p: Parser) -> bool { at(p, .Const) && word_at(p, skip_trivia(p, p.state.position), "enum") }
+
+/// Goes on after a name that stands alone as a statement so far, which may be the first word of a
+/// declaration. Gives `NONE` when it is not.
+priv fn ts_parse_expression_statement(mut p: Parser, start: u32, expression: u32) -> u32 fails { Bail } {
+  match node_at(p, expression).a {
+    ATOM_DECLARE => {
+      if at_line_end(mut p)? { return NONE }
+      let ambient = p.state.ambient
+      p.state.ambient = true
+      let id = parse_declared(mut p, start)?
+      p.state.ambient = ambient
+      if id != NONE { mark_declared(mut p, id) }
+      id
+    }
+    ATOM_GLOBAL => {
+      if !at(p, .LeftBrace) { return NONE }
+      let b = parse_module_body(mut p)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .ModuleDeclaration, flags: FLAG_GLOBAL, span, a: expression, b })
+    }
+    atom => parse_declaration(mut p, start, atom, false)?
+  }
+}
+
+/// Reads what follows `declare`.
+priv fn parse_declared(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let token = p.state.token
+  let declared = Marks.of(.Declare)
+  match token.kind {
+    .Function => {
+      next(mut p)?
+      let id = parse_function(mut p, start, .Statement, false, .No)?
+      let fact = Fact { marks: declared, ..fact_of(p, id) }
+      set_fact(mut p, id, fact)
+      return id
+    }
+    .Class => return parse_class(mut p, start, .Statement, declared)?
+    .Enum => return parse_enum(mut p, start, declared)?
+    .Global => return parse_external_declaration(mut p, start)?
+    .Const | .Var => {
+      if at_const_enum(p) {
+        next(mut p)?
+        let marks = Marks.of(.Const)
+        marks.add(.Declare)
+        return parse_enum(mut p, start, marks)?
+      }
+      return parse_declared_variables(mut p, start, if token.kind == .Var { .Var } else { .Const })?
+    }
+    _ => {}
+  }
+  if at_name(p, ATOM_LET) { return parse_declared_variables(mut p, start, .Let)? }
+  if token.kind == .Interface {
+    let id = parse_interface(mut p, start, declared)?
+    if id != NONE { return id }
+  }
+  if token.kind.is_identifier() { parse_declaration(mut p, start, token.atom, true)? } else { NONE }
+}
+
+priv fn parse_declared_variables(mut p: Parser, start: u32, kind: Op) -> u32 fails { Bail } {
+  let id = parse_variable_rest(mut p, start, kind, true)?
+  set_fact(mut p, id, Fact { marks: Marks.of(.Declare) })
+  id
+}
+
+/// Refuses initial values in ambient code, except plain literals of constants.
+priv fn check_ambient_initializers(mut p: Parser, kind: Op, list: u32) fails { Bail } {
+  for i in 0..list_length(p, list) {
+    let declarator = node_at(p, list_item(p, list, i))
+    if declarator.b == NONE { continue }
+    let value = node_at(p, declarator.b)
+    if kind != .Const || fact_of(p, declarator.a).annotation != NONE {
+      fail raise(mut p, value.span.start, "Initializers are not allowed in ambient contexts.")
+    }
+    if !is_ambient_value(p, value) {
+      fail raise(mut p, value.span.start, "A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.")
+    }
+  }
+}
+
+priv fn is_ambient_value(p: Parser, value: Node) -> bool {
+  match value.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => true
+    .Template => value.b == 0
+    .Unary => value.op is .Minus | .Plus && node_at(p, value.a).kind is .Number | .BigInt
+    .Member => is_plain_member(p, value.a)
+    .Index => {
+      let index = node_at(p, value.b)
+      index.kind == .Template && index.b == 0 && is_plain_member(p, value.a)
+    }
+    _ => false
+  }
+}
+
+/// Whether an expression is a name, or names joined by dots.
+priv fn is_plain_member(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  while node.kind == .Member { node = node_at(p, node.a) }
+  node.kind == .Identifier
+}
+
+/// Reads a declaration that starts with `abstract`, `module`, `namespace` or `type`. That word is still
+/// to be read if `ahead`. Gives `NONE` when it turns out to be a name.
+priv fn parse_declaration(mut p: Parser, start: u32, word: u32, ahead: bool) -> u32 fails { Bail } {
+  if !(word is ATOM_ABSTRACT | ATOM_MODULE | ATOM_NAMESPACE | ATOM_TYPE) { return NONE }
+  if ahead {
+    if line_break_follows(p) { return NONE }
+    next(mut p)?
+  } else if at_line_end(mut p)? {
+    return NONE
+  }
+  let named = p.state.token.kind.is_identifier()
+  match word {
+    ATOM_ABSTRACT => {
+      if at(p, .Class) { return parse_class(mut p, start, .Statement, Marks.of(.Abstract))? }
+      if !named { return NONE }
+      if !at_word(p, .Interface) { fail unexpected_at(mut p, start) }
+      parse_interface(mut p, start, Marks.of(.Abstract))?
+    }
+    ATOM_MODULE => {
+      if at(p, .String) { return parse_external_declaration(mut p, start)? }
+      if named { parse_namespace(mut p, start, false)? } else { NONE }
+    }
+    ATOM_NAMESPACE => if named { parse_namespace(mut p, start, false)? } else { NONE }
+    _ => if named { parse_type_alias(mut p, start)? } else { NONE }
+  }
+}
+
+priv fn parse_type_alias(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let a = parse_ident(mut p, false)?
+  check_simple(mut p, a, .Type, false)?
+  let in_type = p.state.in_type
+  p.state.in_type = true
+  let fact = Fact {}
+  if at_less(p) { fact.type_parameters = parse_type_parameters(mut p, .Variance)? }
+  expect(mut p, .Equal)?
+  let b = NONE
+  if at_word(p, .Interface) && lookahead(mut p, 1)?.kind != .Dot {
+    let inner = p.state.token.start
+    next(mut p)?
+    let span = since(p, inner)
+    b = push_node(mut p, Node { kind: .KeywordType, span, a: ATOM_INTERFACE })
+  } else {
+    b = parse_type(mut p)?
+  }
+  p.state.in_type = in_type
+  semicolon(mut p)?
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .TypeAlias, span, a, b }, fact)
+}
+
+/// Reads an interface. Gives `NONE`, and reads nothing, when a line break follows the word.
+priv fn parse_interface(mut p: Parser, start: u32, marks: Marks) -> u32 fails { Bail } {
+  if line_break_follows(p) { return NONE }
+  if !at_word(p, .Interface) { fail unexpected(mut p) }
+  next(mut p)?
+  if !p.state.token.kind.is_identifier() { fail raise(mut p, p.state.token.start, "'interface' declarations must be followed by an identifier.") }
+  let a = parse_ident(mut p, false)?
+  check_simple(mut p, a, .Interface, false)?
+  let fact = Fact { marks }
+  if at_less(p) { fact.type_parameters = parse_type_parameters(mut p, .Variance)? }
+  if eat(mut p, .Extends)? { fact.heritage = parse_heritage(mut p, "extends")? }
+  let inner = p.state.token.start
+  expect(mut p, .LeftBrace)?
+  let in_type = p.state.in_type
+  p.state.in_type = true
+  let members = parse_type_members(mut p)?
+  p.state.in_type = in_type
+  next(mut p)?
+  let inner_span = since(p, inner)
+  let b = push_node(mut p, Node { kind: .InterfaceBody, span: inner_span, a: members })
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .InterfaceDeclaration, span, a, b }, fact)
+}
+
+/// Reads an enum from the word `enum` on.
+priv fn parse_enum(mut p: Parser, start: u32, marks: Marks) -> u32 fails { Bail } {
+  if !at_word(p, .Enum) { fail unexpected(mut p) }
+  next(mut p)?
+  let a = parse_ident(mut p, false)?
+  check_simple(mut p, a, .Enum, false)?
+  expect(mut p, .LeftBrace)?
+  let mark = p.pending.len()
+  while !at(p, .RightBrace) {
+    let id = parse_enum_member(mut p)?
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? && !at(p, .RightBrace) { fail unexpected(mut p) }
+  }
+  next(mut p)?
+  let b = take_list(mut p, mark)
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .EnumDeclaration, span, a, b }, Fact { marks })
+}
+
+priv fn parse_enum_member(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let a = if at(p, .String) { parse_literal(mut p)? } else { parse_ident(mut p, true)? }
+  let b = if eat(mut p, .Equal)? { parse_assign(mut p, .No)? } else { NONE }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .EnumMember, span, a, b })
+}
+
+/// Reads `a { }` or `a.b { }` after `namespace`.
+priv fn parse_namespace(mut p: Parser, start: u32, nested: bool) -> u32 fails { Bail } {
+  let a = parse_ident(mut p, false)?
+  if !nested { check_simple(mut p, a, .Ambient, false)? }
+  let b = if eat(mut p, .Dot)? {
+    descend(mut p)?
+    let inner = parse_namespace(mut p, p.state.token.start, true)?
+    p.state.depth -= 1
+    inner
+  } else {
+    parse_module_body(mut p)?
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ModuleDeclaration, span, a, b })
+}
+
+/// Reads `module 'x' { }` or `global { }` from the name on. The body may be missing.
+priv fn parse_external_declaration(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let global = at_word(p, .Global)
+  let a = if global {
+    parse_ident(mut p, false)?
+  } else {
+    parse_source(mut p)?
+  }
+  let b = NONE
+  if at(p, .LeftBrace) { b = parse_module_body(mut p)? } else { semicolon(mut p)? }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ModuleDeclaration, flags: if global { FLAG_GLOBAL } else { 0 }, span, a, b })
+}
+
+priv fn parse_module_body(mut p: Parser) -> u32 fails { Bail } {
+  enter_namespace(mut p)
+  let start = p.state.token.start
+  enter_scope(mut p, 0)
+  expect(mut p, .LeftBrace)?
+  let a = parse_statement_list(mut p, true)?
+  next(mut p)?
+  exit_scope(mut p)
+  let span = since(p, start)
+  let id = push_node(mut p, Node { kind: .ModuleBlock, span, a })
+  exit_scope(mut p)
+  id
+}
+
+// Names and patterns
+
+/// Reads the type of a name or pattern, which then ends with it.
+priv fn parse_name_type(mut p: Parser, id: u32) fails { Bail } {
+  if !at(p, .Colon) { return }
+  let annotation = parse_type_annotation(mut p, true)?
+  set_annotation(mut p, id, annotation)
+  p.nodes[id.to_u64()].span.end = p.state.last_end
+}
+
+/// Reads the `!` and the type after a declared name.
+priv fn parse_declarator_type(mut p: Parser, id: u32, mut fact: Fact) fails { Bail } {
+  if node_at(p, id).kind == .Identifier && !newline_before(p) && at(p, .Prefix) && p.state.token.op == .Not {
+    next(mut p)?
+    fact.marks.add(.Definite)
+  }
+  parse_name_type(mut p, id)?
+}
+
+/// Reads one parameter or item of an array pattern.
+priv fn parse_parameter(mut p: Parser, modifiers: bool) -> u32 fails { Bail } {
+  let decorators = if at(p, .At) { parse_member_decorators(mut p)? } else { 0 }
+  let start = p.state.token.start
+  let marks = Marks {}
+  if modifiers { parse_modifiers(mut p, .Parameter, mut marks)? }
+  let left = parse_maybe_default(mut p, p.state.token.start, NONE)?
+  if node_at(p, left).kind == .AssignPattern { p.nodes[left.to_u64()].span.start = start }
+  parse_binding_list_item(mut p, left)?
+  let node = node_at(p, left)
+  let id = parse_maybe_default(mut p, node.span.start, left)?
+  let item = node_at(p, id)
+  if item.kind == .AssignPattern {
+    let annotation = fact_of(p, id).annotation
+    if annotation != NONE && node_at(p, item.b).span.start < node_at(p, annotation).span.start {
+      fail raise(mut p, node_at(p, annotation).span.start, "Type annotations must come before default assignments, e.g. instead of `age = 25: number` use `age: number = 25`.")
+    }
+  }
+  if decorators != 0 {
+    let fact = fact_of(p, id)
+    fact.decorators = decorators
+    set_fact(mut p, id, fact)
+  }
+  if marks == (Marks {}) { return id }
+  if !(item.kind is .Identifier | .AssignPattern) { fail raise(mut p, start, "A parameter property may not be declared using a binding pattern.") }
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .ParameterProperty, span, a: id }, Fact { marks })
+}
+
+/// Reads the `?` and the type after a parameter.
+priv fn parse_binding_list_item(mut p: Parser, id: u32) fails { Bail } {
+  if eat(mut p, .Question)? {
+    let node = node_at(p, id)
+    if node.kind != .Identifier && !p.state.ambient && !p.state.in_type {
+      fail raise(mut p, node.span.start, "A binding pattern parameter cannot be optional in an implementation signature.")
+    }
+    mark_optional(mut p, id)
+  }
+  if at(p, .Colon) {
+    let annotation = parse_type_annotation(mut p, true)?
+    set_annotation(mut p, id, annotation)
+  }
+  p.nodes[id.to_u64()].span.end = p.state.last_end
+}
+
+/// Reads the `?` and the type after an item in parentheses, which may yet become a parameter.
+priv fn parse_paren_item(mut p: Parser, id: u32) -> u32 fails { Bail } {
+  if !p.typescript { return id }
+  let start = p.state.token.start
+  if eat(mut p, .Question)? {
+    mark_optional(mut p, id)
+    p.nodes[id.to_u64()].span.end = p.state.last_end
+  }
+  if !at(p, .Colon) { return id }
+  let b = parse_type_annotation(mut p, true)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypeCast, span, a: id, b })
+}
+
+/// Turns `x: T` from parentheses into the parameter `x` with that type.
+priv fn type_cast_to_parameter(mut p: Parser, id: u32) -> u32 {
+  let cast = node_at(p, id)
+  set_annotation(mut p, cast.a, cast.b)
+  p.nodes[cast.a.to_u64()].span.end = node_at(p, cast.b).span.end
+  // The cast itself is no longer part of the tree.
+  p.nodes[id.to_u64()].kind = .None
+  cast.a
+}
+
+/// Whether an expression could be a pattern.
+priv fn is_assignable(p: Parser, id: u32, binding: bool) -> bool {
+  let node = node_at(p, id)
+  match node.kind {
+    .TypeCast => is_assignable(p, node.a, binding)
+    .Identifier | .ObjectPattern | .ArrayPattern | .AssignPattern | .Rest | .ParameterProperty => true
+    .Object => {
+      let items = list_of(p.extra, node.a)
+      for i in 0..items.len() {
+        if i + 1 < items.len() && node_at(p, items[i]).kind == .Spread || !is_assignable(p, items[i], false) { return false }
+      }
+      true
+    }
+    .Property => is_assignable(p, node.b, false)
+    .Spread | .Parenthesized => is_assignable(p, node.a, false)
+    .Array => {
+      for item in list_of(p.extra, node.a) {
+        if item != NONE && !is_assignable(p, item, false) { return false }
+      }
+      true
+    }
+    .Assign => node.op == .None
+    .Member | .Index => !binding
+    _ => false
+  }
+}
+
+// Expressions
+
+/// Reads an expression that starts with `<`: a generic arrow function, or else `<T>x`.
+priv fn parse_generic_arrow(mut p: Parser, for_init: ForInit, mut doubts: Doubts, item: bool) -> u32 fails { Bail } {
+  let saved = checkpoint(mut p)
+  let arrow = try {
+    let type_parameters = parse_type_parameters(mut p, .Constant)?
+    let id = parse_assignment(mut p, for_init, mut doubts, item)?
+    if node_at(p, id).kind == .Arrow {
+      p.nodes[id.to_u64()].span.start = node_at(p, type_parameters).span.start
+      set_late_type_parameters(mut p, id, type_parameters)
+      id
+    } else {
+      NONE
+    }
+  } catch { Bail {} => NONE }
+  if arrow != NONE {
+    commit(mut p)
+    return arrow
+  }
+  let first = rollback(mut p, saved)
+  let again = checkpoint(mut p)
+  let cast = try { parse_assignment(mut p, for_init, mut doubts, item)? } catch { Bail {} => NONE }
+  if cast != NONE {
+    commit(mut p)
+    return cast
+  }
+  let second = rollback(mut p, again)
+  p.error = if first is .Some(_) { move first } else { move second }
+  fail Bail {}
+}
+
+/// Reads `<T>x`. Where that fails, acorn-typescript takes the type parameters for the expression.
+priv fn parse_type_assertion(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let saved = checkpoint(mut p)
+  let id = try {
+    let b = parse_const_context(mut p)?
+    if b == NONE { b = parse_type_after_next(mut p)? }
+    expect(mut p, .Relational)?
+    let none = Doubts.none()
+    let a = parse_maybe_unary(mut p, mut none, false, false, .No)?
+    let span = since(p, start)
+    push_node(mut p, Node { kind: .TypeAssertion, span, a, b })
+  } catch { Bail {} => NONE }
+  if id != NONE {
+    commit(mut p)
+    return id
+  }
+  let _ = rollback(mut p, saved)
+  parse_type_parameters(mut p, .Constant)?
+}
+
+/// Reads type arguments after an expression, with the call or template they are for. Gives `NONE` when
+/// the `<` turns out to be an operator.
+priv fn parse_type_argument_subscript(mut p: Parser, base: u32, context: Subscript, optional: bool) -> u32 fails { Bail } {
+  let saved = checkpoint(mut p)
+  let missing_call = false
+  let id = try { parse_type_argument_call(mut p, base, context, optional, mut missing_call)? } catch { Bail {} => NONE }
+  if missing_call { fail unexpected_at(mut p, p.state.position.to_u32()) }
+  if id == NONE {
+    let _ = rollback(mut p, saved)
+    return NONE
+  }
+  commit(mut p)
+  let member_follows = at(p, .Dot) || at(p, .QuestionDot) && next_byte(p) != '('
+  if node_at(p, id).kind == .Instantiation && member_follows {
+    fail raise(mut p, p.state.token.start, "Invalid property access after an instantiation expression. You can either wrap the instantiation expression in parentheses, or delete the type arguments.")
+  }
+  id
+}
+
+priv fn parse_type_argument_call(mut p: Parser, base: u32, context: Subscript, optional: bool, mut missing_call: bool) -> u32 fails { Bail } {
+  let start = context.start
+  if !context.no_calls && at_less(p) && may_be_async_arrow(p, base) && node_at(p, base).span.start == p.state.arrow_at {
+    let arrow = parse_generic_async_arrow(mut p, start, context.for_init)?
+    if arrow != NONE { return arrow }
+  }
+  let type_arguments = parse_type_arguments_in_expression(mut p)?
+  if optional && !at(p, .LeftParen) {
+    missing_call = true
+    return NONE
+  }
+  if p.state.token.kind is .InvalidTemplate | .BackQuote {
+    let b = parse_template(mut p, true)?
+    if context.chained { fail raise(mut p, start, "Tagged Template Literals are not allowed in optionalChain.") }
+    let span = since(p, start)
+    return push_with(mut p, Node { kind: .TaggedTemplate, span, a: base, b }, Fact { type_arguments })
+  }
+  if !context.no_calls && eat(mut p, .LeftParen)? {
+    let doubts = Doubts {}
+    let mark = p.pending.len()
+    parse_expression_list(mut p, .RightParen, true, false, mut doubts)?
+    for i in mark..p.pending.len() {
+      let item = node_at(p, p.pending[i])
+      if item.kind == .TypeCast { fail raise(mut p, node_at(p, item.b).span.start, "Did not expect a type annotation here.") }
+    }
+    check_expression_errors(mut p, doubts)?
+    let b = take_list(mut p, mark)
+    let span = since(p, start)
+    let flags: u16 = if optional { FLAG_OPTIONAL } else { 0 }
+    return push_with(mut p, Node { kind: .Call, flags, span, a: base, b, c: if context.chained { NONE } else { NEVER_OPTIONAL } }, Fact { type_arguments })
+  }
+  // `a<b>c` is `(a<b)>c`, and `a<b>>c` is `a<(b>>c)`.
+  if at_greater(p) || at(p, .BitShift) || !at(p, .LeftParen) && p.state.token.kind.starts_expression() && !newline_before(p) { return NONE }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Instantiation, span, a: base, b: type_arguments })
+}
+
+/// Reads `<T>(x: T) => x` after `async`. Gives `NONE`, and reads nothing, when it is no arrow function.
+priv fn parse_generic_async_arrow(mut p: Parser, start: u32, for_init: ForInit) -> u32 fails { Bail } {
+  let arrow_parameters = p.state.arrow_parameters
+  let saved = checkpoint(mut p)
+  p.state.arrow_parameters = true
+  let fact = Fact {}
+  let parameters: u32 = 0
+  let read = try {
+    fact.type_parameters = parse_type_parameters(mut p, .Constant)?
+    expect(mut p, .LeftParen)?
+    parameters = parse_parameters(mut p, false)?
+    if at(p, .Colon) { fact.annotation = parse_return_type(mut p, .Colon)? }
+    expect(mut p, .Arrow)?
+    true
+  } catch { Bail {} => false }
+  if !read {
+    let _ = rollback(mut p, saved)
+    return NONE
+  }
+  commit(mut p)
+  p.state.arrow_parameters = arrow_parameters
+  let mark = p.pending.len()
+  for i in 0..list_length(p, parameters) { p.pending.push(list_item(p, parameters, i)) }
+  parse_arrow(mut p, start, mark, true, for_init, fact)?
+}
+
+priv fn ts_parse_dynamic_import(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  next(mut p)?
+  let a = parse_assign(mut p, .No)?
+  let b = if eat(mut p, .Comma)? { parse_expression(mut p)? } else { NONE }
+  if !eat(mut p, .RightParen)? {
+    let at_ = p.state.token.start
+    if eat(mut p, .Comma)? && eat(mut p, .RightParen)? { fail raise(mut p, at_, "Trailing comma is not allowed in import()") }
+    fail unexpected_at(mut p, at_)
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ImportCall, span, a, b })
+}
+
+priv fn parse_decorated_property(mut p: Parser, mut doubts: Doubts) -> u32 fails { Bail } {
+  let decorators = if at(p, .At) { parse_member_decorators(mut p)? } else { 0 }
+  let id = parse_property(mut p, false, mut doubts)?
+  if decorators == 0 { return id }
+  if node_at(p, id).kind == .Spread { fail raise(mut p, node_at(p, id).span.start, "Decorators can't be used with SpreadElement") }
+  set_fact(mut p, id, Fact { decorators })
+  id
+}

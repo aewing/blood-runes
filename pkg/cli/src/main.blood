@@ -37,6 +37,30 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
           std.sys.Fs.write("$out/$index", runes.print.print(parsed.tree))?
         }
       }
+      "js-keep" | "js-erase" => {
+        let types = if phase == "js-keep" { runes.js.Types.Keep } else { runes.js.Types.Erase }
+        let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module, typescript: !path.ends_with("js"), types })
+        if parsed.errors.len() > 0 {
+          let error = parsed.errors[0]
+          std.sys.write_text("$out/$index.error", "${error.span.start}: ${error.message}")?
+        } else {
+          let tree = parsed.tree
+          let positions = runes.js.Positions.new(source)
+          let w = std.json.Writer.new()
+          w.begin_object()
+          w.key("tree")
+          tree.write_json(mut w, positions, tree.root)
+          w.key("comments")
+          tree.write_comments(mut w, positions)
+          for found in tree.unsupported {
+            w.field_str("unsupported", found.feature.text())
+            w.field_u64("at", positions.offset(found.span.start).to_u64())
+            w.field_u64("to", positions.offset(found.span.end).to_u64())
+          }
+          w.end_object()
+          std.sys.Fs.write("$out/$index", w.finish_bytes().into_vec())?
+        }
+      }
       "template" | "template-outline" => {
         let result: Option<runes.template.Component> = try { .Some(runes.template.parse(source, runes.template.ParseOptions { keep_types: true, loose: path.contains("/loose-") })?) } catch {
           runes.diagnostics.Diagnostic { code, message, start, end } => {

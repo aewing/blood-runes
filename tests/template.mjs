@@ -65,14 +65,14 @@ function damaged(from, count) {
 
 const template_nodes = new Set('Fragment Text Comment ExpressionTag HtmlTag ConstTag DeclarationTag DebugTag RenderTag IfBlock EachBlock AwaitBlock KeyBlock SnippetBlock RegularElement Component SvelteComponent SvelteElement SvelteSelf SvelteFragment SvelteBoundary SvelteHead SvelteOptions SvelteWindow SvelteDocument SvelteBody SlotElement TitleElement Attribute SpreadAttribute AttachTag BindDirective ClassDirective StyleDirective OnDirective UseDirective TransitionDirective AnimateDirective LetDirective Script StyleSheet Root'.split(' '));
 
-// Sorts keys, and in outline mode reduces everything that is not the template's own to positions.
+// In outline mode, reduces everything that is not the template's own to positions. The order of keys stays.
 function normal(value) {
+	if (!outline || value === null || typeof value !== 'object') return value;
 	if (Array.isArray(value)) return value.map(normal);
-	if (value === null || typeof value !== 'object') return value;
-	if (outline && value.type && !template_nodes.has(value.type)) return { end: value.end, start: value.start };
+	if (value.type && !template_nodes.has(value.type)) return { start: value.start, end: value.end };
 	const result = {};
-	for (const key of Object.keys(value).sort()) {
-		if (outline && (key === 'comments' || (value.type === 'StyleSheet' && (key === 'children' || key === 'content')))) continue;
+	for (const key of Object.keys(value)) {
+		if (key === 'comments' || (value.type === 'StyleSheet' && (key === 'children' || key === 'content'))) continue;
 		result[key] = normal(value[key]);
 	}
 	return result;

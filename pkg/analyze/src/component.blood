@@ -87,6 +87,7 @@ priv fn apply_component_options(mut a: Analysis) fails { runes.diagnostics.Diagn
     }
     a.options.custom_renderer = a.component.options.custom_renderer.clone()
   }
+  a.check_types()?
   let has_renderer = has_custom_renderer(a)
   let css = option_attribute(a, "css")
   if css != NONE { a.options.inject_css = a.component.options.css_injected }
@@ -97,6 +98,30 @@ priv fn apply_component_options(mut a: Analysis) fails { runes.diagnostics.Diagn
   if a.component.options.element_namespace is .Some(name) { a.options.element_namespace = name.clone() }
   a.custom_element = a.options.custom_element || a.component.options.custom_element is .Some(_)
   a.inject_styles = a.options.inject_css && !has_renderer || a.custom_element
+}
+
+/// Fails for TypeScript that has a meaning when the program runs, such as an enum. Parsing takes out
+/// the rest. Svelte looks at the template first, then at the scripts and at last at the options.
+pub fn Analysis.check_types(a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let first: Option<runes.js.Unsupported> = .None
+  let lowest: u32 = 4
+  for found in a.component.js.unsupported {
+    let place = place_of_piece(a, found)
+    if place >= lowest { continue }
+    lowest = place
+    first = .Some(found)
+  }
+  if first is .Some(found) {
+    fail runes.diagnostics.errors.typescript_invalid_feature(found.span.start, found.span.end, found.feature.text())
+  }
+}
+
+priv fn place_of_piece(a: Analysis, found: runes.js.Unsupported) -> u32 {
+  let piece = runes.analyze.Ref.Js(found.piece)
+  if piece == program(a, a.component.instance) { return 1 }
+  if piece == program(a, a.component.module) { return 2 }
+  let options = a.component.node(a.component.options.node)
+  if a.component.options.node != NONE && found.span.start >= options.start && found.span.end <= options.end { 3 } else { 0 }
 }
 
 /// An attribute of `<svelte:options>`, or `NONE`.
@@ -144,7 +169,7 @@ priv fn find_stores(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
       a.scopes.scopes[module.to_u64()].references.insert(atom, in_module)
       if own.is_empty() { continue }
     } else {
-      let _ = a.scopes.scopes[module.to_u64()].references.remove(atom)
+      let _ = a.scopes.scopes[module.to_u64()].references.shift_remove(atom)
     }
 
     for used in own {

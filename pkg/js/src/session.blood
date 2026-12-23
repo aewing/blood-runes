@@ -11,15 +11,20 @@ pub struct Session {
   priv parser: Parser
 }
 
-/// A parsed piece and the position after it, including closing parentheses and comments.
+/// A parsed piece and the position after it.
 @derive(Copy)
 pub struct Parsed {
   pub node: u32
+  /// Where the template goes on. For an expression, that is behind parentheses and comments too.
   pub end: u32
 }
 
-pub fn Session.new(source: [u8], typescript: bool) -> Session {
-  let parser = new_parser(source, Options { kind: .Module, typescript })
+/// Starts a tree without types, for compiling.
+pub fn Session.new(source: [u8], typescript: bool) -> Session { Session.with_types(source, typescript, .Erase) }
+
+/// Starts a tree. `types` says what becomes of TypeScript syntax in it.
+pub fn Session.with_types(source: [u8], typescript: bool, types: Types) -> Session {
+  let parser = new_parser(source, Options { kind: .Module, typescript, types })
   parser.component = true
   Session { parser }
 }
@@ -36,62 +41,126 @@ pub fn Session.program(mut s: Session, start: u32, end: u32) -> u32 fails { Erro
     s.parser.source[last + i] = 0
   }
   s.parser.length = last
-  begin(mut s.parser, start)
-  let root = parse_program(mut s.parser)
-  s.parser.nodes[root.to_u64()].span.start = start
+  let first = s.parser.nodes.len()
+  start_at(mut s.parser, start)
+  s.parser.preserve_parens = false
+  s.parser.each = false
+  s.parser.script = start
+  let root = try {
+    read_next(mut s.parser)?
+    let root = parse_top_level(mut s.parser, start)?
+    finish_piece(mut s.parser, root, start, first)?
+    root
+  } catch { Bail {} => NONE }
   s.parser.length = length
+  s.parser.script = 0
   for i in 0..PADDING { s.parser.source[last + i] = covered[i] }
-  finish(mut s.parser)?
+  if root == NONE { fail take_error(mut s.parser) }
+  finish_types(mut s.parser, root, first, NOWHERE)
   root
 }
 
 pub fn Session.expression(mut s: Session, start: u32) -> Parsed fails { Error } {
-  piece(mut s, start, .Expression)?
+  let first = s.parser.nodes.len()
+  let parsed = piece(mut s, start, .Expression)?
+  finish_types(mut s.parser, parsed.node, first, NOWHERE)
+  parsed
 }
 
-/// Parses one statement, such as the declaration in `{const x = 1}`.
+/// Parses one statement, such as the declaration in `{const x = 1}`. Only variable declarations lose
+/// their types, as nothing else is of use in a template.
 pub fn Session.statement(mut s: Session, start: u32) -> Parsed fails { Error } {
-  piece(mut s, start, .Statement)?
+  let first = s.parser.nodes.len()
+  let parsed = piece(mut s, start, .Statement)?
+  if s.node(parsed.node).kind == .VariableDeclaration { finish_types(mut s.parser, parsed.node, first, NOWHERE) }
+  parsed
 }
 
-/// Parses the target of a declaration, such as the item in `{#each items as { id }}`.
+/// Parses the target of a declaration, such as the item in `{#each items as { id }}`, without a type
+/// annotation behind it.
 pub fn Session.pattern(mut s: Session, start: u32) -> Parsed fails { Error } {
-  piece(mut s, start, .Pattern)?
+  let first = s.parser.nodes.len()
+  let parsed = piece(mut s, start, .Pattern)?
+  finish_types(mut s.parser, parsed.node, first, NOWHERE)
+  parsed
 }
 
 /// Parses the expression of an `{#each}` block. When no `as` follows it, a sequence becomes its first
 /// expression, and an assertion such as `items as Item` is taken apart again if it ends the expression.
 /// `end` is at or before the `as`, or else the end of the expression itself.
 pub fn Session.each_expression(mut s: Session, start: u32) -> Parsed fails { Error } {
-  let parsed = piece(mut s, start, .Expression)?
-  let after = skip_space(s.parser, parsed.end)
-  if s.parser.source.view_of()[after..after + 2].eq("as") { return parsed }
+  let first = s.parser.nodes.len()
+  let parsed = piece(mut s, start, .Each)?
+  let after = skip_white_space(s.parser, parsed.end)
+  if s.parser.source.view_of()[after..after + 2].eq("as") {
+    finish_types(mut s.parser, parsed.node, first, NOWHERE)
+    return parsed
+  }
   let node = s.node(parsed.node)
-  let id = if node.kind == .Sequence && !node.has(FLAG_PARENTHESIZED) { list_item(s.parser, node.a, 0) } else { parsed.node }
-  Parsed { node: id, end: s.node(id).span.end }
+  let root = if node.kind == .Sequence { list_item(s.parser, node.a, 0) } else { parsed.node }
+  let before = s.node(root)
+  let assertion = find_last_assertion(s.parser, root)
+  if assertion == NONE {
+    finish_types(mut s.parser, root, first, NOWHERE)
+    return Parsed { node: root, end: before.span.end }
+  }
+  // The `as` stands in front of the type, with nothing but space and comments between them.
+  let asserted = s.node(assertion)
+  let end = s.node(asserted.b).span.start.to_u64() - 2
+  while !s.parser.source.view_of()[end..end + 2].eq("as") { end -= 1 }
+  let inner = s.node(asserted.a)
+  unwrap_node(mut s.parser, assertion, asserted.a)
+  forget_comments(mut s.parser, assertion)
+  join_comments(mut s.parser.attached.leading, assertion, asserted.a, NONE)
+  join_comments(mut s.parser.attached.trailing, assertion, asserted.a, NONE)
+  if root != assertion { move_end(mut s.parser, root, inner.span.end) }
+  finish_types(mut s.parser, root, first, end.to_u32())
+  let count = s.parser.comments.len()
+  while count > 0 && s.parser.comments[count - 1].span.start >= end.to_u32() { count -= 1 }
+  s.drop_comments(count)
+  Parsed { node: root, end: end.to_u32() }
+}
+
+/// Finds the last `x as T` that ends where the whole expression does. What is inside one is not looked at.
+priv fn find_last_assertion(p: Parser, root: u32) -> u32 {
+  if !p.typescript { return NONE }
+  let end = node_at(p, root).span.end
+  let found = NONE
+  let children: Vec<u32> = []
+  let waiting: Vec<u32> = [root]
+  while waiting.try_pop() is .Some(id) {
+    let node = node_at(p, id)
+    if node.kind == .AsExpression && node.span.end == end {
+      found = id
+      continue
+    }
+    children.clear()
+    add_children(p.nodes, p.extra, p.facts, id, mut children)
+    for i in 0..children.len() { waiting.push(children[children.len() - 1 - i]) }
+  }
+  found
 }
 
 /// Parses parameters in parentheses, as those of a snippet. The node is an `Arrow` without a body.
 pub fn Session.parameters(mut s: Session, start: u32) -> Parsed fails { Error } {
-  piece(mut s, start, .Parameters)?
+  let first = s.parser.nodes.len()
+  let parsed = piece(mut s, start, .Parameters)?
+  finish_types(mut s.parser, parsed.node, first, NOWHERE)
+  parsed
 }
 
 /// Parses a type annotation, starting at its `:`.
-pub fn Session.type_annotation(mut s: Session, start: u32) -> Parsed fails { Error } {
-  piece(mut s, start, .TypeAnnotation)?
-}
+pub fn Session.type_annotation(mut s: Session, start: u32) -> Parsed fails { Error } { piece(mut s, start, .TypeAnnotation)? }
 
 /// Parses type parameters such as `<const T extends string>`.
-pub fn Session.type_parameters(mut s: Session, start: u32) -> Parsed fails { Error } {
-  piece(mut s, start, .TypeParameters)?
-}
+pub fn Session.type_parameters(mut s: Session, start: u32) -> Parsed fails { Error } { piece(mut s, start, .TypeParameters)? }
 
 /// Ends parsing and hands over the tree. `root` is chosen by the caller.
 pub fn Session.finish(move s: Session) -> Tree {
   let Session { parser } = move s
-  let Parser { source, length, nodes, extra, numbers, atoms, comments, .. } = move parser
+  let Parser { source, length, nodes, extra, numbers, atoms, comments, facts, moved, attached, unsupported, typescript, .. } = move parser
   source.truncate(length)
-  Tree { source, nodes, extra, numbers, atoms, comments, root: NONE }
+  Tree { source, nodes, extra, numbers, atoms, comments, facts, moved, attached, unsupported, typescript, root: NONE }
 }
 
 pub fn Session.node(s: Session, id: u32) -> Node { s.parser.nodes[id.to_u64()] }
@@ -115,9 +184,23 @@ pub fn Session.drop_comments(mut s: Session, count: u64) { s.parser.comments.tru
 /// Gives a pattern the type annotation read after it. `start` is where Svelte says the annotation
 /// starts: before the space in front of the `:`. A destructuring pattern grows to `end`.
 pub fn Session.annotate(mut s: Session, pattern: u32, annotation: u32, start: u32, end: u32) {
-  let _ = (annotation, start)
-  let index = pattern.to_u64()
-  if s.parser.nodes[index].kind != .Identifier { s.parser.nodes[index].span.end = end }
+  s.parser.saw_typescript = true
+  let made = s.node(pattern).kind == .Identifier
+  if s.parser.types == .Keep {
+    let index = annotation.to_u64()
+    s.parser.nodes[index].span = Span { start, end }
+    s.parser.nodes[index].flags |= FLAG_BARE
+    set_annotation(mut s.parser, pattern, annotation)
+    if !made { move_end(mut s.parser, pattern, end) }
+  }
+}
+
+/// Changes where a node ends, but not its `loc`.
+priv fn move_end(mut p: Parser, id: u32, end: u32) {
+  let index = id.to_u64()
+  p.moved.insert(id, p.nodes[index].span.end)
+  p.nodes[index].flags |= FLAG_MOVED
+  p.nodes[index].span.end = end
 }
 
 /// Whether the pieces parsed so far hold syntax that only TypeScript has.
@@ -162,79 +245,98 @@ priv fn made_identifier(mut s: Session, name: Span, start: u32, end: u32, flags:
 
 priv fn made_declaration(mut s: Session, op: Op, id: u32, init: u32, declarator: Span, span: Span) -> u32 {
   let declarator = push_node(mut s.parser, Node { kind: .Declarator, flags: FLAG_BARE, span: declarator, a: id, b: init })
-  let mark = s.parser.pending.len()
-  s.parser.pending.push(declarator)
-  let a = take_list(mut s.parser, mark)
+  let a = push_list(mut s.parser, [declarator])
   push_node(mut s.parser, Node { kind: .VariableDeclaration, op, flags: FLAG_BARE, span, a })
 }
 
-@derive(Copy)
-priv enum Piece { Expression, Statement, Pattern, Parameters, TypeAnnotation, TypeParameters }
+@derive(Copy, Eq)
+priv enum Piece { Expression, Each, Statement, Pattern, Parameters, TypeAnnotation, TypeParameters }
 
 priv fn piece(mut s: Session, start: u32, kind: Piece) -> Parsed fails { Error } {
-  begin(mut s.parser, start)
-  s.parser.scope_count += 1
-  s.parser.scopes.push(Scope { id: s.parser.scope_count, function: true, module: true })
+  let first = s.parser.nodes.len()
+  let expression = kind is .Expression | .Each
+  start_at(mut s.parser, start)
+  s.parser.preserve_parens = expression
+  s.parser.each = kind == .Each
   let node = try {
-    scan(mut s.parser)?
-    match kind {
-      .Expression => parse_expression(mut s.parser, false)?
-      .Statement => parse_statement(mut s.parser, .List)?
-      .Pattern => parse_binding_target(mut s.parser)?
-      .Parameters => {
-        let b = parse_parameters(mut s.parser)?
-        let span = since(s.parser, start)
-        push_node(mut s.parser, Node { kind: .Arrow, span, b })
-      }
-      .TypeAnnotation | .TypeParameters => {
-        report_token(mut s.parser, "TypeScript types are not supported yet")
-        fail Bail {}
-      }
+    read_next(mut s.parser)?
+    let node = parse_piece(mut s.parser, start, kind)?
+    // Svelte ends an expression at its parentheses, which are gone after this.
+    let end = node_at(s.parser, node).span.end
+    finish_piece(mut s.parser, node, start, first)?
+    Parsed { node, end }
+  } catch { Bail {} => Parsed { node: NONE, end: start } }
+  if node.node == NONE { fail take_error(mut s.parser) }
+  let count = s.parser.comments.len()
+  if expression && count > 0 { node.end = std.num.max(node.end, s.parser.comments[count - 1].span.end) }
+  node
+}
+
+priv fn parse_piece(mut p: Parser, start: u32, kind: Piece) -> u32 fails { Bail } {
+  match kind {
+    .Expression | .Each => parse_expression(mut p)?
+    .Statement => parse_statement(mut p, .List, true)?
+    .Pattern => {
+      let id = parse_binding_atom(mut p)?
+      check_pattern(mut p, id, .None, false)?
+      check_bindings(mut p, id)?
+      id
     }
-  } catch {
-    Bail {} => NONE
+    .Parameters => {
+      let fact = Fact {}
+      if p.typescript && at_less(p) { fact.type_parameters = parse_type_parameters(mut p, .Constant)? }
+      expect(mut p, .LeftParen)?
+      let b = parse_parameters(mut p, false)?
+      check_parameters(mut p, b, true)?
+      for i in 0..list_length(p, b) { check_bindings(mut p, list_item(p, b, i))? }
+      let span = since(p, start)
+      push_with(mut p, Node { kind: .Arrow, span, b }, fact)
+    }
+    .TypeAnnotation => parse_type_annotation(mut p, true)?
+    .TypeParameters => parse_type_parameters(mut p, .Constant)?
   }
-  finish(mut s.parser)?
-  let end = s.parser.previous_end
-  let comments = s.parser.comments.len()
-  if comments > 0 { end = std.num.max(end, s.parser.comments[comments - 1].span.end) }
-  Parsed { node, end }
 }
 
-priv fn skip_space(p: Parser, start: u32) -> u64 {
-  let at = start.to_u64()
-  while at < p.length {
-    let scalar = decode(p.source, at)
+/// acorn-typescript lets `this` and optional names into destructuring patterns. Svelte does not.
+priv fn check_bindings(mut p: Parser, pattern: u32) fails { Bail } {
+  let node = node_at(p, pattern)
+  let binding = if node.kind == .AssignPattern { node.a } else { pattern }
+  let waiting: Vec<u32> = [binding]
+  while waiting.try_pop() is .Some(id) {
+    let node = node_at(p, id)
+    match node.kind {
+      .Identifier => {
+        if node.a == ATOM_THIS { fail raise(mut p, node.span.start, "Unexpected keyword 'this'") }
+        if id != binding && fact_of(p, id).marks.has(.Optional) { fail raise(mut p, node.span.start, "A binding element cannot be optional") }
+      }
+      .ObjectPattern | .ArrayPattern => {
+        let count = list_length(p, node.a)
+        for i in 0..count {
+          let item = list_item(p, node.a, count - 1 - i)
+          if item != NONE { waiting.push(item) }
+        }
+      }
+      .Property => waiting.push(node.b)
+      .AssignPattern | .Rest => waiting.push(node.a)
+      _ => {}
+    }
+  }
+}
+
+priv fn skip_white_space(p: Parser, start: u32) -> u64 {
+  let at_ = start.to_u64()
+  while at_ < p.length {
+    let scalar = decode(p.source, at_)
     if !is_space(scalar.value) && !is_line_terminator(scalar.value) { break }
-    at += scalar.width
+    at_ += scalar.width
   }
-  at
+  at_
 }
 
-priv fn begin(mut p: Parser, start: u32) {
-  p.position = start.to_u64()
-  p.previous_end = start
-  p.token = Token { kind: .End, start, end: start }
-  p.halted = false
-  p.depth = 0
-  p.pending.clear()
-  p.labels.clear()
-  p.label_base = 0
-  p.scopes.clear()
-  p.exports = Map.new()
-  p.unresolved_exports.clear()
-  p.cover = Cover {}
-  p.yield_at = NO_POSITION
-  p.await_at = NO_POSITION
-  p.await_name_at = NO_POSITION
-  p.arrow_at = NO_POSITION
-  p.context = Context { strict: true, module: true, asynchronous: true }
-}
-
-priv fn finish(mut p: Parser) fails { Error } {
-  p.scopes.clear()
-  if p.errors.is_empty() { return }
-  let error = p.errors[0].clone()
-  p.errors.clear()
-  fail error
+priv fn take_error(mut p: Parser) -> Error {
+  let error = std.mem.replace(mut p.error, .None)
+  match move error {
+    .Some(error) => move error
+    .None => Error { span: Span { start: p.state.token.start, end: p.state.token.start }, message: "Unexpected token" }
+  }
 }

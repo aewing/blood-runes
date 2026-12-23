@@ -1,51 +1,37 @@
 namespace runes.js
 
-priv fn settle(mut p: Parser) {
-  let cover = p.cover
-  p.cover = Cover {}
-  if cover.shorthand != NO_POSITION {
-    report(mut p, cover.shorthand, cover.shorthand + 1, "shorthand property initializer is only allowed in a pattern")
-  }
-  if cover.prototype != NO_POSITION {
-    report(mut p, cover.prototype, cover.prototype + 1, "duplicate `__proto__` property")
-  }
-}
+/// Whether `in` ends the expression, because it is the start of a `for` head.
+@derive(Copy, Eq)
+priv enum ForInit { No, Yes, Await }
 
-priv fn merge_cover(outer: Cover, inner: Cover) -> Cover {
-  Cover {
-    shorthand: if outer.shorthand != NO_POSITION { outer.shorthand } else { inner.shorthand },
-    prototype: if outer.prototype != NO_POSITION { outer.prototype } else { inner.prototype },
-  }
-}
+/// `in` and the comparisons, which `as` and `satisfies` share their precedence with.
+priv const RELATIONAL: u32 = 7
 
-priv fn is_open_literal(p: Parser, id: u32) -> bool {
+priv fn at_less(p: Parser) -> bool { p.state.token.kind == .Relational && p.state.token.op == .Less }
+
+priv fn at_greater(p: Parser) -> bool { p.state.token.kind == .Relational && p.state.token.op == .Greater }
+
+/// The first byte of the next token.
+priv fn next_byte(p: Parser) -> u8 { p.source[skip_trivia(p, p.state.position)] }
+
+priv fn is_arrow_from(p: Parser, id: u32, start: u32) -> bool {
   let node = node_at(p, id)
-  (node.kind == .Array || node.kind == .Object) && !node.has(FLAG_PARENTHESIZED)
+  node.kind == .Arrow && node.span.start == start
 }
 
-priv fn is_open_arrow(p: Parser, id: u32) -> bool {
-  let node = node_at(p, id)
-  node.kind == .Arrow && !node.has(FLAG_PARENTHESIZED)
+priv fn parse_expression(mut p: Parser) -> u32 fails { Bail } {
+  let none = Doubts.none()
+  parse_sequence(mut p, .No, mut none)?
 }
 
-priv fn parse_expression(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  let saved = p.cover
-  p.cover = Cover {}
-  let id = parse_expression_cover(mut p, no_in)?
-  settle(mut p)
-  p.cover = saved
-  id
-}
-
-priv fn parse_expression_cover(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  let first = parse_assign_cover(mut p, no_in)?
+priv fn parse_sequence(mut p: Parser, for_init: ForInit, mut doubts: Doubts) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let first = parse_maybe_assign(mut p, for_init, mut doubts, false)?
   if !at(p, .Comma) { return first }
-  settle(mut p)
   let mark = p.pending.len()
   p.pending.push(first)
   while eat(mut p, .Comma)? {
-    let next = parse_assign(mut p, no_in)?
+    let next = parse_maybe_assign(mut p, for_init, mut doubts, false)?
     p.pending.push(next)
   }
   let a = take_list(mut p, mark)
@@ -53,823 +39,1014 @@ priv fn parse_expression_cover(mut p: Parser, no_in: bool) -> u32 fails { Bail }
   push_node(mut p, Node { kind: .Sequence, span, a })
 }
 
-priv fn parse_assign(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  let saved = p.cover
-  p.cover = Cover {}
-  let id = parse_assign_cover(mut p, no_in)?
-  settle(mut p)
-  p.cover = saved
+/// Reads an assignment or anything simpler, which can't turn out to be a pattern.
+priv fn parse_assign(mut p: Parser, for_init: ForInit) -> u32 fails { Bail } {
+  let none = Doubts.none()
+  parse_maybe_assign(mut p, for_init, mut none, false)?
+}
+
+/// `item` says that it stands in parentheses, where TypeScript allows a type after it.
+priv fn parse_maybe_assign(mut p: Parser, for_init: ForInit, mut doubts: Doubts, item: bool) -> u32 fails { Bail } {
+  if p.typescript && at_less(p) { return parse_generic_arrow(mut p, for_init, mut doubts, item)? }
+  parse_assignment(mut p, for_init, mut doubts, item)?
+}
+
+priv fn parse_assignment(mut p: Parser, for_init: ForInit, mut doubts: Doubts, item: bool) -> u32 fails { Bail } {
+  if at_name(p, ATOM_YIELD) {
+    if in_generator(p) { return parse_yield(mut p, for_init)? }
+    // acorn guesses that an expression follows, which holds only in a generator.
+    p.state.expression_allowed = false
+  }
+  descend(mut p)?
+  let id = if doubts.wanted {
+    parse_assignment_with(mut p, for_init, mut doubts, item, false)?
+  } else {
+    let own = Doubts {}
+    parse_assignment_with(mut p, for_init, mut own, item, true)?
+  }
+  p.state.depth -= 1
   id
 }
 
-priv fn parse_assign_cover(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  if p.context.generator && at_name(p, ATOM_YIELD) { return parse_yield(mut p, no_in)? }
-  descend(mut p)?
-  let outer = p.cover
-  p.cover = Cover {}
-  let start = p.token.start
-  p.arrow_at = start
-  let left = parse_conditional(mut p, no_in)?
-  let plain = at(p, .Equal)
-  let op = compound_assignment(p.token.kind)
-  if is_open_arrow(p, left) || !plain && op == .None {
-    if is_open_literal(p, left) {
-      p.cover = merge_cover(outer, p.cover)
-    } else {
-      settle(mut p)
-      p.cover = outer
-    }
-    p.depth -= 1
+priv fn parse_assignment_with(mut p: Parser, for_init: ForInit, mut doubts: Doubts, item: bool, own: bool) -> u32 fails { Bail } {
+  let before = doubts
+  doubts.parenthesized_assign = NO_POSITION
+  doubts.trailing_comma = NO_POSITION
+  let start = p.state.token.start
+  if at(p, .LeftParen) || p.state.token.kind.is_identifier() {
+    p.state.arrow_at = start
+    p.state.arrow_in_for_await = for_init == .Await
+  }
+  let left = parse_maybe_conditional(mut p, for_init, mut doubts)?
+  if item { left = parse_paren_item(mut p, left)? }
+  let token = p.state.token
+  if !token.kind.is_assign() {
+    if own { check_expression_errors(mut p, doubts)? }
+    if before.parenthesized_assign != NO_POSITION { doubts.parenthesized_assign = before.parenthesized_assign }
+    if before.trailing_comma != NO_POSITION { doubts.trailing_comma = before.trailing_comma }
     return left
   }
-  if plain && !is_call_target(p, left) {
-    to_pattern(mut p, left, false)
-    p.cover = Cover {}
-  } else {
-    settle(mut p)
-    let logical = op == .And || op == .Or || op == .Coalesce
-    if logical || !is_call_target(p, left) { check_simple_target(mut p, left) }
+  let plain = token.kind == .Equal
+  if plain { left = to_assignable(mut p, left, p.typescript, doubts, p.typescript)? }
+  let left_start = node_at(p, left).span.start
+  if !own {
+    doubts.parenthesized_assign = NO_POSITION
+    doubts.trailing_comma = NO_POSITION
+    if p.typescript || doubts.double_proto >= left_start { doubts.double_proto = NO_POSITION }
   }
-  advance(mut p)?
-  let right = parse_assign(mut p, no_in)?
-  p.cover = outer
-  p.depth -= 1
+  if doubts.shorthand >= left_start { doubts.shorthand = NO_POSITION }
+  if !p.state.arrow_parameters {
+    if plain { check_pattern(mut p, left, .None, false)? } else { check_simple(mut p, left, .None, false)? }
+  }
+  next(mut p)?
+  let right = parse_assign(mut p, for_init)?
+  if before.double_proto != NO_POSITION { doubts.double_proto = before.double_proto }
   let span = since(p, start)
-  push_node(mut p, Node { kind: .Assign, op, span, a: left, b: right })
+  push_node(mut p, Node { kind: .Assign, op: token.op, span, a: left, b: right })
 }
 
-priv fn parse_yield(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  descend(mut p)?
-  let start = p.token.start
-  if p.yield_at == NO_POSITION { p.yield_at = start }
-  advance(mut p)?
-  let delegate = !newline_before(p) && eat(mut p, .Star)?
-  let ends = match p.token.kind {
-    .End | .RightParen | .RightBracket | .RightBrace | .Semicolon | .Comma | .Colon | .In => true
-    _ => newline_before(p)
+priv fn parse_maybe_conditional(mut p: Parser, for_init: ForInit, mut doubts: Doubts) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let id = parse_operators(mut p, for_init, mut doubts)?
+  if has_expression_errors(doubts) || !at(p, .Question) { return id }
+  if !p.typescript {
+    return if is_arrow_from(p, id, start) { id } else { parse_conditional(mut p, id, start, for_init)? }
   }
-  let a = if delegate || !ends { parse_assign(mut p, no_in)? } else { NONE }
-  p.depth -= 1
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Yield, flags: if delegate { FLAG_DELEGATE } else { 0 }, span, a })
+  if !p.state.arrow_parameters { return parse_conditional(mut p, id, start, for_init)? }
+  // The question mark may also be that of an optional parameter.
+  let saved = checkpoint(mut p)
+  let conditional = try { parse_conditional(mut p, id, start, for_init)? } catch { Bail {} => NONE }
+  if conditional != NONE {
+    commit(mut p)
+    return conditional
+  }
+  let _ = rollback(mut p, saved)
+  id
 }
 
-priv fn parse_conditional(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  let condition = parse_binary(mut p, 0, no_in)?
-  if !at(p, .Question) || is_open_arrow(p, condition) { return condition }
-  settle(mut p)
-  advance(mut p)?
-  let b = parse_assign(mut p, false)?
+priv fn parse_conditional(mut p: Parser, a: u32, start: u32, for_init: ForInit) -> u32 fails { Bail } {
+  next(mut p)?
+  let b = parse_assign(mut p, .No)?
   expect(mut p, .Colon)?
-  let c = parse_assign(mut p, no_in)?
+  let c = parse_assign(mut p, for_init)?
   let span = since(p, start)
-  push_node(mut p, Node { kind: .Conditional, span, a: condition, b, c })
+  push_node(mut p, Node { kind: .Conditional, span, a, b, c })
 }
 
-priv fn parse_binary(mut p: Parser, minimum: u8, no_in: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  let left = if at(p, .PrivateName) { parse_private_operand(mut p, no_in)? } else { parse_unary(mut p)? }
-  if is_open_arrow(p, left) { return left }
-  while true {
-    let operator = infix(p.token.kind)
-    if operator.precedence <= minimum || no_in && operator.op == .In { break }
-    settle(mut p)
-    let op = operator.op
-    advance(mut p)?
-    let right = if op == .Exponent {
-      descend(mut p)?
-      let right = parse_binary(mut p, operator.precedence - 1, no_in)?
-      p.depth -= 1
-      right
-    } else {
-      parse_binary(mut p, operator.precedence, no_in)?
-    }
-    left = finish_binary(mut p, start, op, left, right)
+priv fn parse_operators(mut p: Parser, for_init: ForInit, mut doubts: Doubts) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let id = parse_maybe_unary(mut p, mut doubts, false, false, for_init)?
+  if has_expression_errors(doubts) || is_arrow_from(p, id, start) { return id }
+  parse_binary(mut p, id, start, 0, for_init)?
+}
+
+/// Reads the operators after `left` that bind tighter than `least`.
+priv fn parse_binary(mut p: Parser, left: u32, start: u32, least: u32, for_init: ForInit) -> u32 fails { Bail } {
+  if !p.each || !at_name(p, ATOM_AS) { return parse_binary_rest(mut p, left, start, least, for_init)? }
+  // In `{#each x as { y = z }}` what follows `as` is no type, so the expression ends before it.
+  let saved = checkpoint(mut p)
+  let whole = try { parse_binary_rest(mut p, left, start, least, for_init)? } catch { Bail {} => NONE }
+  if whole != NONE {
+    commit(mut p)
+    return whole
   }
-  if node_at(p, left).kind == .PrivateName { report_node(mut p, left, "private name must be followed by `in`") }
+  let _ = rollback(mut p, saved)
   left
 }
 
-priv fn parse_private_operand(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
-  let id = parse_private_name(mut p)?
-  if !at(p, .In) || no_in {
-    unexpected(mut p)
-    fail Bail {}
+priv fn parse_binary_rest(mut p: Parser, left: u32, start: u32, least: u32, for_init: ForInit) -> u32 fails { Bail } {
+  let left = left
+  while true {
+    p.links += 1
+    if p.typescript && least < RELATIONAL && !newline_before(p) {
+      let satisfies = at_name(p, ATOM_SATISFIES)
+      if satisfies || at_name(p, ATOM_AS) {
+        let type_ = parse_const_context(mut p)?
+        if type_ == NONE { type_ = parse_type_after_next(mut p)? }
+        let span = since(p, start)
+        left = push_node(mut p, Node { kind: if satisfies { .SatisfiesExpression } else { .AsExpression }, span, a: left, b: type_ })
+        rescan_angle(mut p)?
+        if p.each && at_name(p, ATOM_AS) { return parse_binary(mut p, left, start, least, for_init)? }
+        continue
+      }
+    }
+    let token = p.state.token
+    let precedence = token.kind.precedence()
+    if precedence <= least || for_init != .No && token.kind == .In { return left }
+    let logical = token.kind == .LogicalOr || token.kind == .LogicalAnd
+    let coalesce = token.kind == .Coalesce
+    next(mut p)?
+    let right_start = p.state.token.start
+    let none = Doubts.none()
+    let first = parse_maybe_unary(mut p, mut none, false, false, for_init)?
+    let right = parse_binary(mut p, first, right_start, if coalesce { TokenKind.LogicalAnd.precedence() } else { precedence }, for_init)?
+    let op = match token.kind {
+      .In => Op.In
+      .Instanceof => Op.Instanceof
+      _ => token.op
+    }
+    left = push_binary(mut p, start, left, right, op, logical || coalesce)?
+    if logical && at(p, .Coalesce) || coalesce && (at(p, .LogicalOr) || at(p, .LogicalAnd)) {
+      fail raise(mut p, p.state.token.start, "Logical expressions and coalesce expressions cannot be mixed. Wrap either by parentheses")
+    }
+    if p.each && at_name(p, ATOM_AS) { return parse_binary(mut p, left, start, least, for_init)? }
   }
-  id
+  left
 }
 
-priv fn is_open_logical(node: Node) -> bool { node.kind == .Logical && !node.has(FLAG_PARENTHESIZED) }
-
-priv fn finish_binary(mut p: Parser, start: u32, op: Op, a: u32, b: u32) -> u32 {
-  let left = node_at(p, a)
+priv fn push_binary(mut p: Parser, start: u32, a: u32, b: u32, op: Op, logical: bool) -> u32 fails { Bail } {
   let right = node_at(p, b)
-  let logical = op == .And || op == .Or || op == .Coalesce
-  if op != .In && left.kind == .PrivateName { report_node(mut p, a, "private name must be followed by `in`") }
-  if right.kind == .PrivateName { report_node(mut p, b, "private name must be followed by `in`") }
-  if logical {
-    let mixed = is_open_logical(left) && (left.op == .Coalesce) != (op == .Coalesce) || is_open_logical(right) && (right.op == .Coalesce) != (op == .Coalesce)
-    if mixed {
-      report(mut p, start, p.previous_end, "`??` cannot be mixed with `&&` or `||` without parentheses")
-    }
-  }
+  if right.kind == .PrivateName { fail raise(mut p, right.span.start, "Private identifier can only be left side of binary expression") }
   let span = since(p, start)
   push_node(mut p, Node { kind: if logical { .Logical } else { .Binary }, op, span, a, b })
 }
 
-priv fn parse_unary(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let op = prefix_operator(p.token.kind)
-  if op != .None {
-    descend(mut p)?
-    advance(mut p)?
-    let a = parse_unary(mut p)?
-    settle(mut p)
-    if op == .Delete { check_delete(mut p, a) }
-    p.depth -= 1
-    let span = since(p, start)
-    let id = push_node(mut p, Node { kind: .Unary, op, span, a })
-    reject_exponent(mut p)
-    return id
-  }
-  if p.context.asynchronous && at_name(p, ATOM_AWAIT) {
-    descend(mut p)?
-    if p.await_at == NO_POSITION { p.await_at = start }
-    advance(mut p)?
-    let a = parse_unary(mut p)?
-    settle(mut p)
-    p.depth -= 1
-    let span = since(p, start)
-    let id = push_node(mut p, Node { kind: .Await, span, a })
-    reject_exponent(mut p)
-    return id
-  }
-  if at(p, .PlusPlus) || at(p, .MinusMinus) {
-    descend(mut p)?
-    let op = if at(p, .PlusPlus) { Op.Increment } else { Op.Decrement }
-    advance(mut p)?
-    let a = parse_unary(mut p)?
-    settle(mut p)
-    if !is_call_target(p, a) { check_simple_target(mut p, a) }
-    p.depth -= 1
-    let span = since(p, start)
-    return push_node(mut p, Node { kind: .Update, op, flags: FLAG_PREFIX, span, a })
-  }
-  let base = parse_primary(mut p)?
-  let a = parse_subscripts(mut p, start, base, false)?
-  if (at(p, .PlusPlus) || at(p, .MinusMinus)) && !newline_before(p) && !is_open_arrow(p, a) {
-    settle(mut p)
-    if !is_call_target(p, a) { check_simple_target(mut p, a) }
-    let op = if at(p, .PlusPlus) { Op.Increment } else { Op.Decrement }
-    advance(mut p)?
-    let span = since(p, start)
-    return push_node(mut p, Node { kind: .Update, op, span, a })
-  }
-  a
+priv fn parse_maybe_unary(mut p: Parser, mut doubts: Doubts, saw_unary: bool, in_update: bool, for_init: ForInit) -> u32 fails { Bail } {
+  descend(mut p)?
+  let id = parse_unary(mut p, mut doubts, saw_unary, in_update, for_init)?
+  p.state.depth -= 1
+  id
 }
 
-priv fn reject_exponent(mut p: Parser) {
-  if at(p, .StarStar) {
-    report_token(mut p, "unary expression before `**` must be parenthesized")
-  }
-}
-
-priv fn check_delete(mut p: Parser, id: u32) {
-  let node = node_at(p, id)
-  match node.kind {
-    .Identifier => {
-      if p.context.strict { report_node(mut p, id, "cannot delete a variable in strict mode") }
-    }
-    .Chain => check_delete(mut p, node.a)
-    .Member => {
-      if node_at(p, node.b).kind == .PrivateName { report_node(mut p, id, "cannot delete a private member") }
-    }
-    _ => {}
-  }
-}
-
-priv fn parse_subscripts(mut p: Parser, start: u32, base: u32, no_calls: bool) -> u32 fails { Bail } {
-  if is_open_arrow(p, base) { return base }
-  let left = base
-  let chained = false
-  let origin = node_at(p, base)
-  let maybe_async = !no_calls && origin.kind == .Identifier && origin.a == ATOM_ASYNC && p.arrow_at == start && origin.span.end - origin.span.start == 5 && !origin.has(FLAG_PARENTHESIZED)
-  while true {
-    let optional = at(p, .QuestionDot)
-    if optional {
-      if no_calls {
-        report_token(mut p, "optional chaining cannot appear in the callee of `new`")
-        fail Bail {}
-      }
-      chained = true
-      settle(mut p)
-      advance(mut p)?
-    }
-    let flags: u16 = if optional { FLAG_OPTIONAL } else { 0 }
-    match p.token.kind {
-      .LeftBracket => {
-        settle(mut p)
-        advance(mut p)?
-        let b = parse_expression(mut p, false)?
-        expect(mut p, .RightBracket)?
-        let span = since(p, start)
-        left = push_node(mut p, Node { kind: .Index, flags, span, a: left, b })
-      }
-      .LeftParen => {
-        if no_calls { break }
-        settle(mut p)
-        if maybe_async && left == base && !newline_before(p) {
-          left = parse_async_call(mut p, start, left)?
-          if is_open_arrow(p, left) { return left }
-        } else {
-          let b = parse_arguments(mut p)?
-          let span = since(p, start)
-          left = push_node(mut p, Node { kind: .Call, flags, span, a: left, b })
-        }
-      }
-      .Template => {
-        settle(mut p)
-        if chained { report_token(mut p, "optional chain cannot be followed by a template") }
-        let b = parse_template(mut p, true)?
-        let span = since(p, start)
-        left = push_node(mut p, Node { kind: .TaggedTemplate, span, a: left, b })
-      }
-      _ => {
-        if !optional && !at(p, .Dot) { break }
-        if !optional {
-          settle(mut p)
-          advance(mut p)?
-        }
-        let b = if at(p, .PrivateName) {
-          if origin.kind == .Super && left == base { report_token(mut p, "private member cannot be read from `super`") }
-          parse_private_name(mut p)?
-        } else {
-          parse_property_identifier(mut p)?
-        }
-        let span = since(p, start)
-        left = push_node(mut p, Node { kind: .Member, flags, span, a: left, b })
-      }
-    }
-  }
-  if chained {
-    let span = since(p, start)
-    left = push_node(mut p, Node { kind: .Chain, span, a: left })
-  }
-  left
-}
-
-priv fn parse_property_identifier(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  if !is_name(token.kind) {
-    unexpected(mut p)
-    fail Bail {}
-  }
-  advance(mut p)?
-  push_node(mut p, Node { kind: .Identifier, span: Span { start: token.start, end: token.end }, a: token.atom })
-}
-
-priv fn is_name(kind: TokenKind) -> bool {
-  match kind {
-    .Identifier | .EscapedKeyword => true
-    _ => is_keyword(kind)
-  }
-}
-
-priv fn is_keyword(kind: TokenKind) -> bool {
-  match kind {
-    .Break | .Case | .Catch | .Class | .Const | .Continue | .Debugger | .Default | .Delete
-    | .Do | .Else | .Enum | .Export | .Extends | .False | .Finally | .For | .Function
-    | .If | .Import | .In | .Instanceof | .New | .Null | .Return | .Super | .Switch
-    | .This | .Throw | .True | .Try | .Typeof | .Var | .Void | .While | .With => true
-    _ => false
-  }
-}
-
-priv fn parse_arguments(mut p: Parser) -> u32 fails { Bail } {
-  expect(mut p, .LeftParen)?
-  let mark = p.pending.len()
-  while !at(p, .RightParen) {
-    let start = p.token.start
-    let argument = if eat(mut p, .Ellipsis)? {
-      let a = parse_assign(mut p, false)?
+priv fn parse_unary(mut p: Parser, mut doubts: Doubts, saw_unary: bool, in_update: bool, for_init: ForInit) -> u32 fails { Bail } {
+  if p.typescript && at_less(p) { return parse_type_assertion(mut p)? }
+  let saw_unary = saw_unary
+  let start = p.state.token.start
+  let token = p.state.token
+  let id = if at_name(p, ATOM_AWAIT) && can_await(p) {
+    saw_unary = true
+    parse_await(mut p, for_init)?
+  } else if token.kind.is_prefix() {
+    next(mut p)?
+    let none = Doubts.none()
+    let a = parse_maybe_unary(mut p, mut none, true, token.kind == .IncDec, for_init)?
+    check_expression_errors(mut p, doubts)?
+    if token.kind == .IncDec {
+      check_simple(mut p, a, .None, false)?
       let span = since(p, start)
-      push_node(mut p, Node { kind: .Spread, span, a })
+      push_node(mut p, Node { kind: .Update, op: token.op, flags: FLAG_PREFIX, span, a })
     } else {
-      parse_assign(mut p, false)?
+      if token.kind == .Delete && p.state.strict && is_local_access(p, a) { fail raise(mut p, start, "Deleting local variable in strict mode") }
+      if token.kind == .Delete && is_private_access(p, a) { fail raise(mut p, start, "Private fields can not be deleted") }
+      saw_unary = true
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .Unary, op: unary_op(token), span, a })
     }
-    p.pending.push(argument)
-    if !eat(mut p, .Comma)? { break }
+  } else if !saw_unary && token.kind == .PrivateId {
+    if for_init != .No || p.classes.is_empty() { fail unexpected(mut p) }
+    let name = parse_private_name(mut p)?
+    if !at(p, .In) { fail unexpected(mut p) }
+    name
+  } else {
+    let id = parse_subscripts_of_atom(mut p, mut doubts, for_init)?
+    if has_expression_errors(doubts) { return id }
+    while at(p, .IncDec) && !can_insert_semicolon(p) {
+      let op = p.state.token.op
+      check_simple(mut p, id, .None, false)?
+      next(mut p)?
+      let span = since(p, start)
+      id = push_node(mut p, Node { kind: .Update, op, span, a: id })
+    }
+    id
   }
-  expect(mut p, .RightParen)?
-  take_list(mut p, mark)
+  if in_update || !at(p, .StarStar) || is_arrow_from(p, id, start) { return id }
+  let operator = p.state.token.start
+  next(mut p)?
+  if saw_unary { fail unexpected_at(mut p, operator) }
+  let none = Doubts.none()
+  let right = parse_maybe_unary(mut p, mut none, false, false, for_init)?
+  push_binary(mut p, start, id, right, .Exponent, false)?
+}
+
+priv fn unary_op(token: Token) -> Op {
+  match token.kind {
+    .Typeof => .Typeof
+    .Void => .Void
+    .Delete => .Delete
+    .PlusMin => if token.op == .Add { .Plus } else { .Minus }
+    _ => token.op
+  }
+}
+
+priv fn is_local_access(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  while node.kind == .Parenthesized { node = node_at(p, node.a) }
+  node.kind == .Identifier
+}
+
+priv fn is_private_access(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  while node.kind == .Parenthesized || node.kind == .Chain { node = node_at(p, node.a) }
+  node.kind == .Member && node_at(p, node.b).kind == .PrivateName
+}
+
+priv fn parse_yield(mut p: Parser, for_init: ForInit) -> u32 fails { Bail } {
+  descend(mut p)?
+  let start = p.state.token.start
+  if p.state.yield_at == 0 { p.state.yield_at = start }
+  next(mut p)?
+  let kind = p.state.token.kind
+  let bare = kind == .Semicolon || can_insert_semicolon(p) || kind != .Star && !kind.starts_expression() && !(p.typescript && at_less(p))
+  let delegate = !bare && eat(mut p, .Star)?
+  let a = if bare { NONE } else { parse_assign(mut p, for_init)? }
+  p.state.depth -= 1
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Yield, flags: if delegate { FLAG_DELEGATE } else { 0 }, span, a })
+}
+
+priv fn parse_await(mut p: Parser, for_init: ForInit) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if p.state.await_at == 0 { p.state.await_at = start }
+  next(mut p)?
+  let none = Doubts.none()
+  let a = parse_maybe_unary(mut p, mut none, true, false, for_init)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Await, span, a })
+}
+
+// Members and calls
+
+/// Reads an atom and the members and calls after it.
+priv fn parse_subscripts_of_atom(mut p: Parser, mut doubts: Doubts, for_init: ForInit) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let before = doubts
+  doubts.double_proto = NO_POSITION
+  doubts.shorthand = NO_POSITION
+  let atom = parse_atom(mut p, mut doubts, for_init, false)?
+  if node_at(p, atom).kind == .Arrow && p.source[p.state.last_start.to_u64()] != ')' { return atom }
+  let atom_end = node_at(p, atom).span.end
+  let id = parse_subscripts(mut p, atom, start, false, for_init)?
+  let span = node_at(p, id).span
+  if span.end > atom_end {
+    check_expression_errors(mut p, doubts)?
+    if doubts.parenthesized_assign >= span.start { doubts.parenthesized_assign = NO_POSITION }
+    if doubts.parenthesized_bind >= span.start { doubts.parenthesized_bind = NO_POSITION }
+    if doubts.trailing_comma >= span.start { doubts.trailing_comma = NO_POSITION }
+  }
+  if before.double_proto != NO_POSITION { doubts.double_proto = before.double_proto }
+  if before.shorthand != NO_POSITION { doubts.shorthand = before.shorthand }
+  id
+}
+
+/// How a member or call may go on.
+@derive(Copy)
+priv struct Subscript {
+  start: u32
+  no_calls: bool
+  maybe_async: bool
+  /// Whether there was a `?.` before.
+  chained: bool = false
+  for_init: ForInit
+}
+
+priv fn parse_subscripts(mut p: Parser, base: u32, start: u32, no_calls: bool, for_init: ForInit) -> u32 fails { Bail } {
+  let maybe_async = may_be_async_arrow(p, base) && node_at(p, base).span.start == p.state.arrow_at
+  let context = Subscript { start, no_calls, maybe_async, for_init }
+  let base = base
+  while true {
+    p.links += 1
+    let base_end = node_at(p, base).span.end
+    let id = parse_subscript(mut p, base, context)?
+    if is_optional(p, id) { context.chained = true }
+    let node = node_at(p, id)
+    if node.span.end == base_end || node.kind == .Arrow {
+      if !context.chained { return id }
+      let span = since(p, start)
+      return push_node(mut p, Node { kind: .Chain, span, a: id })
+    }
+    base = id
+    context.maybe_async = false
+  }
+  base
+}
+
+/// Whether this is the word `async`, not escaped and with no line break after it.
+priv fn may_be_async_arrow(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  node.kind == .Identifier && node.a == ATOM_ASYNC && node.span.end == p.state.last_end && node.span.end - node.span.start == 5
+    && !can_insert_semicolon(p)
+}
+
+priv fn is_optional(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  if node.kind == .Member || node.kind == .Index || node.kind == .Call { node.has(FLAG_OPTIONAL) } else { fact_of(p, id).marks.has(.Optional) }
+}
+
+/// Reads one more member or call. Gives `base` back when there is none.
+priv fn parse_subscript(mut p: Parser, base: u32, context: Subscript) -> u32 fails { Bail } {
+  let context = context
+  let start = context.start
+  if p.typescript {
+    if at(p, .Prefix) && p.state.token.op == .Not && !newline_before(p) {
+      p.state.expression_allowed = false
+      next(mut p)?
+      let span = since(p, start)
+      return push_node(mut p, Node { kind: .NonNull, span, a: base })
+    }
+    let optional = at(p, .QuestionDot) && next_byte(p) == '<'
+    if optional {
+      if context.no_calls { return base }
+      // acorn-typescript marks the callee as well as the call.
+      mark_optional(mut p, base)
+      context.chained = true
+      next(mut p)?
+    }
+    if at_less(p) || at(p, .BitShift) {
+      let id = parse_type_argument_subscript(mut p, base, context, optional)?
+      if id != NONE { return id }
+    }
+  }
+  let optional = eat(mut p, .QuestionDot)?
+  if context.no_calls && optional { fail raise(mut p, p.state.last_start, "Optional chaining cannot appear in the callee of new expressions") }
+  let flags: u16 = if optional { FLAG_OPTIONAL } else { 0 }
+  if eat(mut p, .LeftBracket)? {
+    let b = parse_expression(mut p)?
+    expect(mut p, .RightBracket)?
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .Index, flags, span, a: base, b })
+  }
+  if optional && !at(p, .LeftParen) && !at(p, .BackQuote) || eat(mut p, .Dot)? {
+    let private = at(p, .PrivateId) && node_at(p, base).kind != .Super
+    let b = if private { parse_private_name(mut p)? } else { parse_ident(mut p, true)? }
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .Member, flags, span, a: base, b })
+  }
+  if !context.no_calls && at(p, .LeftParen) { return parse_call(mut p, base, context, optional)? }
+  if at(p, .BackQuote) {
+    if optional || context.chained {
+      fail raise(mut p, p.state.token.start, "Optional chaining cannot appear in the tag of tagged template expressions")
+    }
+    let b = parse_template(mut p, true)?
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .TaggedTemplate, span, a: base, b })
+  }
+  base
 }
 
 @derive(Copy)
-priv struct Positions {
+priv struct Suspensions {
   yield_at: u32
   await_at: u32
   await_name_at: u32
 }
 
-priv fn take_positions(mut p: Parser) -> Positions {
-  let saved = Positions { yield_at: p.yield_at, await_at: p.await_at, await_name_at: p.await_name_at }
-  p.yield_at = NO_POSITION
-  p.await_at = NO_POSITION
-  p.await_name_at = NO_POSITION
-  saved
+/// Forgets where `yield` and `await` were, and says so, to put it back later.
+priv fn take_suspensions(mut p: Parser) -> Suspensions {
+  let State { yield_at, await_at, await_name_at, .. } = p.state
+  p.state.yield_at = 0
+  p.state.await_at = 0
+  p.state.await_name_at = 0
+  Suspensions { yield_at, await_at, await_name_at }
 }
 
-priv fn put_positions(mut p: Parser, saved: Positions) {
-  p.yield_at = saved.yield_at
-  p.await_at = saved.await_at
-  p.await_name_at = saved.await_name_at
+priv fn put_suspensions(mut p: Parser, saved: Suspensions) {
+  p.state.yield_at = saved.yield_at
+  p.state.await_at = saved.await_at
+  p.state.await_name_at = saved.await_name_at
 }
 
-priv fn merge_positions(mut p: Parser, saved: Positions) {
-  if saved.yield_at != NO_POSITION { p.yield_at = saved.yield_at }
-  if saved.await_at != NO_POSITION { p.await_at = saved.await_at }
-  if saved.await_name_at != NO_POSITION { p.await_name_at = saved.await_name_at }
+/// Puts back those that were there, and keeps the new ones where there were none.
+priv fn merge_suspensions(mut p: Parser, saved: Suspensions) {
+  if saved.yield_at != 0 { p.state.yield_at = saved.yield_at }
+  if saved.await_at != 0 { p.state.await_at = saved.await_at }
+  if saved.await_name_at != 0 { p.state.await_name_at = saved.await_name_at }
 }
 
-priv fn leave_arrow_head(mut p: Parser, saved: Positions) {
-  let await_name_at = p.await_name_at
-  put_positions(mut p, saved)
-  if p.await_name_at == NO_POSITION { p.await_name_at = await_name_at }
-}
-
-priv fn check_parameter_expressions(mut p: Parser) {
-  let yield_at = p.yield_at
-  let await_at = p.await_at
-  if yield_at != NO_POSITION {
-    report(mut p, yield_at, yield_at + 5, "`yield` expression is not allowed in parameters")
-  }
-  if await_at != NO_POSITION {
-    report(mut p, await_at, await_at + 5, "`await` expression is not allowed in parameters")
-  }
-}
-
-priv fn parse_async_call(mut p: Parser, start: u32, callee: u32) -> u32 fails { Bail } {
-  let saved = take_positions(mut p)
+priv fn parse_call(mut p: Parser, base: u32, context: Subscript, optional: bool) -> u32 fails { Bail } {
+  next(mut p)?
+  let arrow_parameters = p.state.arrow_parameters
+  if p.typescript { p.state.arrow_parameters = true }
+  let doubts = Doubts {}
+  let saved = take_suspensions(mut p)
   let mark = p.pending.len()
-  advance(mut p)?
-  while !at(p, .RightParen) {
-    let item = p.token.start
-    let argument = if eat(mut p, .Ellipsis)? {
-      let a = parse_assign_cover(mut p, false)?
-      let span = since(p, item)
-      let flags: u16 = if at(p, .Comma) { FLAG_TRAILING_COMMA } else { 0 }
-      push_node(mut p, Node { kind: .Spread, flags, span, a })
-    } else {
-      parse_assign_cover(mut p, false)?
-    }
-    p.pending.push(argument)
-    if !eat(mut p, .Comma)? { break }
+  parse_expression_list(mut p, .RightParen, true, false, mut doubts)?
+  let annotation = NONE
+  if context.maybe_async && !optional && should_parse_arrow(mut p, mark, true, mut annotation) && eat(mut p, .Arrow)? {
+    check_pattern_errors(mut p, doubts, false)?
+    check_yield_await_in_defaults(mut p)?
+    if p.state.await_name_at > 0 { fail raise(mut p, p.state.await_name_at, "Cannot use 'await' as identifier inside an async function") }
+    put_suspensions(mut p, saved)
+    let id = parse_arrow(mut p, context.start, mark, true, context.for_init, Fact { annotation })?
+    p.state.arrow_parameters = arrow_parameters
+    return id
   }
-  expect(mut p, .RightParen)?
-  if at(p, .Arrow) && !newline_before(p) {
-    check_parameter_expressions(mut p)
-    if p.await_name_at != NO_POSITION {
-      let position = p.await_name_at
-      report(mut p, position, position + 5, "`await` cannot be used as a name in async arrow parameters")
-    }
-    p.cover = Cover {}
-    patterns_from(mut p, mark)
-    let parameters = take_list(mut p, mark)
-    leave_arrow_head(mut p, saved)
-    return parse_arrow(mut p, start, parameters, true, false)?
-  }
-  settle(mut p)
-  merge_positions(mut p, saved)
+  check_expression_errors(mut p, doubts)?
+  merge_suspensions(mut p, saved)
   let b = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Call, span, a: callee, b })
+  p.state.arrow_parameters = arrow_parameters
+  let span = since(p, context.start)
+  push_node(mut p, Node { kind: .Call, flags: if optional { FLAG_OPTIONAL } else { 0 }, span, a: base, b })
 }
 
-priv fn patterns_from(mut p: Parser, mark: u64) {
-  let count = p.pending.len()
-  for i in mark..count {
-    let id = p.pending[i]
-    if node_at(p, id).kind == .Spread && (i + 1 < count || node_at(p, id).has(FLAG_TRAILING_COMMA)) {
-      report_node(mut p, id, "rest element must be last")
+/// Reads arguments or array items into `pending`, and the closing token.
+priv fn parse_expression_list(mut p: Parser, close: TokenKind, trailing: bool, holes: bool, mut doubts: Doubts) fails { Bail } {
+  let first = true
+  while !eat(mut p, close)? {
+    if first {
+      first = false
+    } else {
+      expect(mut p, .Comma)?
+      if trailing && eat(mut p, close)? { break }
     }
-    to_pattern(mut p, id, true)
+    let id = if holes && at(p, .Comma) {
+      NONE
+    } else if at(p, .Ellipsis) {
+      let spread = parse_spread(mut p, mut doubts)?
+      if p.state.arrow_parameters && at(p, .Colon) {
+        let annotation = parse_type_annotation(mut p, true)?
+        set_annotation(mut p, spread, annotation)
+      }
+      if doubts.wanted && at(p, .Comma) && doubts.trailing_comma == NO_POSITION { doubts.trailing_comma = p.state.token.start }
+      spread
+    } else {
+      parse_maybe_assign(mut p, .No, mut doubts, true)?
+    }
+    p.pending.push(id)
   }
 }
 
-priv fn parse_primary(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  let span = Span { start: token.start, end: token.end }
+// Atoms
+
+/// `in_new` says that it is the callee of `new`.
+priv fn parse_atom(mut p: Parser, mut doubts: Doubts, for_init: ForInit, in_new: bool) -> u32 fails { Bail } {
+  if at(p, .Slash) {
+    p.state.position = p.state.token.start.to_u64()
+    read_regex(mut p)?
+  }
+  let token = p.state.token
+  let start = token.start
   let node = match token.kind {
-    .Identifier => return parse_identifier_expression(mut p)?
-    .LeftParen => return parse_paren(mut p)?
-    .LeftBracket => return parse_array(mut p)?
-    .LeftBrace => return parse_object(mut p)?
-    .Function => return parse_function_expression(mut p, token.start, false)?
-    .Class => return parse_class(mut p, token.start, .ClassExpression, false)?
-    .New => return parse_new(mut p)?
     .Super => return parse_super(mut p)?
-    .Import => return parse_import_expression(mut p)?
-    .Template => return parse_template(mut p, false)?
-    .Slash | .SlashEqual => {
-      rescan_regex(mut p)?
-      let regex = p.token
-      check_regex(mut p, regex)
-      advance(mut p)?
-      return push_node(mut p, Node { kind: .Regex, span: Span { start: regex.start, end: regex.end }, a: regex.atom, b: regex.raw })
+    .This => Node { kind: .This, span: Span { start, end: token.end } }
+    .Null => Node { kind: .Null, span: Span { start, end: token.end } }
+    .True => Node { kind: .Boolean, flags: FLAG_TRUE, span: Span { start, end: token.end } }
+    .False => Node { kind: .Boolean, span: Span { start, end: token.end } }
+    .Regex | .Number | .String => return parse_literal(mut p)?
+    .LeftParen => {
+      let id = parse_paren(mut p, p.state.arrow_at == start, for_init)?
+      if doubts.parenthesized_assign == NO_POSITION && !is_simple_target(p, id) { doubts.parenthesized_assign = start }
+      if doubts.parenthesized_bind == NO_POSITION { doubts.parenthesized_bind = start }
+      return id
     }
-    .This => Node { kind: .This, span }
-    .Null => Node { kind: .Null, span }
-    .True => Node { kind: .Boolean, flags: FLAG_TRUE, span }
-    .False => Node { kind: .Boolean, span }
-    .Number | .BigInt | .String => return parse_literal(mut p)?
+    .LeftBracket => {
+      next(mut p)?
+      let mark = p.pending.len()
+      parse_expression_list(mut p, .RightBracket, true, true, mut doubts)?
+      let a = take_list(mut p, mark)
+      let span = since(p, start)
+      return push_node(mut p, Node { kind: .Array, span, a })
+    }
+    .LeftBrace => {
+      replace_context(mut p, .ExpressionBrace)
+      return parse_object(mut p, false, mut doubts)?
+    }
+    .Function => {
+      next(mut p)?
+      return parse_function(mut p, start, .Expression, false, .No)?
+    }
+    .Class => return parse_class(mut p, start, .Expression, Marks {})?
+    .New => return parse_new(mut p)?
+    .BackQuote => return parse_template(mut p, false)?
+    .Import => return parse_import_expression(mut p, in_new)?
+    .At => {
+      if !p.typescript { fail unexpected(mut p) }
+      parse_decorators(mut p, false)?
+      let none = Doubts.none()
+      return parse_atom(mut p, mut none, .No, false)?
+    }
     _ => {
-      unexpected(mut p)
-      fail Bail {}
+      if !token.kind.is_identifier() { fail unexpected(mut p) }
+      return parse_name_or_arrow(mut p, for_init)?
     }
   }
-  advance(mut p)?
+  next(mut p)?
   push_node(mut p, node)
+}
+
+priv fn is_simple_target(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  while node.kind == .Parenthesized || node.kind.is_type_wrapper() { node = node_at(p, node.a) }
+  node.kind == .Identifier || node.kind == .Member || node.kind == .Index
+}
+
+priv fn parse_super(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let flags = this_scope(p)
+  if flags & SCOPE_SUPER == 0 { fail raise(mut p, start, "'super' keyword outside a method") }
+  next(mut p)?
+  if at(p, .LeftParen) && flags & SCOPE_DIRECT_SUPER == 0 { fail raise(mut p, start, "super() call outside constructor of a subclass") }
+  if !at(p, .Dot) && !at(p, .LeftBracket) && !at(p, .LeftParen) { fail unexpected(mut p) }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Super, span })
+}
+
+priv fn parse_name_or_arrow(mut p: Parser, for_init: ForInit) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let can_be_arrow = p.state.arrow_at == start
+  let escaped = p.state.escaped
+  let id = parse_ident(mut p, false)?
+  let asynchronous = node_at(p, id).a == ATOM_ASYNC && !escaped
+  if asynchronous && !can_insert_semicolon(p) && eat(mut p, .Function)? {
+    replace_context(mut p, .ExpressionFunction)
+    return parse_function(mut p, start, .Expression, true, for_init)?
+  }
+  if !can_be_arrow || can_insert_semicolon(p) { return id }
+  let mark = p.pending.len()
+  if eat(mut p, .Arrow)? {
+    p.pending.push(id)
+    return parse_arrow(mut p, start, mark, false, for_init, Fact {})?
+  }
+  if asynchronous && at(p, .Name) && !(p.state.arrow_in_for_await && at_name(p, ATOM_OF)) {
+    let parameter = parse_ident(mut p, false)?
+    if can_insert_semicolon(p) || !eat(mut p, .Arrow)? { fail unexpected(mut p) }
+    p.pending.push(parameter)
+    return parse_arrow(mut p, start, mark, true, for_init, Fact {})?
+  }
+  id
+}
+
+/// Reads a name. When `liberal`, as after a dot, any word will do.
+priv fn parse_ident(mut p: Parser, liberal: bool) -> u32 fails { Bail } {
+  let token = p.state.token
+  if token.kind.is_keyword() {
+    let after_dot = p.state.last_end == p.state.last_start + 1 && p.source[p.state.last_start.to_u64()] == '.'
+    let opens = (token.kind == .Class || token.kind == .Function) && !after_dot
+    // These two started a context, which nothing will end when the word is only a name.
+    if opens { pop_context(mut p) }
+    if opens || !p.typescript { p.state.token.kind = .Name }
+  } else if !token.kind.is_identifier() {
+    fail unexpected(mut p)
+  }
+  if liberal { next_after_keyword(mut p)? } else { next(mut p)? }
+  let id = push_node(mut p, Node { kind: .Identifier, span: Span { start: token.start, end: token.end }, a: token.atom })
+  if !liberal {
+    check_unreserved(mut p, token.atom, token.start)?
+    if token.atom == ATOM_AWAIT && p.state.await_name_at == 0 { p.state.await_name_at = token.start }
+  }
+  id
+}
+
+priv fn parse_private_name(mut p: Parser) -> u32 fails { Bail } {
+  let token = p.state.token
+  if token.kind != .PrivateId { fail unexpected(mut p) }
+  next(mut p)?
+  if p.classes.is_empty() {
+    let name = atom_text(p, token.atom)
+    fail raise(mut p, token.start, "Private field '#$name' must be declared in an enclosing class")
+  }
+  p.private_uses.push(NameUse { atom: token.atom, start: token.start })
+  push_node(mut p, Node { kind: .PrivateName, span: Span { start: token.start, end: token.end }, a: token.atom })
 }
 
 priv fn parse_literal(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
+  let token = p.state.token
   let span = Span { start: token.start, end: token.end }
-  if token.flags & TOKEN_OCTAL != 0 && p.context.strict {
-    report_token(mut p, "legacy octal is not allowed in strict mode")
-  }
   let node = match token.kind {
-    .Number => {
-      let a = p.numbers.len().to_u32()
-      p.numbers.push(token.number)
-      Node { kind: .Number, span, a }
+    .String => Node { kind: .String, span, a: token.atom }
+    .Regex => Node { kind: .Regex, span, a: token.atom, b: token.raw }
+    _ => {
+      if token.has(TOKEN_BIGINT) {
+        Node { kind: .BigInt, span, a: token.atom }
+      } else {
+        p.numbers.push(token.number)
+        Node { kind: .Number, span, a: (p.numbers.len() - 1).to_u32() }
+      }
     }
-    .BigInt => Node { kind: .BigInt, span, a: token.atom }
-    _ => Node { kind: .String, span, a: token.atom }
   }
-  advance(mut p)?
+  next(mut p)?
   push_node(mut p, node)
 }
 
-priv fn parse_identifier_expression(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let arrow = p.arrow_at == start
-  if at_name(p, ATOM_ASYNC) {
-    let next = peek(mut p)
-    if next.flags & TOKEN_NEWLINE == 0 {
-      if next.kind == .Function {
-        advance(mut p)?
-        return parse_function_expression(mut p, start, true)?
-      }
-      if arrow && next.kind == .Identifier {
-        advance(mut p)?
-        if at_name(p, ATOM_AWAIT) { report_token(mut p, "`await` cannot be used as a name in an async function") }
-        let parameter = parse_binding_identifier(mut p)?
-        if !at(p, .Arrow) || newline_before(p) { expect(mut p, .Arrow)? }
-        let mark = p.pending.len()
-        p.pending.push(parameter)
-        let parameters = take_list(mut p, mark)
-        return parse_arrow(mut p, start, parameters, true, false)?
+priv fn parse_import_expression(mut p: Parser, in_new: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if p.state.escaped { fail raise(mut p, start, "Escape sequence in keyword import") }
+  next(mut p)?
+  if at(p, .LeftParen) && !in_new {
+    return if p.typescript { ts_parse_dynamic_import(mut p, start)? } else { parse_dynamic_import(mut p, start)? }
+  }
+  if !at(p, .Dot) { fail unexpected(mut p) }
+  parse_meta_property(mut p, start, .ImportMeta)?
+}
+
+priv fn parse_meta_property(mut p: Parser, start: u32, op: Op) -> u32 fails { Bail } {
+  next(mut p)?
+  let escaped = p.state.escaped
+  let property = node_at(p, parse_ident(mut p, true)?)
+  if op == .ImportMeta {
+    if property.a != ATOM_META { fail raise(mut p, property.span.start, "The only valid meta property for import is 'import.meta'") }
+    if escaped { fail raise(mut p, start, "'import.meta' must not contain escaped characters") }
+    if !p.module { fail raise(mut p, start, "Cannot use 'import.meta' outside a module") }
+  } else {
+    if property.a != ATOM_TARGET { fail raise(mut p, property.span.start, "The only valid meta property for new is 'new.target'") }
+    if escaped { fail raise(mut p, start, "'new.target' must not contain escaped characters") }
+    if !allows_new_target(p) { fail raise(mut p, start, "'new.target' can only be used in functions and class static block") }
+  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .MetaProperty, op, span })
+}
+
+priv fn parse_dynamic_import(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  next(mut p)?
+  let a = parse_assign(mut p, .No)?
+  let b = NONE
+  if !eat(mut p, .RightParen)? {
+    expect(mut p, .Comma)?
+    if !eat(mut p, .RightParen)? {
+      b = parse_assign(mut p, .No)?
+      if !eat(mut p, .RightParen)? {
+        expect(mut p, .Comma)?
+        if !eat(mut p, .RightParen)? { fail unexpected(mut p) }
       }
     }
   }
-  let id = parse_identifier(mut p)?
-  if arrow && at(p, .Arrow) && !newline_before(p) {
-    check_binding_name(mut p, id)
-    let mark = p.pending.len()
-    p.pending.push(id)
-    let parameters = take_list(mut p, mark)
-    return parse_arrow(mut p, start, parameters, false, false)?
-  }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ImportCall, span, a, b })
+}
+
+priv fn parse_paren_expression(mut p: Parser) -> u32 fails { Bail } {
+  expect(mut p, .LeftParen)?
+  let id = parse_expression(mut p)?
+  expect(mut p, .RightParen)?
   id
 }
 
-priv fn parse_identifier(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  if token.kind == .EscapedKeyword {
-    report_token(mut p, "keyword cannot contain escape sequences")
-    fail Bail {}
-  }
-  if token.kind != .Identifier {
-    unexpected(mut p)
-    fail Bail {}
-  }
-  check_identifier(mut p, token.atom, Span { start: token.start, end: token.end })
-  advance(mut p)?
-  push_node(mut p, Node { kind: .Identifier, span: Span { start: token.start, end: token.end }, a: token.atom })
-}
-
-priv fn check_identifier(mut p: Parser, atom: u32, span: Span) {
-  if atom > ATOM_EVAL + 1 || atom < ATOM_IMPLEMENTS { return }
-  if atom == ATOM_AWAIT {
-    if p.context.asynchronous || p.context.module || p.context.static_block {
-      report(mut p, span.start, span.end, "`await` is reserved here")
-    }
-    if p.await_name_at == NO_POSITION { p.await_name_at = span.start }
-  } else if atom == ATOM_YIELD {
-    if p.context.generator || p.context.strict { report(mut p, span.start, span.end, "`yield` is reserved here") }
-  } else if atom < ATOM_YIELD {
-    if p.context.strict {
-      let name = std.text.from_utf8_lossy(p.atoms.text(atom))
-      report(mut p, span.start, span.end, "`$name` is reserved in strict mode")
-    }
-  } else if atom == ATOM_ARGUMENTS && (p.context.field_initializer) {
-    report(mut p, span.start, span.end, "`arguments` is not allowed in a class initializer")
-  }
-}
-
-priv fn parse_paren(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let arrow = p.arrow_at == start
-  let positions = take_positions(mut p)
-  let cover = p.cover
-  p.cover = Cover {}
+/// Reads what may be an expression in parentheses or the parameters of an arrow function.
+priv fn parse_paren(mut p: Parser, can_be_arrow: bool, for_init: ForInit) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let arrow_parameters = p.state.arrow_parameters
+  if p.typescript { p.state.arrow_parameters = true }
+  next(mut p)?
+  let inner_start = p.state.token.start
   let mark = p.pending.len()
-  advance(mut p)?
-  let inner = p.token.start
+  let doubts = Doubts {}
+  let await_name_at = p.state.await_name_at
+  let saved = take_suspensions(mut p)
+  p.state.await_name_at = await_name_at
+  let spread = NO_POSITION
+  let first = true
   let trailing = false
-  let rest = false
   while !at(p, .RightParen) {
-    let item = p.token.start
-    if at(p, .Ellipsis) {
-      if !arrow {
-        unexpected(mut p)
-        fail Bail {}
-      }
-      rest = true
-      advance(mut p)?
-      let a = parse_binding_target(mut p)?
-      let span = since(p, item)
-      let id = push_node(mut p, Node { kind: .Rest, span, a })
-      p.pending.push(id)
-      if at(p, .Equal) { report_token(mut p, "rest element cannot have a default") }
-      if at(p, .Comma) { report_token(mut p, "rest element must be last") }
+    if first { first = false } else { expect(mut p, .Comma)? }
+    if at(p, .RightParen) {
+      trailing = true
       break
     }
-    let id = parse_assign_cover(mut p, false)?
-    p.pending.push(id)
-    trailing = eat(mut p, .Comma)?
-    if !trailing { break }
-  }
-  let inner_end = p.previous_end
-  let count = p.pending.len() - mark
-  expect(mut p, .RightParen)?
-  if arrow && at(p, .Arrow) && !newline_before(p) {
-    check_parameter_expressions(mut p)
-    p.cover = cover
-    patterns_from(mut p, mark)
-    let parameters = take_list(mut p, mark)
-    leave_arrow_head(mut p, positions)
-    return parse_arrow(mut p, start, parameters, false, false)?
-  }
-  if count == 0 || trailing || rest {
-    if at(p, .End) || count == 0 || rest {
-      let found = describe_token(p)
-      report_token(mut p, "expected `=>`, found $found")
-    } else {
-      report(mut p, inner_end - 1, inner_end, "unexpected `,`")
+    if at(p, .Ellipsis) {
+      spread = p.state.token.start
+      let rest = parse_rest_binding(mut p)?
+      rest = parse_paren_item(mut p, rest)?
+      p.pending.push(rest)
+      if at(p, .Comma) { refuse_rest_comma(mut p, p.state.token.start)? }
+      break
     }
-    fail Bail {}
+    let id = parse_maybe_assign(mut p, .No, mut doubts, true)?
+    p.pending.push(id)
   }
-  settle(mut p)
-  p.cover = cover
-  merge_positions(mut p, positions)
-  let id = if count == 1 {
+  let inner_end = p.state.last_end
+  expect(mut p, .RightParen)?
+  p.state.arrow_parameters = arrow_parameters
+  let annotation = NONE
+  if can_be_arrow && should_parse_arrow(mut p, mark, false, mut annotation) && eat(mut p, .Arrow)? {
+    check_pattern_errors(mut p, doubts, false)?
+    check_yield_await_in_defaults(mut p)?
+    p.state.yield_at = saved.yield_at
+    p.state.await_at = saved.await_at
+    return parse_arrow(mut p, start, mark, false, for_init, Fact { annotation })?
+  }
+  let count = p.pending.len() - mark
+  if count == 0 || trailing { fail unexpected_at(mut p, p.state.last_start) }
+  if spread != NO_POSITION { fail unexpected_at(mut p, spread) }
+  check_expression_errors(mut p, doubts)?
+  if saved.yield_at != 0 { p.state.yield_at = saved.yield_at }
+  if saved.await_at != 0 { p.state.await_at = saved.await_at }
+  let id = if count > 1 {
+    let a = take_list(mut p, mark)
+    push_node(mut p, Node { kind: .Sequence, span: Span { start: inner_start, end: inner_end }, a })
+  } else {
     let id = p.pending[mark]
     p.pending.truncate(mark)
     id
-  } else {
-    let a = take_list(mut p, mark)
-    push_node(mut p, Node { kind: .Sequence, span: Span { start: inner, end: inner_end }, a })
   }
-  p.nodes[id.to_u64()].flags |= FLAG_PARENTHESIZED
+  if !p.preserve_parens { return id }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Parenthesized, span, a: id })
+}
+
+/// Whether the items from `mark` on are parameters, going by what follows them. In TypeScript that may
+/// be a return type, which is read here.
+priv fn should_parse_arrow(mut p: Parser, mark: u64, asynchronous: bool, mut annotation: u32) -> bool {
+  if !p.typescript || !at(p, .Colon) { return !can_insert_semicolon(p) && at(p, .Arrow) }
+  if !asynchronous {
+    for i in mark..p.pending.len() {
+      if !is_assignable(p, p.pending[i], true) { return false }
+    }
+  }
+  let saved = checkpoint(mut p)
+  let type_ = try { parse_return_type(mut p, .Colon)? } catch { Bail {} => NONE }
+  if type_ == NONE || can_insert_semicolon(p) || !at(p, .Arrow) {
+    let _ = rollback(mut p, saved)
+    return false
+  }
+  commit(mut p)
+  annotation = type_
+  true
+}
+
+priv fn parse_new(mut p: Parser) -> u32 fails { Bail } {
+  descend(mut p)?
+  let start = p.state.token.start
+  if p.state.escaped { fail raise(mut p, start, "Escape sequence in keyword new") }
+  next(mut p)?
+  if at(p, .Dot) {
+    p.state.depth -= 1
+    return parse_meta_property(mut p, start, .NewTarget)?
+  }
+  let callee_start = p.state.token.start
+  let imports = p.typescript && at(p, .Import)
+  let none = Doubts.none()
+  let atom = parse_atom(mut p, mut none, .No, !p.typescript)?
+  let a = parse_subscripts(mut p, atom, callee_start, true, .No)?
+  let callee = node_at(p, a)
+  if imports && callee.kind == .ImportCall { fail raise(mut p, callee_start, "Cannot use new with import()") }
+  if !p.typescript && callee.kind == .Super { fail raise(mut p, callee_start, "Invalid use of 'super'") }
+  let type_arguments = NONE
+  if callee.kind == .Instantiation {
+    a = callee.a
+    type_arguments = callee.b
+  }
+  let mark = p.pending.len()
+  if eat(mut p, .LeftParen)? { parse_expression_list(mut p, .RightParen, true, false, mut none)? }
+  let b = take_list(mut p, mark)
+  p.state.depth -= 1
+  let span = since(p, start)
+  let id = push_node(mut p, Node { kind: .New, span, a, b })
+  if type_arguments != NONE { set_fact(mut p, id, Fact { type_arguments }) }
   id
 }
 
-priv fn parse_array(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let mark = p.pending.len()
-  advance(mut p)?
-  while !at(p, .RightBracket) {
-    if eat(mut p, .Comma)? {
-      p.pending.push(NONE)
-      continue
-    }
-    let item = p.token.start
-    let id = if eat(mut p, .Ellipsis)? {
-      let a = parse_assign_cover(mut p, false)?
-      let span = since(p, item)
-      let flags: u16 = if at(p, .Comma) { FLAG_TRAILING_COMMA } else { 0 }
-      push_node(mut p, Node { kind: .Spread, flags, span, a })
-    } else {
-      parse_assign_cover(mut p, false)?
-    }
-    p.pending.push(id)
-    if at(p, .RightBracket) { break }
-    expect(mut p, .Comma)?
-  }
-  advance(mut p)?
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Array, span, a })
-}
-
-priv fn parse_object(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let mark = p.pending.len()
-  let prototype = false
-  advance(mut p)?
-  while !at(p, .RightBrace) {
-    let id = parse_object_member(mut p)?
-    let node = node_at(p, id)
-    if node.kind == .Property && node.op == .Init && node.flags & (FLAG_COMPUTED | FLAG_SHORTHAND | FLAG_METHOD) == 0 && key_atom(p, node.a) == ATOM_PROTO {
-      if prototype && p.cover.prototype == NO_POSITION { p.cover.prototype = node.span.start }
-      prototype = true
-    }
-    p.pending.push(id)
-    if at(p, .RightBrace) { break }
-    expect(mut p, .Comma)?
-  }
-  advance(mut p)?
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Object, span, a })
-}
-
-priv fn key_atom(p: Parser, key: u32) -> u32 {
-  let node = node_at(p, key)
-  if node.kind == .Identifier || node.kind == .String { node.a } else { ATOM_EMPTY }
-}
-
-@derive(Copy)
-priv struct Modifiers {
-  op: Op = Op.Init
-  asynchronous: bool = false
-  generator: bool = false
-}
-
-priv fn parse_modifiers(mut p: Parser, class: bool) -> Modifiers fails { Bail } {
-  if eat(mut p, .Star)? { return Modifiers { generator: true } }
-  let atom = p.token.atom
-  let accessor = at_name(p, ATOM_GET) || at_name(p, ATOM_SET)
-  if !accessor && !at_name(p, ATOM_ASYNC) { return Modifiers {} }
-  let next = peek(mut p)
-  let newline = next.flags & TOKEN_NEWLINE != 0
-  let name = match next.kind {
-    .Comma | .Colon | .LeftParen | .RightBrace | .Equal | .End => true
-    .Semicolon => class
-    .Star => accessor
-    _ => false
-  }
-  if name || !accessor && newline { return Modifiers {} }
-  advance(mut p)?
-  if accessor { return Modifiers { op: if atom == ATOM_GET { .Get } else { .Set } } }
-  let generator = eat(mut p, .Star)?
-  Modifiers { asynchronous: true, generator }
-}
-
-priv fn parse_object_member(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  if eat(mut p, .Ellipsis)? {
-    let a = parse_assign_cover(mut p, false)?
-    let span = since(p, start)
-    let flags: u16 = if at(p, .Comma) { FLAG_TRAILING_COMMA } else { 0 }
-    return push_node(mut p, Node { kind: .Spread, flags, span, a })
-  }
-  let modifiers = parse_modifiers(mut p, false)?
-  let token = p.token
-  let a = parse_property_key(mut p)?
-  let computed: u16 = if token.kind == .LeftBracket { FLAG_COMPUTED } else { 0 }
-  if modifiers.op != .Init || modifiers.asynchronous || modifiers.generator || at(p, .LeftParen) {
-    let b = parse_method(mut p, modifiers, false, false)?
-    let span = since(p, start)
-    let method: u16 = if modifiers.op == .Init { FLAG_METHOD } else { 0 }
-    return push_node(mut p, Node { kind: .Property, op: modifiers.op, flags: computed | method, span, a, b })
-  }
-  if eat(mut p, .Colon)? {
-    let b = parse_assign_cover(mut p, false)?
-    let span = since(p, start)
-    return push_node(mut p, Node { kind: .Property, op: .Init, flags: computed, span, a, b })
-  }
-  if token.kind != .Identifier {
-    if token.kind == .EscapedKeyword {
-      report(mut p, token.start, token.end, "keyword cannot contain escape sequences")
-    } else if is_keyword(token.kind) {
-      report(mut p, token.start, token.end, "keyword cannot be used as a shorthand property")
-    } else {
-      unexpected(mut p)
-    }
-    fail Bail {}
-  }
-  check_identifier(mut p, token.atom, Span { start: token.start, end: token.end })
-  let target = push_node(mut p, node_at(p, a))
-  let b = if at(p, .Equal) {
-    if p.cover.shorthand == NO_POSITION { p.cover.shorthand = p.token.start }
-    advance(mut p)?
-    let value = parse_assign(mut p, false)?
-    let span = since(p, start)
-    push_node(mut p, Node { kind: .AssignPattern, span, a: target, b: value })
-  } else {
-    target
-  }
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Property, op: .Init, flags: FLAG_SHORTHAND, span, a, b })
-}
-
-priv fn parse_property_key(mut p: Parser) -> u32 fails { Bail } {
-  match p.token.kind {
-    .String | .Number | .BigInt => parse_literal(mut p)?
-    .LeftBracket => {
-      advance(mut p)?
-      let id = parse_assign(mut p, false)?
-      expect(mut p, .RightBracket)?
-      id
-    }
-    _ => parse_property_identifier(mut p)?
-  }
-}
+// Templates
 
 priv fn parse_template(mut p: Parser, tagged: bool) -> u32 fails { Bail } {
-  let start = p.token.start
+  let start = p.state.token.start
+  next(mut p)?
   let mark = p.pending.len()
   let quasis: Vec<u32> = []
   while true {
-    let token = p.token
-    let tail = token.flags & TOKEN_TAIL != 0
-    let uncooked = token.flags & TOKEN_UNCOOKED != 0
-    if uncooked && !tagged { report_token(mut p, "invalid escape sequence in template") }
-    let flags = (if tail { FLAG_TAIL } else { 0 }) | (if uncooked { FLAG_UNCOOKED } else { 0 })
-    let span = Span { start: token.start + 1, end: token.end - (if tail { 1 } else { 2 }) }
-    quasis.push(push_node(mut p, Node { kind: .TemplateElement, flags, span, a: token.atom, b: token.raw }))
-    advance(mut p)?
-    if tail { break }
-    let id = parse_expression(mut p, false)?
+    let quasi = parse_template_element(mut p, tagged)?
+    quasis.push(quasi)
+    if at(p, .BackQuote) { break }
+    if at(p, .End) { fail raise(mut p, p.state.position.to_u32(), "Unterminated template literal") }
+    expect(mut p, .DollarBrace)?
+    let id = if p.state.in_type { parse_type(mut p)? } else { parse_expression(mut p)? }
     p.pending.push(id)
-    if !at(p, .RightBrace) { expect(mut p, .RightBrace)? }
-    rescan_template(mut p)?
+    expect(mut p, .RightBrace)?
   }
+  next(mut p)?
   let b = take_list(mut p, mark)
-  for id in quasis { p.pending.push(id) }
+  p.pending.append_copy(quasis)
   let a = take_list(mut p, mark)
   let span = since(p, start)
   push_node(mut p, Node { kind: .Template, span, a, b })
 }
 
-priv fn parse_new(mut p: Parser) -> u32 fails { Bail } {
-  descend(mut p)?
-  let start = p.token.start
-  advance(mut p)?
-  if eat(mut p, .Dot)? {
-    expect_name(mut p, ATOM_TARGET)?
-    let span = since(p, start)
-    if !p.context.new_target { report(mut p, span.start, span.end, "`new.target` is only allowed in a function") }
-    p.depth -= 1
-    return push_node(mut p, Node { kind: .MetaProperty, op: .NewTarget, span })
-  }
-  let callee = p.token.start
-  let base = parse_primary(mut p)?
-  if node_at(p, base).kind == .ImportCall && !node_at(p, base).has(FLAG_PARENTHESIZED) {
-    report_node(mut p, base, "`import()` cannot be constructed")
-  }
-  let a = parse_subscripts(mut p, callee, base, true)?
-  settle(mut p)
-  let b = if at(p, .LeftParen) { parse_arguments(mut p)? } else { 0 }
-  p.depth -= 1
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .New, span, a, b })
+priv fn parse_template_element(mut p: Parser, tagged: bool) -> u32 fails { Bail } {
+  let token = p.state.token
+  let uncooked = token.kind == .InvalidTemplate
+  if uncooked && !tagged { fail raise(mut p, token.start, "Bad escape sequence in untagged template literal") }
+  let b = intern_raw_template(mut p, token)
+  next(mut p)?
+  let flags = (if at(p, .BackQuote) { FLAG_TAIL } else { 0 }) | (if uncooked { FLAG_UNCOOKED } else { 0 })
+  // The end is that of the last token, which is not this one where acorn saw no template at all.
+  let span = since(p, token.start)
+  push_node(mut p, Node { kind: .TemplateElement, flags, span, a: token.atom, b })
 }
 
-priv fn parse_super(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  advance(mut p)?
-  let message = match p.token.kind {
-    .LeftParen => if p.context.super_call { "" } else { "`super()` is only allowed in a derived constructor" }
-    .Dot | .LeftBracket => if p.context.super_property { "" } else { "`super` is only allowed in a method" }
-    _ => "`super` must be followed by a call or a property"
+/// The text of a template as written, with every line break as a line feed.
+priv fn intern_raw_template(mut p: Parser, token: Token) -> u32 {
+  let end = token.end.to_u64()
+  let from = token.start.to_u64()
+  let stop = std.bytes.find_byte(p.source, from, end, '\r')
+  if stop == end { return p.atoms.intern(p.source.view_of()[from..end]) }
+  p.scratch.clear()
+  while true {
+    p.scratch.push_bytes(p.source.view_of()[from..stop])
+    if stop == end { break }
+    p.scratch.push('\n')
+    from = stop + (if p.source[stop + 1] == '\n' { 2 } else { 1 })
+    stop = std.bytes.find_byte(p.source, from, end, '\r')
   }
-  if !message.is_empty() { report(mut p, token.start, token.end, message) }
-  push_node(mut p, Node { kind: .Super, span: Span { start: token.start, end: token.end } })
+  p.atoms.intern(p.scratch)
 }
 
-priv fn parse_import_expression(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  if eat(mut p, .Dot)? {
-    expect_name(mut p, ATOM_META)?
-    let span = since(p, start)
-    if !p.context.module { report(mut p, span.start, span.end, "`import.meta` is only allowed in a module") }
-    return push_node(mut p, Node { kind: .MetaProperty, op: .ImportMeta, span })
+// Objects
+
+priv fn parse_object(mut p: Parser, pattern: bool, mut doubts: Doubts) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let mark = p.pending.len()
+  let first = true
+  let prototype = false
+  while !eat(mut p, .RightBrace)? {
+    if first {
+      first = false
+    } else {
+      expect(mut p, .Comma)?
+      if eat(mut p, .RightBrace)? { break }
+    }
+    let id = if p.typescript && !pattern { parse_decorated_property(mut p, mut doubts)? } else { parse_property(mut p, pattern, mut doubts)? }
+    if !pattern { check_prototype(mut p, id, mut prototype, mut doubts)? }
+    p.pending.push(id)
   }
-  expect(mut p, .LeftParen)?
-  let a = parse_assign(mut p, false)?
-  let b = if eat(mut p, .Comma)? && !at(p, .RightParen) {
-    let options = parse_assign(mut p, false)?
-    let _ = eat(mut p, .Comma)?
-    options
-  } else {
-    NONE
-  }
-  expect(mut p, .RightParen)?
+  let a = take_list(mut p, mark)
   let span = since(p, start)
-  push_node(mut p, Node { kind: .ImportCall, span, a, b })
+  push_node(mut p, Node { kind: if pattern { .ObjectPattern } else { .Object }, span, a })
+}
+
+/// Notes or refuses a second `__proto__: value`.
+priv fn check_prototype(mut p: Parser, id: u32, mut seen: bool, mut doubts: Doubts) fails { Bail } {
+  let node = node_at(p, id)
+  if node.kind != .Property || node.op != .Init || node.flags & (FLAG_COMPUTED | FLAG_METHOD | FLAG_SHORTHAND) != 0 { return }
+  let key = node_at(p, node.a)
+  if key.kind != .Identifier && key.kind != .String || key.a != ATOM_PROTO { return }
+  if seen {
+    if !doubts.wanted { fail raise(mut p, key.span.start, "Redefinition of __proto__ property") }
+    if doubts.double_proto == NO_POSITION { doubts.double_proto = key.span.start }
+  }
+  seen = true
+}
+
+priv fn parse_property(mut p: Parser, pattern: bool, mut doubts: Doubts) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if eat(mut p, .Ellipsis)? {
+    if pattern {
+      let a = parse_ident(mut p, false)?
+      if at(p, .Comma) { refuse_rest_comma(mut p, p.state.token.start)? }
+      let span = since(p, start)
+      return push_node(mut p, Node { kind: .Rest, span, a })
+    }
+    let a = parse_maybe_assign(mut p, .No, mut doubts, false)?
+    if doubts.wanted && at(p, .Comma) && doubts.trailing_comma == NO_POSITION { doubts.trailing_comma = p.state.token.start }
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .Spread, span, a })
+  }
+  let generator = !pattern && eat(mut p, .Star)?
+  let escaped = p.state.escaped
+  let key = parse_property_name(mut p)?
+  let asynchronous = !pattern && !escaped && !generator && is_async_property(p, key)
+  if asynchronous {
+    generator = eat(mut p, .Star)?
+    key = parse_property_name(mut p)?
+  }
+  let modifiers = MethodKind { asynchronous, generator }
+  let node = Node { kind: .Property, op: .Init, flags: if key.computed { FLAG_COMPUTED } else { 0 }, span: Span { start, end: start }, a: key.id }
+  parse_property_value(mut p, mut node, pattern, modifiers, escaped, mut doubts)?
+  node.span = since(p, start)
+  push_node(mut p, node)
+}
+
+@derive(Copy)
+priv struct PropertyName {
+  id: u32
+  computed: bool
+}
+
+@derive(Copy)
+priv struct MethodKind {
+  asynchronous: bool = false
+  generator: bool = false
+  /// Whether `super()` may be called.
+  direct_super: bool = false
+  /// Whether it is in a class, where TypeScript lets the body be missing.
+  in_class: bool = false
+  /// Whether it is abstract, so that it can't have one.
+  bodiless: bool = false
+}
+
+priv fn parse_property_name(mut p: Parser) -> PropertyName fails { Bail } {
+  if eat(mut p, .LeftBracket)? {
+    let id = parse_assign(mut p, .No)?
+    expect(mut p, .RightBracket)?
+    return PropertyName { id, computed: true }
+  }
+  let id = if at(p, .Number) || at(p, .String) { parse_literal(mut p)? } else { parse_ident(mut p, true)? }
+  PropertyName { id, computed: false }
+}
+
+/// Whether a key is this name, and not computed.
+priv fn is_named(p: Parser, key: PropertyName, atom: u32) -> bool {
+  let node = node_at(p, key.id)
+  !key.computed && node.kind == .Identifier && node.a == atom
+}
+
+/// Whether the key just read was the word in front of an async method.
+priv fn is_async_property(p: Parser, key: PropertyName) -> bool {
+  let kind = p.state.token.kind
+  let follows = kind == .Name || kind == .Number || kind == .String || kind == .LeftBracket || kind == .Star || kind.is_keyword()
+  follows && is_named(p, key, ATOM_ASYNC) && !newline_before(p)
+}
+
+priv fn parse_property_value(mut p: Parser, mut node: Node, pattern: bool, method: MethodKind, escaped: bool, mut doubts: Doubts) fails { Bail } {
+  let start = node_at(p, node.a).span.start
+  let modified = method.asynchronous || method.generator
+  if p.typescript && at_less(p) {
+    if pattern { fail unexpected(mut p) }
+    let type_parameters = parse_type_parameters(mut p, .Constant)?
+    node.flags |= FLAG_METHOD
+    node.b = parse_method(mut p, method)?
+    set_late_type_parameters(mut p, node.b, type_parameters)
+    return
+  }
+  if modified && at(p, .Colon) { fail unexpected(mut p) }
+  if eat(mut p, .Colon)? {
+    node.b = if pattern { parse_maybe_default(mut p, p.state.token.start, NONE)? } else { parse_maybe_assign(mut p, .No, mut doubts, false)? }
+    return
+  }
+  if at(p, .LeftParen) {
+    if pattern { fail unexpected(mut p) }
+    node.flags |= FLAG_METHOD
+    node.b = parse_method(mut p, method)?
+    return
+  }
+  let key = node_at(p, node.a)
+  let named = key.kind == .Identifier && !node.has(FLAG_COMPUTED)
+  let accessor = named && !pattern && !escaped && (key.a == ATOM_GET || key.a == ATOM_SET)
+  if accessor && !at(p, .Comma) && !at(p, .RightBrace) && !at(p, .Equal) {
+    if modified { fail unexpected(mut p) }
+    return parse_accessor(mut p, mut node, if key.a == ATOM_GET { .Get } else { .Set })?
+  }
+  if !named || modified { fail unexpected(mut p) }
+  check_unreserved(mut p, key.a, key.span.start)?
+  if key.a == ATOM_AWAIT && p.state.await_name_at == 0 { p.state.await_name_at = start }
+  node.flags |= FLAG_SHORTHAND
+  node.b = push_node(mut p, key)
+  if pattern {
+    node.b = parse_maybe_default(mut p, start, node.b)?
+  } else if at(p, .Equal) && doubts.wanted {
+    if doubts.shorthand == NO_POSITION { doubts.shorthand = p.state.token.start }
+    node.b = parse_maybe_default(mut p, start, node.b)?
+  }
+}
+
+priv fn parse_accessor(mut p: Parser, mut node: Node, op: Op) fails { Bail } {
+  let key = parse_property_name(mut p)?
+  let type_parameters = if p.typescript && at_less(p) { parse_type_parameters(mut p, .Constant)? } else { NONE }
+  node.op = op
+  node.a = key.id
+  node.flags = if key.computed { FLAG_COMPUTED } else { 0 }
+  node.b = parse_method(mut p, MethodKind {})?
+  if type_parameters != NONE { set_late_type_parameters(mut p, node.b, type_parameters) }
+  check_accessor(mut p, op, node.b, p.typescript)?
+}
+
+/// Checks how many parameters a getter or setter has. In an object literal, TypeScript lets it have a
+/// `this` parameter as well.
+priv fn check_accessor(mut p: Parser, op: Op, function: u32, this_allowed: bool) fails { Bail } {
+  let node = node_at(p, function)
+  let count = list_length(p, node.b)
+  let first = if count > 0 { node_at(p, list_item(p, node.b, 0)) } else { Node { kind: .None, span: node.span } }
+  let extra: u64 = if this_allowed && first.kind == .Identifier && first.a == ATOM_THIS { 1 } else { 0 }
+  if op == .Get && count != extra { fail raise(mut p, node.span.start, "getter should have no params") }
+  if op != .Set { return }
+  if count != extra + 1 { fail raise(mut p, node.span.start, "setter should have exactly one param") }
+  if first.kind == .Rest { fail raise(mut p, first.span.start, "Setter cannot use rest params") }
 }

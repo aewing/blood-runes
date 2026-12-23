@@ -43,6 +43,8 @@ pub struct CustomElementProp {
   pub kind: Option<str> = .None
   pub reflect: Option<bool> = .None
   pub attribute: Option<str> = .None
+  /// The object with these settings in the JavaScript tree.
+  pub settings: u32
 }
 
 /// The value of an attribute when it is known without running anything.
@@ -227,7 +229,7 @@ priv fn read_props(c: Component, id: u32) -> Option<Vec<CustomElementProp>> {
     if !is_plain_property(c, property) { return .None }
     let settings = c.js.node(property.b)
     if settings.kind != .Object { return .None }
-    let prop = CustomElementProp { name: std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)) }
+    let prop = CustomElementProp { name: std.text.from_utf8_lossy(c.js.text(c.js.node(property.a).a)), settings: property.b }
     for id in c.js.list(settings.a) {
       let setting = c.js.node(id)
       if !is_plain_property(c, setting) { return .None }

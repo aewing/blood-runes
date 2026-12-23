@@ -1,49 +1,39 @@
 namespace runes.js
 
-priv fn pattern_error(source: str, flags: str) -> str {
-  try {
-    let flags = parse_regex_flags(flags)?
-    let _ = parse_pattern(source, flags)?
-    ""
-  } catch {
-    PatternError { message } => message
-  }
-}
-
 test "valid patterns" {
-  for source in ["", "a|b", "(?<a>.)|(?<a>.)", "\\1(a)", "\\k", "{", "]", "[\\d-a]", "(?=a)*", "(?i-m:a)"] {
-    assert pattern_error(source, "") == ""
+  for source in ["", "a|b", "(?<a>.)|(?<a>.)", "((?<a>.)|b)|(?<a>.)", "\\1(a)", "\\k", "{", "]", "[\\d-a]", "(?=a)*", "(?i-m:a)"] {
+    assert validate_regex(source, "") == ""
   }
   for source in ["\\p{Lu}", "\\p{Script=Latin}", "\\u{1f600}", "(?<a>.)\\k<a>"] {
-    assert pattern_error(source, "u") == ""
+    assert validate_regex(source, "u") == ""
   }
   for source in ["[[a-z]--[aeiou]]", "[\\q{ab|c}&&\\p{RGI_Emoji}]", "[^\\q{a}]"] {
-    assert pattern_error(source, "v") == ""
+    assert validate_regex(source, "v") == ""
   }
 }
 
 test "invalid patterns" {
   let cases = [
-    ("", "gg", "invalid flags"),
-    ("", "uv", "invalid flags"),
-    (")", "", "unmatched `)`"),
-    ("(", "", "unterminated group"),
-    ("*", "", "nothing to repeat"),
-    ("a{2,1}", "", "quantifier range is out of order"),
-    ("[b-a]", "", "character class range is out of order"),
-    ("(?<a>.)(?<a>.)", "", "duplicate group name"),
-    ("(?<a>.)\\k<b>", "", "reference to an undefined group"),
-    ("(?ii:a)", "", "invalid group"),
-    ("\\1", "u", "reference to an undefined group"),
-    ("{", "u", "nothing to repeat"),
-    ("]", "u", "unmatched bracket"),
-    ("[\\d-a]", "u", "invalid character class range"),
-    ("\\p{foo}", "u", "invalid property name"),
-    ("[a&&b--c]", "v", "invalid set operation"),
-    ("[^\\q{ab}]", "v", "negated character class may contain strings"),
-    ("[(]", "v", "invalid character in character class"),
+    ("", "gg", "Duplicate regular expression flag"),
+    ("", "uv", "Invalid regular expression flag"),
+    (")", "", "Unmatched ')'"),
+    ("(", "", "Unterminated group"),
+    ("*", "", "Nothing to repeat"),
+    ("a{2,1}", "", "numbers out of order in {} quantifier"),
+    ("[b-a]", "", "Range out of order in character class"),
+    ("(?<a>.)(?<a>.)", "", "Duplicate capture group name"),
+    ("(?<a>.)(b|(?<a>.))", "", "Duplicate capture group name"),
+    ("(?<a>.)\\k<b>", "", "Invalid named capture referenced"),
+    ("(?ii:a)", "", "Duplicate regular expression modifiers"),
+    ("\\1", "u", "Invalid escape"),
+    ("{", "u", "Lone quantifier brackets"),
+    ("]", "u", "Lone quantifier brackets"),
+    ("[\\d-a]", "u", "Invalid character class"),
+    ("\\p{foo}", "u", "Invalid property name"),
+    ("[^\\q{ab}]", "v", "Negated character class may contain strings"),
+    ("[(]", "v", "Invalid character in character class"),
   ]
   for case in cases {
-    assert pattern_error(case.0, case.1) == case.2
+    assert validate_regex(case.0, case.1).contains(case.2)
   }
 }

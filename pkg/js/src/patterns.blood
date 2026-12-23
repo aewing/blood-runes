@@ -1,292 +1,287 @@
 namespace runes.js
 
-@derive(Copy, Eq)
-priv enum Binding { Var, Lexical, Function, Catch, Parameter }
-
-priv const BOUND_LEXICAL: u8 = 1
-priv const BOUND_VAR: u8 = 2
-priv const BOUND_FUNCTION: u8 = 4
-priv const BOUND_CATCH: u8 = 8
-
-priv fn enter_scope(mut p: Parser, function: bool) {
-  p.scope_count += 1
-  p.scopes.push(Scope { id: p.scope_count, function })
+/// Places that are an error in an expression or in a pattern, noted before it is known which of the
+/// two is being read.
+@derive(Copy)
+struct Doubts {
+  /// Whether anyone looks at them.
+  wanted: bool = true
+  shorthand: u32 = NO_POSITION
+  trailing_comma: u32 = NO_POSITION
+  parenthesized_assign: u32 = NO_POSITION
+  parenthesized_bind: u32 = NO_POSITION
+  double_proto: u32 = NO_POSITION
 }
 
-priv fn exit_scope(mut p: Parser) { p.scopes.truncate(p.scopes.len() - 1) }
+fn Doubts.none() -> Doubts { Doubts { wanted: false } }
 
-priv fn functions_are_vars(p: Parser) -> bool {
-  let scope = p.scopes[p.scopes.len() - 1]
-  scope.function && !scope.module
+priv fn check_pattern_errors(mut p: Parser, doubts: Doubts, assign: bool) fails { Bail } {
+  if !doubts.wanted { return }
+  if doubts.trailing_comma != NO_POSITION { refuse_rest_comma(mut p, doubts.trailing_comma)? }
+  let parens = if assign { doubts.parenthesized_assign } else { doubts.parenthesized_bind }
+  if parens != NO_POSITION { fail raise(mut p, parens, if assign { "Assigning to rvalue" } else { "Parenthesized pattern" }) }
 }
 
-priv fn binding_key(scope: u32, atom: u32) -> u64 { (scope.to_u64() << 32) | atom.to_u64() }
-
-priv fn bound_in(p: Parser, scope: u32, atom: u32) -> u8 { p.bindings.get(binding_key(scope, atom)) ?? 0 }
-
-priv fn bind_in(mut p: Parser, scope: u32, atom: u32, bits: u8) {
-  p.bindings.insert(binding_key(scope, atom), bits)
+priv fn has_expression_errors(doubts: Doubts) -> bool {
+  doubts.wanted && (doubts.shorthand != NO_POSITION || doubts.double_proto != NO_POSITION)
 }
 
-priv fn declare(mut p: Parser, atom: u32, binding: Binding, span: Span) {
-  let depth = p.scopes.len()
-  let scope = p.scopes[depth - 1]
-  let bits = bound_in(p, scope.id, atom)
-  let conflict = match binding {
-    .Lexical => {
-      bind_in(mut p, scope.id, atom, bits | BOUND_LEXICAL)
-      bits != 0
-    }
-    .Catch => {
-      bind_in(mut p, scope.id, atom, bits | BOUND_CATCH)
-      bits != 0
-    }
-    .Function => {
-      bind_in(mut p, scope.id, atom, bits | BOUND_FUNCTION)
-      let refused = if functions_are_vars(p) { BOUND_LEXICAL } else { BOUND_LEXICAL | BOUND_VAR | BOUND_CATCH }
-      bits & refused != 0
-    }
-    .Var | .Parameter => declare_var(mut p, atom)
+priv fn check_expression_errors(mut p: Parser, doubts: Doubts) fails { Bail } {
+  if !doubts.wanted { return }
+  if doubts.shorthand != NO_POSITION { fail raise(mut p, doubts.shorthand, "Shorthand property assignments are valid only in destructuring patterns") }
+  if doubts.double_proto != NO_POSITION { fail raise(mut p, doubts.double_proto, "Redefinition of __proto__ property") }
+}
+
+/// A comma after a rest element is an error, but acorn-typescript lets one pass at the end of the
+/// parameters in ambient code.
+priv fn refuse_rest_comma(mut p: Parser, at_: u32) fails { Bail } {
+  if p.typescript && p.state.ambient && at(p, .Comma) && p.source[skip_trivia(p, p.state.position)] == ')' {
+    next(mut p)?
+    return
   }
-  if conflict {
-    let name = std.text.from_utf8_lossy(p.atoms.text(atom))
-    report(mut p, span.start, span.end, "`$name` has already been declared")
-  }
+  fail raise(mut p, at_, "Comma is not permitted after the rest element")
 }
 
-priv fn declare_var(mut p: Parser, atom: u32) -> bool {
-  let conflict = false
-  let index = p.scopes.len()
-  while index > 0 {
-    index -= 1
-    let scope = p.scopes[index]
-    let bits = bound_in(p, scope.id, atom)
-    if bits & BOUND_LEXICAL != 0 || bits & BOUND_FUNCTION != 0 && (!scope.function || scope.module) {
-      conflict = true
-    }
-    bind_in(mut p, scope.id, atom, bits | BOUND_VAR)
-    if scope.function { break }
-  }
-  conflict
+priv fn check_yield_await_in_defaults(mut p: Parser) fails { Bail } {
+  let State { yield_at, await_at, .. } = p.state
+  if yield_at != 0 && (await_at == 0 || yield_at < await_at) { fail raise(mut p, yield_at, "Yield expression cannot be a default value") }
+  if await_at != 0 { fail raise(mut p, await_at, "Await expression cannot be a default value") }
 }
 
-priv fn check_binding_name(mut p: Parser, id: u32) {
-  let node = node_at(p, id)
-  if p.context.strict && (node.a == ATOM_EVAL || node.a == ATOM_ARGUMENTS) {
-    let name = std.text.from_utf8_lossy(p.atoms.text(node.a))
-    report_node(mut p, id, "`$name` cannot be bound or assigned in strict mode")
-  }
-}
-
-priv fn collect_names(p: Parser, id: u32, mut names: Vec<u32>) {
-  if id == NONE { return }
-  let node = node_at(p, id)
-  match node.kind {
-    .Identifier => names.push(id)
-    .ArrayPattern | .ObjectPattern => {
-      for i in 0..list_length(p, node.a) { collect_names(p, list_item(p, node.a, i), mut names) }
-    }
-    .Property => collect_names(p, node.b, mut names)
-    .AssignPattern | .Rest => collect_names(p, node.a, mut names)
-    _ => {}
-  }
-}
-
-priv fn declare_pattern(mut p: Parser, id: u32, binding: Binding) {
-  let names: Vec<u32> = []
-  collect_names(p, id, mut names)
-  for name in names {
-    let node = node_at(p, name)
-    check_binding_name(mut p, name)
-    if binding == .Lexical && node.a == ATOM_LET {
-      report_node(mut p, name, "`let` cannot be a lexically bound name")
-    }
-    declare(mut p, node.a, binding, node.span)
-  }
-}
-
-priv fn parse_binding_identifier(mut p: Parser) -> u32 fails { Bail } { parse_identifier(mut p)? }
-
-priv fn parse_binding_target(mut p: Parser) -> u32 fails { Bail } {
-  match p.token.kind {
-    .LeftBracket => parse_array_pattern(mut p)?
-    .LeftBrace => parse_object_pattern(mut p)?
-    _ => parse_binding_identifier(mut p)?
-  }
-}
-
-priv fn parse_binding_element(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let target = parse_binding_target(mut p)?
-  parse_default(mut p, start, target)?
-}
-
-priv fn parse_default(mut p: Parser, start: u32, target: u32) -> u32 fails { Bail } {
-  if !eat(mut p, .Equal)? { return target }
-  let b = parse_assign(mut p, false)?
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .AssignPattern, span, a: target, b })
-}
-
-priv fn parse_rest(mut p: Parser, identifier: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  let a = if identifier { parse_binding_identifier(mut p)? } else { parse_binding_target(mut p)? }
-  let span = since(p, start)
-  let id = push_node(mut p, Node { kind: .Rest, span, a })
-  if at(p, .Equal) { report_token(mut p, "rest element cannot have a default") }
-  if at(p, .Comma) { report_token(mut p, "rest element must be last") }
-  id
-}
-
-priv fn parse_array_pattern(mut p: Parser) -> u32 fails { Bail } {
-  descend(mut p)?
-  let start = p.token.start
-  let mark = p.pending.len()
-  advance(mut p)?
-  while !at(p, .RightBracket) {
-    if eat(mut p, .Comma)? {
-      p.pending.push(NONE)
-      continue
-    }
-    let rest = at(p, .Ellipsis)
-    let id = if rest { parse_rest(mut p, false)? } else { parse_binding_element(mut p)? }
-    p.pending.push(id)
-    if rest || at(p, .RightBracket) { break }
-    expect(mut p, .Comma)?
-  }
-  expect(mut p, .RightBracket)?
-  p.depth -= 1
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .ArrayPattern, span, a })
-}
-
-priv fn parse_object_pattern(mut p: Parser) -> u32 fails { Bail } {
-  descend(mut p)?
-  let start = p.token.start
-  let mark = p.pending.len()
-  advance(mut p)?
-  while !at(p, .RightBrace) {
-    let rest = at(p, .Ellipsis)
-    let id = if rest { parse_rest(mut p, true)? } else { parse_pattern_property(mut p)? }
-    p.pending.push(id)
-    if rest || at(p, .RightBrace) { break }
-    expect(mut p, .Comma)?
-  }
-  expect(mut p, .RightBrace)?
-  p.depth -= 1
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .ObjectPattern, span, a })
-}
-
-priv fn parse_pattern_property(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  let shorthand = if at(p, .Identifier) {
-    let next = peek(mut p)
-    next.kind != .Colon
-  } else {
-    false
-  }
-  if shorthand {
-    let a = parse_binding_identifier(mut p)?
-    let target = push_node(mut p, node_at(p, a))
-    let b = parse_default(mut p, start, target)?
-    let span = since(p, start)
-    return push_node(mut p, Node { kind: .Property, op: .Init, flags: FLAG_SHORTHAND, span, a, b })
-  }
-  let flags: u16 = if at(p, .LeftBracket) { FLAG_COMPUTED } else { 0 }
-  let a = parse_property_key(mut p)?
-  expect(mut p, .Colon)?
-  let b = parse_binding_element(mut p)?
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Property, op: .Init, flags, span, a, b })
-}
-
-priv fn is_call_target(p: Parser, id: u32) -> bool { node_at(p, id).kind == .Call && !p.context.strict }
-
-priv fn check_simple_target(mut p: Parser, id: u32) {
-  match node_at(p, id).kind {
-    .Identifier => check_binding_name(mut p, id)
-    .Member | .Index => {}
-    _ => report_node(mut p, id, "invalid assignment target")
-  }
-}
+// From expressions to patterns
 
 priv fn set_kind(mut p: Parser, id: u32, kind: NodeKind) { p.nodes[id.to_u64()].kind = kind }
 
-priv fn to_pattern(mut p: Parser, id: u32, binding: bool) {
+/// Turns an expression into the pattern it also reads as. acorn-typescript may answer with a node
+/// inside it, which only some callers use.
+priv fn to_assignable(mut p: Parser, id: u32, binding: bool, doubts: Doubts, keep_wrapper: bool) -> u32 fails { Bail } {
   let node = node_at(p, id)
-  let parenthesized = node.has(FLAG_PARENTHESIZED)
-  if parenthesized && (binding || node.kind == .Array || node.kind == .Object || node.kind == .Assign) {
-    report_node(mut p, id, "pattern cannot be parenthesized")
-    return
+  if p.typescript {
+    match node.kind {
+      .Parenthesized => {
+        let inner = node_at(p, node.a).kind
+        if inner.is_type_wrapper() || inner == .Parenthesized {
+          let expression = to_assignable(mut p, node.a, binding, doubts, keep_wrapper)?
+          if !keep_wrapper { return expression }
+          p.nodes[id.to_u64()].a = expression
+          return id
+        }
+      }
+      .AsExpression | .SatisfiesExpression | .NonNull | .TypeAssertion => {
+        if !binding { fail raise(mut p, node.span.start, "Unexpected type cast in parameter position.") }
+        let expression = to_assignable(mut p, node.a, binding, doubts, keep_wrapper)?
+        if !keep_wrapper { return expression }
+        p.nodes[id.to_u64()].a = expression
+        return id
+      }
+      .Member | .Index => return id
+      .Assign => {
+        if !binding && node_at(p, node.a).kind == .TypeCast {
+          node.a = type_cast_to_parameter(mut p, node.a)
+          p.nodes[id.to_u64()].a = node.a
+        }
+      }
+      .TypeCast => return type_cast_to_parameter(mut p, id)
+      _ => {}
+    }
   }
   match node.kind {
     .Identifier => {
-      if !binding { check_binding_name(mut p, id) }
+      if node.a == ATOM_AWAIT && in_async(p) { fail raise(mut p, node.span.start, "Cannot use 'await' as identifier inside an async function") }
     }
-    .Member | .Index => {
-      if binding { report_node(mut p, id, "expected a binding, found a property access") }
-    }
-    .Array | .ArrayPattern => {
-      set_kind(mut p, id, .ArrayPattern)
-      let count = list_length(p, node.a)
-      for i in 0..count {
-        let item = list_item(p, node.a, i)
-        if item == NONE { continue }
-        check_rest(mut p, item, i + 1 == count)
-        to_pattern(mut p, item, binding)
-      }
-    }
-    .Object | .ObjectPattern => {
+    .ObjectPattern | .ArrayPattern | .AssignPattern | .Rest => {}
+    .Object => {
       set_kind(mut p, id, .ObjectPattern)
-      let count = list_length(p, node.a)
-      for i in 0..count {
+      check_pattern_errors(mut p, doubts, true)?
+      for i in 0..list_length(p, node.a) {
         let item = list_item(p, node.a, i)
+        let _ = to_assignable(mut p, item, binding, Doubts {}, false)?
         let member = node_at(p, item)
-        check_rest(mut p, item, i + 1 == count)
-        if member.kind == .Spread || member.kind == .Rest {
-          let argument = node_at(p, member.a).kind
-          let simple = argument == .Identifier || !binding && (argument == .Member || argument == .Index)
-          if !simple { report_node(mut p, member.a, "rest element in an object pattern must be a simple target") }
+        if member.kind == .Rest {
+          let argument = node_at(p, member.a)
+          if argument.kind == .ArrayPattern || argument.kind == .ObjectPattern { fail unexpected_at(mut p, argument.span.start) }
         }
-        to_pattern(mut p, item, binding)
       }
     }
     .Property => {
-      if node.op != .Init || node.has(FLAG_METHOD) {
-        report_node(mut p, id, "method cannot appear in a pattern")
-      } else {
-        to_pattern(mut p, node.b, binding)
+      if node.op != .Init { fail raise(mut p, node_at(p, node.a).span.start, "Object pattern can't contain getter or setter") }
+      let _ = to_assignable(mut p, node.b, binding, Doubts {}, false)?
+    }
+    .Array => {
+      set_kind(mut p, id, .ArrayPattern)
+      check_pattern_errors(mut p, doubts, true)?
+      for i in 0..list_length(p, node.a) {
+        let item = list_item(p, node.a, i)
+        if item == NONE { continue }
+        if node_at(p, item).kind == .TypeCast {
+          item = type_cast_to_parameter(mut p, item)
+          p.extra[node.a.to_u64() + 1 + i] = item
+        }
+        let _ = to_assignable(mut p, item, binding, Doubts {}, false)?
       }
     }
-    .Spread | .Rest => {
+    .Spread => {
       set_kind(mut p, id, .Rest)
-      let argument = node_at(p, node.a).kind
-      if argument == .Assign || argument == .AssignPattern {
-        report_node(mut p, node.a, "rest element cannot have a default")
-      } else {
-        to_pattern(mut p, node.a, binding)
-      }
+      let _ = to_assignable(mut p, node.a, binding, Doubts {}, false)?
+      let argument = node_at(p, node.a)
+      if argument.kind == .AssignPattern { fail raise(mut p, argument.span.start, "Rest elements cannot have a default value") }
     }
     .Assign => {
       if node.op != .None {
-        report_node(mut p, id, "invalid assignment target")
-      } else {
-        set_kind(mut p, id, .AssignPattern)
-        to_pattern(mut p, node.a, binding)
+        fail raise(mut p, node_at(p, node.a).span.end, "Only '=' operator can be used for specifying default value.")
       }
+      set_kind(mut p, id, .AssignPattern)
+      let _ = to_assignable(mut p, node.a, binding, Doubts {}, false)?
     }
-    .AssignPattern => to_pattern(mut p, node.a, binding)
-    _ => report_node(mut p, id, if binding { "invalid binding" } else { "invalid assignment target" })
+    .Parenthesized => {
+      let _ = to_assignable(mut p, node.a, binding, doubts, false)?
+    }
+    .Chain => fail raise(mut p, node.span.start, "Optional chaining cannot appear in left-hand side")
+    _ => {
+      if binding || node.kind != .Member && node.kind != .Index { fail raise(mut p, node.span.start, "Assigning to rvalue") }
+    }
+  }
+  id
+}
+
+/// Turns the items from `mark` on into parameters.
+priv fn to_parameters(mut p: Parser, mark: u64) fails { Bail } {
+  for i in mark..p.pending.len() {
+    let id = p.pending[i]
+    if node_at(p, id).kind == .TypeCast {
+      id = type_cast_to_parameter(mut p, id)
+      p.pending[i] = id
+    }
+    let _ = to_assignable(mut p, id, true, Doubts {}, false)?
   }
 }
 
-priv fn check_rest(mut p: Parser, id: u32, last: bool) {
+// Reading patterns
+
+priv fn parse_spread(mut p: Parser, mut doubts: Doubts) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let a = parse_maybe_assign(mut p, .No, mut doubts, false)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Spread, span, a })
+}
+
+priv fn parse_rest_binding(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let a = parse_binding_atom(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Rest, span, a })
+}
+
+priv fn parse_binding_atom(mut p: Parser) -> u32 fails { Bail } {
+  match p.state.token.kind {
+    .LeftBracket => {
+      descend(mut p)?
+      let start = p.state.token.start
+      next(mut p)?
+      let mark = p.pending.len()
+      parse_binding_list(mut p, .RightBracket, true, false)?
+      let a = take_list(mut p, mark)
+      p.state.depth -= 1
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .ArrayPattern, span, a })
+    }
+    .LeftBrace => {
+      descend(mut p)?
+      let none = Doubts.none()
+      let id = parse_object(mut p, true, mut none)?
+      p.state.depth -= 1
+      id
+    }
+    .This => parse_ident(mut p, p.typescript)?
+    _ => parse_ident(mut p, false)?
+  }
+}
+
+/// Reads the items of an array pattern or of parameters into `pending`, and the closing token.
+priv fn parse_binding_list(mut p: Parser, close: TokenKind, holes: bool, modifiers: bool) fails { Bail } {
+  let first = true
+  while !eat(mut p, close)? {
+    if first { first = false } else { expect(mut p, .Comma)? }
+    if holes && at(p, .Comma) {
+      p.pending.push(NONE)
+    } else if eat(mut p, close)? {
+      break
+    } else if at(p, .Ellipsis) {
+      let rest = parse_rest_binding(mut p)?
+      if p.typescript { parse_binding_list_item(mut p, rest)? }
+      p.pending.push(rest)
+      if at(p, .Comma) { refuse_rest_comma(mut p, p.state.token.start)? }
+      expect(mut p, close)?
+      break
+    } else {
+      let id = if p.typescript { parse_parameter(mut p, modifiers)? } else { parse_maybe_default(mut p, p.state.token.start, NONE)? }
+      p.pending.push(id)
+    }
+  }
+}
+
+/// Reads a pattern, unless `left` is one already, and a default value.
+priv fn parse_maybe_default(mut p: Parser, start: u32, left: u32) -> u32 fails { Bail } {
+  let a = if left != NONE { left } else { parse_binding_atom(mut p)? }
+  if !eat(mut p, .Equal)? { return a }
+  let b = parse_assign(mut p, .No)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .AssignPattern, span, a, b })
+}
+
+// Checking targets
+
+/// Checks a target of an assignment, or a name that is declared. With `unique`, the name may not be
+/// among those already in `clashes`.
+priv fn check_simple(mut p: Parser, id: u32, binding: Binding, unique: bool) fails { Bail } {
   let node = node_at(p, id)
-  if (node.kind == .Spread || node.kind == .Rest) && (!last || node.has(FLAG_TRAILING_COMMA)) {
-    report_node(mut p, id, "rest element must be last")
+  while node.kind.is_type_wrapper() { node = node_at(p, node.a) }
+  let binds = binding != .None
+  let start = node.span.start
+  match node.kind {
+    .Identifier => {
+      let atom = node.a
+      if p.state.strict && is_reserved_binding(p, atom) {
+        let name = atom_text(p, atom)
+        fail raise(mut p, start, "${if binds { "Binding" } else { "Assigning to" }} $name in strict mode")
+      }
+      if !binds { return }
+      if binding == .Lexical && atom == ATOM_LET { fail raise(mut p, start, "let is disallowed as a lexically bound name") }
+      if unique {
+        if p.clashes.contains(atom) { fail raise(mut p, start, "Argument name clash") }
+        p.clashes.push(atom)
+      }
+      if binding != .Outside { declare_name(mut p, atom, binding, start)? }
+    }
+    .Chain => fail raise(mut p, start, "Optional chaining cannot appear in left-hand side")
+    .Member | .Index => {
+      if binds { fail raise(mut p, start, "Binding member expression") }
+    }
+    .Parenthesized => {
+      if binds { fail raise(mut p, start, "Binding parenthesized expression") }
+      check_simple(mut p, node.a, binding, unique)?
+    }
+    _ => fail raise(mut p, start, if binds { "Binding rvalue" } else { "Assigning to rvalue" })
+  }
+}
+
+priv fn check_pattern(mut p: Parser, id: u32, binding: Binding, unique: bool) fails { Bail } {
+  let node = node_at(p, id)
+  if node.kind != .ObjectPattern && node.kind != .ArrayPattern { return check_simple(mut p, id, binding, unique)? }
+  for i in 0..list_length(p, node.a) {
+    let item = list_item(p, node.a, i)
+    if item != NONE { check_inner_pattern(mut p, item, binding, unique)? }
+  }
+}
+
+priv fn check_inner_pattern(mut p: Parser, id: u32, binding: Binding, unique: bool) fails { Bail } {
+  let node = node_at(p, id)
+  match node.kind {
+    .Property => check_inner_pattern(mut p, node.b, binding, unique)?
+    .ParameterProperty => check_inner_pattern(mut p, node.a, binding, unique)?
+    .AssignPattern | .Rest => check_pattern(mut p, node.a, binding, unique)?
+    _ => check_pattern(mut p, id, binding, unique)?
   }
 }

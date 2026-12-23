@@ -38,40 +38,61 @@ jobs:
         include:
           # --known is how many differences are left for now. More than that fails, and it only goes down.
           - name: template
-            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --outline --known 246
+            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests"
+          - name: damaged templates
+            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --damage 3000
+          - name: parser
+            run: node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests"
+          - name: parser without types
+            run: node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests" --erase
+          - name: parser on damaged files
+            run: node tests/js-parser.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests" --damage 3000 && node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt --damage 3000 --erase
           - name: scopes
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes --javascript --known 22
-          # The differences left are messages of the JavaScript parser.
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes
           - name: analysis
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis --javascript --known 22
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis
           - name: analysis in dev mode
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev --javascript --known 22
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev
           - name: analysis with a custom renderer
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer --javascript --known 22
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer
           - name: analysis of custom elements
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element --javascript --known 22
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element
           - name: analysis of modules
             run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module
           - name: accessibility
-            run: node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis --known 6
+            run: node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis
           - name: values
             run: node tests/values.mjs "$SVELTE"
           - name: printer
             run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
           - name: client output
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client --javascript --known 8
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client
           - name: client output in dev mode
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev --javascript --known 8
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev
           - name: client output without async
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-sync --javascript --known 8
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-sync
           - name: client output of custom elements
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-element --javascript --known 8
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-element
           - name: client output with a custom renderer
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-renderer --javascript --known 8
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-renderer
           - name: client output with all options
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-options --javascript --known 8
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-options
           - name: client output of modules
             run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase client-module
+          - name: server output
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server
+          - name: server output in dev mode
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-dev
+          - name: server output without async
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-sync
+          - name: server output of custom elements
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-element
+          - name: server output with a custom renderer
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-renderer
+          - name: server output with all options
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server-options
+          - name: server output of modules
+            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase server-module
           - name: css
             run: node tests/css-parse.mjs "$SVELTE"
           - name: css output

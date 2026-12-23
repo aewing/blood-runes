@@ -12,6 +12,7 @@ priv struct Dump {
 /// The scopes of the scripts and the template, before anything is known about runes.
 priv fn scopes(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
   let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?, runes.analyze.Options {})
+  a.check_types()?
   a.find_scopes()?
   dump_scopes(a)
 }

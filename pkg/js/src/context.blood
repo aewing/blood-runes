@@ -1,0 +1,161 @@
+namespace runes.js
+
+// Token contexts, by which acorn tells a regular expression from a division and a block from an
+// object. The stack is a list of links that only grows, so a checkpoint keeps nothing but its top.
+
+@repr(u8)
+@derive(Copy, Eq)
+enum ContextKind {
+  StatementBrace
+  ExpressionBrace
+  TemplateBrace
+  StatementParen
+  ExpressionParen
+  Template
+  StatementFunction
+  ExpressionFunction
+  ExpressionGenerator
+  StatementGenerator
+}
+
+@derive(Copy)
+priv struct ContextLink {
+  kind: ContextKind
+  parent: u32
+}
+
+fn ContextKind.is_expression(kind: ContextKind) -> bool {
+  match kind {
+    .ExpressionBrace | .ExpressionParen | .Template | .ExpressionFunction | .ExpressionGenerator => true
+    _ => false
+  }
+}
+
+fn ContextKind.is_function(kind: ContextKind) -> bool {
+  match kind {
+    .StatementFunction | .ExpressionFunction | .ExpressionGenerator | .StatementGenerator => true
+    _ => false
+  }
+}
+
+@inline
+priv fn current_context(p: Parser) -> ContextKind { p.contexts[p.state.context.to_u64()].kind }
+
+priv fn push_context(mut p: Parser, kind: ContextKind) {
+  p.contexts.push(ContextLink { kind, parent: p.state.context })
+  p.state.context = (p.contexts.len() - 1).to_u32()
+}
+
+priv fn pop_context(mut p: Parser) { p.state.context = p.contexts[p.state.context.to_u64()].parent }
+
+priv fn replace_context(mut p: Parser, kind: ContextKind) {
+  if current_context(p) == kind { return }
+  let bottom = is_bottom_context(p)
+  pop_context(mut p)
+  push_context(mut p, kind)
+  if bottom { p.contexts[p.state.context.to_u64()].parent = p.state.context }
+}
+
+/// Starts a stack with one link of this kind.
+priv fn start_context(mut p: Parser, kind: ContextKind) {
+  push_context(mut p, kind)
+  p.contexts[p.state.context.to_u64()].parent = p.state.context
+}
+
+/// The kind at the bottom of the stack.
+priv fn bottom_context(p: Parser) -> ContextKind {
+  let at = p.state.context.to_u64()
+  while p.contexts[at].parent.to_u64() != at { at = p.contexts[at].parent.to_u64() }
+  p.contexts[at].kind
+}
+
+/// The first link of a stack is its own parent.
+priv fn is_bottom_context(p: Parser) -> bool { p.contexts[p.state.context.to_u64()].parent == p.state.context }
+
+priv fn brace_is_block(p: Parser, previous: TokenKind) -> bool {
+  let parent = current_context(p)
+  if parent == .ExpressionFunction || parent == .StatementFunction { return true }
+  if previous == .Colon && (parent == .StatementBrace || parent == .ExpressionBrace) { return !parent.is_expression() }
+  // A name after which an expression may start is `yield` or `of`.
+  if previous == .Return || previous == .Name && p.state.expression_allowed { return p.state.newline }
+  match previous {
+    .Else | .Semicolon | .End | .RightParen | .Arrow => true
+    .LeftBrace => parent == .StatementBrace
+    .Var | .Const | .Name => false
+    _ => !p.state.expression_allowed
+  }
+}
+
+priv fn in_generator_context(p: Parser) -> bool {
+  let at = p.state.context.to_u64()
+  while p.contexts[at].parent.to_u64() != at {
+    let kind = p.contexts[at].kind
+    if kind.is_function() { return kind == .ExpressionGenerator || kind == .StatementGenerator }
+    at = p.contexts[at].parent.to_u64()
+  }
+  false
+}
+
+priv fn update_context(mut p: Parser, previous: TokenKind) {
+  let kind = p.state.token.kind
+  if kind.is_keyword() && previous == .Dot {
+    p.state.expression_allowed = false
+    return
+  }
+  p.state.expression_allowed = match kind {
+    .RightParen | .RightBrace => {
+      if is_bottom_context(p) {
+        true
+      } else {
+        let out = current_context(p)
+        pop_context(mut p)
+        if out == .StatementBrace && current_context(p).is_function() {
+          out = current_context(p)
+          pop_context(mut p)
+        }
+        !out.is_expression()
+      }
+    }
+    .LeftBrace => {
+      push_context(mut p, if brace_is_block(p, previous) { .StatementBrace } else { .ExpressionBrace })
+      true
+    }
+    .DollarBrace => {
+      push_context(mut p, .TemplateBrace)
+      true
+    }
+    .LeftParen => {
+      let statement = previous == .If || previous == .For || previous == .With || previous == .While
+      push_context(mut p, if statement { .StatementParen } else { .ExpressionParen })
+      true
+    }
+    .IncDec => p.state.expression_allowed
+    .Function | .Class => {
+      let context = current_context(p)
+      let expression = previous.before_expression() && previous != .Else && !(previous == .Semicolon && context != .StatementParen)
+        && !(previous == .Return && p.state.newline) && !((previous == .Colon || previous == .LeftBrace) && context == .StatementBrace)
+      push_context(mut p, if expression { .ExpressionFunction } else { .StatementFunction })
+      false
+    }
+    .Colon => {
+      if current_context(p).is_function() { pop_context(mut p) }
+      true
+    }
+    .BackQuote => {
+      if current_context(p) == .Template { pop_context(mut p) } else { push_context(mut p, .Template) }
+      false
+    }
+    .Star => {
+      if previous == .Function {
+        replace_context(mut p, if current_context(p) == .ExpressionFunction { .ExpressionGenerator } else { .StatementGenerator })
+      }
+      true
+    }
+    .Name => {
+      let atom = p.state.token.atom
+      previous != .Dot
+        && (atom == ATOM_OF && !p.state.expression_allowed || atom == ATOM_YIELD && in_generator_context(p))
+    }
+    _ => kind.before_expression()
+  }
+}

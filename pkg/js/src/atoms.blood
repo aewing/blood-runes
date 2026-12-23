@@ -97,8 +97,9 @@ pub const ATOM_BOOLEAN: u32 = 84
 pub const ATOM_SYMBOL: u32 = 85
 pub const ATOM_BIGINT: u32 = 86
 pub const ATOM_UNDEFINED: u32 = 87
+pub const ATOM_ASSERT: u32 = 88
 
-priv const KNOWN: [str; 88] = [
+priv const KNOWN: [str; 89] = [
   "",
   "break",
   "case",
@@ -187,6 +188,7 @@ priv const KNOWN: [str; 88] = [
   "symbol",
   "bigint",
   "undefined",
+  "assert",
 ]
 
 @overflow(wrap)
@@ -248,7 +250,7 @@ pub fn Atoms.intern(mut atoms: Atoms, text: [u8]) -> u32 {
   atom
 }
 
-priv fn Atoms.grow(mut atoms: Atoms) {
+fn Atoms.grow(mut atoms: Atoms) {
   let size = atoms.table.len() * 2
   let mask = size - 1
   let table = Vec.filled(size, VACANT)

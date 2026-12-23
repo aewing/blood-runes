@@ -6,14 +6,15 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 
 | Part | State |
 |---|---|
-| JavaScript parser | Works. TypeScript is in progress. |
+| JavaScript and TypeScript parser | Works. Same trees, errors and positions as Svelte's parser on the files compared so far. |
 | JavaScript printer | Works. Same bytes as Svelte's printer, `esrap`, on the files compared so far. |
 | Template parser | Works. Compared with Svelte's own test components. |
 | Errors and warnings | Every message is generated from Svelte's source. |
 | CSS | Works. Same output, class names, source maps and unused-selector warnings as Svelte. |
-| Analysis | Works for components and modules in JavaScript. Same scopes, runes checks, errors and warnings as Svelte on its own test components. |
-| Client output | Works for components and modules in JavaScript, with every compiler option. Same bytes as Svelte on its own test components. |
-| Server output, JavaScript source maps | Not started |
+| Analysis | Works for components and modules. Same scopes, runes checks, errors and warnings as Svelte on its own test components. |
+| Client output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
+| Server output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
+| JavaScript source maps | Not started |
 
 The target is Svelte 5.63.0 in runes mode. Components in the older syntax will get a clear error. After the compiler come components with `<script lang="blood">` and other template languages.
 

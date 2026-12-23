@@ -1,76 +1,53 @@
 namespace runes.js
 
+// The token types of acorn and of acorn-typescript. Several operators share one type, as they do
+// there, and the token's `op` says which one it is.
+
 @repr(u8)
-@derive(Copy, Eq)
+@derive(Copy, Eq, Ord)
 pub enum TokenKind {
   End
-  Identifier
-  PrivateName
-  EscapedKeyword
   Number
-  BigInt
-  String
-  Template
   Regex
-  JsxText
-  LeftParen
-  RightParen
-  LeftBrace
-  RightBrace
+  String
+  Name
+  PrivateId
   LeftBracket
   RightBracket
-  Semicolon
+  LeftBrace
+  RightBrace
+  LeftParen
+  RightParen
   Comma
-  Dot
-  Ellipsis
+  Semicolon
   Colon
+  Dot
   Question
   QuestionDot
   Arrow
-  At
-  Plus
-  Minus
+  Template
+  InvalidTemplate
+  Ellipsis
+  BackQuote
+  DollarBrace
+  Equal
+  Assign
+  IncDec
+  Prefix
+  LogicalOr
+  LogicalAnd
+  BitOr
+  BitXor
+  BitAnd
+  Equality
+  Relational
+  BitShift
+  PlusMin
+  Modulo
   Star
   Slash
-  Percent
   StarStar
-  PlusPlus
-  MinusMinus
-  Ampersand
-  Pipe
-  Caret
-  Tilde
-  Bang
-  AmpersandAmpersand
-  PipePipe
-  QuestionQuestion
-  Less
-  LessEqual
-  Greater
-  GreaterEqual
-  LessLess
-  GreaterGreater
-  GreaterGreaterGreater
-  Equal
-  EqualEqual
-  EqualEqualEqual
-  BangEqual
-  BangEqualEqual
-  PlusEqual
-  MinusEqual
-  StarEqual
-  SlashEqual
-  PercentEqual
-  StarStarEqual
-  LessLessEqual
-  GreaterGreaterEqual
-  GreaterGreaterGreaterEqual
-  AmpersandEqual
-  PipeEqual
-  CaretEqual
-  AmpersandAmpersandEqual
-  PipePipeEqual
-  QuestionQuestionEqual
+  Coalesce
   Break
   Case
   Catch
@@ -82,7 +59,6 @@ pub enum TokenKind {
   Delete
   Do
   Else
-  Enum
   Export
   Extends
   False
@@ -107,169 +83,159 @@ pub enum TokenKind {
   Void
   While
   With
+  At
+  Assert
+  Asserts
+  Global
+  Keyof
+  Readonly
+  Unique
+  Abstract
+  Declare
+  Enum
+  Module
+  Namespace
+  Interface
+  Type
 }
-
-priv const KEYWORDS: [TokenKind; 36] = [
-  TokenKind.Break,
-  TokenKind.Case,
-  TokenKind.Catch,
-  TokenKind.Class,
-  TokenKind.Const,
-  TokenKind.Continue,
-  TokenKind.Debugger,
-  TokenKind.Default,
-  TokenKind.Delete,
-  TokenKind.Do,
-  TokenKind.Else,
-  TokenKind.Enum,
-  TokenKind.Export,
-  TokenKind.Extends,
-  TokenKind.False,
-  TokenKind.Finally,
-  TokenKind.For,
-  TokenKind.Function,
-  TokenKind.If,
-  TokenKind.Import,
-  TokenKind.In,
-  TokenKind.Instanceof,
-  TokenKind.New,
-  TokenKind.Null,
-  TokenKind.Return,
-  TokenKind.Super,
-  TokenKind.Switch,
-  TokenKind.This,
-  TokenKind.Throw,
-  TokenKind.True,
-  TokenKind.Try,
-  TokenKind.Typeof,
-  TokenKind.Var,
-  TokenKind.Void,
-  TokenKind.While,
-  TokenKind.With,
-]
 
 priv const TOKEN_NEWLINE: u8 = 1
 priv const TOKEN_ESCAPED: u8 = 2
-priv const TOKEN_OCTAL: u8 = 4
-priv const TOKEN_UNCOOKED: u8 = 8
-priv const TOKEN_TAIL: u8 = 16
+priv const TOKEN_BIGINT: u8 = 4
 
 @derive(Copy)
-priv struct Token {
+struct Token {
   kind: TokenKind
+  op: Op = Op.None
   flags: u8 = 0
   start: u32
   end: u32
+  /// The text of a word, string or template, the digits of a bigint, or the pattern of a regular expression.
   atom: u32 = 0
+  /// The flags of a regular expression.
   raw: u32 = 0
   number: f64 = 0.0
 }
 
-pub fn TokenKind.describe(kind: TokenKind) -> str {
+fn Token.has(token: Token, flag: u8) -> bool { token.flags & flag != 0 }
+
+/// The kind of a word. Only the TypeScript parser gives `type`, `declare` and the like a kind of their own.
+priv fn word_kind(atom: u32, typescript: bool) -> TokenKind {
+  match atom {
+    ATOM_BREAK => .Break
+    ATOM_CASE => .Case
+    ATOM_CATCH => .Catch
+    ATOM_CLASS => .Class
+    ATOM_CONST => .Const
+    ATOM_CONTINUE => .Continue
+    ATOM_DEBUGGER => .Debugger
+    ATOM_DEFAULT => .Default
+    ATOM_DELETE => .Delete
+    ATOM_DO => .Do
+    ATOM_ELSE => .Else
+    ATOM_EXPORT => .Export
+    ATOM_EXTENDS => .Extends
+    ATOM_FALSE => .False
+    ATOM_FINALLY => .Finally
+    ATOM_FOR => .For
+    ATOM_FUNCTION => .Function
+    ATOM_IF => .If
+    ATOM_IMPORT => .Import
+    ATOM_IN => .In
+    ATOM_INSTANCEOF => .Instanceof
+    ATOM_NEW => .New
+    ATOM_NULL => .Null
+    ATOM_RETURN => .Return
+    ATOM_SUPER => .Super
+    ATOM_SWITCH => .Switch
+    ATOM_THIS => .This
+    ATOM_THROW => .Throw
+    ATOM_TRUE => .True
+    ATOM_TRY => .Try
+    ATOM_TYPEOF => .Typeof
+    ATOM_VAR => .Var
+    ATOM_VOID => .Void
+    ATOM_WHILE => .While
+    ATOM_WITH => .With
+    _ => {
+      if !typescript { return .Name }
+      match atom {
+        ATOM_ASSERT => .Assert
+        ATOM_ASSERTS => .Asserts
+        ATOM_GLOBAL => .Global
+        ATOM_KEYOF => .Keyof
+        ATOM_READONLY => .Readonly
+        ATOM_UNIQUE => .Unique
+        ATOM_ABSTRACT => .Abstract
+        ATOM_DECLARE => .Declare
+        ATOM_ENUM => .Enum
+        ATOM_MODULE => .Module
+        ATOM_NAMESPACE => .Namespace
+        ATOM_INTERFACE => .Interface
+        ATOM_TYPE => .Type
+        _ => .Name
+      }
+    }
+  }
+}
+
+fn TokenKind.is_keyword(kind: TokenKind) -> bool {
+  kind >= TokenKind.Break && kind <= TokenKind.With
+}
+
+fn TokenKind.is_typescript_word(kind: TokenKind) -> bool { kind >= TokenKind.Assert }
+
+fn TokenKind.is_identifier(kind: TokenKind) -> bool { kind == .Name || kind.is_typescript_word() }
+
+fn TokenKind.is_word(kind: TokenKind) -> bool { kind == .Name || kind.is_keyword() || kind.is_typescript_word() }
+
+fn TokenKind.is_property_name(kind: TokenKind) -> bool { kind.is_word() || kind == .String || kind == .Number }
+
+/// Whether an expression follows the token, so that a slash after it starts a regular expression.
+fn TokenKind.before_expression(kind: TokenKind) -> bool {
   match kind {
-    .End => "end of input"
-    .Identifier => "identifier"
-    .PrivateName => "private name"
-    .EscapedKeyword => "escaped keyword"
-    .Number => "number"
-    .BigInt => "bigint"
-    .String => "string"
-    .Template => "template"
-    .Regex => "regular expression"
-    .JsxText => "text"
-    .LeftParen => "`(`"
-    .RightParen => "`)`"
-    .LeftBrace => "`{`"
-    .RightBrace => "`}`"
-    .LeftBracket => "`[`"
-    .RightBracket => "`]`"
-    .Semicolon => "`;`"
-    .Comma => "`,`"
-    .Dot => "`.`"
-    .Ellipsis => "`...`"
-    .Colon => "`:`"
-    .Question => "`?`"
-    .QuestionDot => "`?.`"
-    .Arrow => "`=>`"
-    .At => "`@`"
-    .Plus => "`+`"
-    .Minus => "`-`"
-    .Star => "`*`"
-    .Slash => "`/`"
-    .Percent => "`%`"
-    .StarStar => "`**`"
-    .PlusPlus => "`++`"
-    .MinusMinus => "`--`"
-    .Ampersand => "`&`"
-    .Pipe => "`|`"
-    .Caret => "`^`"
-    .Tilde => "`~`"
-    .Bang => "`!`"
-    .AmpersandAmpersand => "`&&`"
-    .PipePipe => "`||`"
-    .QuestionQuestion => "`??`"
-    .Less => "`<`"
-    .LessEqual => "`<=`"
-    .Greater => "`>`"
-    .GreaterEqual => "`>=`"
-    .LessLess => "`<<`"
-    .GreaterGreater => "`>>`"
-    .GreaterGreaterGreater => "`>>>`"
-    .Equal => "`=`"
-    .EqualEqual => "`==`"
-    .EqualEqualEqual => "`===`"
-    .BangEqual => "`!=`"
-    .BangEqualEqual => "`!==`"
-    .PlusEqual => "`+=`"
-    .MinusEqual => "`-=`"
-    .StarEqual => "`*=`"
-    .SlashEqual => "`/=`"
-    .PercentEqual => "`%=`"
-    .StarStarEqual => "`**=`"
-    .LessLessEqual => "`<<=`"
-    .GreaterGreaterEqual => "`>>=`"
-    .GreaterGreaterGreaterEqual => "`>>>=`"
-    .AmpersandEqual => "`&=`"
-    .PipeEqual => "`|=`"
-    .CaretEqual => "`^=`"
-    .AmpersandAmpersandEqual => "`&&=`"
-    .PipePipeEqual => "`||=`"
-    .QuestionQuestionEqual => "`??=`"
-    .Break => "`break`"
-    .Case => "`case`"
-    .Catch => "`catch`"
-    .Class => "`class`"
-    .Const => "`const`"
-    .Continue => "`continue`"
-    .Debugger => "`debugger`"
-    .Default => "`default`"
-    .Delete => "`delete`"
-    .Do => "`do`"
-    .Else => "`else`"
-    .Enum => "`enum`"
-    .Export => "`export`"
-    .Extends => "`extends`"
-    .False => "`false`"
-    .Finally => "`finally`"
-    .For => "`for`"
-    .Function => "`function`"
-    .If => "`if`"
-    .Import => "`import`"
-    .In => "`in`"
-    .Instanceof => "`instanceof`"
-    .New => "`new`"
-    .Null => "`null`"
-    .Return => "`return`"
-    .Super => "`super`"
-    .Switch => "`switch`"
-    .This => "`this`"
-    .Throw => "`throw`"
-    .True => "`true`"
-    .Try => "`try`"
-    .Typeof => "`typeof`"
-    .Var => "`var`"
-    .Void => "`void`"
-    .While => "`while`"
-    .With => "`with`"
+    .LeftBracket | .LeftBrace | .LeftParen | .Comma | .Semicolon | .Colon | .Question | .Arrow | .Ellipsis | .DollarBrace => true
+    .Equal | .Assign | .Prefix | .LogicalOr | .LogicalAnd | .BitOr | .BitXor | .BitAnd | .Equality | .Relational => true
+    .BitShift | .PlusMin | .Modulo | .Star | .Slash | .StarStar | .Coalesce => true
+    .Case | .Default | .Do | .Else | .Return | .Throw | .New | .Extends | .In | .Instanceof | .Typeof | .Void | .Delete => true
+    _ => false
+  }
+}
+
+fn TokenKind.starts_expression(kind: TokenKind) -> bool {
+  match kind {
+    .Number | .Regex | .String | .Name | .PrivateId | .LeftBracket | .LeftBrace | .LeftParen | .BackQuote | .DollarBrace => true
+    .IncDec | .Prefix | .PlusMin | .Function | .New | .This | .Super | .Class | .Import | .Null | .True | .False => true
+    .Typeof | .Void | .Delete => true
+    _ => kind.is_typescript_word()
+  }
+}
+
+fn TokenKind.is_loop(kind: TokenKind) -> bool { kind == .Do || kind == .For || kind == .While }
+
+fn TokenKind.is_assign(kind: TokenKind) -> bool { kind == .Equal || kind == .Assign }
+
+/// Whether it can stand in front of its operand. `++` and `--` can too.
+fn TokenKind.is_prefix(kind: TokenKind) -> bool {
+  match kind {
+    .IncDec | .Prefix | .PlusMin | .Typeof | .Void | .Delete => true
+    _ => false
+  }
+}
+
+/// The precedence as a binary operator, or 0. `**` is parsed apart from the others.
+fn TokenKind.precedence(kind: TokenKind) -> u32 {
+  match kind {
+    .LogicalOr | .Coalesce => 1
+    .LogicalAnd => 2
+    .BitOr => 3
+    .BitXor => 4
+    .BitAnd => 5
+    .Equality => 6
+    .Relational | .In | .Instanceof => 7
+    .BitShift => 8
+    .PlusMin => 9
+    .Modulo | .Star | .Slash => 10
+    _ => 0
   }
 }

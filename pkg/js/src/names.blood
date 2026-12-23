@@ -1,0 +1,308 @@
+namespace runes.js
+
+// What the parser knows about declared names: enough to reject a name declared twice, an export of
+// something missing and a private name no class has. `scopes.blood` resolves names after parsing.
+
+priv const SCOPE_TOP: u32 = 1
+priv const SCOPE_FUNCTION: u32 = 2
+priv const SCOPE_ASYNC: u32 = 4
+priv const SCOPE_GENERATOR: u32 = 8
+priv const SCOPE_ARROW_FUNCTION: u32 = 16
+priv const SCOPE_SIMPLE_CATCH: u32 = 32
+priv const SCOPE_SUPER: u32 = 64
+priv const SCOPE_DIRECT_SUPER: u32 = 128
+priv const SCOPE_CLASS_STATIC_BLOCK: u32 = 256
+priv const SCOPE_CLASS_FIELD: u32 = 512
+priv const SCOPE_SWITCH: u32 = 1024
+priv const SCOPE_NAMESPACE: u32 = 2048
+priv const SCOPE_VAR: u32 = SCOPE_TOP | SCOPE_FUNCTION | SCOPE_CLASS_STATIC_BLOCK
+priv const SCOPE_THIS_BOUNDARY: u32 = SCOPE_VAR | SCOPE_CLASS_FIELD
+
+@derive(Copy)
+priv struct Scope {
+  id: u32
+  flags: u32
+  /// The first name declared with `let` or the like, by which a simple catch parameter is known.
+  first: u32 = ATOM_EMPTY
+}
+
+@derive(Copy, Eq)
+priv enum Binding {
+  None
+  Var
+  Lexical
+  Function
+  SimpleCatch
+  Type
+  Interface
+  Enum
+  /// A namespace or the like, which may be declared many times.
+  Ambient
+  /// Checked as a name, but declared elsewhere.
+  Outside
+}
+
+priv const BOUND_VAR: u8 = 1
+priv const BOUND_LEXICAL: u8 = 2
+priv const BOUND_FUNCTION: u8 = 4
+priv const BOUND_TYPE: u8 = 8
+priv const BOUND_ENUM: u8 = 16
+priv const BOUND_AMBIENT: u8 = 32
+
+@derive(Copy)
+priv struct Undo {
+  key: u64
+  bits: u8
+}
+
+priv fn function_flags(asynchronous: bool, generator: bool) -> u32 {
+  SCOPE_FUNCTION | (if asynchronous { SCOPE_ASYNC } else { 0 }) | (if generator { SCOPE_GENERATOR } else { 0 })
+}
+
+priv fn enter_scope(mut p: Parser, flags: u32) {
+  p.scope_count += 1
+  p.scopes.push(Scope { id: p.scope_count, flags })
+}
+
+priv fn exit_scope(mut p: Parser) { p.scopes.truncate(p.scopes.len() - 1) }
+
+priv fn enter_namespace(mut p: Parser) { enter_scope(mut p, SCOPE_NAMESPACE | SCOPE_CLASS_STATIC_BLOCK) }
+
+priv fn current_scope(p: Parser) -> Scope { p.scopes[p.scopes.len() - 1] }
+
+/// The flags of the innermost function, class part or program.
+priv fn hoist_scope(p: Parser) -> u32 {
+  let i = p.scopes.len() - 1
+  while p.scopes[i].flags & SCOPE_THIS_BOUNDARY == 0 { i -= 1 }
+  p.scopes[i].flags
+}
+
+/// The same, passing over arrow functions.
+priv fn this_scope(p: Parser) -> u32 {
+  let i = p.scopes.len() - 1
+  while p.scopes[i].flags & SCOPE_THIS_BOUNDARY == 0 || p.scopes[i].flags & SCOPE_ARROW_FUNCTION != 0 { i -= 1 }
+  p.scopes[i].flags
+}
+
+priv fn in_function(p: Parser) -> bool { hoist_scope(p) & SCOPE_FUNCTION != 0 }
+
+priv fn in_generator(p: Parser) -> bool { hoist_scope(p) & SCOPE_GENERATOR != 0 }
+
+priv fn in_async(p: Parser) -> bool { hoist_scope(p) & SCOPE_ASYNC != 0 }
+
+priv fn in_static_block(p: Parser) -> bool { hoist_scope(p) & SCOPE_CLASS_STATIC_BLOCK != 0 }
+
+priv fn can_await(p: Parser) -> bool {
+  let i = p.scopes.len()
+  while i > 0 {
+    i -= 1
+    let flags = p.scopes[i].flags
+    if flags & (SCOPE_CLASS_STATIC_BLOCK | SCOPE_CLASS_FIELD) != 0 { return false }
+    if flags & SCOPE_FUNCTION != 0 { return flags & SCOPE_ASYNC != 0 }
+  }
+  p.module
+}
+
+priv fn allows_new_target(p: Parser) -> bool {
+  p.scopes.any { scope =>
+    scope.flags & (SCOPE_CLASS_STATIC_BLOCK | SCOPE_CLASS_FIELD) != 0 || scope.flags & SCOPE_FUNCTION != 0 && scope.flags & SCOPE_ARROW_FUNCTION == 0
+  }
+}
+
+priv fn functions_are_vars(p: Parser, scope: Scope) -> bool {
+  scope.flags & SCOPE_FUNCTION != 0 || !p.module && scope.flags & SCOPE_TOP != 0
+}
+
+priv fn bound(p: Parser, scope: u32, atom: u32) -> u8 { p.bindings.lookup((scope.to_u64() << 32) | atom.to_u64()) ?? 0 }
+
+priv fn bind(mut p: Parser, scope: u32, atom: u32, bits: u8) {
+  let key = (scope.to_u64() << 32) | atom.to_u64()
+  let before = p.bindings.lookup(key) ?? 0
+  if before & bits == bits { return }
+  if p.trying > 0 { p.undo.push(Undo { key, bits: before }) }
+  p.bindings.insert(key, before | bits)
+}
+
+priv fn declare_name(mut p: Parser, atom: u32, binding: Binding, start: u32) fails { Bail } {
+  let index = p.scopes.len() - 1
+  let scope = p.scopes[index]
+  let bits = bound(p, scope.id, atom)
+  let redeclared = false
+  match binding {
+    .None | .Outside => {}
+    .Ambient => bind(mut p, scope.id, atom, BOUND_AMBIENT)
+    .Interface => bind(mut p, scope.id, atom, BOUND_TYPE)
+    .Type => {
+      if bits & BOUND_TYPE != 0 {
+        let name = atom_text(p, atom)
+        fail raise(mut p, start, "type '$name' has already been declared.")
+      }
+      bind(mut p, scope.id, atom, BOUND_TYPE)
+    }
+    .Lexical | .Enum => {
+      if binding == .Enum && bits & BOUND_ENUM != 0 { return }
+      redeclared = bits & (BOUND_LEXICAL | BOUND_FUNCTION | BOUND_VAR) != 0
+      if scope.first == ATOM_EMPTY { p.scopes[index].first = atom }
+      bind(mut p, scope.id, atom, if binding == .Enum { BOUND_LEXICAL | BOUND_ENUM } else { BOUND_LEXICAL })
+    }
+    .SimpleCatch => {
+      if scope.first == ATOM_EMPTY { p.scopes[index].first = atom }
+      bind(mut p, scope.id, atom, BOUND_LEXICAL)
+    }
+    .Function => {
+      redeclared = bits & BOUND_LEXICAL != 0 || !functions_are_vars(p, scope) && bits & BOUND_VAR != 0
+      bind(mut p, scope.id, atom, BOUND_FUNCTION)
+    }
+    .Var => {
+      let i = p.scopes.len()
+      while i > 0 {
+        i -= 1
+        let scope = p.scopes[i]
+        let bits = bound(p, scope.id, atom)
+        if bits & BOUND_LEXICAL != 0 && !(scope.flags & SCOPE_SIMPLE_CATCH != 0 && scope.first == atom)
+          || !functions_are_vars(p, scope) && bits & BOUND_FUNCTION != 0 {
+          redeclared = true
+          break
+        }
+        bind(mut p, scope.id, atom, BOUND_VAR)
+        if scope.flags & SCOPE_VAR != 0 { break }
+      }
+    }
+  }
+  if redeclared {
+    let name = atom_text(p, atom)
+    fail raise(mut p, start, "Identifier '$name' has already been declared")
+  }
+}
+
+// Exports
+
+/// Notes an export of a name that is not declared yet.
+priv fn check_local_export(mut p: Parser, id: u32) {
+  let node = node_at(p, id)
+  if p.typescript {
+    for scope in p.scopes {
+      if bound(p, scope.id, node.a) & (BOUND_TYPE | BOUND_AMBIENT) != 0 { return }
+    }
+  }
+  if bound(p, p.scopes[0].id, node.a) & (BOUND_LEXICAL | BOUND_VAR) != 0 { return }
+  for missing in mut p.missing_exports {
+    if missing.atom == node.a {
+      missing.start = node.span.start
+      return
+    }
+  }
+  p.missing_exports.push(NameUse { atom: node.a, start: node.span.start })
+}
+
+priv fn check_missing_exports(mut p: Parser) fails { Bail } {
+  let top = p.scopes[0].id
+  for i in 0..p.missing_exports.len() {
+    let missing = p.missing_exports[i]
+    if bound(p, top, missing.atom) & (BOUND_LEXICAL | BOUND_VAR | BOUND_TYPE | BOUND_AMBIENT) != 0 { continue }
+    let name = atom_text(p, missing.atom)
+    fail raise(mut p, missing.start, "Export '$name' is not defined")
+  }
+}
+
+// Private names
+
+@derive(Copy)
+priv struct ClassNames {
+  declared: u32
+  used: u32
+}
+
+@derive(Copy, Eq)
+priv enum PrivateKind { Other, Getter, Setter, StaticGetter, StaticSetter }
+
+@derive(Copy)
+priv struct PrivateName {
+  atom: u32
+  kind: PrivateKind
+}
+
+priv fn enter_class_body(mut p: Parser) {
+  p.classes.push(ClassNames { declared: p.private_names.len().to_u32(), used: p.private_uses.len().to_u32() })
+}
+
+/// Checks the uses in the class. One it doesn't declare is left to the class around it.
+priv fn exit_class_body(mut p: Parser) fails { Bail } {
+  let class = p.classes[p.classes.len() - 1]
+  p.classes.truncate(p.classes.len() - 1)
+  let kept = class.used.to_u64()
+  for i in class.used.to_u64()..p.private_uses.len() {
+    let use = p.private_uses[i]
+    if declares_private_name(p, class, use.atom) { continue }
+    if p.classes.is_empty() {
+      let name = atom_text(p, use.atom)
+      fail raise(mut p, use.start, "Private field '#$name' must be declared in an enclosing class")
+    }
+    p.private_uses[kept] = use
+    kept += 1
+  }
+  p.private_uses.truncate(kept)
+  p.private_names.truncate(class.declared.to_u64())
+}
+
+priv fn declares_private_name(p: Parser, class: ClassNames, atom: u32) -> bool {
+  p.private_names.view_of()[class.declared.to_u64()..].any { name => name.atom == atom }
+}
+
+/// Declares a private name in the class being parsed, and says whether it clashes with an earlier one.
+priv fn declare_private_name(mut p: Parser, atom: u32, kind: PrivateKind) -> bool {
+  for i in p.classes[p.classes.len() - 1].declared.to_u64()..p.private_names.len() {
+    let known = p.private_names[i]
+    if known.atom != atom { continue }
+    let pair = match known.kind {
+      .Getter => kind == .Setter
+      .Setter => kind == .Getter
+      .StaticGetter => kind == .StaticSetter
+      .StaticSetter => kind == .StaticGetter
+      .Other => false
+    }
+    if pair { p.private_names[i].kind = .Other }
+    return !pair
+  }
+  p.private_names.push(PrivateName { atom, kind })
+  false
+}
+
+// Reserved words
+
+priv fn is_reserved_strict(atom: u32) -> bool {
+  match atom {
+    ATOM_IMPLEMENTS | ATOM_INTERFACE | ATOM_LET | ATOM_PACKAGE | ATOM_PRIVATE | ATOM_PROTECTED | ATOM_PUBLIC | ATOM_STATIC | ATOM_YIELD => true
+    _ => false
+  }
+}
+
+/// Whether a name can't be used here, in strict code or not.
+priv fn is_reserved(p: Parser, atom: u32) -> bool {
+  atom == ATOM_ENUM || atom == ATOM_AWAIT && p.module || p.state.strict && is_reserved_strict(atom)
+}
+
+/// Whether a name can't be bound or assigned to in strict code.
+priv fn is_reserved_binding(p: Parser, atom: u32) -> bool {
+  atom == ATOM_EVAL || atom == ATOM_ARGUMENTS || is_reserved(p, atom)
+}
+
+/// Refuses a name that can't be used as one here.
+priv fn check_unreserved(mut p: Parser, atom: u32, start: u32) fails { Bail } {
+  if atom == ATOM_YIELD && in_generator(p) { fail raise(mut p, start, "Cannot use 'yield' as identifier inside a generator") }
+  if atom == ATOM_AWAIT && in_async(p) { fail raise(mut p, start, "Cannot use 'await' as identifier inside an async function") }
+  if atom == ATOM_ARGUMENTS && this_scope(p) & SCOPE_VAR == 0 { fail raise(mut p, start, "Cannot use 'arguments' in class field initializer") }
+  if (atom == ATOM_ARGUMENTS || atom == ATOM_AWAIT) && in_static_block(p) {
+    let name = atom_text(p, atom)
+    fail raise(mut p, start, "Cannot use $name in class static initialization block")
+  }
+  if atom >= ATOM_BREAK && atom <= ATOM_WITH && atom != ATOM_ENUM {
+    let name = atom_text(p, atom)
+    fail raise(mut p, start, "Unexpected keyword '$name'")
+  }
+  if is_reserved(p, atom) {
+    if atom == ATOM_AWAIT { fail raise(mut p, start, "Cannot use keyword 'await' outside an async function") }
+    let name = atom_text(p, atom)
+    fail raise(mut p, start, "The keyword '$name' is reserved")
+  }
+}

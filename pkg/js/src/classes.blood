@@ -1,189 +1,418 @@
 namespace runes.js
 
-priv const PRIVATE_OTHER: u8 = 1
-priv const PRIVATE_GET: u8 = 2
-priv const PRIVATE_SET: u8 = 4
-priv const PRIVATE_STATIC: u8 = 8
+/// What a class stands for, which decides whether it needs a name.
+@derive(Copy, Eq)
+priv enum ClassPlace { Expression, Statement, Default }
 
-priv fn parse_private_name(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  let span = Span { start: token.start, end: token.end }
-  advance(mut p)?
-  let count = p.private_scopes.len()
-  if count == 0 {
-    report_undeclared_private(mut p, token.atom, span)
-  } else {
-    p.private_scopes[count - 1].used.push(NameUse { atom: token.atom, span })
+/// Reads a class from its `class` word on.
+priv fn parse_class(mut p: Parser, start: u32, place: ClassPlace, marks: Marks) -> u32 fails { Bail } {
+  let start = start
+  let fact = Fact { marks }
+  let abstract_class = p.state.abstract_class
+  p.state.abstract_class = marks.has(.Abstract)
+  next(mut p)?
+  if p.typescript { take_decorators(mut p, mut start, mut fact) }
+  let was_strict = p.state.strict
+  p.state.strict = true
+  let a = NONE
+  let unnamed = p.typescript && place == .Expression && at_name(p, ATOM_IMPLEMENTS)
+  if at(p, .Name) && !unnamed {
+    a = parse_ident(mut p, false)?
+    if place != .Expression { check_simple(mut p, a, .Lexical, false)? }
+  } else if place == .Statement {
+    fail unexpected(mut p)
   }
-  push_node(mut p, Node { kind: .PrivateName, span, a: token.atom })
-}
-
-priv fn report_undeclared_private(mut p: Parser, atom: u32, span: Span) {
-  let name = std.text.from_utf8_lossy(p.atoms.text(atom))
-  report(mut p, span.start, span.end, "private name `#$name` is not declared")
-}
-
-priv fn declare_private(mut p: Parser, key: Node, op: Op, static_: bool) {
-  let index = p.private_scopes.len() - 1
-  let previous = p.private_scopes[index].declared.get(key.a) ?? 0
-  let kind = match op {
-    .Get => PRIVATE_GET
-    .Set => PRIVATE_SET
-    _ => PRIVATE_OTHER
+  if p.typescript && !unnamed && at_less(p) { fact.type_parameters = parse_type_parameters(mut p, .Class)? }
+  let b = NONE
+  if eat(mut p, .Extends)? {
+    let none = Doubts.none()
+    b = parse_subscripts_of_atom(mut p, mut none, .No)?
   }
-  let placement: u8 = if static_ { PRIVATE_STATIC } else { 0 }
-  let pair = previous == (PRIVATE_GET | placement) && kind == PRIVATE_SET || previous == (PRIVATE_SET | placement) && kind == PRIVATE_GET
-  if previous != 0 && !pair {
-    let name = std.text.from_utf8_lossy(p.atoms.text(key.a))
-    report(mut p, key.span.start, key.span.end, "private name `#$name` has already been declared")
+  if p.typescript {
+    if b != NONE && (at_less(p) || at(p, .BitShift)) { fact.type_arguments = parse_type_arguments_in_expression(mut p)? }
+    if eat_name(mut p, ATOM_IMPLEMENTS)? { fact.heritage = parse_heritage(mut p, "implements")? }
   }
-  if key.a == ATOM_CONSTRUCTOR {
-    report(mut p, key.span.start, key.span.end, "`#constructor` is not a valid private name")
-  }
-  p.private_scopes[index].declared.insert(key.a, previous | kind | placement)
-}
-
-priv fn resolve_private_names(mut p: Parser) {
-  let scope = p.private_scopes.pop() ?? PrivateScope { declared: Map.new(), used: [] }
-  let count = p.private_scopes.len()
-  for name in scope.used {
-    if scope.declared.contains(name.atom) { continue }
-    if count == 0 {
-      report_undeclared_private(mut p, name.atom, name.span)
-    } else {
-      p.private_scopes[count - 1].used.push(name)
-    }
-  }
-}
-
-priv fn parse_class(mut p: Parser, start: u32, kind: NodeKind, optional: bool) -> u32 fails { Bail } {
-  let strict = p.context.strict
-  p.context.strict = true
-  advance(mut p)?
-  let a = if at(p, .Identifier) {
-    let id = parse_binding_identifier(mut p)?
-    check_binding_name(mut p, id)
-    if kind == .ClassDeclaration {
-      let name = node_at(p, id)
-      declare(mut p, name.a, .Lexical, name.span)
-    }
-    id
-  } else {
-    if kind == .ClassDeclaration && !optional {
-      unexpected(mut p)
-      fail Bail {}
-    }
-    NONE
-  }
-  let b = if eat(mut p, .Extends)? {
-    let base = p.token.start
-    p.arrow_at = NO_POSITION
-    let saved = p.cover
-    p.cover = Cover {}
-    let heritage = parse_primary(mut p)?
-    let heritage = parse_subscripts(mut p, base, heritage, false)?
-    settle(mut p)
-    p.cover = saved
-    heritage
-  } else {
-    NONE
-  }
-  p.private_scopes.push(PrivateScope { declared: Map.new(), used: [] })
-  let c = parse_class_body(mut p, b != NONE)?
-  resolve_private_names(mut p)
-  p.context.strict = strict
+  let c = parse_class_body(mut p, b != NONE, was_strict)?
+  p.state.abstract_class = abstract_class
   let span = since(p, start)
-  push_node(mut p, Node { kind, flags: FLAG_STRICT, span, a, b, c })
+  let kind: NodeKind = if place == .Expression { .ClassExpression } else { .ClassDeclaration }
+  push_with(mut p, Node { kind, flags: FLAG_STRICT, span, a, b, c }, fact)
 }
 
-priv fn parse_class_body(mut p: Parser, derived: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  expect(mut p, .LeftBrace)?
+priv fn parse_class_body(mut p: Parser, derived: bool, was_strict: bool) -> u32 fails { Bail } {
+  enter_class_body(mut p)
+  let start = p.state.token.start
   let mark = p.pending.len()
   let constructor = false
+  expect(mut p, .LeftBrace)?
   while !at(p, .RightBrace) {
-    if eat(mut p, .Semicolon)? { continue }
-    let id = parse_class_member(mut p, derived)?
-    p.pending.push(id)
-    if node_at(p, id).op == .Constructor {
-      if constructor { report_node(mut p, id, "class cannot have more than one constructor") }
-      constructor = true
+    let decorators = if p.typescript && at(p, .At) { parse_member_decorators(mut p)? } else { 0 }
+    if at(p, .RightBrace) {
+      if decorators == 0 { break }
+      // This error stands at the token after the class.
+      p.state.strict = was_strict
+      next(mut p)?
+      fail raise(mut p, p.state.token.start, "Decorators must be attached to a class element.")
     }
+    if at(p, .Semicolon) {
+      if decorators != 0 { fail raise(mut p, p.state.token.start, CRASH.clone()) }
+      next(mut p)?
+      continue
+    }
+    let id = if p.typescript { ts_parse_class_member(mut p, derived)? } else { parse_class_member(mut p, derived)? }
+    p.pending.push(id)
+    if decorators != 0 { decorate_member(mut p, id, decorators) }
+    check_member(mut p, id, mut constructor)?
   }
-  advance(mut p)?
+  p.state.strict = was_strict
+  next(mut p)?
   let a = take_list(mut p, mark)
   let span = since(p, start)
-  push_node(mut p, Node { kind: .ClassBody, span, a })
+  let id = push_node(mut p, Node { kind: .ClassBody, span, a })
+  exit_class_body(mut p)?
+  id
+}
+
+/// Refuses a second constructor, and a private name that is there already.
+priv fn check_member(mut p: Parser, id: u32, mut constructor: bool) fails { Bail } {
+  let node = node_at(p, id)
+  if !(node.kind is .Method | .Field) { return }
+  let bodiless = node.b != NONE && node_at(p, node.b).kind == .DeclareMethod
+  if bodiless { return }
+  if node.op == .Constructor {
+    if constructor { fail raise(mut p, node.span.start, "Duplicate constructor in the same class") }
+    constructor = true
+    if fact_of(p, id).decorators != 0 {
+      fail raise(mut p, node.span.start, "Decorators can't be used with a constructor. Did you mean '@dec class { ... }'?")
+    }
+    return
+  }
+  let key = node_at(p, node.a)
+  if key.kind != .PrivateName { return }
+  let static_ = node.has(FLAG_STATIC)
+  let kind: PrivateKind = match node.op {
+    .Get => if static_ { .StaticGetter } else { .Getter }
+    .Set => if static_ { .StaticSetter } else { .Setter }
+    _ => .Other
+  }
+  if declare_private_name(mut p, key.a, kind) {
+    let name = atom_text(p, key.a)
+    fail raise(mut p, key.span.start, "Identifier '#$name' has already been declared")
+  }
+}
+
+priv fn starts_member_name(p: Parser) -> bool {
+  p.state.token.kind is .Name | .PrivateId | .Number | .String | .LeftBracket || p.state.token.kind.is_keyword()
+    || p.typescript && p.state.token.kind.is_identifier()
+}
+
+/// The words in front of the name of a class member, and the name.
+@derive(Copy)
+priv struct Member {
+  kind: Op = Op.Method
+  method: MethodKind = MethodKind { in_class: true }
+  name: PropertyName = PropertyName { id: NONE, computed: false }
 }
 
 priv fn parse_class_member(mut p: Parser, derived: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  let static_ = at_name(p, ATOM_STATIC) && match peek(mut p).kind {
-    .LeftParen | .Equal | .Semicolon | .RightBrace | .End => false
-    _ => true
+  let start = p.state.token.start
+  let word = NONE
+  let static_ = false
+  if eat_name(mut p, ATOM_STATIC)? {
+    if eat(mut p, .LeftBrace)? { return parse_static_block(mut p, start)? }
+    static_ = starts_member_name(p) || at(p, .Star)
+    if !static_ { word = ATOM_STATIC }
   }
-  if static_ {
-    advance(mut p)?
-    if at(p, .LeftBrace) { return parse_static_block(mut p, start)? }
-  }
-  let modifiers = parse_modifiers(mut p, true)?
-  let token = p.token
-  let private = token.kind == .PrivateName
-  let a = if private { parse_private_key(mut p)? } else { parse_property_key(mut p)? }
-  let computed = token.kind == .LeftBracket
-  let method = modifiers.op != .Init || modifiers.asynchronous || modifiers.generator || at(p, .LeftParen)
-  let key = node_at(p, a)
-  let name = if computed || private { ATOM_EMPTY } else { key_atom(p, a) }
-  if private { declare_private(mut p, key, if method { modifiers.op } else { .Init }, static_) }
-  let flags = (if static_ { FLAG_STATIC } else { 0 }) | (if computed { FLAG_COMPUTED } else { 0 })
-  if static_ && name == ATOM_PROTOTYPE { report_node(mut p, a, "static member cannot be named `prototype`") }
-  if !method {
-    if name == ATOM_CONSTRUCTOR { report_node(mut p, a, "field cannot be named `constructor`") }
-    return parse_field(mut p, start, flags, a)?
-  }
-  let constructor = !static_ && name == ATOM_CONSTRUCTOR
-  if constructor && (modifiers.op != .Init || modifiers.asynchronous || modifiers.generator) {
-    report_node(mut p, a, "constructor cannot be an accessor, a generator or async")
-  }
-  let b = parse_method(mut p, modifiers, constructor, derived)?
-  let op = if constructor { Op.Constructor } else if modifiers.op == .Init { Op.Method } else { modifiers.op }
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Method, op, flags, span, a, b })
-}
-
-priv fn parse_private_key(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  advance(mut p)?
-  push_node(mut p, Node { kind: .PrivateName, span: Span { start: token.start, end: token.end }, a: token.atom })
-}
-
-priv fn parse_field(mut p: Parser, start: u32, flags: u16, a: u32) -> u32 fails { Bail } {
-  let b = if at(p, .Equal) {
-    let context = Context { new_target: true, super_property: true, field_initializer: true, ..initializer_context(p) }
-    let frame = enter_function(mut p, context)
-    advance(mut p)?
-    let value = parse_assign(mut p, false)?
-    leave_function(mut p, frame)
-    value
+  let member = parse_member_name(mut p, word)?
+  let flags = (if static_ { FLAG_STATIC } else { 0 }) | (if member.name.computed { FLAG_COMPUTED } else { 0 })
+  let node = Node { kind: .Field, flags, span: Span { start, end: start }, a: member.name.id }
+  if at(p, .LeftParen) || member.kind != .Method || member.method.generator || member.method.asynchronous {
+    node.kind = .Method
+    parse_class_method(mut p, mut node, member, derived)?
   } else {
-    NONE
+    parse_class_field(mut p, mut node)?
+  }
+  node.span = since(p, start)
+  push_node(mut p, node)
+}
+
+/// Reads `async`, `*`, `get` and `set` and the name. Any of the words may be the name itself, as may
+/// `static`, which is then already behind us and given as `word`.
+priv fn parse_member_name(mut p: Parser, word: u32) -> Member fails { Bail } {
+  let word = word
+  let member = Member {}
+  if word == NONE && eat_name(mut p, ATOM_ASYNC)? {
+    member.method.asynchronous = (starts_member_name(p) || at(p, .Star)) && !can_insert_semicolon(p)
+    if !member.method.asynchronous { word = ATOM_ASYNC }
+  }
+  if word == NONE { member.method.generator = eat(mut p, .Star)? }
+  if word == NONE && !member.method.asynchronous && !member.method.generator && (at_name(p, ATOM_GET) || at_name(p, ATOM_SET)) {
+    let atom = p.state.token.atom
+    next(mut p)?
+    if starts_member_name(p) { member.kind = if atom == ATOM_GET { .Get } else { .Set } } else { word = atom }
+  }
+  if word != NONE {
+    let span = Span { start: p.state.last_start, end: p.state.last_end }
+    member.name.id = push_node(mut p, Node { kind: .Identifier, span, a: word })
+  } else if at(p, .PrivateId) {
+    if p.state.token.atom == ATOM_CONSTRUCTOR { fail raise(mut p, p.state.token.start, "Classes can't have an element named '#constructor'") }
+    member.name.id = parse_private_name(mut p)?
+  } else {
+    member.name = parse_property_name(mut p)?
+  }
+  member
+}
+
+/// Whether the name is this one, as a word or as a string.
+priv fn is_member_named(p: Parser, node: Node, atom: u32) -> bool {
+  let key = node_at(p, node.a)
+  !node.has(FLAG_COMPUTED) && (key.kind == .Identifier || key.kind == .String) && key.a == atom
+}
+
+priv fn parse_class_method(mut p: Parser, mut node: Node, member: Member, derived: bool) fails { Bail } {
+  let key_start = node_at(p, node.a).span.start
+  let method = member.method
+  node.op = member.kind
+  if !node.has(FLAG_STATIC) && is_member_named(p, node, ATOM_CONSTRUCTOR) {
+    if node.op != .Method { fail raise(mut p, key_start, "Constructor can't have get/set modifier") }
+    node.op = .Constructor
+    method.direct_super = derived
+    if method.generator { fail raise(mut p, key_start, "Constructor can't be a generator") }
+    if method.asynchronous { fail raise(mut p, key_start, "Constructor can't be an async method") }
+  } else if node.has(FLAG_STATIC) && is_member_named(p, node, ATOM_PROTOTYPE) {
+    fail raise(mut p, key_start, "Classes may not have a static property named prototype")
+  }
+  node.b = parse_method(mut p, method)?
+  if method.bodiless && node_at(p, node.b).c != NONE {
+    let name = member_text(p, node)
+    fail raise(mut p, node.span.start, "Method '$name' cannot have an implementation because it is marked abstract.")
+  }
+  check_accessor(mut p, node.op, node.b, false)?
+}
+
+priv fn parse_class_field(mut p: Parser, mut node: Node) fails { Bail } {
+  let key_start = node_at(p, node.a).span.start
+  if is_member_named(p, node, ATOM_CONSTRUCTOR) { fail raise(mut p, key_start, "Classes can't have a field named 'constructor'") }
+  if node.has(FLAG_STATIC) && is_member_named(p, node, ATOM_PROTOTYPE) {
+    fail raise(mut p, key_start, "Classes can't have a static field named 'prototype'")
+  }
+  if eat(mut p, .Equal)? {
+    enter_scope(mut p, SCOPE_CLASS_FIELD | SCOPE_SUPER)
+    node.b = parse_assign(mut p, .No)?
+    exit_scope(mut p)
   }
   semicolon(mut p)?
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Field, flags, span, a, b })
 }
 
-priv fn initializer_context(p: Parser) -> Context { Context { strict: true, module: p.context.module } }
-
+/// Reads a static block whose opening brace is behind us.
 priv fn parse_static_block(mut p: Parser, start: u32) -> u32 fails { Bail } {
-  advance(mut p)?
-  let context = Context { new_target: true, super_property: true, static_block: true, field_initializer: true, ..initializer_context(p) }
-  let frame = enter_function(mut p, context)
-  let mark = p.pending.len()
-  parse_statement_list(mut p)
-  leave_function(mut p, frame)
-  expect(mut p, .RightBrace)?
-  let a = take_list(mut p, mark)
+  let label_base = p.state.label_base
+  p.state.label_base = p.labels.len().to_u32()
+  enter_scope(mut p, SCOPE_CLASS_STATIC_BLOCK | SCOPE_SUPER)
+  let a = parse_statement_list(mut p, false)?
+  next(mut p)?
+  exit_scope(mut p)
+  p.state.label_base = label_base
   let span = since(p, start)
   push_node(mut p, Node { kind: .StaticBlock, span, a })
+}
+
+// TypeScript
+
+priv fn ts_parse_class_member(mut p: Parser, derived: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let fact = Fact {}
+  parse_modifiers(mut p, .Member, mut fact.marks)?
+  let ambient = p.state.ambient
+  if fact.marks.has(.Declare) { p.state.ambient = true }
+  let id = parse_modified_member(mut p, start, mut fact, derived)?
+  p.state.ambient = ambient
+  id
+}
+
+priv fn parse_modified_member(mut p: Parser, start: u32, mut fact: Fact, derived: bool) -> u32 fails { Bail } {
+  let marks = fact.marks
+  if at_static_block(p) {
+    next(mut p)?
+    next(mut p)?
+    if marks != (Marks {}) { fail raise(mut p, p.state.token.start, "Static class blocks cannot have any modifier.") }
+    return parse_static_block(mut p, start)?
+  }
+  let access = marks.access().text()
+  let index = parse_index_signature(mut p, start, marks)?
+  if index != NONE {
+    if marks.has(.Abstract) { fail raise(mut p, start, "Index signatures cannot have the 'abstract' modifier.") }
+    if !access.is_empty() { fail raise(mut p, start, "Index signatures cannot have an accessibility modifier ('$access').") }
+    if marks.has(.Declare) { fail raise(mut p, start, "Index signatures cannot have the 'declare' modifier.") }
+    if marks.has(.Override) { fail raise(mut p, start, "'override' modifier cannot appear on an index signature.") }
+    return index
+  }
+  if marks.has(.Abstract) && !p.state.abstract_class { fail raise(mut p, start, "Abstract methods can only appear within an abstract class.") }
+  if marks.has(.Override) && !derived {
+    fail raise(mut p, start, "This member cannot have an 'override' modifier because its containing class does not extend another class.")
+  }
+  let static_ = marks.has(.Static)
+  let member = parse_member_name(mut p, if static_ && !starts_member_name(p) && !at(p, .Star) { ATOM_STATIC } else { NONE })?
+  if eat(mut p, .Question)? { fact.marks.add(.Optional) }
+  if at(p, .LeftParen) {
+    if marks.has(.Readonly) { fail raise(mut p, start, "Class methods cannot have the 'readonly' modifier.") }
+    if marks.has(.Declare) { fail raise(mut p, start, "Class methods cannot have the 'declare' modifier.") }
+  }
+  let flags = (if static_ { FLAG_STATIC } else { 0 }) | (if member.name.computed { FLAG_COMPUTED } else { 0 })
+  let node = Node { kind: .Field, flags, span: Span { start, end: start }, a: member.name.id }
+  let private = node_at(p, node.a).kind == .PrivateName
+  if at(p, .LeftParen) || at(p, .Relational) || member.kind != .Method || member.method.generator || member.method.asynchronous {
+    node.kind = .Method
+    ts_parse_class_method(mut p, mut node, mut fact, member, derived, private)?
+  } else {
+    ts_parse_class_field(mut p, node, mut fact, private)?
+    parse_class_field(mut p, mut node)?
+  }
+  node.span = since(p, start)
+  push_with(mut p, node, fact)
+}
+
+priv fn ts_parse_class_method(mut p: Parser, mut node: Node, mut fact: Fact, member: Member, derived: bool, private: bool) fails { Bail } {
+  let start = node.span.start
+  let named_constructor = !node.has(FLAG_STATIC) && is_member_named(p, node, ATOM_CONSTRUCTOR)
+  if named_constructor && member.kind != .Method { fail raise(mut p, node_at(p, node.a).span.start, "Constructor can't have get/set modifier") }
+  if at_less(p) { fact.type_parameters = parse_type_parameters(mut p, .Constant)? }
+  let access = fact.marks.access().text()
+  if private {
+    if !access.is_empty() { fail raise(mut p, start, "Private methods cannot have an accessibility modifier ('$access').") }
+  } else if named_constructor && fact.type_parameters != NONE {
+    fail raise(mut p, node_at(p, fact.type_parameters).span.start, "Type parameters cannot appear on a constructor declaration.")
+  }
+  if fact.marks.has(.Declare) && member.kind != .Method {
+    let word = if member.kind == .Get { "get" } else { "set" }
+    fail raise(mut p, start, "'declare' is not allowed in ${word}ters.")
+  }
+  let member = member
+  member.method.bodiless = fact.marks.has(.Abstract)
+  parse_class_method(mut p, mut node, member, derived)?
+}
+
+/// Reads the type of a field and what else stands between its name and its value.
+priv fn ts_parse_class_field(mut p: Parser, node: Node, mut fact: Fact, private: bool) fails { Bail } {
+  let start = node.span.start
+  let marks = fact.marks
+  if private {
+    if marks.has(.Abstract) { fail raise(mut p, start, "Private elements cannot have the 'abstract' modifier.") }
+    let access = marks.access().text()
+    if !access.is_empty() { fail raise(mut p, start, "Private elements cannot have an accessibility modifier ('$access').") }
+  }
+  if !marks.has(.Optional) {
+    if at(p, .Prefix) && p.state.token.op == .Not {
+      next(mut p)?
+      fact.marks.add(.Definite)
+    } else if eat(mut p, .Question)? {
+      fact.marks.add(.Optional)
+    }
+  }
+  if at(p, .Colon) { fact.annotation = parse_type_annotation(mut p, true)? }
+  if private || !at(p, .Equal) { return }
+  if p.state.ambient && !(marks.has(.Readonly) && fact.annotation == NONE) {
+    fail raise(mut p, p.state.token.start, "Initializers are not allowed in ambient contexts.")
+  }
+  if marks.has(.Abstract) {
+    let name = member_text(p, node)
+    fail raise(mut p, p.state.token.start, "Property '$name' cannot have an initializer because it is marked abstract.")
+  }
+}
+
+/// How errors call a member: by its name, or by its source in brackets.
+priv fn member_text(p: Parser, node: Node) -> str {
+  let key = node_at(p, node.a)
+  if key.kind == .Identifier && !node.has(FLAG_COMPUTED) { return atom_text(p, key.a) }
+  let text = std.text.from_utf8_lossy(p.source.view_of()[key.span.start.to_u64()..key.span.end.to_u64()])
+  "[$text]"
+}
+
+// Decorators
+
+/// Reads the decorators in front of a class, and keeps them until the class takes them.
+priv fn parse_decorators(mut p: Parser, exports: bool) fails { Bail } {
+  while at(p, .At) {
+    let id = parse_decorator(mut p)?
+    p.decorators.push(id)
+  }
+  if at(p, .Export) {
+    if !exports { fail unexpected(mut p) }
+  } else if !at(p, .Class) && !starts_abstract_class(mut p)? && !starts_declared_class(p) {
+    fail raise(mut p, p.state.token.start, "Leading decorators must be attached to a class declaration.")
+  }
+}
+
+/// Reads the decorators in front of a class member as a list.
+priv fn parse_member_decorators(mut p: Parser) -> u32 fails { Bail } {
+  let mark = p.pending.len()
+  while at(p, .At) {
+    let id = parse_decorator(mut p)?
+    p.pending.push(id)
+  }
+  take_list(mut p, mark)
+}
+
+/// Gives a class the decorators that wait for it. The class then starts where they do.
+priv fn take_decorators(mut p: Parser, mut start: u32, mut fact: Fact) {
+  let base = p.decorator_base
+  if p.decorators.len() == base { return }
+  start = node_at(p, p.decorators[base]).span.start
+  let mark = p.pending.len()
+  for i in base..p.decorators.len() { p.pending.push(p.decorators[i]) }
+  p.decorators.truncate(base)
+  fact.decorators = take_list(mut p, mark)
+}
+
+priv fn decorate_member(mut p: Parser, id: u32, decorators: u32) {
+  let fact = fact_of(p, id)
+  fact.decorators = decorators
+  set_fact(mut p, id, fact)
+  p.nodes[id.to_u64()].span.start = node_at(p, list_item(p, decorators, 0)).span.start
+}
+
+priv fn parse_decorator(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let base = p.decorator_base
+  p.decorator_base = p.decorators.len()
+  let inner = p.state.token.start
+  let a = if eat(mut p, .LeftParen)? {
+    let id = parse_expression(mut p)?
+    expect(mut p, .RightParen)?
+    if p.preserve_parens {
+      let span = since(p, inner)
+      id = push_node(mut p, Node { kind: .Parenthesized, span, a: id })
+    }
+    id
+  } else {
+    let id = parse_ident(mut p, false)?
+    while eat(mut p, .Dot)? {
+      let b = parse_ident(mut p, true)?
+      let span = since(p, inner)
+      id = push_node(mut p, Node { kind: .Member, span, a: id, b, c: NEVER_OPTIONAL })
+    }
+    id
+  }
+  a = parse_decorator_arguments(mut p, a)?
+  p.decorators.truncate(p.decorator_base)
+  p.decorator_base = base
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Decorator, span, a })
+}
+
+priv fn parse_decorator_arguments(mut p: Parser, a: u32) -> u32 fails { Bail } {
+  let start = node_at(p, a).span.start
+  let type_arguments = if at_less(p) || at(p, .BitShift) { parse_type_arguments_in_expression(mut p)? } else { NONE }
+  if eat(mut p, .LeftParen)? {
+    let mark = p.pending.len()
+    let none = Doubts.none()
+    parse_expression_list(mut p, .RightParen, false, false, mut none)?
+    let b = take_list(mut p, mark)
+    let span = since(p, start)
+    return push_with(mut p, Node { kind: .Call, span, a, b, c: NEVER_OPTIONAL }, Fact { type_arguments })
+  }
+  if type_arguments == NONE { return a }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Instantiation, span, a, b: type_arguments })
 }

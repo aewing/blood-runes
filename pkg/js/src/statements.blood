@@ -1,624 +1,546 @@
 namespace runes.js
 
+/// What a statement is the body of. Some statements can only stand in a list.
 @derive(Copy, Eq)
-priv enum Position { List, If, Label, Body }
+priv enum StatementPlace {
+  List
+  If
+  Label
+  /// A loop or `with`, or a label in one of these or in an `if`.
+  Body
+}
 
-priv const MAX_ERRORS: u64 = 256
-
-priv fn parse_program(mut p: Parser) -> u32 {
-  p.scope_count += 1
-  p.scopes.push(Scope { id: p.scope_count, function: true, module: p.context.module })
-  try { scan(mut p)? } catch { Bail {} => skip_character(mut p) }
-  try { parse_directives(mut p, true)? } catch { Bail {} => synchronize(mut p) }
+/// Reads the program and checks what only its end can tell.
+priv fn parse_top_level(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let mark = p.pending.len()
   while !at(p, .End) {
-    parse_statement_list(mut p)
-    if at(p, .RightBrace) {
-      unexpected(mut p)
-      skip_token(mut p)
-    }
-  }
-  finish_exports(mut p)
-  let flags = (if p.context.module { FLAG_MODULE } else { 0 }) | (if p.context.strict { FLAG_STRICT } else { 0 })
-  let a = take_list(mut p, 0)
-  push_node(mut p, Node { kind: .Program, flags, span: Span { start: 0, end: p.length.to_u32() }, a })
-}
-
-priv fn skip_character(mut p: Parser) {
-  while true {
-    p.position = std.num.min(p.position + 1, p.length)
-    let failed = try {
-      scan(mut p)?
-      false
-    } catch {
-      Bail {} => true
-    }
-    if !failed { break }
-    p.errors.truncate(p.errors.len() - 1)
-  }
-}
-
-priv fn skip_token(mut p: Parser) {
-  try { advance(mut p)? } catch { Bail {} => skip_character(mut p) }
-}
-
-priv fn starts_statement(kind: TokenKind) -> bool {
-  match kind {
-    .Break | .Class | .Const | .Continue | .Debugger | .Do | .Export | .For | .Function | .If => true
-    .Import | .Return | .Switch | .Throw | .Try | .Var | .While | .With => true
-    _ => false
-  }
-}
-
-priv fn synchronize(mut p: Parser) {
-  if p.errors.len() > MAX_ERRORS {
-    halt(mut p)
-    return
-  }
-  let first = true
-  while !at(p, .End) && !at(p, .RightBrace) {
-    if !first && newline_before(p) && starts_statement(p.token.kind) { return }
-    let done = at(p, .Semicolon)
-    skip_token(mut p)
-    if done { return }
-    first = false
-  }
-}
-
-priv struct Anchor {
-  pending: u64
-  scopes: u64
-  labels: u64
-  label_base: u64
-  private_scopes: u64
-  depth: u32
-  context: Context
-  cover: Cover
-  positions: Positions
-}
-
-priv fn anchor(p: Parser) -> Anchor {
-  Anchor {
-    pending: p.pending.len(),
-    scopes: p.scopes.len(),
-    labels: p.labels.len(),
-    label_base: p.label_base,
-    private_scopes: p.private_scopes.len(),
-    depth: p.depth,
-    context: p.context,
-    cover: p.cover,
-    positions: Positions { yield_at: p.yield_at, await_at: p.await_at, await_name_at: p.await_name_at },
-  }
-}
-
-priv fn rewind(mut p: Parser, saved: Anchor) {
-  p.pending.truncate(saved.pending)
-  p.scopes.truncate(saved.scopes)
-  p.labels.truncate(saved.labels)
-  p.label_base = saved.label_base
-  p.private_scopes.truncate(saved.private_scopes)
-  p.depth = saved.depth
-  p.context = saved.context
-  p.cover = saved.cover
-  put_positions(mut p, saved.positions)
-}
-
-priv fn parse_statement_list(mut p: Parser) {
-  while !at(p, .RightBrace) && !at(p, .End) {
-    let start = p.token.start
-    let saved = anchor(p)
-    let id = try {
-      parse_statement(mut p, .List)?
-    } catch {
-      Bail {} => {
-        rewind(mut p, saved)
-        synchronize(mut p)
-        let span = Span { start, end: std.num.max(p.previous_end, start) }
-        push_node(mut p, Node { kind: .Error, span })
-      }
-    }
+    let id = parse_statement(mut p, .List, true)?
     p.pending.push(id)
   }
+  if p.module && !p.component { check_missing_exports(mut p)? }
+  let a = take_list(mut p, mark)
+  mark_directives(mut p, a)
+  let flags = (if p.module { FLAG_MODULE } else { 0 }) | strict_flag(p)
+  push_node(mut p, Node { kind: .Program, flags, span: Span { start, end: p.length.to_u32() }, a })
 }
 
-priv fn parse_statement(mut p: Parser, position: Position) -> u32 fails { Bail } {
+/// `top_level` is where `import` and `export` may stand.
+priv fn parse_statement(mut p: Parser, place: StatementPlace, top_level: bool) -> u32 fails { Bail } {
   descend(mut p)?
-  let id = parse_statement_at(mut p, position)?
-  p.depth -= 1
+  let id = if p.typescript { parse_typescript_statement(mut p)? } else { NONE }
+  if id == NONE { id = parse_plain_statement(mut p, place, top_level)? }
+  p.state.depth -= 1
   id
 }
 
-priv fn require_list(mut p: Parser, position: Position) {
-  if position != .List { report_token(mut p, "declaration is only allowed in a block") }
-}
-
-priv fn parse_statement_at(mut p: Parser, position: Position) -> u32 fails { Bail } {
-  let start = p.token.start
-  match p.token.kind {
-    .LeftBrace => parse_block(mut p, true)?
-    .Semicolon => {
-      advance(mut p)?
-      let span = since(p, start)
-      push_node(mut p, Node { kind: .Empty, span })
-    }
-    .Var => parse_declaration_statement(mut p, .Var)?
-    .Const => {
-      require_list(mut p, position)
-      parse_declaration_statement(mut p, .Const)?
-    }
-    .Function => {
-      let allowed = position == .List || !p.context.strict && (position == .If || position == .Label)
-      if !allowed { report_token(mut p, "function cannot be declared here") }
-      if position == .If { enter_scope(mut p, false) }
-      let id = parse_function_declaration(mut p, start, false, false, position != .List)?
-      if position == .If { exit_scope(mut p) }
-      id
-    }
-    .Class => {
-      require_list(mut p, position)
-      parse_class(mut p, start, .ClassDeclaration, false)?
-    }
-    .If => parse_if(mut p)?
-    .For => parse_for(mut p)?
-    .While => {
-      advance(mut p)?
-      let a = parse_condition(mut p)?
-      let b = parse_loop_body(mut p)?
-      let span = since(p, start)
-      push_node(mut p, Node { kind: .While, span, a, b })
-    }
-    .Do => {
-      advance(mut p)?
-      let a = parse_loop_body(mut p)?
-      expect(mut p, .While)?
-      let b = parse_condition(mut p)?
-      let _ = eat(mut p, .Semicolon)?
-      let span = since(p, start)
-      push_node(mut p, Node { kind: .DoWhile, span, a, b })
-    }
-    .Break | .Continue => parse_jump(mut p)?
-    .Return => {
-      if !p.context.function { report_token(mut p, "`return` is only allowed in a function") }
-      advance(mut p)?
-      let a = if at(p, .Semicolon) || can_insert_semicolon(p) { NONE } else { parse_expression(mut p, false)? }
-      semicolon(mut p)?
-      let span = since(p, start)
-      push_node(mut p, Node { kind: .Return, span, a })
-    }
-    .With => {
-      if p.context.strict { report_token(mut p, "`with` is not allowed in strict mode") }
-      advance(mut p)?
-      let a = parse_condition(mut p)?
-      let b = parse_statement(mut p, .Body)?
-      let span = since(p, start)
-      push_node(mut p, Node { kind: .With, span, a, b })
-    }
-    .Switch => parse_switch(mut p)?
-    .Throw => {
-      advance(mut p)?
-      if newline_before(p) { report_token(mut p, "line break is not allowed after `throw`") }
-      let a = parse_expression(mut p, false)?
-      semicolon(mut p)?
-      let span = since(p, start)
-      push_node(mut p, Node { kind: .Throw, span, a })
-    }
-    .Try => parse_try(mut p)?
+priv fn parse_plain_statement(mut p: Parser, place: StatementPlace, top_level: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if is_let(p, place) { return parse_variable_statement(mut p, start, place, .Let)? }
+  match p.state.token.kind {
+    .Break | .Continue => parse_jump(mut p, start)?
     .Debugger => {
-      advance(mut p)?
+      next(mut p)?
       semicolon(mut p)?
       let span = since(p, start)
       push_node(mut p, Node { kind: .Debugger, span })
     }
-    .Import => {
-      let next = peek(mut p)
-      if next.kind == .LeftParen || next.kind == .Dot { return parse_expression_statement(mut p, position)? }
-      check_module_item(mut p, position)
-      parse_import(mut p)?
+    .Do => {
+      next(mut p)?
+      let a = parse_loop_body(mut p)?
+      expect(mut p, .While)?
+      let b = parse_paren_expression(mut p)?
+      let _ = eat(mut p, .Semicolon)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .DoWhile, span, a, b })
     }
-    .Export => {
-      check_module_item(mut p, position)
-      parse_export(mut p)?
+    .For => parse_for(mut p, start)?
+    .Function => {
+      if place != .List && (p.state.strict || place == .Body) { fail unexpected(mut p) }
+      next(mut p)?
+      parse_function(mut p, start, if place == .List { .Statement } else { .Hanging }, false, .No)?
     }
-    .Identifier => parse_identifier_statement(mut p, position)?
-    _ => parse_expression_statement(mut p, position)?
+    .Class => {
+      if place != .List { fail unexpected(mut p) }
+      parse_class(mut p, start, .Statement, Marks {})?
+    }
+    .If => {
+      next(mut p)?
+      let a = parse_paren_expression(mut p)?
+      let b = parse_statement(mut p, .If, false)?
+      let c = if eat(mut p, .Else)? { parse_statement(mut p, .If, false)? } else { NONE }
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .If, span, a, b, c })
+    }
+    .Return => {
+      if !in_function(p) { fail raise(mut p, start, "'return' outside of function") }
+      next(mut p)?
+      let a = NONE
+      if !eat(mut p, .Semicolon)? && !can_insert_semicolon(p) {
+        a = parse_expression(mut p)?
+        semicolon(mut p)?
+      }
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .Return, span, a })
+    }
+    .Switch => parse_switch(mut p, start)?
+    .Throw => {
+      next(mut p)?
+      if newline_before(p) { fail raise(mut p, p.state.last_end, "Illegal newline after throw") }
+      let a = parse_expression(mut p)?
+      semicolon(mut p)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .Throw, span, a })
+    }
+    .Try => parse_try(mut p, start)?
+    .Const => parse_variable_statement(mut p, start, place, .Const)?
+    .Var => parse_variable_statement(mut p, start, place, .Var)?
+    .While => {
+      next(mut p)?
+      let a = parse_paren_expression(mut p)?
+      let b = parse_loop_body(mut p)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .While, span, a, b })
+    }
+    .With => {
+      if p.state.strict { fail raise(mut p, start, "'with' in strict mode") }
+      next(mut p)?
+      let a = parse_paren_expression(mut p)?
+      let b = parse_statement(mut p, .Body, false)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .With, span, a, b })
+    }
+    .LeftBrace => parse_block(mut p, true, false)?
+    .Semicolon => {
+      next(mut p)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .Empty, span })
+    }
+    .Export | .Import => {
+      let imports = at(p, .Import)
+      if imports && next_byte(p) is '(' | '.' {
+        let expression = parse_expression(mut p)?
+        return parse_expression_statement(mut p, start, expression)?
+      }
+      if !top_level { fail raise(mut p, start, "'import' and 'export' may only appear at the top level") }
+      if !p.module { fail raise(mut p, start, "'import' and 'export' may appear only with 'sourceType: module'") }
+      if p.typescript {
+        if imports { ts_parse_import(mut p)? } else { ts_parse_export(mut p)? }
+      } else if imports {
+        parse_import(mut p)?
+      } else {
+        parse_export(mut p)?
+      }
+    }
+    _ => parse_other_statement(mut p, start, place)?
   }
 }
 
-priv fn check_module_item(mut p: Parser, position: Position) {
-  if !p.context.module {
-    report_token(mut p, "`import` and `export` are only allowed in a module")
-  } else if position != .List || p.scopes.len() != 1 || p.depth != 1 {
-    report_token(mut p, "`import` and `export` are only allowed at the top level")
+/// A statement that starts with a name or an expression.
+priv fn parse_other_statement(mut p: Parser, start: u32, place: StatementPlace) -> u32 fails { Bail } {
+  if is_async_function(p) {
+    if place != .List { fail unexpected(mut p) }
+    next(mut p)?
+    next(mut p)?
+    return parse_function(mut p, start, .Statement, true, .No)?
   }
+  if p.explicit_resources {
+    let kind = resource_kind(p, false)
+    if kind != .None { return parse_resource_statement(mut p, start, place, kind)? }
+  }
+  let token = p.state.token
+  let expression = parse_expression(mut p)?
+  if token.kind == .Name && node_at(p, expression).kind == .Identifier && at(p, .Colon) {
+    next(mut p)?
+    return parse_labeled(mut p, start, place, token.atom, expression)?
+  }
+  if p.typescript && node_at(p, expression).kind == .Identifier {
+    let declaration = ts_parse_expression_statement(mut p, start, expression)?
+    if declaration != NONE { return declaration }
+  }
+  parse_expression_statement(mut p, start, expression)?
 }
 
-priv fn parse_identifier_statement(mut p: Parser, position: Position) -> u32 fails { Bail } {
-  let start = p.token.start
-  if at_name(p, ATOM_LET) {
-    let next = peek(mut p)
-    let newline = next.flags & TOKEN_NEWLINE != 0
-    if next.kind == .LeftBracket || (next.kind == .LeftBrace || next.kind == .Identifier || next.kind == .EscapedKeyword) && (position == .List || !newline) {
-      require_list(mut p, position)
-      return parse_declaration_statement(mut p, .Let)?
-    }
-  }
-  if p.context.field_initializer && at_name(p, ATOM_ARGUMENTS) {
-    let next = peek(mut p)
-    if next.kind == .Colon {
-      let label = parse_label_name(mut p)?
-      return parse_labeled(mut p, start, label, position)?
-    }
-  }
-  if at_name(p, ATOM_ASYNC) {
-    let next = peek(mut p)
-    if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
-      if position != .List { report_token(mut p, "async function cannot be declared here") }
-      advance(mut p)?
-      return parse_function_declaration(mut p, start, true, false, false)?
-    }
-  }
-  let using_ = using_declaration(mut p, false)?
-  if using_ != .None {
-    require_list(mut p, position)
-    if !p.context.module && p.scopes.len() == 1 {
-      report_token(mut p, "`using` is not allowed at the top level of a script")
-    }
-    return parse_declaration_statement(mut p, using_)?
-  }
-  parse_expression_statement(mut p, position)?
-}
-
-priv fn parse_label_name(mut p: Parser) -> u32 fails { Bail } {
-  let context = p.context
-  p.context.field_initializer = false
-  let id = parse_identifier(mut p)?
-  p.context = context
-  id
-}
-
-priv fn using_declaration(mut p: Parser, loop_: bool) -> Op fails { Bail } {
-  if !p.explicit_resources { return .None }
-  let asynchronous = p.context.asynchronous && at_name(p, ATOM_AWAIT)
-  if !asynchronous && !at_name(p, ATOM_USING) { return .None }
-  let next = peek(mut p)
-  if next.kind != .Identifier || next.flags & TOKEN_NEWLINE != 0 { return .None }
-  if !asynchronous {
-    if loop_ && next.atom == ATOM_OF {
-      let saved = checkpoint(p)
-      advance(mut p)?
-      let after = peek(mut p)
-      restore(mut p, saved)
-      return if after.kind == .Equal || after.kind == .Semicolon || after.kind == .Colon { .Using } else { .None }
-    }
-    return .Using
-  }
-  if next.atom != ATOM_USING || next.flags & TOKEN_ESCAPED != 0 { return .None }
-  let saved = checkpoint(p)
-  advance(mut p)?
-  let after = peek(mut p)
-  restore(mut p, saved)
-  if after.kind == .Identifier && after.flags & TOKEN_NEWLINE == 0 { .AwaitUsing } else { .None }
-}
-
-priv fn parse_expression_statement(mut p: Parser, position: Position) -> u32 fails { Bail } {
-  let start = p.token.start
-  let named = at(p, .Identifier)
-  let a = parse_expression(mut p, false)?
-  let node = node_at(p, a)
-  if named && node.kind == .Identifier && !node.has(FLAG_PARENTHESIZED) && at(p, .Colon) {
-    return parse_labeled(mut p, start, a, position)?
-  }
+priv fn parse_expression_statement(mut p: Parser, start: u32, a: u32) -> u32 fails { Bail } {
   semicolon(mut p)?
   let span = since(p, start)
   push_node(mut p, Node { kind: .ExpressionStatement, span, a })
 }
 
-priv fn parse_labeled(mut p: Parser, start: u32, a: u32, position: Position) -> u32 fails { Bail } {
-  advance(mut p)?
-  let atom = node_at(p, a).a
-  for i in p.label_base..p.labels.len() {
-    if p.labels[i].atom == atom {
-      let name = std.text.from_utf8_lossy(p.atoms.text(atom))
-      report_node(mut p, a, "label `$name` has already been declared")
-    }
-  }
-  let kind: LabelKind = match p.token.kind {
-    .For | .While | .Do => .Loop
-    .Switch => .Switch
-    _ => .Plain
-  }
-  let index = p.labels.len()
-  while index > p.label_base && p.labels[index - 1].start == start && p.labels[index - 1].atom != ATOM_EMPTY {
-    index -= 1
-    p.labels[index].start = p.token.start
-    p.labels[index].kind = kind
-  }
-  p.labels.push(Label { atom, kind, start: p.token.start })
-  let inner: Position = if position == .List || position == .Label { .Label } else { .Body }
-  let b = parse_statement(mut p, inner)?
-  p.labels.truncate(p.labels.len() - 1)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .Labeled, span, a, b })
+// Words that only sometimes start a declaration
+
+/// Whether `let` starts a declaration here, and is not a name.
+priv fn is_let(p: Parser, place: StatementPlace) -> bool {
+  if !at_name(p, ATOM_LET) { return false }
+  let at_ = skip_trivia(p, p.state.position)
+  let byte = p.source[at_]
+  if byte == '[' || byte == '\\' { return true }
+  if place != .List { return false }
+  byte == '{' || starts_name(p, at_)
 }
 
-priv fn parse_block(mut p: Parser, scoped: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  expect(mut p, .LeftBrace)?
-  if scoped { enter_scope(mut p, false) }
+/// Whether a name starts here, and is not `in` or `instanceof`.
+priv fn starts_name(p: Parser, at_: u64) -> bool {
+  at_ < p.length && is_identifier_start(decode(p.source, at_).value) && (escape_follows(p, at_) || !word_at(p, at_, "in") && !word_at(p, at_, "instanceof"))
+}
+
+/// Whether the word that starts here goes on with an escape.
+priv fn escape_follows(p: Parser, from: u64) -> bool {
+  let at_ = from
+  while at_ < p.length {
+    let scalar = decode(p.source, at_)
+    if !is_identifier_part(scalar.value) { break }
+    at_ += scalar.width
+  }
+  p.source[at_] == '\\'
+}
+
+/// Whether the word stands here and an escape doesn't make it another one.
+priv fn plain_word_at(p: Parser, at_: u64, word: str) -> bool { word_at(p, at_, word) && p.source[at_ + word.len()] != '\\' }
+
+priv fn is_async_function(p: Parser) -> bool {
+  if !at_name(p, ATOM_ASYNC) { return false }
+  let at_ = skip_trivia(p, p.state.position)
+  !has_line_break(p, p.state.position, at_) && plain_word_at(p, at_, "function")
+}
+
+/// `Using`, `AwaitUsing`, or `None` where no such declaration starts.
+priv fn resource_kind(p: Parser, in_for: bool) -> Op {
+  if at_name(p, ATOM_USING) && declares_resource(p, p.state.position, in_for) { return .Using }
+  if !at_name(p, ATOM_AWAIT) { return .None }
+  let at_ = skip_trivia(p, p.state.position)
+  let follows = !has_line_break(p, p.state.position, at_) && plain_word_at(p, at_, "using") && at_ + 5 < p.length
+  if follows && declares_resource(p, at_ + 5, false) { .AwaitUsing } else { .None }
+}
+
+/// Whether a name follows on the same line. In `for (using of x)` the word is itself the name.
+priv fn declares_resource(p: Parser, from: u64, in_for: bool) -> bool {
+  let at_ = skip_trivia(p, from)
+  if has_line_break(p, from, at_) || p.source[at_] != '\\' && !starts_name(p, at_) { return false }
+  if !in_for || !plain_word_at(p, at_, "of") { return true }
+  let after = skip_trivia(p, at_ + 2)
+  p.source[after] == '=' && p.source[after + 1] != '=' && p.source[after + 1] != '>'
+}
+
+// Declarations
+
+priv fn parse_variable_statement(mut p: Parser, start: u32, place: StatementPlace, kind: Op) -> u32 fails { Bail } {
+  if place != .List && kind != .Var { fail unexpected(mut p) }
+  parse_variable_rest(mut p, start, kind, false)?
+}
+
+/// Reads the declarators from the word in front of them on, and the semicolon.
+priv fn parse_variable_rest(mut p: Parser, start: u32, kind: Op, uninitialized: bool) -> u32 fails { Bail } {
+  next(mut p)?
+  let a = parse_declarators(mut p, kind, false, uninitialized || p.state.ambient)?
+  semicolon(mut p)?
+  let span = since(p, start)
+  let id = push_node(mut p, Node { kind: .VariableDeclaration, op: kind, span, a })
+  if p.state.ambient { check_ambient_initializers(mut p, kind, a)? }
+  id
+}
+
+priv fn parse_resource_statement(mut p: Parser, start: u32, place: StatementPlace, kind: Op) -> u32 fails { Bail } {
+  let scope = current_scope(p).flags
+  if scope & SCOPE_SWITCH != 0 || !p.module && scope & SCOPE_TOP != 0 {
+    fail raise(mut p, start, "Using declaration cannot appear in the top level when source type is `script` or in the bare case statement")
+  }
+  if place != .List { fail raise(mut p, start, "Using declaration is not allowed in single-statement positions") }
+  if kind == .AwaitUsing {
+    if !can_await(p) { fail raise(mut p, start, "Await using cannot appear outside of async function") }
+    next(mut p)?
+  }
+  parse_variable_rest(mut p, start, kind, false)?
+}
+
+priv fn parse_declarators(mut p: Parser, kind: Op, in_for: bool, uninitialized: bool) -> u32 fails { Bail } {
   let mark = p.pending.len()
-  parse_statement_list(mut p)
+  let resource = kind == .Using || kind == .AwaitUsing
+  while true {
+    let start = p.state.token.start
+    let a = if resource { parse_ident(mut p, false)? } else { parse_binding_atom(mut p)? }
+    check_pattern(mut p, a, if kind == .Var { .Var } else { .Lexical }, false)?
+    let fact = Fact {}
+    if p.typescript { parse_declarator_type(mut p, a, mut fact)? }
+    let b = NONE
+    if eat(mut p, .Equal)? {
+      b = parse_assign(mut p, if in_for { .Yes } else { .No })?
+    } else if !uninitialized {
+      let loops = at(p, .In) || at_name(p, ATOM_OF)
+      if kind == .Const && !loops { fail unexpected(mut p) }
+      if resource && !loops {
+        let word = if kind == .Using { "using" } else { "await using" }
+        fail raise(mut p, p.state.last_end, "Missing initializer in $word declaration")
+      }
+      if node_at(p, a).kind != .Identifier && !(in_for && loops) {
+        fail raise(mut p, p.state.last_end, "Complex binding patterns require an initialization value")
+      }
+    }
+    let span = since(p, start)
+    let id = push_with(mut p, Node { kind: .Declarator, span, a, b }, fact)
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? { break }
+  }
+  take_list(mut p, mark)
+}
+
+// Blocks and loops
+
+priv fn parse_block(mut p: Parser, scoped: bool, leave_strict: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  expect(mut p, .LeftBrace)?
+  if scoped { enter_scope(mut p, 0) }
+  let a = parse_statement_list(mut p, false)?
+  if leave_strict { p.state.strict = false }
+  next(mut p)?
   if scoped { exit_scope(mut p) }
-  expect(mut p, .RightBrace)?
-  let a = take_list(mut p, mark)
   let span = since(p, start)
   push_node(mut p, Node { kind: .Block, span, a })
 }
 
-priv fn parse_condition(mut p: Parser) -> u32 fails { Bail } {
-  expect(mut p, .LeftParen)?
-  let id = parse_expression(mut p, false)?
-  expect(mut p, .RightParen)?
-  id
-}
-
-priv fn parse_loop_body(mut p: Parser) -> u32 fails { Bail } {
-  p.labels.push(Label { atom: ATOM_EMPTY, kind: .Loop, start: NO_POSITION })
-  let id = parse_statement(mut p, .Body)?
-  p.labels.truncate(p.labels.len() - 1)
-  id
-}
-
-priv fn parse_if(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  let a = parse_condition(mut p)?
-  let b = parse_statement(mut p, .If)?
-  let c = if eat(mut p, .Else)? { parse_statement(mut p, .If)? } else { NONE }
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .If, span, a, b, c })
-}
-
-priv fn parse_jump(mut p: Parser) -> u32 fails { Bail } {
-  let token = p.token
-  let is_break = token.kind == .Break
-  advance(mut p)?
-  let a = if at(p, .Semicolon) || can_insert_semicolon(p) { NONE } else { parse_label_name(mut p)? }
-  let atom = if a == NONE { ATOM_EMPTY } else { node_at(p, a).a }
-  let found = false
-  for i in p.label_base..p.labels.len() {
-    let label = p.labels[i]
-    if a == NONE {
-      if label.kind == .Loop || is_break && label.kind == .Switch { found = true }
-    } else if label.atom == atom && (is_break || label.kind == .Loop) {
-      found = true
-    }
-  }
-  if !found {
-    let message = if a == NONE {
-      if is_break { "`break` is only allowed in a loop or a switch" } else { "`continue` is only allowed in a loop" }
-    } else {
-      let name = std.text.from_utf8_lossy(p.atoms.text(atom))
-      "label `$name` is not defined"
-    }
-    report(mut p, token.start, p.previous_end, message)
-  }
-  semicolon(mut p)?
-  let span = since(p, token.start)
-  push_node(mut p, Node { kind: if is_break { .Break } else { .Continue }, span, a })
-}
-
-priv fn parse_switch(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  let a = parse_condition(mut p)?
-  expect(mut p, .LeftBrace)?
-  enter_scope(mut p, false)
-  p.labels.push(Label { atom: ATOM_EMPTY, kind: .Switch, start: NO_POSITION })
+/// Reads statements up to a closing brace.
+priv fn parse_statement_list(mut p: Parser, top_level: bool) -> u32 fails { Bail } {
   let mark = p.pending.len()
-  let default = false
   while !at(p, .RightBrace) {
-    let case_start = p.token.start
-    let label = if at(p, .Default) {
-      if default { report_token(mut p, "switch cannot have more than one `default`") }
-      default = true
-      advance(mut p)?
-      NONE
-    } else {
-      expect(mut p, .Case)?
-      parse_expression(mut p, false)?
-    }
-    expect(mut p, .Colon)?
-    let inner = p.pending.len()
-    while !at(p, .RightBrace) && !at(p, .Case) && !at(p, .Default) && !at(p, .End) {
-      let id = parse_statement(mut p, .List)?
-      let node = node_at(p, id)
-      if node.kind == .VariableDeclaration && (node.op == .Using || node.op == .AwaitUsing) {
-        report_node(mut p, id, "`using` is not allowed directly in a switch case")
-      }
-      p.pending.push(id)
-    }
-    let b = take_list(mut p, inner)
-    let span = since(p, case_start)
-    let id = push_node(mut p, Node { kind: .SwitchCase, span, a: label, b })
+    let id = parse_statement(mut p, .List, top_level)?
     p.pending.push(id)
   }
-  p.labels.truncate(p.labels.len() - 1)
+  take_list(mut p, mark)
+}
+
+priv fn push_label(mut p: Parser, kind: LabelKind) { p.labels.push(Label { atom: ATOM_EMPTY, kind, start: NO_POSITION }) }
+
+priv fn pop_label(mut p: Parser) { p.labels.truncate(p.labels.len() - 1) }
+
+priv fn parse_loop_body(mut p: Parser) -> u32 fails { Bail } {
+  push_label(mut p, .Loop)
+  let id = parse_statement(mut p, .Body, false)?
+  pop_label(mut p)
+  id
+}
+
+/// Reads `break` or `continue`.
+priv fn parse_jump(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  let breaks = at(p, .Break)
+  next(mut p)?
+  let a = NONE
+  let atom = ATOM_EMPTY
+  if !eat(mut p, .Semicolon)? && !can_insert_semicolon(p) {
+    if !at(p, .Name) { fail unexpected(mut p) }
+    a = parse_ident(mut p, false)?
+    atom = node_at(p, a).a
+    semicolon(mut p)?
+  }
+  let found = p.labels.view_of()[p.state.label_base.to_u64()..].any { label =>
+    let named = a != NONE
+    (!named || label.atom == atom) && (label.kind != .Plain && (breaks || label.kind == .Loop) || named && breaks)
+  }
+  if !found { fail raise(mut p, start, if breaks { "Unsyntactic break" } else { "Unsyntactic continue" }) }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: if breaks { .Break } else { .Continue }, span, a })
+}
+
+priv fn parse_labeled(mut p: Parser, start: u32, place: StatementPlace, atom: u32, a: u32) -> u32 fails { Bail } {
+  let base = p.state.label_base.to_u64()
+  if p.labels.view_of()[base..].any({ label => label.atom == atom }) {
+    let name = atom_text(p, atom)
+    fail raise(mut p, node_at(p, a).span.start, "Label '$name' is already declared")
+  }
+  let token = p.state.token
+  let kind: LabelKind = if token.kind.is_loop() { .Loop } else if token.kind == .Switch { .Switch } else { .Plain }
+  // Labels right in front of this one label the same statement.
+  let i = p.labels.len()
+  while i > base && p.labels[i - 1].start == start {
+    i -= 1
+    p.labels[i].start = token.start
+    p.labels[i].kind = kind
+  }
+  p.labels.push(Label { atom, kind, start: token.start })
+  let b = parse_statement(mut p, if place == .List || place == .Label { .Label } else { .Body }, false)?
+  pop_label(mut p)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .Labeled, span, a, b })
+}
+
+priv fn parse_for(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  next(mut p)?
+  let await_at = NO_POSITION
+  if can_await(p) && eat_name(mut p, ATOM_AWAIT)? { await_at = p.state.last_start }
+  push_label(mut p, .Loop)
+  enter_scope(mut p, 0)
+  expect(mut p, .LeftParen)?
+  if at(p, .Semicolon) {
+    if await_at != NO_POSITION { fail unexpected_at(mut p, await_at) }
+    return parse_for_rest(mut p, start, NONE)?
+  }
+  let init_start = p.state.token.start
+  let kind: Op = if is_let(p, .List) {
+    .Let
+  } else {
+    match p.state.token.kind {
+      .Var => .Var
+      .Const => .Const
+      _ => if p.explicit_resources { resource_kind(p, true) } else { .None }
+    }
+  }
+  if kind != .None {
+    next(mut p)?
+    if kind == .AwaitUsing {
+      if !can_await(p) { fail raise(mut p, p.state.token.start, "Await using cannot appear outside of async function") }
+      next(mut p)?
+    }
+    let a = parse_declarators(mut p, kind, true, false)?
+    let span = since(p, init_start)
+    let init = push_node(mut p, Node { kind: .VariableDeclaration, op: kind, span, a })
+    return parse_for_declaration(mut p, start, init, await_at)?
+  }
+  let starts_with_let = at_name(p, ATOM_LET)
+  let escaped = p.state.escaped
+  let doubts = Doubts {}
+  let init = if await_at != NO_POSITION { parse_subscripts_of_atom(mut p, mut doubts, .Await)? } else { parse_sequence(mut p, .Yes, mut doubts)? }
+  let of = at_name(p, ATOM_OF)
+  if !of && !at(p, .In) {
+    check_expression_errors(mut p, doubts)?
+    if await_at != NO_POSITION { fail unexpected_at(mut p, await_at) }
+    return parse_for_rest(mut p, start, init)?
+  }
+  let node = node_at(p, init)
+  if await_at != NO_POSITION {
+    if !of { fail unexpected_at(mut p, await_at) }
+  } else if of && node.span.start == init_start && !escaped && node.kind == .Identifier && node.a == ATOM_ASYNC {
+    fail unexpected(mut p)
+  }
+  if starts_with_let && of { fail raise(mut p, node.span.start, "The left-hand side of a for-of loop may not start with 'let'.") }
+  let _ = to_assignable(mut p, init, false, doubts, false)?
+  check_pattern(mut p, init, .None, false)?
+  parse_for_in(mut p, start, init, await_at != NO_POSITION)?
+}
+
+priv fn parse_for_declaration(mut p: Parser, start: u32, init: u32, await_at: u32) -> u32 fails { Bail } {
+  let declaration = node_at(p, init)
+  let of = at_name(p, ATOM_OF)
+  if !of && !at(p, .In) || list_length(p, declaration.a) != 1 {
+    if await_at != NO_POSITION { fail unexpected_at(mut p, await_at) }
+    return parse_for_rest(mut p, start, init)?
+  }
+  if !of {
+    let resource = declaration.op == .Using || declaration.op == .AwaitUsing
+    if resource && node_at(p, list_item(p, declaration.a, 0)).b == NONE {
+      fail raise(mut p, p.state.token.start, "Using declaration is not allowed in for-in loops")
+    }
+    if await_at != NO_POSITION { fail unexpected_at(mut p, await_at) }
+  }
+  parse_for_in(mut p, start, init, await_at != NO_POSITION)?
+}
+
+/// Reads a plain `for` loop from its first semicolon on.
+priv fn parse_for_rest(mut p: Parser, start: u32, init: u32) -> u32 fails { Bail } {
+  let mark = p.pending.len()
+  p.pending.push(init)
+  expect(mut p, .Semicolon)?
+  let condition = if at(p, .Semicolon) { NONE } else { parse_expression(mut p)? }
+  p.pending.push(condition)
+  expect(mut p, .Semicolon)?
+  let update = if at(p, .RightParen) { NONE } else { parse_expression(mut p)? }
+  p.pending.push(update)
+  expect(mut p, .RightParen)?
+  let a = take_list(mut p, mark)
+  let c = parse_statement(mut p, .Body, false)?
   exit_scope(mut p)
-  advance(mut p)?
+  pop_label(mut p)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .For, span, a, c })
+}
+
+/// Reads a `for` loop from its `in` or `of` on.
+priv fn parse_for_in(mut p: Parser, start: u32, a: u32, awaited: bool) -> u32 fails { Bail } {
+  let of = !at(p, .In)
+  next(mut p)?
+  let left = node_at(p, a)
+  if left.kind == .VariableDeclaration {
+    let declarator = node_at(p, list_item(p, left.a, 0))
+    let old_style = !of && !p.state.strict && left.op == .Var && node_at(p, declarator.a).kind == .Identifier
+    if declarator.b != NONE && !old_style {
+      let word = if of { "for-of" } else { "for-in" }
+      fail raise(mut p, left.span.start, "$word loop variable declaration may not have an initializer")
+    }
+  }
+  let b = if of { parse_assign(mut p, .No)? } else { parse_expression(mut p)? }
+  expect(mut p, .RightParen)?
+  let c = parse_statement(mut p, .Body, false)?
+  exit_scope(mut p)
+  pop_label(mut p)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: if of { .ForOf } else { .ForIn }, flags: if awaited { FLAG_AWAIT } else { 0 }, span, a, b, c })
+}
+
+priv fn parse_switch(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  next(mut p)?
+  let a = parse_paren_expression(mut p)?
+  expect(mut p, .LeftBrace)?
+  push_label(mut p, .Switch)
+  enter_scope(mut p, SCOPE_SWITCH)
+  let mark = p.pending.len()
+  let defaults = false
+  while !at(p, .RightBrace) {
+    let id = parse_switch_case(mut p, mut defaults)?
+    p.pending.push(id)
+  }
+  exit_scope(mut p)
+  next(mut p)?
+  pop_label(mut p)
   let b = take_list(mut p, mark)
   let span = since(p, start)
   push_node(mut p, Node { kind: .Switch, span, a, b })
 }
 
-priv fn parse_try(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  let a = parse_block(mut p, true)?
-  let b = if at(p, .Catch) { parse_catch(mut p)? } else { NONE }
-  let c = if eat(mut p, .Finally)? { parse_block(mut p, true)? } else { NONE }
-  if b == NONE && c == NONE {
-    report_token(mut p, "expected `catch` or `finally`")
-    fail Bail {}
+priv fn parse_switch_case(mut p: Parser, mut defaults: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let a = NONE
+  if eat(mut p, .Case)? {
+    a = parse_expression(mut p)?
+  } else {
+    if !at(p, .Default) { fail unexpected(mut p) }
+    next(mut p)?
+    if defaults { fail raise(mut p, p.state.last_start, "Multiple default clauses") }
+    defaults = true
   }
+  expect(mut p, .Colon)?
+  let mark = p.pending.len()
+  while !(p.state.token.kind is .Case | .Default | .RightBrace) {
+    let id = parse_statement(mut p, .List, false)?
+    p.pending.push(id)
+  }
+  let b = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .SwitchCase, span, a, b })
+}
+
+priv fn parse_try(mut p: Parser, start: u32) -> u32 fails { Bail } {
+  next(mut p)?
+  let a = parse_block(mut p, true, false)?
+  let b = if at(p, .Catch) { parse_catch(mut p)? } else { NONE }
+  let c = if eat(mut p, .Finally)? { parse_block(mut p, true, false)? } else { NONE }
+  if b == NONE && c == NONE { fail raise(mut p, start, "Missing catch or finally clause") }
   let span = since(p, start)
   push_node(mut p, Node { kind: .Try, span, a, b, c })
 }
 
 priv fn parse_catch(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  enter_scope(mut p, false)
-  let a = if eat(mut p, .LeftParen)? {
-    let id = parse_binding_target(mut p)?
-    declare_pattern(mut p, id, if node_at(p, id).kind == .Identifier { .Catch } else { .Lexical })
+  let start = p.state.token.start
+  next(mut p)?
+  let a = NONE
+  if eat(mut p, .LeftParen)? {
+    a = parse_binding_atom(mut p)?
+    let simple = node_at(p, a).kind == .Identifier
+    enter_scope(mut p, if simple { SCOPE_SIMPLE_CATCH } else { 0 })
+    check_pattern(mut p, a, if simple { .SimpleCatch } else { .Lexical }, false)?
+    if p.typescript { parse_name_type(mut p, a)? }
     expect(mut p, .RightParen)?
-    id
   } else {
-    NONE
+    enter_scope(mut p, 0)
   }
-  let b = parse_block(mut p, false)?
+  let b = parse_block(mut p, false, false)?
   exit_scope(mut p)
   let span = since(p, start)
   push_node(mut p, Node { kind: .CatchClause, span, a, b })
-}
-
-priv fn parse_declaration_statement(mut p: Parser, op: Op) -> u32 fails { Bail } {
-  let start = p.token.start
-  let id = parse_declaration(mut p, op, false)?
-  semicolon(mut p)?
-  p.nodes[id.to_u64()].span = since(p, start)
-  id
-}
-
-priv fn parse_declaration(mut p: Parser, op: Op, loop_: bool) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  if op == .AwaitUsing { advance(mut p)? }
-  let mark = p.pending.len()
-  let binding: Binding = if op == .Var { .Var } else { .Lexical }
-  while true {
-    let item = p.token.start
-    let a = if op == .Using || op == .AwaitUsing { parse_binding_identifier(mut p)? } else { parse_binding_target(mut p)? }
-    declare_pattern(mut p, a, binding)
-    let b = if eat(mut p, .Equal)? { parse_assign(mut p, loop_)? } else { NONE }
-    let span = since(p, item)
-    let id = push_node(mut p, Node { kind: .Declarator, span, a, b })
-    p.pending.push(id)
-    if b == NONE && !(loop_ && (at(p, .In) || at_name(p, ATOM_OF))) { require_initializer(mut p, op, id) }
-    if !eat(mut p, .Comma)? { break }
-  }
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .VariableDeclaration, op, span, a })
-}
-
-priv fn require_initializer(mut p: Parser, op: Op, id: u32) {
-  let node = node_at(p, id)
-  if op != .Var && op != .Let {
-    report_node(mut p, id, "constant declaration must have an initializer")
-  } else if node_at(p, node.a).kind != .Identifier {
-    report_node(mut p, id, "destructuring declaration must have an initializer")
-  }
-}
-
-priv fn for_declaration(mut p: Parser) -> Op fails { Bail } {
-  if at(p, .Var) { return .Var }
-  if at(p, .Const) { return .Const }
-  if at_name(p, ATOM_LET) {
-    let next = peek(mut p)
-    let binds = next.kind == .LeftBracket || next.kind == .LeftBrace || next.kind == .Identifier || next.kind == .EscapedKeyword
-    return if binds { .Let } else { .None }
-  }
-  using_declaration(mut p, true)?
-}
-
-priv fn parse_for(mut p: Parser) -> u32 fails { Bail } {
-  let start = p.token.start
-  advance(mut p)?
-  let awaited = at_name(p, ATOM_AWAIT)
-  if awaited {
-    if !p.context.asynchronous { report_token(mut p, "`for await` is only allowed in an async function or a module") }
-    if p.await_at == NO_POSITION { p.await_at = p.token.start }
-    advance(mut p)?
-  }
-  expect(mut p, .LeftParen)?
-  enter_scope(mut p, false)
-  let head = p.token
-  let op = for_declaration(mut p)?
-  let id = if at(p, .Semicolon) {
-    if awaited { unexpected(mut p) }
-    parse_for_rest(mut p, start, NONE)?
-  } else if op != .None {
-    let left = parse_declaration(mut p, op, true)?
-    if at(p, .In) || at_name(p, ATOM_OF) {
-      check_for_declaration(mut p, left)
-      parse_for_each(mut p, start, left, awaited)?
-    } else {
-      if awaited { unexpected(mut p) }
-      parse_for_rest(mut p, start, left)?
-    }
-  } else {
-    let saved = p.cover
-    p.cover = Cover {}
-    let next = if awaited && at_name(p, ATOM_ASYNC) { peek(mut p) } else { p.token }
-    let left = if awaited && next.kind == .Identifier && next.atom == ATOM_OF { parse_identifier(mut p)? } else { parse_expression_cover(mut p, true)? }
-    if at(p, .In) || at_name(p, ATOM_OF) {
-      let node = node_at(p, left)
-      let bare = head.kind == .Identifier && head.flags & TOKEN_ESCAPED == 0
-      if at_name(p, ATOM_OF) && bare && (head.atom == ATOM_LET || !awaited && head.atom == ATOM_ASYNC && node.kind == .Identifier && !node.has(FLAG_PARENTHESIZED)) {
-        report(mut p, head.start, head.end, "`for` head cannot start with this name")
-      }
-      if is_call_target(p, left) {
-        settle(mut p)
-      } else if node.kind == .Assign { report_node(mut p, left, "invalid assignment target") } else { to_pattern(mut p, left, false) }
-      p.cover = saved
-      parse_for_each(mut p, start, left, awaited)?
-    } else {
-      settle(mut p)
-      p.cover = saved
-      if awaited { unexpected(mut p) }
-      parse_for_rest(mut p, start, left)?
-    }
-  }
-  exit_scope(mut p)
-  id
-}
-
-priv fn check_for_declaration(mut p: Parser, id: u32) {
-  let node = node_at(p, id)
-  let declarator = node_at(p, list_item(p, node.a, 0))
-  let of = at_name(p, ATOM_OF)
-  if list_length(p, node.a) != 1 {
-    report_node(mut p, id, "loop must declare exactly one variable")
-  } else if declarator.b != NONE && (of || p.context.strict || node.op != .Var || node_at(p, declarator.a).kind != .Identifier) {
-    report_node(mut p, declarator.b, "loop variable cannot have an initializer")
-  }
-  if !of && (node.op == .Using || node.op == .AwaitUsing) { report_node(mut p, id, "`using` is not allowed in a `for-in` loop") }
-}
-
-priv fn parse_for_each(mut p: Parser, start: u32, a: u32, awaited: bool) -> u32 fails { Bail } {
-  let of = at_name(p, ATOM_OF)
-  if awaited && !of { unexpected(mut p) }
-  advance(mut p)?
-  let b = if of { parse_assign(mut p, false)? } else { parse_expression(mut p, false)? }
-  expect(mut p, .RightParen)?
-  let c = parse_loop_body(mut p)?
-  let span = since(p, start)
-  let flags: u16 = if awaited { FLAG_AWAIT } else { 0 }
-  push_node(mut p, Node { kind: if of { .ForOf } else { .ForIn }, flags, span, a, b, c })
-}
-
-priv fn parse_for_rest(mut p: Parser, start: u32, init: u32) -> u32 fails { Bail } {
-  expect(mut p, .Semicolon)?
-  let condition = if at(p, .Semicolon) { NONE } else { parse_expression(mut p, false)? }
-  expect(mut p, .Semicolon)?
-  let update = if at(p, .RightParen) { NONE } else { parse_expression(mut p, false)? }
-  expect(mut p, .RightParen)?
-  let c = parse_loop_body(mut p)?
-  let mark = p.pending.len()
-  p.pending.push(init)
-  p.pending.push(condition)
-  p.pending.push(update)
-  let a = take_list(mut p, mark)
-  let span = since(p, start)
-  push_node(mut p, Node { kind: .For, span, a, c })
 }

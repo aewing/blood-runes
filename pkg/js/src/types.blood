@@ -1,0 +1,940 @@
+namespace runes.js
+
+// The grammar of types. Everything here runs with `in_type` on, where `<` and `>` are always tokens of
+// one character. The flag is set one token early, because that token is read with it.
+
+/// How a class, function or member is modified, and in which order the words came.
+@derive(Copy, Eq)
+enum ModifierSet {
+  /// The type parameters of a signature, which have no modifiers.
+  Plain
+  /// Those of a function, which can be `const`.
+  Constant
+  /// Those of an interface or type alias.
+  Variance
+  /// Those of a class.
+  Class
+  /// Members of a class.
+  Member
+  /// Members of an object type.
+  TypeMember
+  /// Parameters of a method.
+  Parameter
+}
+
+priv fn bit(mark: Mark) -> u64 { 1 << mark.index() }
+
+fn ModifierSet.allowed(set: ModifierSet) -> u64 {
+  match set {
+    .Plain => 0
+    .Constant => bit(.Const)
+    .Variance => bit(.In) | bit(.Out)
+    .Class => bit(.Const) | bit(.In) | bit(.Out)
+    .Member => bit(.Declare) | bit(.Accessor) | bit(.Abstract) | bit(.Static) | ModifierSet.Parameter.allowed()
+    .TypeMember => bit(.Readonly)
+    .Parameter => bit(.Public) | bit(.Private) | bit(.Protected) | bit(.Override) | bit(.Readonly)
+  }
+}
+
+/// Words that are read as modifiers only to refuse them.
+fn ModifierSet.refused(set: ModifierSet) -> u64 {
+  let access = bit(.Public) | bit(.Private) | bit(.Protected)
+  match set {
+    .Plain | .Constant | .Member => bit(.In) | bit(.Out)
+    .Variance | .Class => access | bit(.Readonly) | bit(.Declare) | bit(.Abstract) | bit(.Override)
+    .TypeMember => access | bit(.Declare) | bit(.Abstract) | bit(.Static) | bit(.Override)
+    .Parameter => 0
+  }
+}
+
+priv fn modifier_of(atom: u32) -> Mark {
+  match atom {
+    ATOM_PUBLIC => .Public
+    ATOM_PRIVATE => .Private
+    ATOM_PROTECTED => .Protected
+    ATOM_STATIC => .Static
+    ATOM_OVERRIDE => .Override
+    ATOM_ABSTRACT => .Abstract
+    ATOM_READONLY => .Readonly
+    ATOM_DECLARE => .Declare
+    ATOM_ACCESSOR => .Accessor
+    ATOM_CONST => .Const
+    ATOM_IN => .In
+    ATOM_OUT => .Out
+    _ => .None
+  }
+}
+
+/// Reads modifiers for as long as something follows that they can modify.
+priv fn parse_modifiers(mut p: Parser, set: ModifierSet, mut marks: Marks) fails { Bail } {
+  let allowed = set.allowed()
+  let refused = set.refused()
+  while true {
+    let token = p.state.token
+    let mark = if token.kind == .Regex || p.state.escaped { Mark.None } else { modifier_of(token.atom) }
+    if mark == .None || (allowed | refused) & bit(mark) == 0 || set == .Member && at_static_block(p) { return }
+    if !next_can_be_modified(mut p)? { return }
+    check_modifier(mut p, mark, marks, token.start)?
+    marks.add(mark)
+    if refused & bit(mark) != 0 { fail raise(mut p, p.state.token.start, refusal(set)) }
+  }
+}
+
+priv fn at_static_block(p: Parser) -> bool { at_name(p, ATOM_STATIC) && next_byte(p) == '{' }
+
+/// Goes on to the next token if the current one can modify it.
+priv fn next_can_be_modified(mut p: Parser) -> bool fails { Bail } {
+  let saved = checkpoint(mut p)
+  next_after_keyword(mut p)?
+  if can_be_modified(p) {
+    commit(mut p)
+    return true
+  }
+  let _ = rollback(mut p, saved)
+  false
+}
+
+priv fn can_be_modified(p: Parser) -> bool {
+  let kind = p.state.token.kind
+  !newline_before(p) && (kind is .LeftBracket | .LeftBrace | .Star | .Ellipsis | .PrivateId || kind.is_property_name())
+}
+
+/// The messages that acorn-typescript would fill in with the word are functions, and it passes these on
+/// without calling them. What users see is their source.
+priv fn refusal(set: ModifierSet) -> str {
+  let message = match set {
+    .TypeMember => "appear on a type member"
+    .Variance | .Class => "appear on a type parameter"
+    _ => "only appear on a type parameter of a class, interface or type alias"
+  }
+  let can = if set is .TypeMember | .Variance | .Class { "cannot" } else { "can" }
+  "({ modifier }) => `'$${modifier}' modifier $can $message.`"
+}
+
+priv fn check_modifier(mut p: Parser, mark: Mark, marks: Marks, start: u32) fails { Bail } {
+  let at_ = p.state.token.start
+  let access = mark is .Public | .Private | .Protected
+  if access && marks.access() != .None { fail raise(mut p, at_, "Accessibility modifier already seen.") }
+  let word = mark.text()
+  if marks.has(mark) { fail raise(mut p, at_, "Duplicate modifier: '$word'.") }
+  if access {
+    for after in [Mark.Override, Mark.Static, Mark.Readonly, Mark.Accessor] { check_order(mut p, marks, start, mark, after)? }
+    return
+  }
+  match mark {
+    .In => check_order(mut p, marks, start, .In, .Out)?
+    .Accessor => {
+      check_compatible(mut p, mark, marks, start, .Accessor, .Readonly)?
+      check_compatible(mut p, mark, marks, start, .Accessor, .Override)?
+    }
+    .Static => {
+      check_order(mut p, marks, start, .Static, .Readonly)?
+      check_order(mut p, marks, start, .Static, .Override)?
+      check_compatible(mut p, mark, marks, start, .Static, .Abstract)?
+    }
+    .Override => {
+      check_order(mut p, marks, start, .Override, .Readonly)?
+      check_compatible(mut p, mark, marks, start, .Declare, .Override)?
+    }
+    .Abstract => {
+      check_order(mut p, marks, start, .Abstract, .Override)?
+      check_compatible(mut p, mark, marks, start, .Static, .Abstract)?
+    }
+    .Declare => check_compatible(mut p, mark, marks, start, .Declare, .Override)?
+    _ => {}
+  }
+}
+
+/// Refuses `before` when `after` is there already.
+priv fn check_order(mut p: Parser, marks: Marks, start: u32, before: Mark, after: Mark) fails { Bail } {
+  if !marks.has(after) { return }
+  let first = before.text()
+  let second = after.text()
+  fail raise(mut p, column_position(p, start), "'$first' modifier must precede '$second' modifier.")
+}
+
+priv fn check_compatible(mut p: Parser, mark: Mark, marks: Marks, start: u32, one: Mark, other: Mark) fails { Bail } {
+  if !(marks.has(one) && mark == other || marks.has(other) && mark == one) { return }
+  let first = one.text()
+  let second = other.text()
+  fail raise(mut p, column_position(p, start), "'$first' modifier cannot be used with '$second' modifier.")
+}
+
+/// acorn-typescript gives a column where a position belongs. This is the place that column stands for,
+/// counted from the start of the source.
+priv fn column_position(p: Parser, start: u32) -> u32 {
+  let line = start.to_u64()
+  while line > 0 && !line_break_at(p, line - 1) { line -= 1 }
+  let units: u64 = 0
+  while line < start.to_u64() {
+    let scalar = decode(p.source, line)
+    units += if scalar.value > 0xffff { 2 } else { 1 }
+    line += scalar.width
+  }
+  let at_: u64 = 0
+  while units > 0 && at_ < p.length {
+    let scalar = decode(p.source, at_)
+    units -= if scalar.value > 0xffff && units > 1 { 2 } else { 1 }
+    at_ += scalar.width
+  }
+  at_.to_u32()
+}
+
+// Type parameters and arguments
+
+priv fn parse_type_parameters(mut p: Parser, set: ModifierSet) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if !at_less(p) { fail unexpected(mut p) }
+  next(mut p)?
+  let mark = p.pending.len()
+  let trailing: u32 = 0
+  while !at_greater(p) {
+    trailing = 0
+    let id = parse_type_parameter(mut p, set)?
+    p.pending.push(id)
+    if eat(mut p, .Comma)? {
+      trailing = p.state.last_start + 1
+    } else if !at_greater(p) {
+      fail unexpected(mut p)
+    }
+  }
+  next(mut p)?
+  if p.pending.len() == mark { fail raise(mut p, p.state.token.start, "Type parameter list cannot be empty.") }
+  let a = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypeParameters, span, a, b: trailing })
+}
+
+priv fn parse_type_parameter(mut p: Parser, set: ModifierSet) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let fact = Fact {}
+  parse_modifiers(mut p, set, mut fact.marks)?
+  let a = parse_type_parameter_name(mut p)?
+  let b = if at(p, .Extends) { parse_type_after_next(mut p)? } else { NONE }
+  let c = if at(p, .Equal) { parse_type_after_next(mut p)? } else { NONE }
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .TypeParameter, span, a, b, c }, fact)
+}
+
+priv fn parse_type_parameter_name(mut p: Parser) -> u32 fails { Bail } { node_at(p, parse_ident(mut p, false)?).a }
+
+/// Reads the type arguments of a call, class or decorator, whose `<` may be the start of a `<<`.
+priv fn parse_type_arguments_in_expression(mut p: Parser) -> u32 fails { Bail } {
+  if at(p, .BitShift) {
+    p.state.position -= 2
+    finish_operator(mut p, .Relational, if p.state.token.op == .ShiftLeft { .Less } else { .Greater }, 1)
+  }
+  parse_type_arguments(mut p, true)?
+}
+
+priv fn parse_type_arguments(mut p: Parser, in_expression: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let in_type = p.state.in_type
+  let context = p.state.context
+  p.state.in_type = true
+  start_context(mut p, bottom_context(p))
+  expect(mut p, .Relational)?
+  let mark = p.pending.len()
+  while !at_greater(p) {
+    let id = parse_type(mut p)?
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? && !at_greater(p) { fail unexpected(mut p) }
+  }
+  p.state.context = context
+  p.state.in_type = in_type
+  if p.pending.len() == mark { fail raise(mut p, p.state.token.start, "Type argument list cannot be empty.") }
+  let a = take_list(mut p, mark)
+  if in_expression { rescan_angle(mut p)? }
+  if !at_greater(p) { fail unexpected(mut p) }
+  p.state.expression_allowed = false
+  next(mut p)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypeArguments, span, a })
+}
+
+/// Reads the current `<` or `>` again, after types, where it could only be one character long.
+priv fn rescan_angle(mut p: Parser) fails { Bail } {
+  if !at(p, .Relational) { return }
+  let byte = p.source[p.state.position - 1]
+  if byte != '<' && byte != '>' { return }
+  p.state.position -= 1
+  read_punctuation(mut p, byte)?
+}
+
+/// Reads what a class implements or an interface extends.
+priv fn parse_heritage(mut p: Parser, word: str) -> u32 fails { Bail } {
+  let first = p.state.token.start
+  let mark = p.pending.len()
+  while !at(p, .LeftBrace) {
+    let start = p.state.token.start
+    let a = parse_entity_name(mut p, true)?
+    let b = if at_less(p) { parse_type_arguments(mut p, false)? } else { NONE }
+    let span = since(p, start)
+    let id = push_node(mut p, Node { kind: .Heritage, span, a, b })
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? && !at(p, .LeftBrace) { fail unexpected(mut p) }
+  }
+  if p.pending.len() == mark { fail raise(mut p, first, "'$word' list cannot be empty.") }
+  take_list(mut p, mark)
+}
+
+/// Reads `a.b.c`.
+priv fn parse_entity_name(mut p: Parser, liberal: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let id = parse_ident(mut p, liberal)?
+  while eat(mut p, .Dot)? {
+    let b = parse_ident(mut p, liberal)?
+    let span = since(p, start)
+    id = push_node(mut p, Node { kind: .QualifiedName, span, a: id, b })
+  }
+  id
+}
+
+// Annotations
+
+/// Reads a type as an annotation, from the colon on if there is one to read.
+priv fn parse_type_annotation(mut p: Parser, colon: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let in_type = p.state.in_type
+  p.state.in_type = true
+  if colon { expect(mut p, .Colon)? }
+  let a = parse_type(mut p)?
+  p.state.in_type = in_type
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypeAnnotation, span, a })
+}
+
+priv fn parse_type_after_next(mut p: Parser) -> u32 fails { Bail } {
+  let in_type = p.state.in_type
+  p.state.in_type = true
+  next(mut p)?
+  let id = parse_type(mut p)?
+  p.state.in_type = in_type
+  id
+}
+
+/// Reads `const` in `x as const`. Gives `NONE` when the next token is something else.
+priv fn parse_const_context(mut p: Parser) -> u32 fails { Bail } {
+  if lookahead(mut p, 1)?.kind != .Const { return NONE }
+  next(mut p)?
+  let id = parse_type_reference(mut p)?
+  let node = node_at(p, id)
+  if node.b != NONE { fail raise(mut p, node_at(p, node.a).span.start, "Cannot find name 'const'.") }
+  id
+}
+
+/// Reads a return type after `:` or `=>`, which may also be a predicate such as `x is string`.
+priv fn parse_return_type(mut p: Parser, token: TokenKind) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let in_type = p.state.in_type
+  p.state.in_type = true
+  expect(mut p, token)?
+  let a = parse_type_or_predicate(mut p)?
+  p.state.in_type = in_type
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypeAnnotation, span, a })
+}
+
+priv fn parse_type_or_predicate(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let name = parse_predicate_name(mut p)?
+  if name != NONE { return parse_predicate_type(mut p, start, name, 0)? }
+  if !eat_asserts(mut p)? { return parse_type(mut p)? }
+  if at(p, .This) {
+    let id = parse_this_type(mut p)?
+    if node_at(p, id).kind == .TypePredicate {
+      p.nodes[id.to_u64()].span.start = start
+      p.nodes[id.to_u64()].flags |= FLAG_ASSERTS
+      return id
+    }
+    return push_predicate(mut p, start, id)
+  }
+  let name = parse_predicate_name(mut p)?
+  if name != NONE { return parse_predicate_type(mut p, start, name, FLAG_ASSERTS)? }
+  let id = parse_ident(mut p, false)?
+  push_predicate(mut p, start, id)
+}
+
+/// `asserts x`.
+priv fn push_predicate(mut p: Parser, start: u32, a: u32) -> u32 {
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypePredicate, flags: FLAG_ASSERTS, span, a })
+}
+
+/// Reads the type after `is`.
+priv fn parse_predicate_type(mut p: Parser, start: u32, a: u32, flags: u16) -> u32 fails { Bail } {
+  let b = parse_type_annotation(mut p, false)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypePredicate, flags, span, a, b })
+}
+
+/// Reads `x is`. Gives `NONE`, and reads nothing, when something else is here.
+priv fn parse_predicate_name(mut p: Parser) -> u32 fails { Bail } {
+  if !p.state.token.kind.is_identifier() { return NONE }
+  let saved = checkpoint(mut p)
+  let id = parse_ident(mut p, false)?
+  if at_name(p, ATOM_IS) && !newline_before(p) {
+    next(mut p)?
+    commit(mut p)
+    return id
+  }
+  let _ = rollback(mut p, saved)
+  NONE
+}
+
+/// Reads `asserts` if a name or `this` follows it.
+priv fn eat_asserts(mut p: Parser) -> bool fails { Bail } {
+  if !at(p, .Asserts) { return false }
+  let escaped = p.state.escaped
+  let saved = checkpoint(mut p)
+  next(mut p)?
+  if !p.state.token.kind.is_identifier() && !at(p, .This) {
+    let _ = rollback(mut p, saved)
+    return false
+  }
+  if escaped { fail raise(mut p, p.state.last_start, "Escape sequence in keyword asserts") }
+  commit(mut p)
+  true
+}
+
+// Types
+
+priv fn parse_type(mut p: Parser) -> u32 fails { Bail } {
+  descend(mut p)?
+  let a = parse_unconditional_type(mut p)?
+  if p.state.no_conditional_types || newline_before(p) || !eat(mut p, .Extends)? {
+    p.state.depth -= 1
+    return a
+  }
+  p.state.no_conditional_types = true
+  let b = parse_unconditional_type(mut p)?
+  p.state.no_conditional_types = false
+  expect(mut p, .Question)?
+  let yes = parse_type(mut p)?
+  expect(mut p, .Colon)?
+  let no = parse_type(mut p)?
+  p.state.depth -= 1
+  let c = push_list(mut p, [yes, no])
+  let span = Span { start: node_at(p, a).span.start, end: p.state.last_end }
+  push_node(mut p, Node { kind: .ConditionalType, span, a, b, c })
+}
+
+priv fn parse_unconditional_type(mut p: Parser) -> u32 fails { Bail } {
+  if at_less(p) || at(p, .LeftParen) && starts_function_type(mut p)? { return parse_function_type(mut p, .FunctionType, false)? }
+  if at(p, .New) { return parse_function_type(mut p, .ConstructorType, false)? }
+  if at_word(p, .Abstract) && lookahead(mut p, 1)?.kind == .New { return parse_function_type(mut p, .ConstructorType, true)? }
+  parse_union_type(mut p)?
+}
+
+/// Whether the parenthesis here opens the parameters of a function type.
+priv fn starts_function_type(mut p: Parser) -> bool fails { Bail } {
+  let saved = checkpoint(mut p)
+  next(mut p)?
+  let answer = at(p, .RightParen) || at(p, .Ellipsis) || skip_parameter_start(mut p)? && ends_parameter_start(mut p)?
+  let _ = rollback(mut p, saved)
+  answer
+}
+
+priv fn ends_parameter_start(mut p: Parser) -> bool fails { Bail } {
+  if p.state.token.kind is .Colon | .Comma | .Question | .Equal { return true }
+  eat(mut p, .RightParen)? && at(p, .Arrow)
+}
+
+priv fn skip_parameter_start(mut p: Parser) -> bool fails { Bail } {
+  if p.state.token.kind.is_identifier() || at(p, .This) {
+    next(mut p)?
+    return true
+  }
+  if !(p.state.token.kind is .LeftBrace | .LeftBracket) { return false }
+  try {
+    let _ = parse_binding_atom(mut p)?
+    true
+  } catch {
+    Bail {} => false
+  }
+}
+
+@derive(Copy)
+priv struct Signature {
+  type_parameters: u32
+  /// A list.
+  parameters: u32
+  annotation: u32
+}
+
+/// Reads type parameters, parameters and the type after `token`, which may be missing after a colon.
+priv fn parse_signature(mut p: Parser, token: TokenKind) -> Signature fails { Bail } {
+  let type_parameters = if at_less(p) { parse_type_parameters(mut p, .Plain)? } else { NONE }
+  expect(mut p, .LeftParen)?
+  let mark = p.pending.len()
+  parse_binding_list(mut p, .RightParen, true, false)?
+  for i in mark..p.pending.len() {
+    if p.pending[i] == NONE { fail raise(mut p, p.state.last_start, CRASH.clone()) }
+    let node = node_at(p, p.pending[i])
+    if !(node.kind is .Identifier | .Rest | .ObjectPattern | .ArrayPattern) {
+      fail raise(mut p, node.span.start, "Name in a signature must be an Identifier, ObjectPattern or ArrayPattern, instead got AssignmentPattern.")
+    }
+  }
+  let parameters = take_list(mut p, mark)
+  let annotation = if token == .Arrow || at(p, token) { parse_return_type(mut p, token)? } else { NONE }
+  Signature { type_parameters, parameters, annotation }
+}
+
+priv fn parse_function_type(mut p: Parser, kind: NodeKind, abstract_: bool) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if abstract_ { next(mut p)? }
+  if kind == .ConstructorType { next(mut p)? }
+  let no_conditional_types = p.state.no_conditional_types
+  p.state.no_conditional_types = false
+  let signature = parse_signature(mut p, .Arrow)?
+  p.state.no_conditional_types = no_conditional_types
+  let span = since(p, start)
+  let fact = Fact { type_parameters: signature.type_parameters, marks: if abstract_ { Marks.of(.Abstract) } else { Marks {} } }
+  push_with(mut p, Node { kind, span, b: signature.parameters, c: signature.annotation }, fact)
+}
+
+priv fn parse_union_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let leading = eat(mut p, .BitOr)?
+  let mark = p.pending.len()
+  while true {
+    let id = parse_intersection_type(mut p)?
+    p.pending.push(id)
+    if !eat(mut p, .BitOr)? { break }
+  }
+  finish_type_list(mut p, .UnionType, start, mark, leading)
+}
+
+priv fn parse_intersection_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let leading = eat(mut p, .BitAnd)?
+  let mark = p.pending.len()
+  while true {
+    let id = parse_type_operator(mut p)?
+    p.pending.push(id)
+    if !eat(mut p, .BitAnd)? { break }
+  }
+  finish_type_list(mut p, .IntersectionType, start, mark, leading)
+}
+
+/// Makes a node of the types from `mark` on, unless it is one type alone.
+priv fn finish_type_list(mut p: Parser, kind: NodeKind, start: u32, mark: u64, leading: bool) -> u32 {
+  if p.pending.len() == mark + 1 && !leading {
+    let id = p.pending[mark]
+    p.pending.truncate(mark)
+    return id
+  }
+  let a = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind, span, a })
+}
+
+priv fn parse_type_operator(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if p.state.token.kind is .Keyof | .Readonly | .Unique && !p.state.escaped {
+    descend(mut p)?
+    let b = p.state.token.atom
+    next(mut p)?
+    let a = parse_type_operator(mut p)?
+    p.state.depth -= 1
+    if b == ATOM_READONLY && !(node_at(p, a).kind is .TupleType | .ArrayType) {
+      fail raise(mut p, start, "'readonly' type modifier is only permitted on array and tuple literal types.")
+    }
+    let span = since(p, start)
+    return push_node(mut p, Node { kind: .TypeOperator, span, a, b })
+  }
+  if at_name(p, ATOM_INFER) { return parse_infer_type(mut p)? }
+  let no_conditional_types = p.state.no_conditional_types
+  p.state.no_conditional_types = false
+  let id = parse_array_type(mut p)?
+  p.state.no_conditional_types = no_conditional_types
+  id
+}
+
+priv fn parse_infer_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let inner = p.state.token.start
+  let name = parse_type_parameter_name(mut p)?
+  let b = parse_infer_constraint(mut p)?
+  let inner_span = since(p, inner)
+  let a = push_node(mut p, Node { kind: .TypeParameter, span: inner_span, a: name, b })
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .InferType, span, a })
+}
+
+/// Reads `extends T` after an inferred name, unless it turns out to belong to a conditional type.
+priv fn parse_infer_constraint(mut p: Parser) -> u32 fails { Bail } {
+  if !at(p, .Extends) { return NONE }
+  let saved = checkpoint(mut p)
+  next(mut p)?
+  let no_conditional_types = p.state.no_conditional_types
+  p.state.no_conditional_types = true
+  let id = parse_type(mut p)?
+  p.state.no_conditional_types = no_conditional_types
+  if no_conditional_types || !at(p, .Question) {
+    commit(mut p)
+    return id
+  }
+  let _ = rollback(mut p, saved)
+  NONE
+}
+
+priv fn parse_array_type(mut p: Parser) -> u32 fails { Bail } {
+  let id = parse_plain_type(mut p)?
+  let start = node_at(p, id).span.start
+  while !newline_before(p) && eat(mut p, .LeftBracket)? {
+    p.links += 1
+    if eat(mut p, .RightBracket)? {
+      let span = since(p, start)
+      id = push_node(mut p, Node { kind: .ArrayType, span, a: id })
+    } else {
+      let b = parse_type(mut p)?
+      expect(mut p, .RightBracket)?
+      let span = since(p, start)
+      id = push_node(mut p, Node { kind: .IndexedAccessType, span, a: id, b })
+    }
+  }
+  id
+}
+
+/// Reads a type that no operator is part of.
+priv fn parse_plain_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let kind = p.state.token.kind
+  match kind {
+    .String | .Number | .True | .False => {
+      let none = Doubts.none()
+      let a = parse_atom(mut p, mut none, .No, false)?
+      push_literal_type(mut p, start, a)
+    }
+    .PlusMin => {
+      if p.state.token.op != .Subtract || lookahead(mut p, 1)?.kind != .Number { fail unexpected(mut p) }
+      let none = Doubts.none()
+      let a = parse_maybe_unary(mut p, mut none, false, false, .No)?
+      push_literal_type(mut p, start, a)
+    }
+    .BackQuote => {
+      let a = parse_template(mut p, false)?
+      push_literal_type(mut p, start, a)
+    }
+    .This => parse_this_type(mut p)?
+    .Typeof => {
+      next(mut p)?
+      let a = if at(p, .Import) { parse_import_type(mut p)? } else { parse_entity_name(mut p, true)? }
+      let b = if at_less(p) && !newline_before(p) { parse_type_arguments(mut p, false)? } else { NONE }
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .TypeQuery, span, a, b })
+    }
+    .Import => parse_import_type(mut p)?
+    .LeftBrace => {
+      if starts_mapped_type(mut p)? { return parse_mapped_type(mut p)? }
+      next(mut p)?
+      let a = parse_type_members(mut p)?
+      next(mut p)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .TypeLiteral, span, a })
+    }
+    .LeftBracket => parse_tuple_type(mut p)?
+    .LeftParen => {
+      next(mut p)?
+      let a = parse_type(mut p)?
+      expect(mut p, .RightParen)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .ParenthesizedType, span, a })
+    }
+    _ => {
+      if !kind.is_word() { fail unexpected(mut p) }
+      let atom = p.state.token.atom
+      if !is_keyword_type(atom) || next_byte(p) == '.' { return parse_type_reference(mut p)? }
+      next(mut p)?
+      let span = since(p, start)
+      push_node(mut p, Node { kind: .KeywordType, span, a: atom })
+    }
+  }
+}
+
+priv fn push_literal_type(mut p: Parser, start: u32, a: u32) -> u32 {
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .LiteralType, span, a })
+}
+
+priv fn is_keyword_type(atom: u32) -> bool { !keyword_type(atom).is_empty() }
+
+priv fn keyword_type(atom: u32) -> str {
+  match atom {
+    ATOM_ANY => "TSAnyKeyword"
+    ATOM_BOOLEAN => "TSBooleanKeyword"
+    ATOM_BIGINT => "TSBigIntKeyword"
+    ATOM_NEVER => "TSNeverKeyword"
+    ATOM_NUMBER => "TSNumberKeyword"
+    ATOM_OBJECT => "TSObjectKeyword"
+    ATOM_STRING => "TSStringKeyword"
+    ATOM_SYMBOL => "TSSymbolKeyword"
+    ATOM_UNDEFINED => "TSUndefinedKeyword"
+    ATOM_UNKNOWN => "TSUnknownKeyword"
+    ATOM_VOID => "TSVoidKeyword"
+    ATOM_NULL => "TSNullKeyword"
+    _ => ""
+  }
+}
+
+priv fn parse_type_reference(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let a = parse_entity_name(mut p, true)?
+  let b = if at_less(p) && !newline_before(p) { parse_type_arguments(mut p, false)? } else { NONE }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TypeReference, span, a, b })
+}
+
+/// Reads `this`, or `this is T`.
+priv fn parse_this_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let span = since(p, start)
+  let a = push_node(mut p, Node { kind: .ThisType, span })
+  if !at_name(p, ATOM_IS) || newline_before(p) { return a }
+  next(mut p)?
+  parse_predicate_type(mut p, start, a, 0)?
+}
+
+priv fn parse_import_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  expect(mut p, .LeftParen)?
+  if !at(p, .String) { fail raise(mut p, p.state.token.start, "Argument in a type import must be a string literal.") }
+  let a = parse_literal(mut p)?
+  expect(mut p, .RightParen)?
+  let b = if eat(mut p, .Dot)? { parse_entity_name(mut p, true)? } else { NONE }
+  let c = if at_less(p) { parse_type_arguments(mut p, false)? } else { NONE }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .ImportType, span, a, b, c })
+}
+
+priv fn parse_tuple_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let mark = p.pending.len()
+  while !at(p, .RightBracket) {
+    let id = parse_tuple_element(mut p)?
+    p.pending.push(id)
+    if !eat(mut p, .Comma)? && !at(p, .RightBracket) { fail unexpected(mut p) }
+  }
+  next(mut p)?
+  let optional = false
+  for i in mark..p.pending.len() {
+    let node = node_at(p, p.pending[i])
+    let is_optional = node.kind == .OptionalType || node.kind == .NamedTupleMember && node.has(FLAG_OPTIONAL)
+    if optional && !is_optional && node.kind != .RestType { fail raise(mut p, node.span.start, "A required element cannot follow an optional element.") }
+    if is_optional { optional = true }
+  }
+  let a = take_list(mut p, mark)
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .TupleType, span, a })
+}
+
+priv fn parse_tuple_element(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  let rest = eat(mut p, .Ellipsis)?
+  let inner = p.state.token.start
+  let id = NONE
+  if at_tuple_label(mut p)? {
+    let a = parse_ident(mut p, true)?
+    let optional = eat(mut p, .Question)?
+    expect(mut p, .Colon)?
+    let b = parse_type(mut p)?
+    let span = since(p, inner)
+    id = push_node(mut p, Node { kind: .NamedTupleMember, flags: if optional { FLAG_OPTIONAL } else { 0 }, span, a, b })
+  } else {
+    id = parse_type(mut p)?
+    let first = node_at(p, id).span.start
+    let optional = eat(mut p, .Question)?
+    if eat(mut p, .Colon)? { fail raise(mut p, first, "Tuple members must be labeled with a simple identifier.") }
+    if optional {
+      let span = since(p, first)
+      id = push_node(mut p, Node { kind: .OptionalType, span, a: id })
+    }
+  }
+  if !rest { return id }
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .RestType, span, a: id })
+}
+
+/// Whether a name with a colon after it, or `?:`, is here.
+priv fn at_tuple_label(mut p: Parser) -> bool fails { Bail } {
+  if !p.state.token.kind.is_word() { return false }
+  let token = lookahead(mut p, 1)?
+  token.kind == .Colon || token.kind == .Question && lookahead(mut p, 2)?.kind == .Colon
+}
+
+priv fn starts_mapped_type(mut p: Parser) -> bool fails { Bail } {
+  let saved = checkpoint(mut p)
+  next(mut p)?
+  let answer = if eat(mut p, .PlusMin)? {
+    at_word(p, .Readonly)
+  } else {
+    if at_word(p, .Readonly) { next(mut p)? }
+    eat(mut p, .LeftBracket)? && {
+      let named = p.state.token.kind.is_identifier()
+      if named { next(mut p)? }
+      named && at(p, .In)
+    }
+  }
+  let _ = rollback(mut p, saved)
+  answer
+}
+
+// How a mapped type changes `readonly` and `?`: by naming it, or with a sign in front.
+priv const MAPPED_KEEP: u16 = 0
+priv const MAPPED_SET: u16 = 1
+priv const MAPPED_ADD: u16 = 2
+priv const MAPPED_REMOVE: u16 = 3
+/// `readonly` is in the lowest two bits of the flags, `?` in the next two.
+priv const MAPPED_OPTIONAL_SHIFT: u16 = 2
+
+priv fn parse_mapped_type(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  next(mut p)?
+  let readonly = parse_mapped_modifier(mut p, .Readonly)?
+  expect(mut p, .LeftBracket)?
+  let inner = p.state.token.start
+  let name = parse_type_parameter_name(mut p)?
+  if !at(p, .In) { fail unexpected(mut p) }
+  let constraint = parse_type_after_next(mut p)?
+  let inner_span = since(p, inner)
+  let a = push_node(mut p, Node { kind: .TypeParameter, span: inner_span, a: name, b: constraint })
+  let b = if eat_name(mut p, ATOM_AS)? { parse_type(mut p)? } else { NONE }
+  expect(mut p, .RightBracket)?
+  let optional = parse_mapped_modifier(mut p, .Question)?
+  let c = if at(p, .Colon) { parse_type_after_next(mut p)? } else { NONE }
+  semicolon(mut p)?
+  expect(mut p, .RightBrace)?
+  let span = since(p, start)
+  push_node(mut p, Node { kind: .MappedType, flags: readonly | optional << MAPPED_OPTIONAL_SHIFT, span, a, b, c })
+}
+
+priv fn parse_mapped_modifier(mut p: Parser, kind: TokenKind) -> u16 fails { Bail } {
+  let change = MAPPED_SET
+  if at(p, .PlusMin) {
+    change = if p.state.token.op == .Add { MAPPED_ADD } else { MAPPED_REMOVE }
+    next(mut p)?
+    if !at_word(p, kind) { fail unexpected(mut p) }
+  }
+  if at_word(p, kind) {
+    next(mut p)?
+    return change
+  }
+  MAPPED_KEEP
+}
+
+// Members of object types and interfaces
+
+/// Reads members up to the closing brace.
+priv fn parse_type_members(mut p: Parser) -> u32 fails { Bail } {
+  let mark = p.pending.len()
+  while !at(p, .RightBrace) {
+    let id = parse_type_member(mut p)?
+    p.pending.push(id)
+  }
+  take_list(mut p, mark)
+}
+
+priv fn parse_type_member(mut p: Parser) -> u32 fails { Bail } {
+  let start = p.state.token.start
+  if at(p, .LeftParen) || at_less(p) { return parse_signature_member(mut p, .CallSignature, start)? }
+  if at(p, .New) {
+    next(mut p)?
+    if at(p, .LeftParen) || at_less(p) { return parse_signature_member(mut p, .ConstructSignature, start)? }
+    let span = since(p, start)
+    let a = push_node(mut p, Node { kind: .Identifier, span, a: ATOM_NEW })
+    return parse_member_signature(mut p, Node { kind: .PropertySignature, op: .Method, flags: FLAG_KEYWORD_NAME, span, a }, Marks {})?
+  }
+  let marks = Marks {}
+  parse_modifiers(mut p, .TypeMember, mut marks)?
+  let index = parse_index_signature(mut p, start, marks)?
+  if index != NONE { return index }
+  let name = parse_property_name(mut p)?
+  let op = Op.Method
+  let accessor = is_named(p, name, ATOM_GET) || is_named(p, name, ATOM_SET)
+  if accessor && can_be_modified(p) {
+    op = if is_named(p, name, ATOM_GET) { .Get } else { .Set }
+    name = parse_property_name(mut p)?
+  }
+  let flags = if name.computed { FLAG_COMPUTED } else { 0 }
+  parse_member_signature(mut p, Node { kind: .PropertySignature, op, flags, span: Span { start, end: start }, a: name.id }, marks)?
+}
+
+priv fn parse_signature_member(mut p: Parser, kind: NodeKind, start: u32) -> u32 fails { Bail } {
+  let signature = parse_signature(mut p, .Colon)?
+  end_type_member(mut p)?
+  let span = since(p, start)
+  push_with(mut p, Node { kind, span, b: signature.parameters, c: signature.annotation }, Fact { type_parameters: signature.type_parameters })
+}
+
+priv fn end_type_member(mut p: Parser) fails { Bail } {
+  if !eat(mut p, .Comma)? && !at_line_end(mut p)? { fail unexpected(mut p) }
+}
+
+/// Reads what follows the name of a property or method.
+priv fn parse_member_signature(mut p: Parser, node: Node, marks: Marks) -> u32 fails { Bail } {
+  let node = node
+  let start = node.span.start
+  let fact = Fact { marks }
+  if eat(mut p, .Question)? { fact.marks.add(.Optional) }
+  if !at(p, .LeftParen) && !at_less(p) {
+    if at(p, .Colon) { fact.annotation = parse_type_annotation(mut p, true)? }
+    end_type_member(mut p)?
+    node.span = since(p, start)
+    return push_with(mut p, node, fact)
+  }
+  if marks.has(.Readonly) { fail raise(mut p, start, "'readonly' modifier can only appear on a property declaration or index signature.") }
+  if node.op is .Get | .Set && at_less(p) { fail raise(mut p, p.state.token.start, "An accessor cannot have type parameters.") }
+  let signature = parse_signature(mut p, .Colon)?
+  end_type_member(mut p)?
+  check_accessor_signature(mut p, node.op, signature)?
+  fact.type_parameters = signature.type_parameters
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .MethodSignature, span, b: signature.parameters, c: signature.annotation, ..node }, fact)
+}
+
+priv fn check_accessor_signature(mut p: Parser, op: Op, signature: Signature) fails { Bail } {
+  if !(op is .Get | .Set) { return }
+  let at_ = p.state.token.start
+  let count = list_length(p, signature.parameters)
+  if count != (if op == .Get { 0 } else { 1 }) { fail raise(mut p, at_, "A 'get' accesor must not have any formal parameters.") }
+  if op == .Get { return }
+  let id = list_item(p, signature.parameters, 0)
+  let first = node_at(p, id)
+  if first.kind == .Identifier && first.a == ATOM_THIS { fail raise(mut p, at_, "'get' and 'set' accessors cannot declare 'this' parameters.") }
+  if first.kind == .Identifier && fact_of(p, id).marks.has(.Optional) { fail raise(mut p, at_, "A 'set' accessor cannot have an optional parameter.") }
+  if first.kind == .Rest { fail raise(mut p, at_, "A 'set' accessor cannot have rest parameter.") }
+  if signature.annotation != NONE {
+    fail raise(mut p, node_at(p, signature.annotation).span.start, "A 'set' accessor cannot have a return type annotation.")
+  }
+}
+
+/// Reads `[key: string]: T`. Gives `NONE`, and reads nothing, when something else is here.
+priv fn parse_index_signature(mut p: Parser, start: u32, marks: Marks) -> u32 fails { Bail } {
+  if !at(p, .LeftBracket) || !starts_index_signature(mut p)? { return NONE }
+  next(mut p)?
+  let a = parse_ident(mut p, false)?
+  let key_type = parse_type_annotation(mut p, true)?
+  set_annotation(mut p, a, key_type)
+  p.nodes[a.to_u64()].span.end = p.state.last_end
+  expect(mut p, .RightBracket)?
+  let fact = Fact { marks }
+  if at(p, .Colon) { fact.annotation = parse_type_annotation(mut p, true)? }
+  end_type_member(mut p)?
+  let span = since(p, start)
+  push_with(mut p, Node { kind: .IndexSignature, span, a }, fact)
+}
+
+priv fn starts_index_signature(mut p: Parser) -> bool fails { Bail } {
+  let saved = checkpoint(mut p)
+  next(mut p)?
+  let named = p.state.token.kind.is_identifier()
+  if named { next(mut p)? }
+  let answer = named && at(p, .Colon)
+  let _ = rollback(mut p, saved)
+  answer
+}

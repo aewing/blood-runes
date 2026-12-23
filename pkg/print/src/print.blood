@@ -799,5 +799,6 @@ priv fn print_node(tree: runes.js.Tree, mut w: Printer, id: u32, node: runes.js.
       write(mut w, ")")
     }
     .MetaProperty => write(mut w, if node.op == .NewTarget { "new.target" } else { "import.meta" })
+    _ => write(mut w, "/* not JavaScript */")
   }
 }

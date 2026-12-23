@@ -1,0 +1,176 @@
+namespace runes.js
+
+// Taking types out, as Svelte's `remove_typescript_nodes.js` does. What has a meaning when the program
+// runs can't be taken out. The first such place is noted for the caller, which decides when to report it.
+
+/// Turns the nodes from `first` on into JavaScript.
+priv fn erase_types(mut p: Parser, root: u32, first: u64) {
+  let typed = false
+  let refused = false
+  for i in first..p.nodes.len() {
+    let node = p.nodes[i]
+    if node.has(FLAG_FACTS | FLAG_TYPE_ONLY) || node.kind.is_typescript() { typed = true }
+    if node.kind is .EnumDeclaration | .Decorator | .ModuleDeclaration | .ParameterProperty | .ImportEquals | .ExportAssignment
+      | .NamespaceExport | .TypeCast || node.kind == .Field && node.has(FLAG_FACTS) {
+      refused = true
+    }
+  }
+  if refused && find_unsupported(p, root) is .Some(found) { p.unsupported.push(found) }
+  if !typed { return }
+  // Only type annotations are made after the node around them, and they go away. All other children come
+  // before it, so they are plain JavaScript by then.
+  for i in first..p.nodes.len() { erase_node(mut p, i.to_u32()) }
+}
+
+priv fn erase_node(mut p: Parser, id: u32) {
+  let node = node_at(p, id)
+  if vanishes(p, id) {
+    p.nodes[id.to_u64()] = Node { kind: .Empty, span: Span.nowhere() }
+    forget_comments(mut p, id)
+    return
+  }
+  let index = id.to_u64()
+  match node.kind {
+    .AsExpression | .SatisfiesExpression | .NonNull | .TypeAssertion | .Instantiation | .ParameterProperty => {
+      unwrap_node(mut p, id, node.a)
+      forget_comments(mut p, id)
+      join_comments(mut p.attached.leading, id, node.a, NONE)
+      join_comments(mut p.attached.trailing, id, node.a, NONE)
+    }
+    .Import => p.nodes[index].a = untyped_specifiers(mut p, node.a)
+    .ExportNamed => p.nodes[index].b = untyped_specifiers(mut p, node.b)
+    .FunctionDeclaration | .FunctionExpression => {
+      if list_length(p, node.b) > 0 {
+        let first = node_at(p, list_item(p, node.b, 0))
+        if first.kind == .Identifier && first.a == ATOM_THIS { p.nodes[index].b = without_first(mut p, node.b) }
+      }
+    }
+    .ClassBody => {
+      let mark = p.pending.len()
+      for i in 0..list_length(p, node.a) {
+        let member = list_item(p, node.a, i)
+        if node_at(p, member).kind != .Empty && !vanishes(p, member) { p.pending.push(member) }
+      }
+      p.nodes[index].a = take_list(mut p, mark)
+    }
+    .Member | .Index | .Call => p.nodes[index].c = NONE
+    _ => {}
+  }
+  p.nodes[index].flags &= ~FLAG_FACTS
+}
+
+priv fn without_first(mut p: Parser, list: u32) -> u32 {
+  let mark = p.pending.len()
+  for i in 1..list_length(p, list) { p.pending.push(list_item(p, list, i)) }
+  take_list(mut p, mark)
+}
+
+priv fn forget_comments(mut p: Parser, id: u32) {
+  let _ = p.attached.leading.remove(id)
+  let _ = p.attached.trailing.remove(id)
+}
+
+priv fn untyped_specifiers(mut p: Parser, list: u32) -> u32 {
+  let mark = p.pending.len()
+  for i in 0..list_length(p, list) {
+    let id = list_item(p, list, i)
+    if !node_at(p, id).has(FLAG_TYPE_ONLY) { p.pending.push(id) }
+  }
+  take_list(mut p, mark)
+}
+
+/// Whether nothing is left of a statement or class member without its types.
+priv fn vanishes(p: Parser, id: u32) -> bool {
+  let node = node_at(p, id)
+  match node.kind {
+    .InterfaceDeclaration | .TypeAlias | .DeclareFunction | .ModuleDeclaration | .EnumDeclaration | .IndexSignature => true
+    .VariableDeclaration | .ClassDeclaration => fact_of(p, id).marks.has(.Declare)
+    .Field => fact_of(p, id).marks.has(.Declare) || fact_of(p, id).marks.has(.Abstract)
+    .Method => node_at(p, node.b).kind == .DeclareMethod
+    .ExportDefault | .ExportAll => node.has(FLAG_TYPE_ONLY)
+    .Import => node.has(FLAG_TYPE_ONLY) || node.a != NONE && are_types(p, node.a)
+    .ExportNamed => {
+      if node.has(FLAG_TYPE_ONLY) { return true }
+      if node.a == NONE { return are_types(p, node.b) }
+      node_at(p, node.a).kind == .Empty || vanishes(p, node.a)
+    }
+    _ => false
+  }
+}
+
+priv fn are_types(p: Parser, list: u32) -> bool {
+  for i in 0..list_length(p, list) {
+    if !node_at(p, list_item(p, list, i)).has(FLAG_TYPE_ONLY) { return false }
+  }
+  true
+}
+
+/// A place still to be looked at.
+@derive(Copy)
+priv struct Search {
+  id: u32
+  /// Whether it is the function of a constructor.
+  constructor: bool = false
+  /// Whether it is a parameter of one.
+  parameter: bool = false
+  /// Whether everything inside it is behind us.
+  done: bool = false
+}
+
+/// Finds the first place that can't be erased, in the order in which Svelte looks for them.
+priv fn find_unsupported(p: Parser, root: u32) -> Option<Unsupported> {
+  let children: Vec<u32> = []
+  let searches: Vec<Search> = [Search { id: root }]
+  while searches.try_pop() is .Some(search) {
+    let node = node_at(p, search.id)
+    children.clear()
+    match node.kind {
+      .Decorator => return unsupported(.Decorators, node, root)
+      .EnumDeclaration => return unsupported(.Enums, node, root)
+      .ImportEquals => return unsupported(.ImportAssignments, node, root)
+      .ExportAssignment => return unsupported(.ExportAssignments, node, root)
+      .NamespaceExport => return unsupported(.NamespaceExports, node, root)
+      .TypeCast => return unsupported(.TypeCasts, node, root)
+      .Field => {
+        if fact_of(p, search.id).marks.has(.Accessor) { return unsupported(.AccessorFields, node, root) }
+        add_children(p.nodes, p.extra, p.facts, search.id, mut children)
+      }
+      .ParameterProperty => {
+        let marks = fact_of(p, search.id).marks
+        if search.parameter && (marks.has(.Readonly) || marks.access() != .None) { return unsupported(.ParameterProperties, node, root) }
+        children.push(node.a)
+      }
+      .AsExpression | .SatisfiesExpression | .NonNull | .TypeAssertion | .Instantiation => children.push(node.a)
+      .Import | .ExportAll | .InterfaceDeclaration | .TypeAlias | .DeclareFunction => {}
+      .VariableDeclaration | .ClassDeclaration => {
+        if !vanishes(p, search.id) { add_children(p.nodes, p.extra, p.facts, search.id, mut children) }
+      }
+      .ExportNamed => {
+        if !node.has(FLAG_TYPE_ONLY) && node.a != NONE { children.push(node.a) }
+      }
+      .ModuleDeclaration => {
+        if node.b == NONE { continue }
+        let body = node_at(p, node.b)
+        // Svelte looks for statements in a namespace directly inside another, and dies of it.
+        if body.kind != .ModuleBlock { return unsupported(.Namespaces, node, root) }
+        if search.done {
+          for i in 0..list_length(p, body.a) {
+            if !vanishes(p, list_item(p, body.a, i)) { return unsupported(.Namespaces, node, root) }
+          }
+          continue
+        }
+        searches.push(Search { done: true, ..search })
+        add_items(p.extra, body.a, mut children)
+      }
+      _ => add_children(p.nodes, p.extra, p.facts, search.id, mut children)
+    }
+    let constructor = node.kind == .Method && node.op == .Constructor
+    for i in 0..children.len() {
+      let id = children[children.len() - 1 - i]
+      searches.push(Search { id, constructor: constructor && id == node.b, parameter: search.constructor })
+    }
+  }
+  .None
+}
+
+priv fn unsupported(feature: Feature, node: Node, piece: u32) -> Option<Unsupported> { .Some(Unsupported { feature, span: node.span, piece }) }

@@ -1,0 +1,57 @@
+namespace runes.js
+
+priv fn json_of(source: str, options: Options) -> str {
+  let tree = parse(source, options).tree
+  let w = std.json.Writer.new()
+  tree.write_json(mut w, Positions.new(source), tree.root)
+  w.finish()
+}
+
+test "a tree as JSON" {
+  let json = json_of("a[1]", Options {})
+  assert json.starts_with("{\"type\":\"Program\",\"start\":0,\"end\":4,\"loc\":{\"start\":{\"line\":1,\"column\":0},\"end\":{\"line\":1,\"column\":4}},\"body\":[")
+  assert json.contains("\"value\":1,\"raw\":\"1\"},\"computed\":true,\"optional\":false}")
+  assert json.ends_with("],\"sourceType\":\"script\"}")
+}
+
+test "positions count utf-16 units" {
+  assert utf16_offsets("aé😀") == [0, 1, 2, 2, 4, 4, 4, 4]
+  let positions = Positions.new("é\n😀a")
+  assert positions.location(7) == Location { line: 2, column: 2, character: 4 }
+  assert positions.offset(10) == 7
+}
+
+test "strings escape lone surrogates" {
+  let w = std.json.Writer.new()
+  write_text(mut w, b"\"\n\xed\xa0\xbd")
+  assert w.finish() == "\"\\\"\\n\\ud83d\""
+}
+
+test "numbers are written as JavaScript does" {
+  for case in [(0.1f64, "0.1"), (100.0, "100"), (1e21, "1e+21"), (1.5e-7, "1.5e-7"), (0.000001, "0.000001"), (123456789012345680000.0, "123456789012345680000")] {
+    assert number_text(case.0).view_of().eq(case.1)
+  }
+}
+
+// Comments are given to nodes in the order Svelte visits them, which is the order of the keys.
+test "children come in the order of the JSON" {
+  let source = "/* a */ class A<T> extends B<T> implements C { @d private e?: F = 1; g<H>(this: I, j?: K): L { return <M>n } } let o: { [P in Q as R]?: S } = t ? u : v as (w: X) => y is Z;"
+  let tree = parse(source, Options { kind: .Module, typescript: true, types: .Keep }).tree
+  let positions = Positions.new(source)
+  for id in 1..tree.nodes.len().to_u32() {
+    if tree.node(id).kind == .None { continue }
+    let children: Vec<u32> = []
+    tree.children(id, mut children)
+    let whole = std.json.Writer.new()
+    tree.write_json(mut whole, positions, id)
+    let text = whole.finish()
+    let from = 1u64
+    for child in children {
+      let w = std.json.Writer.new()
+      tree.write_json(mut w, positions, child)
+      let found = std.bytes.find(text, from, text.len(), w.finish())
+      assert found < text.len()
+      from = found + 1
+    }
+  }
+}

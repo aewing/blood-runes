@@ -7,114 +7,117 @@ pub struct JsonOptions {
   pub outline: bool = false
 }
 
-priv struct Json {
-  out: std.json.Writer
-  /// The UTF-16 offset of every byte.
-  offsets: Vec<u32>
-  /// The byte where each line starts.
-  lines: Vec<u32>
+@derive(Copy)
+priv struct Input {
+  c: view Component
+  positions: view runes.js.Positions
   outline: bool
 }
 
 pub fn Component.json(c: Component, options: JsonOptions) -> Vec<u8> {
-  let lines: Vec<u32> = [0]
-  for i in 0..c.js.source.len() {
-    if c.js.source[i] == '\n' { lines.push(i.to_u32() + 1) }
+  let positions = runes.js.Positions.new(c.js.source)
+  let input = Input { c, positions, outline: options.outline }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_child(input, mut w, "css", c.style)
+  w.key("js")
+  w.begin_array()
+  w.end_array()
+  w.field_u64("start", 0)
+  w.field_u64("end", (positions.offset(c.js.source.len().to_u32()) + c.tail).to_u64())
+  w.field_str("type", "Root")
+  write_child(input, mut w, "fragment", c.fragment)
+  w.key("options")
+  if c.options.node == NONE { w.null() } else { write_options(input, mut w, c.options) }
+  if !input.outline {
+    w.key("comments")
+    c.js.write_comments(mut w, positions)
   }
-  let w = Json { out: std.json.Writer.new(), offsets: runes.js.utf16_offsets(c.js.source), lines, outline: options.outline }
-  let end = w.offsets[w.offsets.len() - 1] + c.tail
-  w.out.begin_object()
-  w.out.key("css")
-  write_node(c, mut w, c.style)
-  w.out.key("js")
-  w.out.begin_array()
-  w.out.end_array()
-  w.out.field_u64("start", 0)
-  w.out.field_u64("end", end.to_u64())
-  w.out.field_str("type", "Root")
-  write_child(c, mut w, "fragment", c.fragment)
-  w.out.key("options")
-  if c.options.node == NONE { w.out.null() } else { write_options(c, mut w) }
-  if c.instance != NONE { write_child(c, mut w, "instance", c.instance) }
-  if c.module != NONE { write_child(c, mut w, "module", c.module) }
-  w.out.end_object()
-  let Json { out, .. } = move w
-  std.bytes.Bytes.into_vec(move out.finish_bytes())
+  // The scripts are in the order that they are written in.
+  let module_first = c.node(c.module).start < c.node(c.instance).start
+  for id in if module_first { [c.module, c.instance] } else { [c.instance, c.module] } {
+    if id != NONE { write_child(input, mut w, if id == c.module { "module" } else { "instance" }, id) }
+  }
+  w.end_object()
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
 }
 
-priv fn write_text(mut w: Json, name: str, text: [u8]) { w.out.field_str(name, std.text.from_utf8_lossy(text)) }
+priv fn write_text(mut w: std.json.Writer, name: str, text: [u8]) { w.field_str(name, std.text.from_utf8_lossy(text)) }
 
-priv fn write_child(c: Component, mut w: Json, name: str, id: u32) {
-  w.out.key(name)
-  write_node(c, mut w, id)
+priv fn write_child(input: Input, mut w: std.json.Writer, name: str, id: u32) {
+  w.key(name)
+  write_node(input, mut w, id)
 }
 
-priv fn write_children(c: Component, mut w: Json, name: str, first: u32) {
-  w.out.key(name)
-  w.out.begin_array()
+priv fn write_children(input: Input, mut w: std.json.Writer, name: str, first: u32) {
+  w.key(name)
+  write_nodes(input, mut w, first)
+}
+
+priv fn write_nodes(input: Input, mut w: std.json.Writer, first: u32) {
+  w.begin_array()
   let id = first
   while id != NONE {
-    write_node(c, mut w, id)
-    id = c.node(id).next
+    write_node(input, mut w, id)
+    id = input.c.node(id).next
   }
-  w.out.end_array()
+  w.end_array()
 }
 
-priv fn write_js(c: Component, mut w: Json, name: str, id: u32) {
-  w.out.key(name)
-  write_js_node(c, mut w, id)
+priv fn write_js(input: Input, mut w: std.json.Writer, name: str, id: u32) {
+  w.key(name)
+  write_js_node(input, mut w, id)
 }
 
-priv fn write_span(mut w: Json, start: u32, end: u32) {
-  w.out.field_u64("start", offset(w, start))
-  if end == runes.js.NOWHERE { w.out.field_i64("end", -1) } else { w.out.field_u64("end", offset(w, end)) }
+priv fn write_span(input: Input, mut w: std.json.Writer, start: u32, end: u32) {
+  w.field_u64("start", offset(input, start))
+  if end == runes.js.NOWHERE { w.field_i64("end", -1) } else { w.field_u64("end", offset(input, end)) }
 }
 
 /// The UTF-16 offset of a byte. Loose mode can step one past the end, looking for a quote.
-priv fn offset(w: Json, at: u32) -> u64 {
-  let last = w.offsets.len() - 1
-  if at.to_u64() > last { w.offsets[last].to_u64() + (at.to_u64() - last) } else { w.offsets[at.to_u64()].to_u64() }
-}
+priv fn offset(input: Input, at: u32) -> u64 { input.positions.offset(at).to_u64() }
 
-priv fn write_js_node(c: Component, mut w: Json, id: u32) {
+priv fn write_js_node(input: Input, mut w: std.json.Writer, id: u32) {
   if id == NONE {
-    w.out.null()
+    w.null()
     return
   }
-  let span = c.js.node(id).span
-  w.out.begin_object()
-  write_span(mut w, span.start, span.end)
-  w.out.end_object()
-}
-
-priv fn write_js_list(c: Component, mut w: Json, name: str, items: [u32]) {
-  w.out.key(name)
-  w.out.begin_array()
-  for i in 0..items.len() {
-    write_js_node(c, mut w, items[i])
+  if !input.outline {
+    input.c.js.write_json(mut w, input.positions, id)
+    return
   }
-  w.out.end_array()
+  let span = input.c.js.node(id).span
+  w.begin_object()
+  write_span(input, mut w, span.start, span.end)
+  w.end_object()
 }
 
-priv fn write_location(mut w: Json, name: str, at: u32) {
-  let line = std.slice.partition_point(w.lines) { start => start <= at }
-  let character = offset(w, at)
-  let column = character - offset(w, w.lines[line - 1])
-  w.out.key(name)
-  w.out.begin_object()
-  w.out.field_u64("line", line)
-  w.out.field_u64("column", column)
-  w.out.field_u64("character", character)
-  w.out.end_object()
+priv fn write_js_list(input: Input, mut w: std.json.Writer, name: str, items: [u32]) {
+  w.key(name)
+  w.begin_array()
+  for i in 0..items.len() {
+    write_js_node(input, mut w, items[i])
+  }
+  w.end_array()
 }
 
-priv fn write_name(c: Component, mut w: Json, name: runes.js.Span, location: runes.js.Span) {
-  write_text(mut w, "name", c.slice(name))
-  w.out.key("name_loc")
-  w.out.begin_object()
-  write_location(mut w, "start", location.start)
-  write_location(mut w, "end", location.end)
-  w.out.end_object()
+priv fn write_location(input: Input, mut w: std.json.Writer, name: str, at: u32) {
+  let location = input.positions.location(at)
+  w.key(name)
+  w.begin_object()
+  w.field_u64("line", location.line.to_u64())
+  w.field_u64("column", location.column.to_u64())
+  w.field_u64("character", location.character.to_u64())
+  w.end_object()
+}
+
+priv fn write_name(input: Input, mut w: std.json.Writer, name: runes.js.Span, location: runes.js.Span) {
+  write_text(mut w, "name", input.c.slice(name))
+  w.key("name_loc")
+  w.begin_object()
+  write_location(input, mut w, "start", location.start)
+  write_location(input, mut w, "end", location.end)
+  w.end_object()
 }
 
 /// Svelte's name for a node.
@@ -177,100 +180,147 @@ pub fn DirectiveKind.name(kind: DirectiveKind) -> str {
   }
 }
 
-priv fn write_node(c: Component, mut w: Json, id: u32) {
+priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
   if id == NONE {
-    w.out.null()
+    w.null()
     return
   }
-  let node = c.node(id)
-  w.out.begin_object()
-  w.out.field_str("type", node.data.name())
+  let node = input.c.node(id)
+  if node.data is .Style(style) && !input.outline {
+    write_style(input, mut w, style)
+    return
+  }
+  w.begin_object()
   if node.data is .Fragment(fragment) {
-    write_children(c, mut w, "nodes", fragment.first)
-    w.out.end_object()
+    w.field_str("type", "Fragment")
+    write_children(input, mut w, "nodes", fragment.first)
+    w.end_object()
     return
   }
-  write_span(mut w, node.start, node.end)
+  let positions_first = has_positions_first(input.c, node)
+  if positions_first { write_span(input, mut w, node.start, node.end) }
+  w.field_str("type", node.data.name())
+  if node.data is .IfBlock(block) { w.field_bool("elseif", block.elseif) }
+  if !positions_first { write_span(input, mut w, node.start, node.end) }
   match node.data {
     .None | .Fragment(_) => {}
     .Text(_) => {
-      write_text(mut w, "raw", c.slice(node.span()))
-      write_text(mut w, "data", c.data(id))
+      let raw = input.c.slice(node.span())
+      let raw_first = !is_in_raw_element(input.c, node)
+      if raw_first { write_text(mut w, "raw", raw) }
+      write_text(mut w, "data", input.c.data(id))
+      if !raw_first { write_text(mut w, "raw", raw) }
     }
-    .Comment(text) => write_text(mut w, "data", c.slice(text))
+    .Comment(text) => write_text(mut w, "data", input.c.slice(text))
     .ExpressionTag { expression } | .HtmlTag { expression } | .RenderTag { expression } | .SpreadAttribute { expression }
-      | .AttachTag { expression } => write_js(c, mut w, "expression", expression)
-    .ConstTag { declaration } | .DeclarationTag { declaration } => write_js(c, mut w, "declaration", declaration)
-    .DebugTag { names } => write_js_list(c, mut w, "identifiers", c.list(names))
+      | .AttachTag { expression } => write_js(input, mut w, "expression", expression)
+    .ConstTag { declaration } | .DeclarationTag { declaration } => write_js(input, mut w, "declaration", declaration)
+    .DebugTag { names } => write_js_list(input, mut w, "identifiers", input.c.list(names))
     .IfBlock(block) => {
-      w.out.field_bool("elseif", block.elseif)
-      write_js(c, mut w, "test", block.condition)
-      write_child(c, mut w, "consequent", block.consequent)
-      write_child(c, mut w, "alternate", block.alternate)
+      write_js(input, mut w, "test", block.condition)
+      write_child(input, mut w, "consequent", block.consequent)
+      write_child(input, mut w, "alternate", block.alternate)
     }
     .EachBlock(block) => {
-      write_js(c, mut w, "expression", block.expression)
-      write_child(c, mut w, "body", block.body)
-      write_js(c, mut w, "context", block.pattern)
-      if block.index is .Some(index) { write_text(mut w, "index", c.slice(index)) }
-      if block.key != NONE { write_js(c, mut w, "key", block.key) }
-      if block.fallback != NONE { write_child(c, mut w, "fallback", block.fallback) }
+      write_js(input, mut w, "expression", block.expression)
+      write_child(input, mut w, "body", block.body)
+      write_js(input, mut w, "context", block.pattern)
+      if block.index is .Some(index) { write_text(mut w, "index", input.c.slice(index)) }
+      if block.key != NONE { write_js(input, mut w, "key", block.key) }
+      if block.fallback != NONE { write_child(input, mut w, "fallback", block.fallback) }
     }
     .AwaitBlock(block) => {
-      write_js(c, mut w, "expression", block.expression)
-      write_js(c, mut w, "value", block.value)
-      write_js(c, mut w, "error", block.error)
-      write_child(c, mut w, "pending", block.pending)
-      write_child(c, mut w, "then", block.fulfilled)
-      write_child(c, mut w, "catch", block.rejected)
+      write_js(input, mut w, "expression", block.expression)
+      write_js(input, mut w, "value", block.value)
+      write_js(input, mut w, "error", block.error)
+      write_child(input, mut w, "pending", block.pending)
+      write_child(input, mut w, "then", block.fulfilled)
+      write_child(input, mut w, "catch", block.rejected)
     }
     .KeyBlock { expression, fragment } => {
-      write_js(c, mut w, "expression", expression)
-      write_child(c, mut w, "fragment", fragment)
+      write_js(input, mut w, "expression", expression)
+      write_child(input, mut w, "fragment", fragment)
     }
     .SnippetBlock(block) => {
-      write_js(c, mut w, "expression", block.name)
-      if block.type_parameters is .Some(span) { write_text(mut w, "typeParams", c.slice(span)) }
-      write_js_list(c, mut w, "parameters", c.js.list(block.parameters))
-      write_child(c, mut w, "body", block.body)
+      write_js(input, mut w, "expression", block.name)
+      if block.type_parameters is .Some(span) { write_text(mut w, "typeParams", input.c.slice(span)) }
+      write_js_list(input, mut w, "parameters", input.c.js.list(block.parameters))
+      write_child(input, mut w, "body", block.body)
     }
     .Element(element) => {
-      write_name(c, mut w, element.name, element.name)
-      write_children(c, mut w, "attributes", element.attributes)
-      write_child(c, mut w, "fragment", element.fragment)
+      write_name(input, mut w, element.name, element.name)
+      write_children(input, mut w, "attributes", element.attributes)
+      write_child(input, mut w, "fragment", element.fragment)
       let field = if element.kind == .SvelteElement { "tag" } else { "expression" }
       match element.this {
         .None => {}
-        .Expression(expression) => write_js(c, mut w, field, expression)
-        .Text(text) => write_tag(c, mut w, field, text)
+        .Expression(expression) => write_js(input, mut w, field, expression)
+        .Text(text) => write_tag(input, mut w, field, text)
       }
     }
     .Attribute(attribute) => {
-      write_name(c, mut w, attribute.name, attribute.name)
-      write_value(c, mut w, attribute.value)
+      write_name(input, mut w, attribute.name, attribute.name)
+      write_value(input, mut w, attribute.value)
     }
     .StyleDirective(directive) => {
-      write_name(c, mut w, directive.name, name_location(c, node, directive.name, directive.modifiers))
-      write_modifiers(c, mut w, directive.modifiers)
-      write_value(c, mut w, directive.value)
+      write_name(input, mut w, directive.name, name_location(input.c, node, directive.name, directive.modifiers))
+      write_modifiers(input, mut w, directive.modifiers)
+      write_value(input, mut w, directive.value)
     }
     .Directive(directive) => {
-      write_name(c, mut w, directive.name, name_location(c, node, directive.name, directive.modifiers))
-      write_js(c, mut w, "expression", directive.expression)
-      write_modifiers(c, mut w, directive.modifiers)
+      write_name(input, mut w, directive.name, name_location(input.c, node, directive.name, directive.modifiers))
+      write_js(input, mut w, "expression", directive.expression)
+      write_modifiers(input, mut w, directive.modifiers)
       if directive.kind is .In | .Out | .Transition {
-        w.out.field_bool("intro", directive.kind != .Out)
-        w.out.field_bool("outro", directive.kind != .In)
+        w.field_bool("intro", directive.kind != .Out)
+        w.field_bool("outro", directive.kind != .In)
       }
     }
     .Script(script) => {
-      w.out.field_str("context", if script.module { "module" } else { "default" })
-      write_js(c, mut w, "content", script.program)
-      write_children(c, mut w, "attributes", script.attributes)
+      w.field_str("context", if script.module { "module" } else { "default" })
+      if input.outline {
+        write_js(input, mut w, "content", script.program)
+      } else {
+        let comments: Vec<runes.js.MarkupComment> = []
+        for id in input.c.list(script.comments) {
+          if input.c.node(id).data is .Comment(text) { comments.push(runes.js.MarkupComment { span: input.c.node(id).span(), text }) }
+        }
+        w.key("content")
+        input.c.js.write_script(mut w, input.positions, script.program, node.span(), comments)
+      }
+      write_children(input, mut w, "attributes", script.attributes)
     }
-    .Style(style) => write_children(c, mut w, "attributes", style.attributes)
+    .Style(style) => write_children(input, mut w, "attributes", style.attributes)
   }
-  w.out.end_object()
+  w.end_object()
+}
+
+/// Whether Svelte has the positions of a node before its type.
+priv fn has_positions_first(c: Component, node: Node) -> bool {
+  match node.data {
+    .Directive(_) | .StyleDirective(_) => true
+    .IfBlock(block) => block.elseif
+    .Text(_) => {
+      let parent = c.node(node.parent)
+      if !(parent.data is .Fragment(_)) { return true }
+      is_in_raw_element(c, node) || c.node(parent.parent).data is .Element(element) && c.slice(element.name).eq("textarea")
+    }
+    _ => false
+  }
+}
+
+/// Whether this is the text of a `<script>` or `<style>` that is not at the top.
+priv fn is_in_raw_element(c: Component, node: Node) -> bool {
+  let .Fragment(_) = c.node(node.parent).data else { return false }
+  let .Element(element) = c.node(c.node(node.parent).parent).data else { return false }
+  c.slice(element.name).eq("script") || c.slice(element.name).eq("style")
+}
+
+priv fn write_style(input: Input, mut w: std.json.Writer, style: Style) {
+  let .Some(css) = input.c.css else { return }
+  css.write_json(input.c.js.source, mut w, input.positions.offsets, { mut w => write_nodes(input, mut w, style.attributes) }) { mut w =>
+    write_node(input, mut w, style.comment)
+  }
 }
 
 /// The name as written, with the directive's prefix and modifiers.
@@ -279,81 +329,103 @@ priv fn name_location(c: Component, node: Node, name: runes.js.Span, modifiers: 
   runes.js.Span { start: node.start, end: if bounds.is_empty() { name.end } else { bounds[bounds.len() - 1] } }
 }
 
-priv fn write_modifiers(c: Component, mut w: Json, modifiers: u32) {
-  w.out.key("modifiers")
-  w.out.begin_array()
-  let bounds = c.list(modifiers)
+priv fn write_modifiers(input: Input, mut w: std.json.Writer, modifiers: u32) {
+  w.key("modifiers")
+  w.begin_array()
+  let bounds = input.c.list(modifiers)
   for i in 0..bounds.len() / 2 {
-    w.out.str(std.text.from_utf8_lossy(c.slice(runes.js.Span { start: bounds[i * 2], end: bounds[i * 2 + 1] })))
+    w.str(std.text.from_utf8_lossy(input.c.slice(runes.js.Span { start: bounds[i * 2], end: bounds[i * 2 + 1] })))
   }
-  w.out.end_array()
+  w.end_array()
 }
 
-priv fn write_value(c: Component, mut w: Json, value: Value) {
+priv fn write_value(input: Input, mut w: std.json.Writer, value: Value) {
   match value {
-    .True => w.out.field_bool("value", true)
-    .Expression(id) => write_child(c, mut w, "value", id)
-    .Parts(first) => write_children(c, mut w, "value", first)
+    .True => w.field_bool("value", true)
+    .Expression(id) => write_child(input, mut w, "value", id)
+    .Parts(first) => write_children(input, mut w, "value", first)
   }
 }
 
 /// `this="div"` is a string in single quotes, whatever the source has.
-priv fn write_tag(c: Component, mut w: Json, name: str, id: u32) {
-  let node = c.node(id)
-  w.out.key(name)
-  w.out.begin_object()
-  write_span(mut w, node.start, node.end)
-  if !w.outline {
-    w.out.field_str("type", "Literal")
-    write_text(mut w, "value", c.data(id))
-    w.out.field_str("raw", "'${std.text.from_utf8_lossy(c.slice(node.span()))}'")
+priv fn write_tag(input: Input, mut w: std.json.Writer, name: str, id: u32) {
+  let node = input.c.node(id)
+  w.key(name)
+  w.begin_object()
+  if !input.outline {
+    w.field_str("type", "Literal")
+    write_text(mut w, "value", input.c.data(id))
+    w.field_str("raw", "'${std.text.from_utf8_lossy(input.c.slice(node.span()))}'")
   }
-  w.out.end_object()
+  write_span(input, mut w, node.start, node.end)
+  w.end_object()
 }
 
-priv fn write_options(c: Component, mut w: Json) {
-  let node = c.node(c.options.node)
-  w.out.begin_object()
-  write_span(mut w, node.start, node.end)
-  if node.data is .Element(element) { write_children(c, mut w, "attributes", element.attributes) }
-  if c.options.runes is .Some(value) { w.out.field_bool("runes", value) }
-  match c.options.custom_renderer {
-    .Default => {}
-    .Off => w.out.field_null("customRenderer")
-    .Module(name) => write_text(mut w, "customRenderer", name)
-  }
-  if c.options.element_namespace is .Some(name) { write_text(mut w, "namespace", name) }
-  if c.options.css_injected { write_text(mut w, "css", "injected") }
-  if c.options.immutable is .Some(value) { w.out.field_bool("immutable", value) }
-  if c.options.preserve_whitespace is .Some(value) { w.out.field_bool("preserveWhitespace", value) }
-  if c.options.accessors is .Some(value) { w.out.field_bool("accessors", value) }
-  if c.options.custom_element is .Some(element) { write_custom_element(c, mut w, element) }
-  w.out.end_object()
-}
-
-priv fn write_custom_element(c: Component, mut w: Json, element: CustomElement) {
-  w.out.key("customElement")
-  w.out.begin_object()
-  if element.tag is .Some(tag) { write_text(mut w, "tag", tag) }
-  if element.props is .Some(props) {
-    w.out.key("props")
-    w.out.begin_object()
-    for i in 0..props.len() {
-      w.out.key(props[i].name)
-      w.out.begin_object()
-      if props[i].kind is .Some(kind) { write_text(mut w, "type", kind) }
-      if props[i].reflect is .Some(reflect) { w.out.field_bool("reflect", reflect) }
-      if props[i].attribute is .Some(attribute) { write_text(mut w, "attribute", attribute) }
-      w.out.end_object()
+/// The options come in the order that they are written in.
+priv fn write_options(input: Input, mut w: std.json.Writer, options: Options) {
+  let node = input.c.node(options.node)
+  w.begin_object()
+  write_span(input, mut w, node.start, node.end)
+  if node.data is .Element(element) {
+    write_children(input, mut w, "attributes", element.attributes)
+    for id in input.c.siblings(element.attributes) {
+      let .Attribute(attribute) = input.c.node(id).data else { continue }
+      match std.text.from_utf8_lossy(input.c.slice(attribute.name)) {
+        "runes" => if options.runes is .Some(value) { w.field_bool("runes", value) }
+        "customRenderer" => match options.custom_renderer {
+          .Default => {}
+          .Off => w.field_null("customRenderer")
+          .Module(name) => w.field_str("customRenderer", name)
+        }
+        "customElement" => if options.custom_element is .Some(custom) { write_custom_element(input, mut w, custom) }
+        "namespace" => if options.element_namespace is .Some(name) { w.field_str("namespace", name) }
+        "css" => if options.css_injected { w.field_str("css", "injected") }
+        "immutable" => if options.immutable is .Some(value) { w.field_bool("immutable", value) }
+        "preserveWhitespace" => if options.preserve_whitespace is .Some(value) { w.field_bool("preserveWhitespace", value) }
+        "accessors" => if options.accessors is .Some(value) { w.field_bool("accessors", value) }
+        _ => {}
+      }
     }
-    w.out.end_object()
+  }
+  w.end_object()
+}
+
+priv fn write_custom_element(input: Input, mut w: std.json.Writer, element: CustomElement) {
+  w.key("customElement")
+  w.begin_object()
+  if element.tag is .Some(tag) { w.field_str("tag", tag) }
+  if element.props is .Some(props) {
+    w.key("props")
+    w.begin_object()
+    for i in 0..props.len() {
+      w.key(props[i].name)
+      write_prop(input.c, mut w, props[i])
+    }
+    w.end_object()
   }
   match element.shadow {
     .Default => {}
-    .Open => write_text(mut w, "shadow", "open")
-    .Off => write_text(mut w, "shadow", "none")
-    .Options(id) => write_js(c, mut w, "shadow", id)
+    .Open => w.field_str("shadow", "open")
+    .Off => w.field_str("shadow", "none")
+    .Options(id) => write_js(input, mut w, "shadow", id)
   }
-  if element.extend != NONE { write_js(c, mut w, "extend", element.extend) }
-  w.out.end_object()
+  if element.extend != NONE { write_js(input, mut w, "extend", element.extend) }
+  w.end_object()
+}
+
+priv fn write_prop(c: Component, mut w: std.json.Writer, prop: CustomElementProp) {
+  let written: Set<str> = Set.new()
+  w.begin_object()
+  for id in c.js.list(c.js.node(prop.settings).a) {
+    let name = std.text.from_utf8_lossy(c.js.text(c.js.node(c.js.node(id).a).a))
+    if written.contains(name) { continue }
+    match name {
+      "type" => if prop.kind is .Some(kind) { w.field_str("type", kind) }
+      "reflect" => if prop.reflect is .Some(reflect) { w.field_bool("reflect", reflect) }
+      "attribute" => if prop.attribute is .Some(attribute) { w.field_str("attribute", attribute) }
+      _ => {}
+    }
+    written.insert(move name)
+  }
+  w.end_object()
 }
