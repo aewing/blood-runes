@@ -248,10 +248,26 @@ Each phase is ported in full before the next one starts. A phase is done when it
 |---|---|
 | A Blood release breaks our code | Pin the version. Upgrade in a separate change with the full comparison run. |
 | Blood compiler bugs. Its ownership checker has known gaps, and wasm32 has open bugs such as [pointer fields laid out as 8 bytes](https://github.com/anomalyco/blood/issues/654). | Pass only integers and byte slices across the boundary. Report bugs upstream with small examples; the project doesn't take outside pull requests. |
-| Svelte releases often and its internals move | Pin one version. Keep the port close to Svelte's file structure so upstream diffs map across. |
+| Svelte releases often and its internals move | Pin one version, and [compare with every new one](CONTRIBUTING.md#following-a-new-svelte-release). Keep the port close to Svelte's file structure so upstream diffs map across. |
 | TypeScript syntax is large | Svelte only strips types, so we parse and discard them. No type checking. |
 | WebAssembly turns out no faster than V8 on this workload | Measure after each step. The native command line still gains from running files in parallel. |
 | Building Blood needs more memory than a small machine has | A first build peaked at 1.2 GB in one process with almost no code of ours. Measure again as the compiler grows. |
+
+## Which runtimes work
+
+Can the output for 5.63.0 run on an older `svelte` package? Two checks: the runtime tests of each older version, compiled by us and run on that version's runtime, and the names that our output imports from `svelte/internal`, looked up there with `tests/runtime.mjs`. Every one of these tests passes with the older version's own compiler.
+
+| Runtime | Tests | Fail with our output | Missing functions |
+|---|---:|---:|---:|
+| 5.62.0 | 3,902 | 0 | 3 |
+| 5.61.1 | 3,785 | 22 | 11 |
+| 5.61.0 | 3,717 | 56 | 12 |
+| 5.60.2 | 3,684 | 56 | 12 |
+| 5.59.2 | 3,577 | 80 | 13 |
+
+No older version is safe. 5.62.0 passes all of its tests, but `<svelte:window bind:focused>` needs a function that it doesn't have: Vite only warns, the build succeeds, and the page stays empty. With the compiler of 5.62.0, the same page works. So the peer dependency is one exact version, and passing tests are not enough to widen it.
+
+Newer versions can't be known in advance. Of the last 23 releases, 21 changed files of the compiler and 22 changed files of the runtime.
 
 ## Decisions
 
