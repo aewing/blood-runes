@@ -14,7 +14,7 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 | Analysis | Works for components and modules. Same scopes, runes checks, errors and warnings as Svelte on its own test components. |
 | Client output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
 | Server output | Works for components and modules, with every compiler option. Same bytes as Svelte on its own test components. |
-| JavaScript source maps | Not started |
+| JavaScript source maps | Same mappings as Svelte. Merging them with the map of a preprocessor is in progress. |
 
 The target is Svelte 5.63.0 in runes mode. Components in the older syntax will get a clear error. After the compiler come components with `<script lang="blood">` and other template languages.
 

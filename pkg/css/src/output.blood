@@ -47,16 +47,13 @@ pub fn hash(text: [u8]) -> str {
 /// empty. Maps of preprocessors, which the `sourcemap` option has, are not merged into it.
 pub fn Output.source_map(output: Output, source: [u8], filename: str, output_filename: str) -> str {
   let file = if output_filename.is_empty() { filename.clone() } else { output_filename.clone() }
-  let w = std.json.Writer.new()
-  w.object { mut w =>
-    w.field_u64("version", 3)
-    if !file.is_empty() { w.field_str("file", last_part(file)) }
-    w.field_array("sources") { mut w => w.str(if filename.is_empty() { file.clone() } else { relative_path(file, filename) }) }
-    w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(source)) }
-    w.field_array("names") { _ => () }
-    w.field_str("mappings", std.text.from_utf8_lossy(output.mappings))
+  let map = runes.sourcemap.SourceMap {
+    file: if file.is_empty() { .None } else { .Some(runes.sourcemap.file_name(file)) },
+    source: if filename.is_empty() { file.clone() } else { runes.sourcemap.relative_path(file, filename) },
+    content: source.to_vec(),
+    mappings: output.mappings.clone(),
   }
-  w.finish()
+  map.to_json()
 }
 
 /// Adds the source map to the code, which is what `dev` does with styles that are injected.
@@ -65,23 +62,4 @@ pub fn Output.embed_source_map(mut output: Output, map: str) {
   output.code.push_bytes("\n/*# sourceMappingURL=data:application/json;charset=utf-8;base64,")
   output.code.push_bytes(std.enc.base64_str(map, .Standard))
   output.code.push_bytes(" */")
-}
-
-priv fn path_parts(path: str) -> Vec<str> { path.replace("\\", "/").split("/") }
-
-priv fn last_part(path: str) -> str {
-  let parts = path_parts(path)
-  parts[parts.len() - 1].clone()
-}
-
-/// The path from the folder of `from`. Unlike `std.path.relative` it only compares the text.
-priv fn relative_path(from: str, to: str) -> str {
-  let start = path_parts(from)
-  let target = path_parts(to)
-  let folders = start.len() - 1
-  let common = 0u64
-  while common < folders && common < target.len() && start[common] == target[common] { common += 1 }
-  let parts: Vec<str> = [".." for _ in common..folders]
-  for part in target.view_of()[common..] { parts.push(part.clone()) }
-  std.text.join(parts, "/")
 }

@@ -42,7 +42,8 @@ pub fn Context.key_name(c: Context, key: u32) -> Vec<u8> {
 }
 
 pub fn Context.assign_state_field(mut c: Context, left: u32, field: runes.analyze.StateField, value: u32, s: State) -> u32 {
-  let target = c.member_of(c.this(), c.private_name(field.key))
+  let name = c.js(left).b
+  let target = c.member_of(c.this(), if c.kind(name) == .PrivateName { name } else { c.private_name(field.key) })
   let assignment = c.assign(.None, target, value)
   // A declared `[key]` without a value can hide the accessor, so it goes when the field is set.
   if c.kind(c.js(left).b) != .PrivateName && s.class != NONE && c.a.classes[s.class.to_u64()].has_computed_declaration {

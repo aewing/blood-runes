@@ -1,0 +1,42 @@
+namespace runes.sourcemap
+
+/// A source map with one source, as a compiler makes it.
+pub struct SourceMap {
+  pub file: Option<str> = .None
+  pub source: str
+  pub content: Vec<u8>
+  pub mappings: Vec<u8>
+}
+
+pub fn SourceMap.to_json(map: SourceMap) -> str {
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    w.field_u64("version", 3)
+    if map.file is .Some(file) { w.field_str("file", file) }
+    w.field_array("sources") { mut w => w.str(map.source) }
+    w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(map.content)) }
+    w.field_array("names") { _ => () }
+    w.field_str("mappings", std.text.from_utf8_lossy(map.mappings))
+  }
+  w.finish()
+}
+
+priv fn path_parts(path: str) -> Vec<str> { path.replace("\\", "/").split("/") }
+
+/// The last part of a path.
+pub fn file_name(path: str) -> str {
+  let parts = path_parts(path)
+  parts[parts.len() - 1].clone()
+}
+
+/// The path from the folder of `from`. Unlike `std.path.relative` it only compares the text.
+pub fn relative_path(from: str, to: str) -> str {
+  let start = path_parts(from)
+  let target = path_parts(to)
+  let folders = start.len() - 1
+  let common = 0u64
+  while common < folders && common < target.len() && start[common] == target[common] { common += 1 }
+  let parts: Vec<str> = [".." for _ in common..folders]
+  for part in target.view_of()[common..] { parts.push(part.clone()) }
+  std.text.join(parts, "/")
+}

@@ -34,7 +34,7 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
           let error = parsed.errors[0]
           std.sys.write_text("$out/$index.error", "${error.span.start}: ${error.message}")?
         } else {
-          std.sys.Fs.write("$out/$index", runes.print.print(parsed.tree))?
+          std.sys.Fs.write("$out/$index", runes.print.print(parsed.tree).code)?
         }
       }
       "js-keep" | "js-erase" => {
@@ -97,9 +97,10 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
       "client" | "client-dev" | "client-sync" | "client-element" | "client-renderer" | "client-options" | "client-module"
         | "server" | "server-dev" | "server-sync" | "server-element" | "server-renderer" | "server-options" | "server-module" => {
         let result = try { compile(source, path, phase)? } catch {
-          runes.diagnostics.Diagnostic { code, message, start, end } => std.bytes.of_str("error $code $start $end $message\n")
+          runes.diagnostics.Diagnostic { code, message, start, end } => runes.print.Printed { code: std.bytes.of_str("error $code $start $end $message\n"), mappings: [] }
         }
-        std.sys.Fs.write("$out/$index", result)?
+        std.sys.Fs.write("$out/$index", result.code)?
+        std.sys.Fs.write("$out/$index.map", result.mappings)?
       }
       "module" => {
         let options = runes.analyze.Options { filename: .Some(path.clone()), experimental_async: true }
@@ -255,7 +256,7 @@ priv fn nodes_at(tree: runes.css.Tree, kind: runes.css.Kind, positions: str) -> 
 
 /// The JavaScript of a component or a module, for the browser or the server. The phases differ in
 /// their options, and `client-options` has all of those together that only change the output.
-priv fn compile(source: [u8], path: str, phase: str) -> Vec<u8> fails { runes.diagnostics.Diagnostic } {
+priv fn compile(source: [u8], path: str, phase: str) -> runes.print.Printed fails { runes.diagnostics.Diagnostic } {
   let several = phase.ends_with("-options")
   let options = runes.analyze.Options {
     filename: .Some(path.clone()),
@@ -276,8 +277,10 @@ priv fn compile(source: [u8], path: str, phase: str) -> Vec<u8> fails { runes.di
     disclose_version: !several,
   }
   if phase.ends_with("-module") {
-    return runes.transform.transform_module(runes.analyze.analyze_module(source, move options)?, move output).print(true)
+    let c = runes.transform.transform_module(runes.analyze.analyze_module(source, move options)?, move output)
+    return c.print(true)
   }
   let component = runes.template.parse(source, runes.template.ParseOptions {})?
-  runes.transform.transform_component(runes.analyze.analyze(move component, move options)?, move output)?.print(false)
+  let c = runes.transform.transform_component(runes.analyze.analyze(move component, move options)?, move output)?
+  c.print(false)
 }

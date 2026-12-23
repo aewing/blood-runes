@@ -346,7 +346,8 @@ pub fn Context.bind_prop(
   let get = c.get(key, body)
   let assignment = c.visit(c.assign(.None, directive.expression, c.id("$$$$value")), s)
   let set = c.set(key, [c.stmt(assignment)])
-  for accessor in [get, set] { c.a.component.js.nodes[c.js(accessor).a.to_u64()].span = directive.name }
+  let place = c.a.component.name_span(c.a.component.node(item).start, directive.name, directive.modifiers)
+  for accessor in [get, set] { c.a.component.js.nodes[c.js(accessor).a.to_u64()].span = place }
   delayed.push(get)
   delayed.push(set)
 }

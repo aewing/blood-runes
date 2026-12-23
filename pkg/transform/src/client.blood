@@ -142,7 +142,7 @@ pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagno
   let has_props = needs_context || c.a.needs_props || c.a.uses_slots || !c.a.slot_names.is_empty()
   let block = c.block(c.around_body(body, has_props))
   // The comments in the script then end up in the function.
-  if instance_program != NONE { c.a.component.js.nodes[block.to_u64()].span = c.js(instance_program).span }
+  if instance_program != NONE { c.a.component.js.nodes[block.to_u64()].span = c.a.component.span(c.a.component.instance) }
   let parameters: Vec<u32> = [c.anchor()]
   if has_props { parameters.push(c.id("$$$$props")) }
   let component = c.function_declaration(c.component_name(), parameters, block)

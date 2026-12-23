@@ -1,0 +1,7 @@
+/// Source maps: which place in the source each piece of the output comes from.
+Package {
+    name: "runes.sourcemap"
+    src: "src"
+    caps: []
+    deps: []
+}

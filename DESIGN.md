@@ -8,7 +8,7 @@ Blood Runes is Svelte 5 written in [Blood](https://github.com/anomalyco/blood). 
 
 The compiler is the core and comes first. It has an exact definition of correct (the official compiler's output), it is useful by itself, and the later stages need its parser and analysis.
 
-Status: the parsers, the printer, CSS, analysis, client output and server output work. JavaScript source maps and the package for npm have not started, and the Blood snippets below are sketches. [README.md](README.md) has the state of each part.
+Status: the parsers, the printer, CSS, analysis, client output, server output and source maps work. The package for npm has not started, and the Blood snippets below are sketches. [README.md](README.md) has the state of each part.
 
 ## What the research found
 
@@ -122,6 +122,7 @@ pub struct Tree {
 | `runes.analyze` | Bindings, runes, validation, accessibility, warnings and errors |
 | `runes.transform` | Client and server transforms |
 | `runes.print` | `esrap`-compatible printer, source maps |
+| `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `npm/` | JavaScript wrapper with the `svelte/compiler` API |

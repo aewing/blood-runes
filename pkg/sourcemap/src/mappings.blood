@@ -1,0 +1,61 @@
+namespace runes.sourcemap
+
+/// Writes the `mappings` of a source map. Lines and columns start at 0, and columns count UTF-16
+/// units.
+pub struct Mappings {
+  pub text: Vec<u8> = []
+  /// What the previous segment had, because segments hold differences.
+  generated: u64 = 0
+  source: u64 = 0
+  line: u64 = 0
+  column: u64 = 0
+  name: u64 = 0
+  line_is_empty: bool = true
+}
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Writes a difference in the variable-length format of source maps, which `std.enc` doesn't have.
+priv fn push_difference(mut out: Vec<u8>, to: u64, from: u64) {
+  let rest = if to >= from { (to - from) << 1 } else { (from - to) << 1 | 1 }
+  loop {
+    let digit = rest & 31
+    rest = rest >> 5
+    out.push(BASE64[if rest > 0 { digit | 32 } else { digit }])
+    if rest == 0 { break }
+  }
+}
+
+/// Adds a column of the output that comes from nowhere.
+pub fn Mappings.add_nowhere(mut m: Mappings, generated: u64) {
+  if !m.line_is_empty { m.text.push(',') }
+  m.line_is_empty = false
+  push_difference(mut m.text, generated, m.generated)
+  m.generated = generated
+}
+
+/// Adds a column of the output with its place in the first source.
+pub fn Mappings.add(mut m: Mappings, generated: u64, line: u64, column: u64) { m.add_from(generated, 0, line, column) }
+
+pub fn Mappings.add_from(mut m: Mappings, generated: u64, source: u64, line: u64, column: u64) {
+  m.add_nowhere(generated)
+  push_difference(mut m.text, source, m.source)
+  push_difference(mut m.text, line, m.line)
+  push_difference(mut m.text, column, m.column)
+  m.source = source
+  m.line = line
+  m.column = column
+}
+
+/// Gives the last column that was added a name from the list of names.
+pub fn Mappings.add_name(mut m: Mappings, name: u64) {
+  push_difference(mut m.text, name, m.name)
+  m.name = name
+}
+
+/// Goes to the next line of the output.
+pub fn Mappings.next_line(mut m: Mappings) {
+  m.text.push(';')
+  m.generated = 0
+  m.line_is_empty = true
+}

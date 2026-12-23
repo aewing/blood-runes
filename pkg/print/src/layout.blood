@@ -17,6 +17,8 @@ priv const SPACE: u8 = 16
 priv const BLANK: u8 = 32
 /// Writes a due line break although no text follows it.
 priv const EMPTY: u8 = 64
+/// Tells where in the source the text that follows is, or the text before ends.
+priv const MARK: u8 = 128
 
 /// Marks a position the source does not have, for nodes the compiler made.
 priv const NOWHERE: u32 = runes.js.NOWHERE
@@ -25,6 +27,9 @@ priv const NOWHERE: u32 = runes.js.NOWHERE
 priv struct Break {
   at: u64
   flags: u8
+  /// The place of a mark, and how many columns after it the mark is.
+  place: u32 = 0
+  shift: i32 = 0
 }
 
 /// What a construct needs to know about the text of a part. `length` counts UTF-16 units.
@@ -68,6 +73,17 @@ pub fn utf16_length(text: [u8]) -> u64 {
   length
 }
 
+/// Maps this point of the output to a place in the source, `shift` columns further.
+priv fn mark(mut w: Printer, place: u32, shift: i32) {
+  if place != NOWHERE { w.breaks.push(Break { at: w.text.len(), flags: MARK, place, shift }) }
+}
+
+/// Writes the first word of a node. It is where the node starts in the source.
+priv fn keyword(mut w: Printer, text: [u8], node: runes.js.Node) {
+  write(mut w, text)
+  mark(mut w, node.span.start, text.len().to_i32())
+}
+
 priv fn layout(mut w: Printer, flags: u8) {
   let at = w.text.len()
   w.breaks.push(Break { at, flags })
@@ -107,45 +123,100 @@ priv fn append(mut w: Printer, part: Part) {
   if w.part.has_newline || part.multiline { w.part.multiline = true }
 }
 
+@derive(Copy, Eq)
+priv struct Place {
+  line: u64
+  column: u64
+}
+
 priv struct Output {
   out: Vec<u8>
   depth: u64 = 0
   flags: u8 = 0
+  mappings: runes.sourcemap.Mappings = runes.sourcemap.Mappings {}
+  /// The column in the output, in UTF-16 units.
+  column: u64 = 0
+  /// The last mark on this line, and the column it is at.
+  last: Option<(u64, Place)> = .None
+  /// Marks after a line break or space that is due.
+  waiting: Vec<Place> = []
+}
+
+priv fn add_place(mut o: Output, place: Place) {
+  if o.last is .Some(last) && last.0 == o.column && last.1 == place { return }
+  o.last = .Some((o.column, place))
+  o.mappings.add(o.column, place.line, place.column)
+}
+
+priv fn add_waiting(mut o: Output) {
+  for i in 0..o.waiting.len() { add_place(mut o, o.waiting[i]) }
+  o.waiting.clear()
+}
+
+priv fn next_line(mut o: Output) {
+  o.mappings.next_line()
+  o.last = .None
+  o.column = 0
+}
+
+priv fn put(mut o: Output, text: [u8]) {
+  o.out.push_bytes(text)
+  let from = 0u64
+  while std.bytes.find_byte_opt(text[from..], '\n') is .Some(length) {
+    next_line(mut o)
+    from += length + 1
+  }
+  o.column += utf16_length(text[from..])
 }
 
 priv fn flush(mut o: Output) {
   if o.flags & NEWLINE != 0 {
-    if o.flags & MARGIN != 0 { o.out.push('\n') }
-    o.out.push('\n')
+    if o.flags & MARGIN != 0 { put(mut o, "\n") }
+    put(mut o, "\n")
     for _ in 0..o.depth { o.out.push('\t') }
+    o.column = o.depth
   } else if o.flags & SPACE != 0 {
-    o.out.push(' ')
+    put(mut o, " ")
   }
   o.flags = 0
+  add_waiting(mut o)
 }
 
-priv fn render(w: Printer) -> Vec<u8> {
+/// Code with the `mappings` of its source map.
+pub struct Printed {
+  pub code: Vec<u8>
+  pub mappings: Vec<u8>
+}
+
+priv fn render(w: Printer, positions: runes.js.Positions) -> Printed {
   let o = Output { out: Vec.with_capacity<u8>(w.text.len() + w.breaks.len() * 2) }
   let from = 0u64
   for step in w.breaks {
     if step.at > from {
       flush(mut o)
-      o.out.push_bytes(w.text.view_of()[from..step.at])
+      put(mut o, w.text.view_of()[from..step.at])
       from = step.at
+    }
+    if step.flags & MARK != 0 {
+      let location = positions.location(step.place)
+      let place = Place { line: location.line.to_u64() - 1, column: (location.column.to_i64() + step.shift.to_i64()).to_u64() }
+      if o.flags & (NEWLINE | SPACE) != 0 { o.waiting.push(place) } else { add_place(mut o, place) }
+      continue
     }
     if step.flags & INDENT != 0 { o.depth += 1 }
     if step.flags & DEDENT != 0 { o.depth -= 1 }
     if step.flags & EMPTY != 0 { flush(mut o) }
     if step.flags & BLANK != 0 {
       flush(mut o)
-      o.out.push(' ')
+      put(mut o, " ")
     }
     o.flags |= step.flags & (MARGIN | NEWLINE | SPACE)
   }
   if w.text.len() > from {
     flush(mut o)
-    o.out.push_bytes(w.text.view_of()[from..w.text.len()])
+    put(mut o, w.text.view_of()[from..w.text.len()])
   }
-  let Output { out, .. } = move o
-  out
+  add_waiting(mut o)
+  let Output { out, mappings, .. } = move o
+  Printed { code: out, mappings: mappings.text.clone() }
 }

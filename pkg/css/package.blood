@@ -6,5 +6,6 @@ Package {
     deps: [
         Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
         Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
     ]
 }

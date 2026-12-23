@@ -1,4 +1,4 @@
-// Compares the JavaScript that we compile components to with what Svelte does, byte for byte.
+// Compares the JavaScript that we compile components to, and its source map, with what Svelte does.
 // usage: node tests/output.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase (client|server)[-dev|-sync|-element|-renderer|-options|-module]] [--show N] [--sample N] [--known N] [--list] [--javascript]
 // `client-options` turns on all options that only change the output, and `client-module` compiles
 // JavaScript files, as for `.svelte.js`. Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file,
@@ -6,6 +6,7 @@
 // TypeScript. The results stay in out/PHASE.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runPhase } from './phase.mjs';
@@ -29,6 +30,8 @@ const javascript = flag('--javascript');
 const is_module = phase.endsWith('-module');
 const [svelte, ...inputs] = args;
 const { compile, compileModule } = await import(pathToFileURL(path.join(path.resolve(svelte), 'src/compiler/index.js')));
+
+const { decode } = createRequire(path.join(path.resolve(svelte), 'package.json'))('@jridgewell/sourcemap-codec');
 
 let files = [];
 const add = (file) => {
@@ -59,13 +62,22 @@ if (phase.endsWith('-options')) {
 	Object.assign(options, { css: 'injected', hmr: true, preserveComments: true, preserveWhitespace: true, fragments: 'tree', discloseVersion: false });
 	options.compatibility = { componentApi: 4 };
 }
-const count = { same: 0, 'same error': 0, 'different error': 0, different: 0, crash: 0 };
+/** One line for each segment of a source map, with the code and the source that start there. */
+function describe(mappings, code, source) {
+	const [output, input] = [code, source].map((text) => text.split('\n'));
+	const text = (lines, line, column) => JSON.stringify(lines[line]?.slice(column, column + 16));
+	return decode(mappings).flatMap((line, i) => line.map(([at, , to, column]) => `${i + 1}:${at} ${text(output, i, at)} from ${to + 1}:${column} ${text(input, to, column)}\n`)).join('');
+}
+const count = { same: 0, 'same error': 0, 'different error': 0, different: 0, 'different map': 0, crash: 0 };
 const shown = [];
 for (const [i, file] of files.entries()) {
 	const source = fs.readFileSync(file, 'utf8');
 	let expected;
+	let expected_map = '';
 	try {
-		expected = (is_module ? compileModule : compile)(source, { ...options, filename: file }).js.code;
+		const { js } = (is_module ? compileModule : compile)(source, { ...options, filename: file });
+		expected = js.code;
+		expected_map = js.map.mappings;
 	} catch (error) {
 		if (!error.code) throw error;
 		expected = `error ${error.code}`;
@@ -77,18 +89,24 @@ for (const [i, file] of files.entries()) {
 	else if (expected.startsWith('error ') || actual.startsWith('error ')) {
 		result = actual.split(' ', 2).join(' ') === expected ? 'same error' : 'different error';
 	}
+	else if (result === 'same' && fs.readFileSync(path.join(out, `${i}.map`), 'utf8') !== expected_map) result = 'different map';
 	count[result]++;
 	if (result.startsWith('same')) continue;
 	if (list) console.log(`${result}\t${i}\t${path.relative(process.cwd(), file)}`);
-	else if (shown.length < show) shown.push([result, i, file, expected]);
+	else if (shown.length < show) shown.push([result, i, file, result === 'different map' ? describe(expected_map, expected, source) : expected]);
 }
 for (const [result, i, file, expected] of shown) {
 	console.log(`\n--- ${result}: ${i} ${path.relative(process.cwd(), file)}`);
-	const ours = path.join(out, result === 'crash' ? `${i}.crash` : `${i}`);
+	let ours = path.join(out, result === 'crash' ? `${i}.crash` : `${i}`);
+	if (result === 'different map') {
+		const text = describe(fs.readFileSync(`${ours}.map`, 'utf8'), fs.readFileSync(ours, 'utf8'), fs.readFileSync(file, 'utf8'));
+		ours += '.segments';
+		fs.writeFileSync(ours, text);
+	}
 	if (result === 'crash') console.log(fs.readFileSync(ours, 'utf8').split('\n').slice(0, 12).join('\n'));
 	else console.log(spawnSync('diff', ['-U2', '-', ours], { input: expected, encoding: 'utf8' }).stdout.split('\n').slice(2, 60).join('\n'));
 }
 console.log(`${files.length} files: ${Object.entries(count).map(([name, n]) => `${n} ${name}`).join(', ')}`);
-const failures = count.different + count.crash + count['different error'];
+const failures = count.different + count['different map'] + count.crash + count['different error'];
 if (failures > known) process.exitCode = 1;
 else if (failures < known) console.log(`Only ${failures} differences are left. Lower --known to that.`);

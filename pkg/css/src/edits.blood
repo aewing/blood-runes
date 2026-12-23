@@ -143,45 +143,15 @@ priv fn replace(mut e: Edits, start: u64, end: u64, text: str) {
   e.chunks[first.to_u64()].content = content
 }
 
-/// Writes the `mappings` of a source map.
+/// Where the output and the source are, in UTF-16 units.
 priv struct Mappings {
-  out: Vec<u8> = []
-  /// The column in the output, and the position in the source, in UTF-16 units.
+  out: runes.sourcemap.Mappings = runes.sourcemap.Mappings {}
   generated: u64 = 0
   line: u64 = 0
   column: u64 = 0
-  /// What the previous segment had, because segments hold differences.
-  last_generated: u64 = 0
-  last_line: u64 = 0
-  last_column: u64 = 0
-  line_is_empty: bool = true
 }
 
-priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-/// Writes a difference in the variable-length format of source maps, which `std.enc` doesn't have.
-priv fn push_difference(mut out: Vec<u8>, to: u64, from: u64) {
-  let rest = if to >= from { (to - from) << 1 } else { (from - to) << 1 | 1 }
-  loop {
-    let digit = rest & 31
-    rest = rest >> 5
-    out.push(BASE64[if rest > 0 { digit | 32 } else { digit }])
-    if rest == 0 { break }
-  }
-}
-
-priv fn push_segment(mut m: Mappings) {
-  if !m.line_is_empty { m.out.push(',') }
-  m.line_is_empty = false
-  push_difference(mut m.out, m.generated, m.last_generated)
-  // always the first and only source
-  m.out.push('A')
-  push_difference(mut m.out, m.line, m.last_line)
-  push_difference(mut m.out, m.column, m.last_column)
-  m.last_generated = m.generated
-  m.last_line = m.line
-  m.last_column = m.column
-}
+priv fn push_segment(mut m: Mappings) { m.out.add(m.generated, m.line, m.column) }
 
 /// Moves over a chunk of the source. If it is in the output, a segment goes at its start, at the
 /// start of each line and at every position in `locations`.
@@ -194,10 +164,8 @@ priv fn map_source(mut m: Mappings, source: [u8], chunk: Chunk, locations: std.B
       m.line += 1
       m.column = 0
       if chunk.edited { continue }
-      m.out.push(';')
+      m.out.next_line()
       m.generated = 0
-      m.last_generated = 0
-      m.line_is_empty = true
       first = true
       continue
     }
@@ -238,6 +206,5 @@ priv fn finish_edits(e: Edits, source: [u8], locations: std.BitSet) -> Output {
     write_pieces(e, chunk.after, mut code, mut m)
     id = chunk.next
   }
-  let Mappings { out, .. } = move m
-  Output { code, mappings: out }
+  Output { code, mappings: m.out.text.clone() }
 }

@@ -3,5 +3,8 @@ Package {
     name: "runes.print"
     src: "src"
     caps: []
-    deps: [Dep { name: "runes.js", source: .Path { path: "../js" } }]
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
+    ]
 }

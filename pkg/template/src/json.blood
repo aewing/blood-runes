@@ -263,12 +263,12 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
       write_value(input, mut w, attribute.value)
     }
     .StyleDirective(directive) => {
-      write_name(input, mut w, directive.name, name_location(input.c, node, directive.name, directive.modifiers))
+      write_name(input, mut w, directive.name, input.c.name_span(node.start, directive.name, directive.modifiers))
       write_modifiers(input, mut w, directive.modifiers)
       write_value(input, mut w, directive.value)
     }
     .Directive(directive) => {
-      write_name(input, mut w, directive.name, name_location(input.c, node, directive.name, directive.modifiers))
+      write_name(input, mut w, directive.name, input.c.name_span(node.start, directive.name, directive.modifiers))
       write_js(input, mut w, "expression", directive.expression)
       write_modifiers(input, mut w, directive.modifiers)
       if directive.kind is .In | .Out | .Transition {
@@ -321,12 +321,6 @@ priv fn write_style(input: Input, mut w: std.json.Writer, style: Style) {
   css.write_json(input.c.js.source, mut w, input.positions.offsets, { mut w => write_nodes(input, mut w, style.attributes) }) { mut w =>
     write_node(input, mut w, style.comment)
   }
-}
-
-/// The name as written, with the directive's prefix and modifiers.
-priv fn name_location(c: Component, node: Node, name: runes.js.Span, modifiers: u32) -> runes.js.Span {
-  let bounds = c.list(modifiers)
-  runes.js.Span { start: node.start, end: if bounds.is_empty() { name.end } else { bounds[bounds.len() - 1] } }
 }
 
 priv fn write_modifiers(input: Input, mut w: std.json.Writer, modifiers: u32) {

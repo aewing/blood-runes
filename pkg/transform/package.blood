@@ -5,6 +5,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
         Dep { name: "runes.css", source: .Path { path: "../css" } }
         Dep { name: "runes.template", source: .Path { path: "../template" } }
         Dep { name: "runes.analyze", source: .Path { path: "../analyze" } }

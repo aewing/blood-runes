@@ -229,6 +229,15 @@ pub struct Component {
 
 pub fn Component.node(c: Component, id: u32) -> Node { c.nodes[id.to_u64()] }
 
+/// Where a node is in the source, with its tags.
+pub fn Component.span(c: Component, id: u32) -> runes.js.Span { runes.js.Span { start: c.node(id).start, end: c.node(id).end } }
+
+/// A directive's name as written, with its prefix and modifiers. `start` is where the directive is.
+pub fn Component.name_span(c: Component, start: u32, name: runes.js.Span, modifiers: u32) -> runes.js.Span {
+  let bounds = c.list(modifiers)
+  runes.js.Span { start, end: if bounds.is_empty() { name.end } else { bounds[bounds.len() - 1] } }
+}
+
 pub fn Component.list(c: Component, id: u32) -> [u32] {
   let start = id.to_u64()
   c.lists[start + 1..start + 1 + c.lists[start].to_u64()]
