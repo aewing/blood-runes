@@ -21,6 +21,11 @@ test "mistakes come as errors with a place" {
   assert json.contains("\"error\"") && json.contains("\"line\":2")
 }
 
+test "of two mistakes, the one that Svelte finds first" {
+  let source = "<svelte:options css=\"injected\" /><script>$$a$$b()</script>"
+  assert compiled(source, move Request { generate: "client", has_renderers: true, custom_renderer: .Some("r") }).contains("global_reference_invalid")
+}
+
 test "each component has a mode" {
   let old = "<script>export let a = 1; $$: b = a * 2</script>{b}"
   let client = compiled(old, move Request { generate: "client" })

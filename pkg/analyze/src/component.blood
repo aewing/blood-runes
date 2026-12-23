@@ -27,6 +27,7 @@ priv fn prepare(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   apply_component_options(mut a)?
   a.find_scopes()?
   find_stores(mut a)?
+  check_injected_style(a)?
   name_component(mut a)?
   find_mode(mut a)
 }
@@ -151,13 +152,17 @@ priv fn apply_component_options(mut a: Analysis) fails { runes.diagnostics.Diagn
   let has_renderer = has_custom_renderer(a)
   let css = option_attribute(a, "css")
   if css != NONE { a.options.inject_css = a.component.options.css_injected }
-  if has_renderer && css != NONE {
-    let node = a.component.node(css)
-    fail runes.diagnostics.errors.incompatible_with_custom_renderer(node.start, node.end, "`css: 'injected'`")
-  }
   if a.component.options.element_namespace is .Some(name) { a.options.element_namespace = name.clone() }
   a.custom_element = a.options.custom_element || a.component.options.custom_element is .Some(_)
   a.inject_styles = a.options.inject_css && !has_renderer || a.custom_element
+}
+
+/// Styles are added to the document, which a component with another renderer is not in.
+priv fn check_injected_style(a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let css = option_attribute(a, "css")
+  if css == NONE || !has_custom_renderer(a) { return }
+  let node = a.component.node(css)
+  fail runes.diagnostics.errors.incompatible_with_custom_renderer(node.start, node.end, "`css: 'injected'`")
 }
 
 /// Fails for TypeScript that has a meaning when the program runs, such as an enum. Parsing takes out
