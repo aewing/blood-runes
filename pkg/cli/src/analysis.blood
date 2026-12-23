@@ -81,3 +81,32 @@ priv fn label(a: runes.analyze.Analysis, d: Dump, node: runes.analyze.Ref) -> st
   }
   position(a, d, node)
 }
+
+/// What is known about the value of each `{expression}` at the top of a component.
+priv fn values(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
+  let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?)
+  a.find_scopes()?
+  let out = ""
+  for id in a.component.siblings(a.component.first(a.component.fragment)) {
+    let .ExpressionTag { expression } = a.data(id) else { continue }
+    let e = a.evaluate(a.scopes.at(.Template(a.component.fragment)), expression)
+    out.push("${id} ")
+    for i in 0..e.values.len() {
+      out.push(match e.values[i] {
+        .Unknown => "unknown"
+        .AnyNumber => "any number"
+        .AnyString => "any string"
+        .AnyFunction => "any function"
+        known => "${known.type_name()} ${std.json.encode(std.text.from_utf8_lossy(known.to_text()))}${if known is .Number(x) && x == 0.0 && std.f64.copysign(1.0, x) < 0.0 { " negative" } else { "" }}"
+      })
+      out.push(", ")
+    }
+    if e.is_known { out.push(" known") }
+    if e.is_defined { out.push(" defined") }
+    if e.is_string { out.push(" string") }
+    if e.is_number { out.push(" number") }
+    if e.is_function { out.push(" function") }
+    out.push("\n")
+  }
+  out
+}

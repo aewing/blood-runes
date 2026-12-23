@@ -1,0 +1,279 @@
+namespace runes.analyze
+
+// What is known about the value of an expression when a component is compiled.
+
+/// The values an expression can have. `value` is the last of them, and the only one if `is_known`.
+pub struct Evaluation {
+  pub values: Vec<Value>
+  pub value: Value
+  pub is_known: bool
+  pub has_unknown: bool
+  /// It is never null or undefined.
+  pub is_defined: bool
+  pub is_string: bool
+  pub is_number: bool
+  pub is_primitive: bool
+  pub is_function: bool
+}
+
+/// The name of a global with what is read from it, as `Math.max` or `$$inspect().with`. `None` if it
+/// is something else, or if a variable has that name.
+pub fn Analysis.global_path(a: Analysis, scope: u32, node: u32) -> Option<str> {
+  let id = node
+  let path = ""
+  while a.js(id).kind == .Member {
+    let member = a.js(id)
+    if a.js(member.b).kind != .Identifier { return .None }
+    path = ".${a.name(a.js(member.b).a)}$path"
+    id = member.a
+  }
+  if a.js(id).kind == .Call && a.js(a.js(id).a).kind == .Identifier {
+    path = "()$path"
+    id = a.js(id).a
+  }
+  if a.js(id).kind != .Identifier || a.scopes.get(scope, a.js(id).a) != NONE { return .None }
+  .Some("${a.name(a.js(id).a)}$path")
+}
+
+/// The rune that an expression calls.
+pub fn Analysis.rune(a: Analysis, scope: u32, node: u32) -> Rune {
+  if node == NONE || a.js(node).kind != .Call { return .None }
+  a.rune_named(scope, a.js(node).a)
+}
+
+/// The rune with the name that an expression is.
+pub fn Analysis.rune_named(a: Analysis, scope: u32, node: u32) -> Rune {
+  Rune.parse(a.global_path(scope, node) ?? return .None)
+}
+
+pub fn Analysis.evaluate(a: Analysis, scope: u32, node: u32) -> Evaluation {
+  let active: Vec<u32> = []
+  evaluate_in(a, scope, node, mut active)
+}
+
+priv fn evaluate_in(a: Analysis, scope: u32, node: u32, mut active: Vec<u32>) -> Evaluation {
+  let values: Vec<Value> = []
+  add_values(a, scope, node, mut values, mut active)
+  let e = Evaluation {
+    values: [],
+    value: .Undefined,
+    is_known: values.len() <= 1,
+    has_unknown: false,
+    is_defined: true,
+    is_string: true,
+    is_number: true,
+    is_primitive: true,
+    is_function: true,
+  }
+  for i in 0..values.len() {
+    let value = values[i].clone()
+    if !(value is .String(_) | .AnyString) { e.is_string = false }
+    if !(value is .Number(_) | .AnyNumber) { e.is_number = false }
+    if !(value is .AnyFunction) { e.is_function = false }
+    if value is .Undefined | .Null | .Unknown { e.is_defined = false }
+    if value is .Unknown {
+      e.has_unknown = true
+      e.is_primitive = false
+    }
+    if !value.is_known() { e.is_known = false }
+    e.value = value
+  }
+  e.values = values
+  e
+}
+
+priv fn add(mut values: Vec<Value>, move value: Value) {
+  for i in 0..values.len() { if values[i].same(value) { return } }
+  values.push(value)
+}
+
+priv fn add_all(mut values: Vec<Value>, from: Evaluation) {
+  for i in 0..from.values.len() { add(mut values, from.values[i].clone()) }
+}
+
+/// The value of a literal.
+pub fn Analysis.literal(a: Analysis, id: u32) -> Value {
+  let node = a.js(id)
+  match node.kind {
+    .Boolean => .Boolean(node.has(runes.js.FLAG_TRUE))
+    .Number => .Number(a.component.js.numbers[node.a.to_u64()])
+    .String => Value.text(a.text(node.a))
+    .BigInt => {
+      let digits = std.text.from_utf8_lossy(a.text(node.a))
+      .BigInt(std.bigint.BigInt.parse(digits) ?? return .Unknown)
+    }
+    .Regex => {
+      let text = b"/".to_vec()
+      text.push_bytes(a.text(node.a))
+      text.push('/')
+      let flags = a.text(node.b).to_vec()
+      flags.sort()
+      text.push_bytes(flags)
+      .Regex(id, text)
+    }
+    _ => .Null
+  }
+}
+
+/// Adds everything that a node can be to `values`. `active` has the nodes that are being looked at,
+/// for a variable whose value depends on itself.
+priv fn add_values(a: Analysis, scope: u32, id: u32, mut values: Vec<Value>, mut active: Vec<u32>) {
+  if active.contains(id) { return }
+  active.push(id)
+  let node = a.js(id)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => add(mut values, a.literal(id))
+    .Identifier => add_variable(a, scope, node.a, mut values, mut active)
+    .Binary => {
+      let left = evaluate_in(a, scope, node.a, mut active)
+      let right = evaluate_in(a, scope, node.b, mut active)
+      if left.is_known && right.is_known {
+        add(mut values, try { binary(node.op, left.value, right.value)? } catch { Thrown {} => .Unknown })
+      } else {
+        match node.op {
+          .Equal | .NotEqual | .StrictEqual | .StrictNotEqual | .Less | .LessEqual | .Greater | .GreaterEqual | .In | .Instanceof => {
+            add(mut values, .Boolean(true))
+            add(mut values, .Boolean(false))
+          }
+          .Add => if left.is_string || right.is_string { add(mut values, .AnyString) } else {
+            if !(left.is_number && right.is_number) { add(mut values, .AnyString) }
+            add(mut values, .AnyNumber)
+          }
+          _ => add(mut values, .AnyNumber)
+        }
+      }
+    }
+    .Conditional => {
+      let condition = evaluate_in(a, scope, node.a, mut active)
+      let consequent = evaluate_in(a, scope, node.b, mut active)
+      let alternate = evaluate_in(a, scope, node.c, mut active)
+      if !condition.is_known || condition.value.truthy() { add_all(mut values, consequent) }
+      if !condition.is_known || !condition.value.truthy() { add_all(mut values, alternate) }
+    }
+    .Logical => {
+      let left = evaluate_in(a, scope, node.a, mut active)
+      let right = evaluate_in(a, scope, node.b, mut active)
+      if left.is_known {
+        let stops = match node.op {
+          .And => !left.value.truthy()
+          .Or => left.value.truthy()
+          _ => !left.value.is_nullish()
+        }
+        if stops { add(mut values, left.value.clone()) } else if right.is_known { add(mut values, right.value.clone()) } else { add_all(mut values, right) }
+      } else {
+        add_all(mut values, left)
+        add_all(mut values, right)
+      }
+    }
+    .Unary => {
+      let argument = evaluate_in(a, scope, node.a, mut active)
+      if argument.is_known {
+        add(mut values, try { unary(node.op, argument.value)? } catch { Thrown {} => .Unknown })
+      } else {
+        match node.op {
+          .Not | .Delete => {
+            add(mut values, .Boolean(false))
+            add(mut values, .Boolean(true))
+          }
+          .Typeof => add(mut values, .AnyString)
+          .Void => add(mut values, .Undefined)
+          _ => add(mut values, .AnyNumber)
+        }
+      }
+    }
+    .Call => add_call(a, scope, node, mut values, mut active)
+    .Template => {
+      let quasis = a.component.js.list(node.a).to_vec()
+      let expressions = a.component.js.list(node.b).to_vec()
+      let text = cooked(a, quasis[0])
+      for i in 0..expressions.len() {
+        let e = evaluate_in(a, scope, expressions[i], mut active)
+        if !e.is_known {
+          add(mut values, .AnyString)
+          break
+        }
+        text = join(join(text, e.value.to_text()), cooked(a, quasis[i + 1]))
+      }
+      add(mut values, .String(text))
+    }
+    .Member => {
+      let constant: Option<f64> = if a.global_path(scope, id) is .Some(path) { global_constant(path) } else { .None }
+      add(mut values, if constant is .Some(x) { .Number(x) } else { .Unknown })
+    }
+    .Arrow | .FunctionExpression | .FunctionDeclaration => add(mut values, .AnyFunction)
+    _ => add(mut values, .Unknown)
+  }
+  let _ = active.try_pop()
+}
+
+/// The text of a part of a template literal.
+pub fn cooked(a: Analysis, id: u32) -> Vec<u8> { a.text(a.js(id).a).to_vec() }
+
+priv fn add_variable(a: Analysis, scope: u32, name: u32, mut values: Vec<Value>, mut active: Vec<u32>) {
+  let id = a.scopes.get(scope, name)
+  if id == NONE {
+    add(mut values, if a.text(name).eq("undefined") { .Undefined } else { .Unknown })
+    return
+  }
+  let binding = a.scopes.bindings.get_view(id.to_u64()) ?? return
+  match binding.initial {
+    .Js(initial) => {
+      if a.rune(scope, initial) == .PropsId { return add(mut values, .AnyString) }
+      let is_prop = binding.kind is .Prop | .RestProp | .BindableProp
+      if !binding.updated() && !is_prop { return add_values(a, binding.scope, initial, mut values, mut active) }
+      add(mut values, .Unknown)
+    }
+    // Only the index of an `{#each}` block starts as the block.
+    .Template(block) => add(mut values, if a.data(block) is .EachBlock(_) { .AnyNumber } else { .Unknown })
+    .None => add(mut values, .Unknown)
+  }
+}
+
+priv fn add_call(a: Analysis, scope: u32, node: runes.js.Node, mut values: Vec<Value>, mut active: Vec<u32>) {
+  let path = a.global_path(scope, node.a) ?? return add(mut values, .Unknown)
+  let arguments = a.component.js.list(node.b).to_vec()
+  let rune = Rune.parse(path)
+  if rune != .None {
+    match rune {
+      .State | .StateRaw | .StateDeep | .Derived | .DerivedDeep =>
+        if arguments.is_empty() { add(mut values, .Undefined) } else { add_values(a, scope, arguments[0], mut values, mut active) }
+      .PropsId => add(mut values, .AnyString)
+      .EffectTracking => {
+        add(mut values, .Boolean(false))
+        add(mut values, .Boolean(true))
+      }
+      .DerivedBy => {
+        let arrow = if arguments.is_empty() { node } else { a.js(arguments[0]) }
+        if arrow.kind == .Arrow && a.js(arrow.c).kind != .Block { add_values(a, scope, arrow.c, mut values, mut active) } else {
+          add(mut values, .Unknown)
+        }
+      }
+      _ => add(mut values, .Unknown)
+    }
+    return
+  }
+  if call_global(path, .None) is .None || arguments.any({ argument => a.js(argument).kind == .Spread }) { return add(mut values, .Unknown) }
+  let known: Vec<Value> = []
+  let all_known = true
+  for argument in arguments {
+    let e = evaluate_in(a, scope, argument, mut active)
+    if !e.is_known { all_known = false }
+    known.push(e.value)
+  }
+  add(mut values, call_global(path, if all_known { .Some(known) } else { .None }) ?? .Unknown)
+}
+
+/// Whether a value needs a proxy to be deeply reactive. A `scope` of `NONE` doesn't look at variables.
+pub fn Analysis.should_proxy(a: Analysis, scope: u32, id: u32) -> bool {
+  if id == NONE { return false }
+  let node = a.js(id)
+  if node.kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex | .Template | .Arrow | .FunctionExpression | .Unary | .Binary { return false }
+  if node.kind != .Identifier { return true }
+  if a.text(node.a).eq("undefined") { return false }
+  if scope == NONE { return true }
+  let binding = a.scopes.bindings.get_view(a.scopes.get(scope, node.a).to_u64()) ?? return true
+  if binding.reassigned || binding.kind is .Prop | .BindableProp { return true }
+  let .Js(initial) = binding.initial else { return true }
+  if a.js(initial).kind is .FunctionDeclaration | .ClassDeclaration | .Import { return true }
+  a.should_proxy(NONE, initial)
+}

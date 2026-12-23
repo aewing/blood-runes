@@ -1,0 +1,651 @@
+namespace runes.analyze
+
+// JavaScript values and what its operators do with them, for expressions that are known when a
+// component is compiled.
+
+/// A value an expression can have, or a kind of value.
+pub enum Value {
+  Unknown
+  AnyNumber
+  AnyString
+  AnyFunction
+  Undefined
+  Null
+  Boolean(bool)
+  Number(f64)
+  String(Vec<u8>)
+  BigInt(std.bigint.BigInt)
+  /// The literal it comes from, and its text. Every literal is an object of its own.
+  Regex(u32, Vec<u8>)
+}
+
+/// An operation that throws. Svelte then takes the value as unknown.
+pub struct Thrown {}
+
+pub fn Value.text(text: [u8]) -> Value { .String(text.to_vec()) }
+
+/// Whether it is one value and not a kind of value.
+pub fn Value.is_known(value: Value) -> bool { !(value is .Unknown | .AnyNumber | .AnyString | .AnyFunction) }
+
+pub fn Value.is_nullish(value: Value) -> bool { value is .Undefined | .Null }
+
+/// `Object.is`, by which a set of possible values keeps each one once.
+pub fn Value.same(a: Value, b: Value) -> bool {
+  match (a, b) {
+    (.Number(x), .Number(y)) => x.is_nan() && y.is_nan() || x.to_bits() == y.to_bits()
+    (.Unknown, .Unknown) | (.AnyNumber, .AnyNumber) | (.AnyString, .AnyString) | (.AnyFunction, .AnyFunction) => true
+    _ => strictly_equal(a, b)
+  }
+}
+
+pub fn Value.truthy(value: Value) -> bool {
+  match value {
+    .Undefined | .Null => false
+    .Boolean(yes) => yes
+    .Number(x) => !x.is_nan() && x != 0.0
+    .String(text) => !text.is_empty()
+    .BigInt(n) => !n.is_zero()
+    _ => true
+  }
+}
+
+pub fn Value.type_name(value: Value) -> str {
+  match value {
+    .Undefined => "undefined"
+    .Null | .Regex(_, _) => "object"
+    .Boolean(_) => "boolean"
+    .Number(_) | .AnyNumber => "number"
+    .String(_) | .AnyString => "string"
+    .BigInt(_) => "bigint"
+    .AnyFunction => "function"
+    .Unknown => ""
+  }
+}
+
+/// `String(value)`
+pub fn Value.to_text(value: Value) -> Vec<u8> {
+  match value {
+    .Undefined => b"undefined".to_vec()
+    .Null => b"null".to_vec()
+    .Boolean(yes) => std.bytes.of_str(if yes { "true" } else { "false" })
+    .Number(x) => number_text(x)
+    .String(text) | .Regex(_, text) => text.clone()
+    .BigInt(n) => std.bytes.of_str(n.to_str())
+    _ => []
+  }
+}
+
+/// `Number(value)`, which also takes a BigInt.
+pub fn Value.to_number(value: Value) -> f64 {
+  match value {
+    .Null => 0.0
+    .Boolean(yes) => if yes { 1.0 } else { 0.0 }
+    .Number(x) => x
+    .String(text) => parse_number(text)
+    .BigInt(n) => n.to_f64()
+    _ => std.f64.NAN
+  }
+}
+
+/// What an operator makes of an operand: a number, or a BigInt as it is.
+priv fn numeric(value: Value) -> Value {
+  if value is .BigInt(_) { value.clone() } else { .Number(value.to_number()) }
+}
+
+/// The number for an argument of a function in `Math`. A BigInt throws.
+priv fn argument(values: [Value], i: u64) -> f64 fails { Thrown } {
+  if i >= values.len() { return std.f64.NAN }
+  if values[i] is .BigInt(_) { fail Thrown {} }
+  values[i].to_number()
+}
+
+/// How JavaScript writes a number: `0.1`, `1e+21`, `1.5e-7`.
+pub fn number_text(x: f64) -> Vec<u8> {
+  if x.is_nan() { return b"NaN".to_vec() }
+  if x == 0.0 { return b"0".to_vec() }
+  let out: Vec<u8> = []
+  if x < 0.0 { out.push('-') }
+  if x.is_infinite() {
+    out.push_bytes("Infinity")
+    return out
+  }
+  let shortest = ""
+  std.text.push_f64_shortest(mut shortest, x.abs())
+  // The digits without zeros around them, and where the point is, counted from the first one.
+  let digits: Vec<u8> = []
+  let point: i64 = 0
+  let after_point = false
+  let i = 0u64
+  while i < shortest.len() {
+    let byte = shortest.byte(i)
+    i += 1
+    if byte == 'e' {
+      point += std.num.parse_i64(shortest[i..]) ?? 0
+      break
+    }
+    if byte == '.' {
+      after_point = true
+    } else if byte == '0' && digits.is_empty() {
+      if after_point { point -= 1 }
+    } else {
+      digits.push(byte)
+      if !after_point { point += 1 }
+    }
+  }
+  while digits.len() > 1 && digits[digits.len() - 1] == '0' { let _ = digits.try_pop() }
+
+  let n = digits.len().to_i64()
+  if point > 21 || point < -5 {
+    out.push(digits[0])
+    if n > 1 {
+      out.push('.')
+      out.push_bytes(digits[1..])
+    }
+    out.push('e')
+    out.push(if point > 0 { '+' } else { '-' })
+    out.push_bytes("${(point - 1).abs()}")
+  } else if point <= 0 {
+    out.push_bytes("0.")
+    for _ in 0..-point { out.push('0') }
+    out.push_bytes(digits)
+  } else {
+    for k in 0..std.num.max(n, point) {
+      if k == point { out.push('.') }
+      out.push(if k < n { digits[k.to_u64()] } else { '0' })
+    }
+  }
+  out
+}
+
+/// Text without the white space around it, as JavaScript sees white space.
+priv fn trim(text: [u8]) -> [u8] {
+  let start = 0u64
+  while start < text.len() {
+    let scalar = runes.js.decode(text, start)
+    if !is_space(scalar.value) { break }
+    start += scalar.width
+  }
+  let end = text.len()
+  while end > start {
+    let at = end - 1
+    while at > start && text[at] & 0xc0 == 0x80 { at -= 1 }
+    if !is_space(runes.js.decode(text, at).value) { break }
+    end = at
+  }
+  text[start..end]
+}
+
+pub fn is_space(c: u32) -> bool {
+  c >= 9 && c <= 13 || c == 32 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f
+    || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+/// `Number(text)`
+priv fn parse_number(text: [u8]) -> f64 {
+  let s = trim(text)
+  if s.is_empty() { return 0.0 }
+  let radix = radix_of(s)
+  if radix != 10 { return if digits_end(s, 2, radix) == s.len() && s.len() > 2 { whole(s[2..], radix) } else { std.f64.NAN } }
+  let end = decimal_end(s)
+  if end == s.len() { decimal(s) } else { std.f64.NAN }
+}
+
+/// The base of `0x1f`, `0o17` or `0b11`, and otherwise 10.
+priv fn radix_of(s: [u8]) -> u32 {
+  if s.len() < 2 || s[0] != '0' { return 10 }
+  match s[1] {
+    'x' | 'X' => 16
+    'o' | 'O' => 8
+    'b' | 'B' => 2
+    _ => 10
+  }
+}
+
+priv fn digit(byte: u8) -> u32 {
+  if byte >= '0' && byte <= '9' { return (byte - '0').to_u32() }
+  let lower = byte | 0x20
+  if lower >= 'a' && lower <= 'z' { (lower - 'a').to_u32() + 10 } else { 99 }
+}
+
+priv fn digits_end(s: [u8], start: u64, radix: u32) -> u64 {
+  let end = start
+  while end < s.len() && digit(s[end]) < radix { end += 1 }
+  end
+}
+
+/// Where the decimal number at the start ends, or 0 if there is none.
+priv fn decimal_end(s: [u8]) -> u64 {
+  let at = if s.len() > 0 && (s[0] == '-' || s[0] == '+') { 1u64 } else { 0u64 }
+  if s[at..].starts_with("Infinity") { return at + 8 }
+  let end = digits_end(s, at, 10)
+  let count = end - at
+  if end < s.len() && s[end] == '.' {
+    let after = digits_end(s, end + 1, 10)
+    count += after - end - 1
+    if count > 0 { end = after }
+  }
+  if count == 0 { return 0 }
+  if end < s.len() && (s[end] == 'e' || s[end] == 'E') {
+    let from = end + 1
+    if from < s.len() && (s[from] == '-' || s[from] == '+') { from += 1 }
+    let after = digits_end(s, from, 10)
+    if after > from { end = after }
+  }
+  end
+}
+
+/// The value of a piece that `decimal_end` accepts.
+priv fn decimal(s: [u8]) -> f64 {
+  let negative = s[0] == '-'
+  let digits = if negative || s[0] == '+' { s[1..] } else { s }
+  let value = if digits.starts_with("Infinity") { std.f64.INFINITY } else { runes.js.parse_decimal(digits) }
+  if negative { -value } else { value }
+}
+
+/// The value of digits in some base, rounded once at the end.
+priv fn whole(digits: [u8], radix: u32) -> f64 {
+  if digits.is_empty() { return std.f64.NAN }
+  if radix == 10 { return runes.js.parse_decimal(digits) }
+  (std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(digits), radix) ?? return std.f64.NAN).to_f64()
+}
+
+/// `Number.parseInt(text, radix)`
+priv fn parse_int(text: [u8], base: f64) -> f64 {
+  let s = trim(text)
+  let negative = !s.is_empty() && s[0] == '-'
+  if !s.is_empty() && (s[0] == '-' || s[0] == '+') { s = s[1..] }
+  let radix = to_int32(base)
+  if radix != 0 && (radix < 2 || radix > 36) { return std.f64.NAN }
+  if (radix == 0 || radix == 16) && radix_of(s) == 16 {
+    s = s[2..]
+    radix = 16
+  }
+  if radix == 0 { radix = 10 }
+  let end = digits_end(s, 0, radix.to_u32())
+  let value = whole(s[..end], radix.to_u32())
+  if negative { -value } else { value }
+}
+
+/// `x | 0`
+pub fn to_int32(x: f64) -> i32 { to_uint32(x).cast_signed() }
+
+/// `x >>> 0`
+pub fn to_uint32(x: f64) -> u32 {
+  if !x.is_finite() { return 0 }
+  let rest = x.trunc() % 4294967296.0
+  (if rest < 0.0 { rest + 4294967296.0 } else { rest }).to_u64().to_u32()
+}
+
+/// `===`
+pub fn strictly_equal(a: Value, b: Value) -> bool {
+  match (a, b) {
+    (.Undefined, .Undefined) | (.Null, .Null) => true
+    (.Boolean(x), .Boolean(y)) => x == y
+    (.Number(x), .Number(y)) => x == y
+    (.String(x), .String(y)) => x == y
+    (.BigInt(x), .BigInt(y)) => x == y
+    (.Regex(x, _), .Regex(y, _)) => x == y
+    _ => false
+  }
+}
+
+/// `==`
+priv fn loosely_equal(a: Value, b: Value) -> bool {
+  if a.is_nullish() || b.is_nullish() { return a.is_nullish() && b.is_nullish() }
+  match (a, b) {
+    (.Regex(x, _), .Regex(y, _)) => x == y
+    (.Regex(_, text), _) => loosely_equal(.String(text.clone()), b)
+    (_, .Regex(_, text)) => loosely_equal(a, .String(text.clone()))
+    (.String(x), .String(y)) => x == y
+    (.BigInt(x), .BigInt(y)) => x == y
+    (.Boolean(_), _) => loosely_equal(.Number(a.to_number()), b)
+    (_, .Boolean(_)) => loosely_equal(a, .Number(b.to_number()))
+    _ => compare(a, b) == .Some(.Equal)
+  }
+}
+
+/// How two numbers, BigInts or texts compare. `None` when one of them is not a number.
+priv fn compare(a: Value, b: Value) -> Option<std.Ordering> {
+  match (a, b) {
+    (.String(x) | .Regex(_, x), .String(y) | .Regex(_, y)) => .Some(std.slice.cmp(units(x), units(y)))
+    (.BigInt(x), .BigInt(y)) => .Some(order(x, y))
+    (.BigInt(x), .String(text) | .Regex(_, text)) => .Some(order(x, parse_big(text) ?? return .None))
+    (.String(text) | .Regex(_, text), .BigInt(y)) => .Some(order(parse_big(text) ?? return .None, y))
+    (.BigInt(x), _) => compare_big(x, b.to_number())
+    (_, .BigInt(y)) => match compare_big(y, a.to_number()) {
+      .Some(order) => .Some(order.reverse())
+      .None => .None
+    }
+    _ => {
+      let x = a.to_number()
+      let y = b.to_number()
+      if x.is_nan() || y.is_nan() { .None } else if x < y { .Some(.Less) } else if x > y { .Some(.Greater) } else { .Some(.Equal) }
+    }
+  }
+}
+
+priv fn order<T: std.Ord>(a: T, b: T) -> std.Ordering { a.cmp(b) }
+
+priv fn compare_big(n: std.bigint.BigInt, x: f64) -> Option<std.Ordering> {
+  if x.is_nan() { return .None }
+  if x == std.f64.INFINITY { return .Some(.Less) }
+  if x == std.f64.NEG_INFINITY { return .Some(.Greater) }
+  let whole = big_from(x.trunc())
+  match order(n, whole) {
+    .Equal => .Some(if x > x.trunc() { .Less } else if x < x.trunc() { .Greater } else { .Equal })
+    order => .Some(order)
+  }
+}
+
+/// A whole number as a BigInt.
+priv fn big_from(x: f64) -> std.bigint.BigInt {
+  let bits = x.to_bits()
+  let exponent = (bits >> 52 & 0x7ff).to_i64() - 1075
+  let mantissa = std.bigint.BigInt.from_u64(bits & 0xf_ffff_ffff_ffff | 0x10_0000_0000_0000)
+  let size = if x == 0.0 { std.bigint.BigInt.zero() } else if exponent >= 0 { mantissa.shl(exponent.to_u64()) } else { mantissa.shr((-exponent).to_u64()) }
+  if x < 0.0 { size.neg() } else { size }
+}
+
+/// `BigInt(text)`
+priv fn parse_big(text: [u8]) -> Option<std.bigint.BigInt> {
+  let s = trim(text)
+  if s.is_empty() { return .Some(std.bigint.BigInt.zero()) }
+  let radix = radix_of(s)
+  let negative = s[0] == '-'
+  let digits = if radix != 10 { s[2..] } else if negative || s[0] == '+' { s[1..] } else { s }
+  if digits.is_empty() || digits_end(digits, 0, radix) != digits.len() { return .None }
+  let n = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(digits), radix) ?? return .None
+  .Some(if negative { n.neg() } else { n })
+}
+
+/// The UTF-16 units of a text, by which JavaScript compares.
+priv fn units(text: [u8]) -> Vec<u16> {
+  let out: Vec<u16> = []
+  let i = 0u64
+  while i < text.len() {
+    let scalar = runes.js.decode(text, i)
+    i += scalar.width
+    if scalar.value > 0xffff {
+      out.push((0xd7c0 + (scalar.value >> 10)).to_u16())
+      out.push((0xdc00 + (scalar.value & 0x3ff)).to_u16())
+    } else {
+      out.push(scalar.value.to_u16())
+    }
+  }
+  out
+}
+
+/// Names of what every regular expression has, for `in`.
+priv const REGEX_MEMBERS: [str; 29] = [
+  "lastIndex", "constructor", "exec", "dotAll", "flags", "global", "hasIndices", "ignoreCase", "multiline", "source", "sticky", "unicode",
+  "unicodeSets", "compile", "toString", "test", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__",
+  "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "valueOf", "__proto__", "toLocaleString", "Symbol", "", "",
+]
+
+/// The value of `a OP b`.
+pub fn binary(op: runes.js.Op, a: Value, b: Value) -> Value fails { Thrown } {
+  match op {
+    .StrictEqual => .Boolean(strictly_equal(a, b))
+    .StrictNotEqual => .Boolean(!strictly_equal(a, b))
+    .Equal => .Boolean(loosely_equal(a, b))
+    .NotEqual => .Boolean(!loosely_equal(a, b))
+    .Less => .Boolean(compare(a, b) == .Some(.Less))
+    .Greater => .Boolean(compare(a, b) == .Some(.Greater))
+    .LessEqual => .Boolean(compare(a, b) is .Some(.Less) | .Some(.Equal))
+    .GreaterEqual => .Boolean(compare(a, b) is .Some(.Greater) | .Some(.Equal))
+    .In => {
+      if !(b is .Regex(_, _)) { fail Thrown {} }
+      let name = a.to_text()
+      .Boolean(!name.is_empty() && std.slice.any(REGEX_MEMBERS[..26]) { member => name[..].eq(member) })
+    }
+    .Instanceof => fail Thrown {}
+    .Add => {
+      if a is .String(_) | .Regex(_, _) || b is .String(_) | .Regex(_, _) {
+        return .String(join(a.to_text(), b.to_text()))
+      }
+      arithmetic(op, numeric(a), numeric(b))?
+    }
+    _ => arithmetic(op, numeric(a), numeric(b))?
+  }
+}
+
+/// Puts two texts together. Halves of a pair that meet become one character.
+priv fn join(move a: Vec<u8>, b: [u8]) -> Vec<u8> {
+  let n = a.len()
+  if n >= 3 && b.len() >= 3 && a[n - 3] == 0xed && a[n - 2] >= 0xa0 && a[n - 2] < 0xb0 && b[0] == 0xed && b[1] >= 0xb0 {
+    let high = runes.js.decode(a, n - 3).value
+    let low = runes.js.decode(b, 0).value
+    a.truncate(n - 3)
+    push_scalar(mut a, 0x10000 + (high - 0xd800 << 10) + (low - 0xdc00))
+    a.push_bytes(b[3..])
+    return a
+  }
+  a.push_bytes(b)
+  a
+}
+
+/// Adds a character, or half of a pair, as UTF-8.
+priv fn push_scalar(mut out: Vec<u8>, c: u32) {
+  if c < 0x80 {
+    out.push(c.to_u8())
+  } else if c < 0x800 {
+    out.push((0xc0 | c >> 6).to_u8())
+    out.push((0x80 | c & 0x3f).to_u8())
+  } else if c < 0x10000 {
+    out.push((0xe0 | c >> 12).to_u8())
+    out.push((0x80 | c >> 6 & 0x3f).to_u8())
+    out.push((0x80 | c & 0x3f).to_u8())
+  } else {
+    out.push((0xf0 | c >> 18).to_u8())
+    out.push((0x80 | c >> 12 & 0x3f).to_u8())
+    out.push((0x80 | c >> 6 & 0x3f).to_u8())
+    out.push((0x80 | c & 0x3f).to_u8())
+  }
+}
+
+priv fn arithmetic(op: runes.js.Op, a: Value, b: Value) -> Value fails { Thrown } {
+  match (a, b) {
+    (.Number(x), .Number(y)) => .Number(match op {
+      .Add => x + y
+      .Subtract => x - y
+      .Multiply => x * y
+      .Divide => x / y
+      .Remainder => x % y
+      .Exponent => power(x, y)
+      .BitAnd => (to_int32(x) & to_int32(y)).to_f64()
+      .BitOr => (to_int32(x) | to_int32(y)).to_f64()
+      .BitXor => (to_int32(x) ^ to_int32(y)).to_f64()
+      .ShiftLeft => (to_uint32(x) << (to_uint32(y) & 31)).cast_signed().to_f64()
+      .ShiftRight => (to_int32(x) >> (to_uint32(y) & 31).to_i32()).to_f64()
+      .ShiftRightUnsigned => (to_uint32(x) >> (to_uint32(y) & 31)).to_f64()
+      _ => fail Thrown {}
+    })
+    (.BigInt(x), .BigInt(y)) => .BigInt(match op {
+      .Add => x.add(y)
+      .Subtract => x.sub(y)
+      .Multiply => x.mul(y)
+      .Divide => x.div(y) ?? fail Thrown {}
+      .Remainder => x.rem(y) ?? fail Thrown {}
+      .Exponent => {
+        let exponent = y.to_u64_checked() ?? fail Thrown {}
+        if x.bit_len() > 1 && exponent > 1000000 { fail Thrown {} }
+        if x.bit_len() <= 1 {
+          // 0, 1 and -1
+          if exponent == 0 || x.is_neg() && exponent % 2 == 0 { std.bigint.BigInt.one() } else { x.clone() }
+        } else {
+          x.pow(exponent.to_u32())
+        }
+      }
+      .BitAnd => x.bit_and(y)
+      .BitOr => x.bit_or(y)
+      .BitXor => x.bit_xor(y)
+      .ShiftLeft => shift(x, y)?
+      .ShiftRight => shift(x, y.neg())?
+      _ => fail Thrown {}
+    })
+    // A number and a BigInt don't mix.
+    _ => fail Thrown {}
+  }
+}
+
+/// `x << by`, or to the right when `by` is negative.
+priv fn shift(x: std.bigint.BigInt, by: std.bigint.BigInt) -> std.bigint.BigInt fails { Thrown } {
+  let bits = by.abs().to_u64_checked() ?? std.u64.MAX
+  if by.is_neg() { return x.shr(bits) }
+  if x.is_zero() { return x.clone() }
+  if bits > 1000000 { fail Thrown {} }
+  x.shl(bits)
+}
+
+/// `x ** y`, which is not a number when `x` is 1 or -1 and `y` is infinite or not a number.
+priv fn power(x: f64, y: f64) -> f64 {
+  if y.is_nan() || x.abs() == 1.0 && y.is_infinite() { std.f64.NAN } else { std.f64.pow(x, y) }
+}
+
+/// The value of `OP a`.
+pub fn unary(op: runes.js.Op, a: Value) -> Value fails { Thrown } {
+  match op {
+    .Not => .Boolean(!a.truthy())
+    .Typeof => Value.text(a.type_name())
+    .Void => .Undefined
+    .Delete => .Boolean(true)
+    .Plus => if a is .BigInt(_) { fail Thrown {} } else { .Number(a.to_number()) }
+    .Minus => match a {
+      .BigInt(n) => .BigInt(n.neg())
+      _ => .Number(-a.to_number())
+    }
+    .BitNot => match a {
+      .BigInt(n) => .BigInt(n.bit_not())
+      _ => .Number((-1 - to_int32(a.to_number()).to_i64()).to_f64())
+    }
+    _ => fail Thrown {}
+  }
+}
+
+/// Functions that Svelte calls when it knows the arguments. `None` when `name` is not one of them.
+/// For a function that is there but not called, the result is the kind of value that it gives.
+pub fn call_global(name: str, values: Option<Vec<Value>>) -> Option<Value> {
+  let any: Value = match name {
+    "BigInt" | "Math.random" => return .Some(.AnyNumber)
+    "String" | "String.fromCharCode" | "String.fromCodePoint" => .AnyString
+    "Number" | "Number.isInteger" | "Number.isFinite" | "Number.isNaN" | "Number.isSafeInteger" | "Number.parseFloat" | "Number.parseInt" => .AnyNumber
+    _ => if is_math(name) { .AnyNumber } else { return .None }
+  }
+  let .Some(known) = values else { return .Some(any) }
+  .Some(try { call(name, known)? } catch { Thrown {} => .Unknown })
+}
+
+priv const MATH: [str; 36] = [
+  "min", "max", "floor", "f16round", "round", "abs", "acos", "asin", "atan", "atan2", "ceil", "cos", "sin", "tan", "exp", "log", "pow", "sqrt",
+  "clz32", "imul", "sign", "log10", "log2", "log1p", "expm1", "cosh", "sinh", "tanh", "acosh", "asinh", "atanh", "trunc", "fround", "cbrt",
+  "random", "random",
+]
+
+priv fn is_math(name: str) -> bool { name.starts_with("Math.") && std.slice.any(MATH) { word => name[5..] == word } }
+
+priv fn call(name: str, values: [Value]) -> Value fails { Thrown } {
+  if name.starts_with("Math.") { return .Number(math(name[5..], values)?) }
+  let first = if values.is_empty() { Value.Undefined } else { values[0].clone() }
+  match name {
+    "Number" => .Number(if values.is_empty() { 0.0 } else { first.to_number() })
+    "Number.isInteger" => .Boolean(first is .Number(x) && x.is_finite() && x.trunc() == x)
+    "Number.isFinite" => .Boolean(first is .Number(x) && x.is_finite())
+    "Number.isNaN" => .Boolean(first is .Number(x) && x.is_nan())
+    "Number.isSafeInteger" => .Boolean(first is .Number(x) && x.is_finite() && x.trunc() == x && x.abs() <= 9007199254740991.0)
+    "Number.parseFloat" => {
+      let text = first.to_text()
+      let s = trim(text)
+      let end = decimal_end(s)
+      .Number(if end == 0 { std.f64.NAN } else { decimal(s[..end]) })
+    }
+    "Number.parseInt" => .Number(parse_int(first.to_text(), if values.len() > 1 { argument(values, 1)? } else { 0.0 }))
+    "String" => if values.is_empty() { Value.text("") } else { .String(first.to_text()) }
+    "String.fromCharCode" => {
+      let out: Vec<u8> = []
+      for i in 0..values.len() {
+        let unit: Vec<u8> = []
+        push_scalar(mut unit, to_uint32(argument(values, i)?) & 0xffff)
+        out = join(out, unit)
+      }
+      .String(out)
+    }
+    "String.fromCodePoint" => {
+      let out: Vec<u8> = []
+      for i in 0..values.len() {
+        let x = argument(values, i)?
+        if !(x >= 0.0 && x <= 1114111.0 && x.trunc() == x) { fail Thrown {} }
+        let point: Vec<u8> = []
+        push_scalar(mut point, x.to_u32())
+        out = join(out, point)
+      }
+      .String(out)
+    }
+    _ => .Unknown
+  }
+}
+
+priv fn math(name: str, values: [Value]) -> f64 fails { Thrown } {
+  if name == "min" || name == "max" {
+    let result = if name == "min" { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+    for i in 0..values.len() {
+      let x = argument(values, i)?
+      result = if name == "min" { std.f64.minimum(result, x) } else { std.f64.maximum(result, x) }
+    }
+    return result
+  }
+  let x = argument(values, 0)?
+  match name {
+    "floor" => x.floor()
+    "ceil" => x.ceil()
+    "trunc" => x.trunc()
+    // Halves go up, also below zero.
+    "round" => if !x.is_finite() || x.trunc() == x { x } else {
+      let down = x.floor()
+      std.f64.copysign(if x - down >= 0.5 { down + 1.0 } else { down }, x)
+    }
+    "abs" => x.abs()
+    "sign" => if x.is_nan() || x == 0.0 { x } else if x > 0.0 { 1.0 } else { -1.0 }
+    "sqrt" => x.sqrt()
+    "cbrt" => std.f64.cbrt(x)
+    "exp" => std.f64.exp(x)
+    "expm1" => std.f64.expm1(x)
+    "log" => std.f64.ln(x)
+    "log10" => std.f64.log10(x)
+    "log2" => std.f64.log2(x)
+    "log1p" => std.f64.log1p(x)
+    "sin" => std.f64.sin(x)
+    "cos" => std.f64.cos(x)
+    "tan" => std.f64.tan(x)
+    "asin" => std.f64.asin(x)
+    "acos" => std.f64.acos(x)
+    "atan" => std.f64.atan(x)
+    "atan2" => std.f64.atan2(x, argument(values, 1)?)
+    "sinh" => std.f64.sinh(x)
+    "cosh" => std.f64.cosh(x)
+    "tanh" => std.f64.tanh(x)
+    "asinh" => if x == 0.0 || !x.is_finite() { x } else { std.f64.copysign(std.f64.ln(x.abs() + (x * x + 1.0).sqrt()), x) }
+    "acosh" => std.f64.ln(x + (x * x - 1.0).sqrt())
+    "atanh" => if x == 0.0 { x } else { std.f64.log1p(2.0 * x / (1.0 - x)) / 2.0 }
+    "pow" => power(x, argument(values, 1)?)
+    "fround" => x.to_f32().to_f64()
+    "f16round" => x.to_f16().to_f64()
+    "clz32" => to_uint32(x).leading_zeros().to_f64()
+    "imul" => (to_uint32(x).to_u64() * to_uint32(argument(values, 1)?).to_u64() & 0xffff_ffff).to_u32().cast_signed().to_f64()
+    _ => std.f64.NAN
+  }
+}
+
+/// `Math.PI` and the like.
+pub fn global_constant(name: str) -> Option<f64> {
+  match name {
+    "Math.PI" => .Some(std.f64.PI)
+    "Math.E" => .Some(std.f64.E)
+    "Math.LN10" => .Some(2.302585092994046)
+    "Math.LN2" => .Some(0.6931471805599453)
+    "Math.LOG10E" => .Some(0.4342944819032518)
+    "Math.LOG2E" => .Some(1.4426950408889634)
+    "Math.SQRT2" => .Some(1.4142135623730951)
+    "Math.SQRT1_2" => .Some(0.7071067811865476)
+    _ => .None
+  }
+}

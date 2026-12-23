@@ -51,8 +51,8 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
           if warnings.len() > 0 { std.sys.write_text("$out/$index.warnings", warnings)? }
         }
       }
-      "scopes" => {
-        let result = try { "${index}\n${scopes(source)?}" } catch {
+      "scopes" | "values" => {
+        let result = try { "${index}\n${if phase == "scopes" { scopes(source)? } else { values(source)? }}" } catch {
           runes.diagnostics.Diagnostic { code, message, start, end } => "error $code $start $end $message\n"
         }
         std.sys.write_text("$out/$index", result)?

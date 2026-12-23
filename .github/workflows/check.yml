@@ -39,6 +39,8 @@ jobs:
             run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --outline --known 246
           - name: scopes
             run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes --javascript --known 22
+          - name: values
+            run: node tests/values.mjs "$SVELTE"
           - name: printer
             run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
           - name: css
