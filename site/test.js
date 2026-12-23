@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
+import { address, pages } from './src/lib/pages.js';
 
 let server, browser, page, start;
 const problems = [];
@@ -39,6 +40,30 @@ test('every link goes somewhere', async () => {
 	}
 	assert.equal(seen.size, 7);
 	assert.deepEqual(problems, []);
+});
+
+test('every page says what it is', async () => {
+	const seen = new Set();
+	for (const path of ['', ...pages.map(({ slug }) => `docs/${slug}/`)]) {
+		await page.goto(start + path);
+		const tags = await page.locator('head').evaluate((head) => {
+			const all = [...head.querySelectorAll('meta[name], meta[property]')].filter((tag) => !tag.media).map((tag) => [tag.getAttribute('name') ?? tag.getAttribute('property'), tag.content]);
+			if (new Set(all.map(([name]) => name)).size !== all.length) throw new Error('a tag is there twice');
+			return { ...Object.fromEntries(all), canonical: head.querySelector('[rel=canonical]').href };
+		});
+		assert.equal(tags.canonical, `${address}/${path}`);
+		assert.equal(tags['og:url'], tags.canonical);
+		assert.equal(tags['og:image'], `${address}/share.png`);
+		assert.equal(tags['og:description'], tags.description);
+		// search engines cut off longer ones
+		assert.ok(tags.description.length >= 70 && tags.description.length <= 160, `${path}: ${tags.description.length} characters`);
+		seen.add(tags.description).add(await page.title());
+	}
+	assert.equal(seen.size, 2 * (pages.length + 1));
+	const image = await (await page.request.get(`${start}share.png`)).body();
+	assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [1200, 630]);
+	assert.ok(image.length < 300_000);
+	assert.equal((await page.request.get(`${start}touch-icon.png`)).status(), 200);
 });
 
 test('the example runs', async () => {

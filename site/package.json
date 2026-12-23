@@ -5,7 +5,8 @@
 		"dev": "vite dev",
 		"build": "vite build",
 		"preview": "vite preview",
-		"test": "node --test test.js"
+		"test": "node --test test.js",
+		"images": "node images.js"
 	},
 	"devDependencies": {
 		"@fontsource-variable/source-code-pro": "5.3.2",
