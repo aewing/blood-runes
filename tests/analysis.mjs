@@ -127,7 +127,7 @@ function find_scopes(source) {
 const blocker = (node) => `${node.object.name}[${node.property.value}]`;
 const name_of = (binding) => (binding ? `${binding.node.name}@${position(binding.node)}` : '-');
 
-// The same lines as in pkg/cli/src/analysis.blood.
+// The same lines as in pkg/phases/src/analysis.blood.
 function dump_analysis(root, a) {
 	for (const { scopes } of [a.module, a.instance, a.template]) scopes.components = new Set();
 	a.template.scopes.components = find_components(root.fragment);

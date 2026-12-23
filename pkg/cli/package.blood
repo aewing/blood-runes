@@ -1,18 +1,11 @@
-/// The native command line. For now it runs one phase over many files, for the comparison tests.
+/// `runes`, the compiler as a native command for whole projects.
 Package {
     name: "runes.cli"
     src: "src"
     entry: "runes.cli.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
     deps: [
-        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.compiler", source: .Path { path: "../compiler" } }
         Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
-        Dep { name: "runes.print", source: .Path { path: "../print" } }
-        Dep { name: "runes.template", source: .Path { path: "../template" } }
-        Dep { name: "runes.analyze", source: .Path { path: "../analyze" } }
-        Dep { name: "runes.transform", source: .Path { path: "../transform" } }
-        Dep { name: "runes.css", source: .Path { path: "../css" } }
-        Dep { name: "runes.prune", source: .Path { path: "../prune" } }
-        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
     ]
 }

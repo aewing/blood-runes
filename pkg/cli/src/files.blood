@@ -1,0 +1,69 @@
+namespace runes.cli
+
+/// A file to compile, and where its results go.
+priv struct Job {
+  path: str
+  /// The path of the result without `.js` or `.css`.
+  target: str
+  is_module: bool
+}
+
+/// Two files whose results would have the same name.
+priv struct Clash {
+  first: str
+  second: str
+}
+
+priv fn is_component(name: str) -> bool { name.ends_with(".svelte") }
+
+/// Whether a file in a folder is a module with runes, like `state.svelte.js` or `state.svelte.test.ts`.
+priv fn is_module(name: str) -> bool {
+  name.contains(".svelte.") && (name.ends_with(".js") || name.ends_with(".ts")) && !name.ends_with(".d.ts")
+}
+
+/// `x.svelte` gives `x.svelte.js`, which bundlers find when they look for `x.svelte`.
+priv fn job(path: str, target: str) -> Job {
+  if is_component(path) { return Job { path: path.clone(), target: target.clone(), is_module: false } }
+  let bare = target.strip_suffix(".js") ?? target.strip_suffix(".ts") ?? target
+  Job { path: path.clone(), target: bare.clone(), is_module: true }
+}
+
+/// The files that the paths stand for, in a fixed order. `out` is the full path of the folder for the
+/// results. It is left out, because modules compiled earlier look like sources.
+priv fn find_jobs(paths: [str], out: str) -> Vec<Job> needs { std.sys.Fs } fails { std.sys.IoError, Clash } {
+  let jobs: Vec<Job> = []
+  for path in paths {
+    if std.sys.Fs.stat(path)?.kind == .Dir {
+      search(path, "", out, mut jobs)?
+    } else {
+      jobs.push(job(path, std.path.file_name(path) ?? path))
+    }
+  }
+  let seen = std.Map<str, u64>.new()
+  let once: Vec<Job> = []
+  for item in jobs {
+    if seen.lookup(item.target) is .Some(index) {
+      // The same file can be in two of the folders.
+      if std.path.normalize(once[index].path) == std.path.normalize(item.path) { continue }
+      fail Clash { first: once[index].path.clone(), second: item.path.clone() }
+    }
+    seen.insert(item.target.clone(), once.len())
+    once.push(item.clone())
+  }
+  once
+}
+
+priv fn search(root: str, inside: str, skipped: str, mut jobs: Vec<Job>) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let entries = std.sys.Fs.list(if inside.is_empty() { root } else { std.path.join(root, inside) })?
+  entries.sort_by_key { entry => entry.name.clone() }
+  for entry in entries {
+    if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+    let place = if inside.is_empty() { entry.name.clone() } else { std.path.join(inside, entry.name) }
+    let path = std.path.join(root, place)
+    if entry.kind == .Dir {
+      if skipped.is_empty() || std.path.resolve(path)? != skipped { search(root, place, skipped, mut jobs)? }
+    } else if is_component(entry.name) || is_module(entry.name) {
+      jobs.push(job(path, place))
+    }
+  }
+}

@@ -31,6 +31,8 @@ pub struct Request {
   pub hide_version: bool = false
   /// The map of a preprocessor, as JSON.
   pub sourcemap: Option<str> = .None
+  /// Take the types out of a module. Svelte leaves that to the bundler, and the npm package too.
+  pub typescript: bool = false
 }
 
 pub fn Request.analysis(r: Request) -> runes.analyze.Options {
@@ -39,6 +41,7 @@ pub fn Request.analysis(r: Request) -> runes.analyze.Options {
     root_dir: r.root_dir.clone(),
     name: r.name.clone(),
     dev: r.dev,
+    typescript: r.typescript,
     server: r.generate == "server",
     custom_element: r.custom_element,
     inject_css: r.inject_css,

@@ -3,18 +3,27 @@ namespace runes.wasm
 // Each call takes UTF-8 and gives a handle to its answer. `runes_len` and `runes_take` read it.
 // Options and answers are JSON.
 
+/// What a handle stands for.
+priv enum Answer {
+    Text(Vec<u8>)
+    Question(runes.compiler.Pending)
+}
+
 /// Compiles a component. When `runes_asks` says so, the answer is a question about the class of the
 /// style, and `runes_resume` goes on.
 @export("runes_compile")
 pub fn runes_compile(source: [u8], options: [u8]) -> u64 {
     let request = read(options) ?? return failed()
-    std.hot.box_new(runes.compiler.compile(source, move request))
+    match runes.compiler.compile(source, move request) {
+        .Done(result) => done(result.json())
+        .Asking(pending) => std.hot.box_new(Answer.Question(move pending))
+    }
 }
 
 @export("runes_compile_module")
 pub fn runes_compile_module(source: [u8], options: [u8]) -> u64 {
     let request = read(options) ?? return failed()
-    done(runes.compiler.compile_module(source, request))
+    done(runes.compiler.compile_module(source, request).json())
 }
 
 /// The tree of a component after compiling it with these options.
@@ -51,44 +60,44 @@ pub fn runes_preprocess_map(maps: [u8]) -> u64 { done(runes.preprocess.combine_j
 /// Whether the answer behind `handle` is a question.
 @export("runes_asks")
 pub fn runes_asks(handle: u64) -> bool {
-    std.hot.with_box<runes.compiler.Step, bool>(handle) { step => step is .Asking(_) }
+    std.hot.with_box<Answer, bool>(handle) { answer => answer is .Question(_) }
 }
 
 /// Goes on with the component behind `handle`, which is used up.
 @export("runes_resume")
 pub fn runes_resume(handle: u64, css_hash: [u8]) -> u64 {
-    match std.hot.box_into_inner<runes.compiler.Step>(handle) {
-        .Asking(pending) => done(runes.compiler.resume(move pending, std.text.from_utf8_lossy(css_hash)))
-        .Done(answer) => done(answer)
+    match std.hot.box_into_inner<Answer>(handle) {
+        .Question(pending) => done(runes.compiler.resume(move pending, std.text.from_utf8_lossy(css_hash)).json())
+        .Text(answer) => done(answer)
     }
 }
 
 /// The size in bytes of the answer behind `handle`.
 @export("runes_len")
 pub fn runes_len(handle: u64) -> u32 {
-    std.hot.with_box<runes.compiler.Step, u32>(handle) { step => text_of(step).len().to_u32() }
+    std.hot.with_box<Answer, u32>(handle) { answer => text_of(answer).len().to_u32() }
 }
 
 /// Copies the answer into `out`, which must hold `runes_len` bytes.
 @export("runes_take")
 pub fn runes_take(handle: u64, mut out: [u8]) {
-    std.hot.with_box<runes.compiler.Step, ()>(handle) { step =>
-        let text = text_of(step)
+    std.hot.with_box<Answer, ()>(handle) { answer =>
+        let text = text_of(answer)
         for i in 0..text.len() { out[i] = text[i] }
     }
 }
 
 @export("runes_drop")
-pub fn runes_drop(handle: u64) { std.hot.box_drop<runes.compiler.Step>(handle) }
+pub fn runes_drop(handle: u64) { std.hot.box_drop<Answer>(handle) }
 
-priv fn text_of(step: runes.compiler.Step) -> [u8] {
-    match step {
-        .Done(answer) => answer.view_of()
-        .Asking(pending) => pending.question.view_of()
+priv fn text_of(answer: Answer) -> [u8] {
+    match answer {
+        .Text(text) => text.view_of()
+        .Question(pending) => pending.question.view_of()
     }
 }
 
-priv fn done(move answer: Vec<u8>) -> u64 { std.hot.box_new(runes.compiler.Step.Done(move answer)) }
+priv fn done(move answer: Vec<u8>) -> u64 { std.hot.box_new(Answer.Text(move answer)) }
 
 priv fn failed() -> u64 { done(std.bytes.of_str("{\"badOptions\":true}")) }
 

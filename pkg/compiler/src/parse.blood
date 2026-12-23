@@ -7,7 +7,7 @@ pub fn parse(text: [u8], loose: bool, modern: bool) -> Vec<u8> {
     let component = runes.template.parse(source, runes.template.ParseOptions { loose, keep_types: true })?
     if modern { component.json(runes.template.JsonOptions {}) } else { runes.template.Component.legacy_json(move component) }
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
   }
 }
 
@@ -20,6 +20,6 @@ pub fn parse_css(text: [u8]) -> Vec<u8> {
     tree.write_file_json(source, mut w, runes.js.utf16_offsets(source))
     std.bytes.Bytes.into_vec(move w.finish_bytes())
   } catch {
-    runes.diagnostics.Diagnostic { code, message, start, end } => write_error(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None)
+    runes.diagnostics.Diagnostic { code, message, start, end } => failure(source, Request { generate: "none" }, runes.diagnostics.Diagnostic { code, message, start, end }, [], .None).json()
   }
 }

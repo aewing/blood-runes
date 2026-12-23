@@ -87,13 +87,17 @@ pub fn analyze_module(source: [u8], move options: Options) -> Analysis fails { r
 
 /// The first part, where errors have the full file name.
 pub fn begin_module(source: [u8], move options: Options) -> Analysis fails { runes.diagnostics.Diagnostic } {
-  let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module })
+  let parsed = runes.js.parse_bytes(source, runes.js.Options { kind: .Module, typescript: options.typescript })
   if parsed.errors.len() > 0 {
     let at = parsed.errors[0].span.start
     fail runes.diagnostics.errors.js_parse_error(at, at, parsed.errors[0].message)
   }
   let runes.js.Output { tree, .. } = move parsed
   let root = tree.root
+  if !tree.unsupported.is_empty() {
+    let found = tree.unsupported[0]
+    fail runes.diagnostics.errors.typescript_invalid_feature(found.span.start, found.span.end, found.feature.text())
+  }
   let a = Analysis.new(runes.template.Component.of_module(move tree), move options)
   a.scopes.module = a.create_scopes(.Js(root), NONE, false)?
   let scope = a.scopes.module

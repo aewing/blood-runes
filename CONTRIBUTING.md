@@ -34,7 +34,7 @@ node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibilit
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```
 
-`tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the built command in `out/runes` instead. A new phase needs one `match` arm in `pkg/cli/src/main.blood` and one comparison script in `tests/`.
+`tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the build of `pkg/phases` in `out/phases` instead. A new phase needs one `match` arm in `pkg/phases/src/main.blood` and one comparison script in `tests/`.
 
 ## Look before writing
 

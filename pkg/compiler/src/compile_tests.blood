@@ -2,7 +2,7 @@ namespace runes.compiler
 
 priv fn compiled(source: str, move request: Request) -> str {
   match compile(std.bytes.of_str(source), move request) {
-    .Done(json) => std.text.from_utf8_lossy(json)
+    .Done(result) => std.text.from_utf8_lossy(result.json())
     .Asking(_) => "asking"
   }
 }

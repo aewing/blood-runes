@@ -1,12 +1,76 @@
 namespace runes.cli
 
-// The comparison scripts in `tests/` leave a file list here, then run this test on it.
-test "phase over files" {
-  provide { std.sys.Host } {
-    let job = std.os.env("RUNES_JOB") ?? ""
-    if job.len() > 0 {
-      let parts = job.split(" ")
-      run(parts[0], parts[1], parts[2], std.num.parse_u64(parts[3])?)?
-    }
+priv struct Outcome {
+  code: u8
+  shown: str
+}
+
+priv fn parsed(line: str) -> Arguments fails { cli.Usage } { cli.parse<Arguments>(line.split(" "))? }
+
+/// Runs the command. What it shows is caught.
+priv fn outcome(line: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { cli.Usage, std.Malformed } {
+  std.sys.Stdio.Capture.clear_stderr()
+  let code = run(parsed(line)?)
+  Outcome { code, shown: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+test "compiles a folder and keeps the places in it" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("src/inner")?
+    std.sys.Fs.make_dir_all("src/node_modules/x")?
+    std.sys.write_text("src/App.svelte", "<p>hi</p><style>p { color: red }</style>")?
+    std.sys.write_text("src/inner/state.svelte.ts", "export const a: number = $$state.raw(1)")?
+    std.sys.write_text("src/inner/plain.js", "export {}")?
+    std.sys.write_text("src/node_modules/x/X.svelte", "{#if}")?
+    let result = outcome("src --out dist --sourcemap")?
+    assert result.code == 0
+    assert result.shown.contains("2 files, 0 errors, 0 warnings")
+    assert std.sys.Fs.read_text("dist/App.svelte.js")?.ends_with("//# sourceMappingURL=App.svelte.js.map\n")
+    assert std.sys.Fs.read_text("dist/App.svelte.css")?.contains("color: red")
+    assert std.sys.Fs.read_text("dist/App.svelte.js.map")?.contains("\"sources\":[\"../src/App.svelte\"]")
+    assert !std.sys.Fs.read_text("dist/inner/state.svelte.js")?.contains("number")
+    assert !std.sys.Fs.exists("dist/inner/plain.js")?
   }
+}
+
+test "TypeScript with a meaning of its own is refused in modules too" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.write_text("a.svelte.ts", "export enum A { B }")?
+    assert outcome("a.svelte.ts")?.shown.contains("typescript_invalid_feature")
+  }
+}
+
+test "without a folder for results it only reports" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.write_text("Bad.svelte", "<p>\n{#if}</p>")?
+    std.sys.write_text("Careless.svelte", "<img src=\"x\">")?
+    let result = outcome("Bad.svelte Careless.svelte")?
+    assert result.code == 1
+    assert result.shown.contains("Bad.svelte:2:")
+    assert result.shown.contains("Careless.svelte:1:1: warning: ")
+    assert !std.sys.Fs.exists("Careless.svelte.js")?
+    assert outcome("Careless.svelte")?.code == 0
+    assert outcome("Careless.svelte --strict --quiet")?.code == 1
+  }
+}
+
+test "the results of an earlier run are no sources" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.write_text("state.svelte.js", "export const a = 1")?
+    for _ in 0..2 { assert outcome(". --out dist")?.shown.contains("1 file,") }
+  }
+}
+
+test "two files can't have the same result" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.write_text("A.svelte", "")?
+    std.sys.write_text("A.svelte.js", "")?
+    let result = outcome(". --out dist")?
+    assert result.code == 2
+    assert result.shown.contains("would have the same result")
+  }
+}
+
+test "a missing file is reported" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert outcome("Nothing.svelte")?.code == 2 }
 }

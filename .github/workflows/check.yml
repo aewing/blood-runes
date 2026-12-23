@@ -23,11 +23,9 @@ jobs:
           node-version: 24
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood check runes.cli
-      - run: blood test runes.js
-      - run: blood test runes.css
-      - run: blood test runes.prune
-      - run: blood test runes.wasm
+      - run: blood check
+      - run: blood lint
+      - run: blood test
 
   compare:
     runs-on: ubuntu-latest
@@ -84,8 +82,24 @@ jobs:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: mkdir -p out && blood build runes.phases.main --release -o out/phases
       - run: ${{ matrix.run }}
+
+  # The native command on whole folders.
+  command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: cd "$SVELTE/tests" && node "$GITHUB_WORKSPACE/tests/command.mjs" "$SVELTE" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
 
   # Whole results of the npm package: code, source maps, CSS, warnings and errors, with random options.
   package:
@@ -102,8 +116,12 @@ jobs:
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: tools/build-wasm.sh
       - run: node --test npm/test/*.test.js
+      - run: sh tests/types.sh "$GITHUB_WORKSPACE/../svelte"
       - run: for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
+      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --seed $seed; done
+      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --damage --seed $seed; done
+      - run: for seed in 1 2 3; do node tests/preprocess.mjs "$SVELTE" "$SVELTE/tests" --random 5000 --seed $seed; done
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
   suites:

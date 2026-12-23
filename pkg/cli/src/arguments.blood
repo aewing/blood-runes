@@ -1,0 +1,54 @@
+namespace runes.cli
+
+/// Compiles Svelte components and modules. Without `--out` it only reports errors and warnings.
+@derive(cli.Command)
+@cli.Command(name: "runes", version: "0.0.1")
+pub struct Arguments {
+  @cli.Command(positional: true, value_name: "PATH", help: "Components, modules, or folders. In a folder it takes *.svelte, *.svelte.js and *.svelte.ts, but not from node_modules or hidden folders")
+  paths: Vec<str>,
+  @cli.Command(short: "o", value_name: "DIR", help: "The folder for the results. A file of a folder keeps its place in it")
+  out: Option<str>,
+  @cli.Command(help: "Compile for the server instead of the browser")
+  server: bool,
+  @cli.Command(help: "Add the checks and names that help during development")
+  dev: bool,
+  @cli.Command(help: "Write source maps next to the results")
+  sourcemap: bool,
+  @cli.Command(help: "Put the CSS into the JavaScript instead of a file of its own")
+  inject_css: bool,
+  @cli.Command(help: "Make custom elements")
+  custom_element: bool,
+  @cli.Command(long: "async", help: "Allow `await` in components (experimental.async)")
+  is_async: bool,
+  @cli.Command(help: "Add the code for hot module replacement")
+  hmr: bool,
+  @cli.Command(help: "Make DOM nodes one by one instead of from HTML, for pages with a strict content security policy")
+  tree_fragments: bool,
+  @cli.Command(value_name: "MODULE", help: "The module with the renderer to use instead of the DOM (experimental.customRenderer)")
+  custom_renderer: Option<str>,
+  @cli.Command(long: "namespace", value_name: "NAME", help: "The namespace of the elements", default: "html")
+  element_namespace: Namespace,
+  @cli.Command(help: "Keep HTML comments")
+  preserve_comments: bool,
+  @cli.Command(help: "Keep white space as it is written")
+  preserve_whitespace: bool,
+  @cli.Command(help: "Leave out the import that tells which version of Svelte a page uses")
+  hide_version: bool,
+  @cli.Command(value_name: "DIR", help: "The folder that file names in the results are relative to", default: ".")
+  root: str,
+  @cli.Command(short: "q", help: "Don't show warnings")
+  quiet: bool,
+  @cli.Command(help: "Fail if there are warnings")
+  strict: bool,
+}
+
+@derive(Copy, cli.Value)
+pub enum Namespace { Html, Svg, Mathml }
+
+pub fn Namespace.text(n: Namespace) -> str {
+  match n {
+    .Html => "html"
+    .Svg => "svg"
+    .Mathml => "mathml"
+  }
+}

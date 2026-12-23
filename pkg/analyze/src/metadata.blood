@@ -102,6 +102,8 @@ pub struct Options {
   pub dev: bool = false
   /// The output is for the server.
   pub server: bool = false
+  /// A module can have types, which are taken out.
+  pub typescript: bool = false
   pub custom_element: bool = false
   pub inject_css: bool = false
   pub element_namespace: str = "html"

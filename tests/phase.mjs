@@ -42,8 +42,8 @@ async function runPart(phase, files, first, end, out) {
 // With RUNES_BUILT set this uses the built command, and otherwise the same code in a test.
 function run(job) {
 	const [command, args] = process.env.RUNES_BUILT
-		? [path.join(root, 'out/runes'), job]
-		: ['blood', ['test', 'runes.cli', '-k', 'phase over files', '--timeout=100']];
+		? [path.join(root, 'out/phases'), job]
+		: ['blood', ['test', 'runes.phases', '-k', 'phase over files', '--timeout=100']];
 	return new Promise((resolve) => {
 		const child = spawn(command, args, { cwd: root, env: { ...process.env, RUNES_JOB: job.join(' ') } });
 		let output = '';

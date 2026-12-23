@@ -2,18 +2,36 @@ namespace runes.compiler
 
 priv const UNKNOWN_FILENAME: str = "(unknown)"
 
-priv struct File {
-  code: Vec<u8>
-  map: runes.sourcemap.SourceMap
+pub struct File {
+  pub code: Vec<u8>
+  pub map: runes.sourcemap.SourceMap
 }
 
-priv struct Output {
-  js: Option<File> = .None
-  css: Option<File> = .None
-  has_global: bool = false
-  warnings: Vec<runes.diagnostics.Diagnostic>
-  /// How many of the warnings came before the file name lost its root folder.
-  early: u64
+/// What came of a component or a module. After an error there are no files.
+pub struct Compiled {
+  pub js: Option<File> = .None
+  pub css: Option<File> = .None
+  /// Whether the CSS has rules that also apply outside the component.
+  pub has_global: bool = false
+  pub warnings: Vec<Problem> = []
+  pub error: Option<Problem> = .None
+  /// Why the map of the preprocessor can't be used.
+  pub bad_map: Option<str> = .None
+}
+
+/// An error or a warning.
+pub struct Problem {
+  pub code: str
+  pub message: str
+  pub file: Option<str>
+  pub place: Option<Place>
+}
+
+pub struct Place {
+  pub start: runes.js.Location
+  pub end: runes.js.Location
+  /// The lines around it, with a `^` under its end.
+  pub frame: str
 }
 
 /// The file name in errors and warnings.
@@ -24,16 +42,28 @@ priv fn shown_file(request: Request, is_relative: bool) -> Option<str> {
   if shown == UNKNOWN_FILENAME { .None } else { .Some(shown) }
 }
 
-priv fn write_output(source: [u8], request: Request, output: Output) -> Vec<u8> {
+/// The result as JSON with the keys `js`, `css` and `warnings`, or `error` and `warnings`, or `badMap`. The
+/// source is not repeated in the maps.
+pub fn Compiled.json(c: Compiled) -> Vec<u8> {
   let w = std.json.Writer.new()
   w.object { mut w =>
-    w.key("js")
-    if output.js is .Some(file) { write_file(mut w, file, .None) } else { w.null() }
-    w.key("css")
-    if output.css is .Some(file) { write_file(mut w, file, .Some(output.has_global)) } else { w.null() }
-    // Finding the positions takes time, and most components have no warnings.
-    let positions = runes.js.Positions.new(if output.warnings.is_empty() { "" } else { source })
-    write_warnings(mut w, source, positions, request, output.warnings, output.early)
+    if c.bad_map is .Some(message) {
+      w.field_str("badMap", message)
+      return
+    }
+    if c.error is .Some(error) {
+      w.key("error")
+      write_problem(mut w, error)
+    } else {
+      w.key("js")
+      if c.js is .Some(file) { write_file(mut w, file, .None) } else { w.null() }
+      w.key("css")
+      if c.css is .Some(file) { write_file(mut w, file, .Some(c.has_global)) } else { w.null() }
+    }
+    w.key("warnings")
+    w.begin_array()
+    for warning in c.warnings { write_problem(mut w, warning) }
+    w.end_array()
   }
   std.bytes.Bytes.into_vec(move w.finish_bytes())
 }
@@ -55,49 +85,49 @@ priv fn write_file(mut w: std.json.Writer, file: File, has_global: Option<bool>)
 
 /// An error with the warnings that came before it. Those from `renamed` on, and the error, have the
 /// file name without the root folder. There are none if it is `None`.
-priv fn write_error(source: [u8], request: Request, error: runes.diagnostics.Diagnostic, warnings: [runes.diagnostics.Diagnostic], renamed: Option<u64>) -> Vec<u8> {
+priv fn failure(source: [u8], request: Request, error: runes.diagnostics.Diagnostic, warnings: [runes.diagnostics.Diagnostic], renamed: Option<u64>) -> Compiled {
   let positions = runes.js.Positions.new(source)
-  let w = std.json.Writer.new()
-  w.begin_object()
-  w.key("error")
-  write_diagnostic(mut w, source, positions, error, shown_file(request, renamed is .Some(_)))
-  write_warnings(mut w, source, positions, request, warnings, renamed ?? warnings.len())
-  w.end_object()
-  std.bytes.Bytes.into_vec(move w.finish_bytes())
+  Compiled {
+    error: .Some(problem(source, positions, error, shown_file(request, renamed is .Some(_)))),
+    warnings: problems(source, request, warnings, renamed ?? warnings.len()),
+  }
 }
 
-priv fn write_warnings(mut w: std.json.Writer, source: [u8], positions: runes.js.Positions, request: Request, warnings: [runes.diagnostics.Diagnostic], renamed: u64) {
-  w.key("warnings")
-  w.begin_array()
-  for i in 0..warnings.len() { write_diagnostic(mut w, source, positions, warnings[i], shown_file(request, i >= renamed)) }
-  w.end_array()
+priv fn problems(source: [u8], request: Request, found: [runes.diagnostics.Diagnostic], renamed: u64) -> Vec<Problem> {
+  // Finding the positions takes time, and most components have no warnings.
+  if found.is_empty() { return [] }
+  let positions = runes.js.Positions.new(source)
+  let out: Vec<Problem> = []
+  for i in 0..found.len() { out.push(problem(source, positions, found[i], shown_file(request, i >= renamed))) }
+  out
 }
 
-priv fn write_bad_map(message: str) -> Vec<u8> {
-  let w = std.json.Writer.new()
-  w.object { mut w => w.field_str("badMap", message) }
-  std.bytes.Bytes.into_vec(move w.finish_bytes())
+priv fn problem(source: [u8], positions: runes.js.Positions, found: runes.diagnostics.Diagnostic, file: Option<str>) -> Problem {
+  let place: Option<Place> = if found.start == runes.diagnostics.NOWHERE { .None } else {
+    let start = positions.location(found.start)
+    let end = positions.location(found.end)
+    .Some(Place { start, end, frame: std.text.from_utf8_lossy(frame(source, start.line.to_u64() - 1, end.column.to_u64())) })
+  }
+  Problem { code: found.code.clone(), message: found.message.clone(), file: file.clone(), place }
 }
 
-/// An error or a warning, with the keys of Svelte's `CompileDiagnostic` in the same order.
-priv fn write_diagnostic(mut w: std.json.Writer, source: [u8], positions: runes.js.Positions, found: runes.diagnostics.Diagnostic, file: Option<str>) {
+/// The keys of Svelte's `CompileDiagnostic`, in the same order.
+priv fn write_problem(mut w: std.json.Writer, found: Problem) {
   w.begin_object()
   w.field_str("code", found.code)
   w.field_str("message", found.message)
-  if file is .Some(name) { w.field_str("filename", name) }
-  if found.start != runes.diagnostics.NOWHERE {
-    let start = positions.location(found.start)
-    let end = positions.location(found.end)
-    let offsets: Vec<u32> = [start.character, end.character]
+  if found.file is .Some(name) { w.field_str("filename", name) }
+  if found.place is .Some(place) {
+    let offsets: Vec<u32> = [place.start.character, place.end.character]
     w.field("position", offsets)
-    for (key, place) in [("start", start), ("end", end)] {
+    for (key, at) in [("start", place.start), ("end", place.end)] {
       w.field_object(key) { mut w =>
-        w.field_u64("line", place.line.to_u64())
-        w.field_u64("column", place.column.to_u64())
-        w.field_u64("character", place.character.to_u64())
+        w.field_u64("line", at.line.to_u64())
+        w.field_u64("column", at.column.to_u64())
+        w.field_u64("character", at.character.to_u64())
       }
     }
-    w.field_str("frame", std.text.from_utf8_lossy(frame(source, start.line.to_u64() - 1, end.column.to_u64())))
+    w.field_str("frame", place.frame)
   }
   w.end_object()
 }

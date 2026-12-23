@@ -1,4 +1,4 @@
-namespace runes.cli
+namespace runes.phases
 
 // The analysis as text, one line for each thing, for the comparison with Svelte's. Positions are in
 // UTF-16 units, and `-` is a name without a position.
