@@ -4,8 +4,8 @@ Package {
     src: "src"
     caps: []
     deps: [
-        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
-        Dep { name: "runes.js", source: .Path { path: "../js" } }
-        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.js" }
+        Dep { name: "runes.sourcemap" }
     ]
 }
