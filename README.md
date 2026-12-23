@@ -1,4 +1,9 @@
-# Blood Runes
+<h1>
+	<picture>
+		<source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+		<img src="assets/logo.svg" alt="Blood Runes" width="460">
+	</picture>
+</h1>
 
 A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.com/anomalyco/blood). The goal is the same JavaScript and CSS as the official compiler, byte for byte, from one WebAssembly module that plugs into existing Vite and SvelteKit apps.
 
