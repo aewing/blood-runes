@@ -122,6 +122,10 @@ test('the playground compiles and runs what is typed', async () => {
 	await page.locator('.monaco-editor .squiggly-error').first().waitFor({ state: 'detached' });
 	await page.getByRole('tab', { name: 'Result' }).click();
 	await page.locator('.stage p', { hasText: '2' }).waitFor();
+	// the syntax of Svelte 4
+	await write('<script>\n\texport let n = 1;\n\t$: double = n * 2;\n</script>\n<button on:click={() => (n += 1)}>{n} doubled is {double}</button>');
+	await page.getByRole('button', { name: '1 doubled is 2' }).click();
+	await page.getByRole('button', { name: '2 doubled is 4' }).waitFor();
 	assert.deepEqual(problems, []);
 });
 

@@ -16,13 +16,13 @@ Claude, Anthropic's coding agent, wrote this code, directed by a person. Only th
 
 For every pull request, both compilers run over the same files and the results are compared as text. That covers thousands of components from Svelte's tests with random options, broken copies of them, and components of published libraries. Then Svelte's own tests run the compiled code. [How it is checked](checks.md) has the list.
 
-These checks can't find a difference in code that nobody has tried. You can compare the two on your own app before you switch: build it with each, with `runes: true` in the compiler options, and compare the output folders.
+These checks can't find a difference in code that nobody has tried. You can compare the two on your own app before you switch: build it with each, and compare the output folders.
 
 ## Why not one of the ports in Rust?
 
 They may suit you better:
 
-- [rusvelte](https://github.com/nihilist-narwhal/rusvelte) also compiles legacy mode, and has a faster `svelte-check`.
+- [rusvelte](https://github.com/nihilist-narwhal/rusvelte) also has a faster `svelte-check`.
 - [rsvelte](https://github.com/baseballyama/rsvelte) also formats, lints and checks types.
 
 Blood Runes does less. It has the same functions as `svelte/compiler`, in one WebAssembly file for every platform, so there is no separate binary for each system.
@@ -41,15 +41,9 @@ If you need a newer Svelte before we have caught up, take the `compiler` option 
 
 ## Will my component library work?
 
-It will if its components use runes. We compiled the components of 31 more libraries, from Lucide to Svelte Flow. For each of those in runes mode, the result was the same as Svelte's.
+It should, whether its components use runes or the older syntax with `export let` and `$:`. We compiled the components of 31 more libraries, from Lucide to Svelte Flow. For those in runes mode, the result was the same as Svelte's.
 
-Libraries in the older syntax don't work. Among those are `carbon-components-svelte`, `svelte-ux`, `svelte-motion`, `svelte-french-toast` and `lucide-svelte`, which `@lucide/svelte` replaces. [Legacy mode](https://github.com/aewing/blood-runes/blob/master/DESIGN.md#legacy-mode) is planned.
-
-To check a library before you switch, look for `export let` in its `.svelte` files:
-
-```bash
-grep -rlE --include='*.svelte' 'export let|^\s*\$:' node_modules
-```
+Eight libraries with the older syntax are part of the checks for every change, and they give the same result too: `carbon-components-svelte`, `cmdk-sv`, `lucide-svelte`, `svelte-french-toast`, `svelte-motion`, `svelte-ux`, `sveltekit-superforms` and `vaul-svelte`.
 
 ## Is this an official Svelte project?
 

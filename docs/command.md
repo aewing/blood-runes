@@ -32,6 +32,7 @@ In a folder, it takes `*.svelte`, `*.svelte.js` and `*.svelte.ts`, but nothing f
 | `--sourcemap` | Write source maps next to the results |
 | `--inject-css` | Put the CSS into the JavaScript |
 | `--custom-element` | Make custom elements |
+| `--runes` | Compile every component in runes mode, also those that show no sign of it |
 | `--async` | Allow `await` in components |
 | `--hmr` | Add the code for hot module replacement |
 | `--tree-fragments` | Make DOM nodes one by one, for pages with a strict content security policy |

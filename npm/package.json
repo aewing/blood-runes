@@ -1,7 +1,7 @@
 {
 	"name": "blood-runes",
 	"version": "0.1.0",
-	"description": "The Svelte 5 compiler, written in Blood. The same output as svelte/compiler in runes mode, in about a quarter of the time",
+	"description": "The Svelte 5 compiler, written in Blood. The same output as svelte/compiler, in about a quarter of the time",
 	"keywords": [
 		"svelte",
 		"svelte5",

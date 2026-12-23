@@ -37,6 +37,9 @@
 		return loading;
 	}
 
+	/** What a component without runes imports. It turns that mode on in the runtime. */
+	const legacy_flag = "import 'svelte/internal/flags/legacy';\n";
+
 	let running = 0;
 	async function update() {
 		const run = ++running;
@@ -53,6 +56,7 @@
 			const line = error.start ? ` (line ${error.start.line})` : '';
 			result = { error: `${error.message.split('\n')[0]}${line}`, problems: [{ start: error.start, end: error.end, message: error.message, code: error.code, error: true }] };
 		}
+		if (result.js?.includes(legacy_flag)) await import('svelte/internal/flags/legacy');
 		await tick();
 		if (run === running) await show(runtime);
 	}
@@ -67,7 +71,7 @@
 		stage.textContent = '';
 		// a module made from text can't import, so it gets the runtime this way. This page has set it up already
 		globalThis.__svelte_runtime = runtime;
-		const code = result.js.replace("import 'svelte/internal/init-operations';\n", '').replace(/^import \* as \$ from 'svelte\/internal\/client';$/m, 'const $ = globalThis.__svelte_runtime;');
+		const code = result.js.replace("import 'svelte/internal/init-operations';\n", '').replace(legacy_flag, '').replace(/^import \* as \$ from 'svelte\/internal\/client';$/m, 'const $ = globalThis.__svelte_runtime;');
 		if (/^import\b/m.test(code)) {
 			stage.textContent = 'This component imports something, so it can be compiled here but not run.';
 			return;
