@@ -1,0 +1,86 @@
+# Releases the npm package when `master` gets a new version in npm/package.json.
+name: release
+on:
+  push:
+    branches: [master]
+    paths: [npm/package.json, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: version
+        run: |
+          version=$(node -p "require('./npm/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tag=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ -z "$tag" ]; then echo "new=true" >> "$GITHUB_OUTPUT"; else echo "v$version is released already"; fi
+      - if: steps.version.outputs.new
+        run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - if: steps.version.outputs.new
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - if: steps.version.outputs.new
+        run: tools/build-wasm.sh
+      - if: steps.version.outputs.new
+        run: node --test npm/test/*.test.js
+      - if: steps.version.outputs.new
+        run: npm pack
+        working-directory: npm
+      - if: steps.version.outputs.new
+        uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: npm/*.tgz
+          if-no-files-found: error
+
+  # Only this job may write, and it runs nothing from the repository.
+  release:
+    needs: build
+    if: needs.build.outputs.new
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      # Both steps can run again after one of them failed.
+      - run: |
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" ||
+            gh release create "v$VERSION" "blood-runes-$VERSION.tgz" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # npm trusts this workflow, so there is no token. It can only do so once the package exists: see CONTRIBUTING.md.
+      - run: |
+          status() { curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$1"; }
+          package=$(status blood-runes)
+          version=$(status "blood-runes/$VERSION")
+          case "$package $version" in
+            "404 404") echo "::notice::Publish the first version by hand, from the release" ;;
+            "200 404") npm publish "./blood-runes-$VERSION.tgz" ;;
+            "200 200") echo "npm has it already" ;;
+            *) echo "npm answered $package and $version"; exit 1 ;;
+          esac
