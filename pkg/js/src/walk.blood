@@ -1,0 +1,138 @@
+namespace runes.js
+
+/// Adds the children of a node to `out`, in the order in which Svelte's walker visits them. That is
+/// the order in which acorn sets the properties, and it decides which error comes first.
+pub fn Tree.children(tree: Tree, id: u32, mut out: Vec<u32>) {
+  let node = tree.node(id)
+  match node.kind {
+    .None | .Error | .Empty | .Debugger | .This | .Super | .MetaProperty | .TemplateElement => {}
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex | .Identifier | .PrivateName => {}
+    .Program | .Block | .ClassBody | .StaticBlock | .VariableDeclaration | .Array | .ArrayPattern | .Object | .ObjectPattern | .Sequence
+      => add_children(tree, node.a, mut out)
+    .ExpressionStatement | .Return | .Throw | .Spread | .Rest | .Await | .Yield | .Unary | .Update | .Chain | .Continue | .Break
+      | .ImportDefault | .ImportNamespace | .ExportDefault => add_child(node.a, mut out)
+    .If | .Conditional | .ForIn | .ForOf | .Try | .ClassDeclaration | .ClassExpression => {
+      add_child(node.a, mut out)
+      add_child(node.b, mut out)
+      add_child(node.c, mut out)
+    }
+    .For => {
+      add_children(tree, node.a, mut out)
+      add_child(node.c, mut out)
+    }
+    .While | .DoWhile | .With | .CatchClause | .Declarator | .ImportSpecifier | .ImportAttribute | .TaggedTemplate
+      | .Property | .Method | .Field | .Binary | .Logical | .Assign | .AssignPattern | .Member | .Index | .ImportCall => {
+      add_child(node.a, mut out)
+      if node.b != node.a { add_child(node.b, mut out) }
+    }
+    // In `export { a }` both names are one node for Svelte, which visits it twice. Here they are two.
+    .ExportSpecifier => {
+      add_child(node.a, mut out)
+      add_child(if tree.node(node.b).span == tree.node(node.a).span { node.a } else { node.b }, mut out)
+    }
+    .Labeled => {
+      add_child(node.b, mut out)
+      add_child(node.a, mut out)
+    }
+    .Switch | .Call | .New => {
+      add_child(node.a, mut out)
+      add_children(tree, node.b, mut out)
+    }
+    .SwitchCase => {
+      add_children(tree, node.b, mut out)
+      add_child(node.a, mut out)
+    }
+    .FunctionDeclaration | .FunctionExpression | .Arrow => {
+      add_child(node.a, mut out)
+      add_children(tree, node.b, mut out)
+      add_child(node.c, mut out)
+    }
+    .Import | .ExportAll => {
+      if node.kind == .Import { add_children(tree, node.a, mut out) } else { add_child(node.a, mut out) }
+      add_child(node.b, mut out)
+      add_children(tree, node.c, mut out)
+    }
+    .ExportNamed => {
+      add_child(node.a, mut out)
+      add_children(tree, node.b, mut out)
+      if node.c != NONE {
+        let from = tree.list(node.c)
+        add_child(from[0], mut out)
+        add_children(tree, from[1], mut out)
+      }
+    }
+    .Template => {
+      add_children(tree, node.b, mut out)
+      add_children(tree, node.a, mut out)
+    }
+  }
+}
+
+priv fn add_child(id: u32, mut out: Vec<u32>) {
+  if id != NONE { out.push(id) }
+}
+
+priv fn add_children(tree: Tree, list: u32, mut out: Vec<u32>) {
+  if list == NONE { return }
+  for id in tree.list(list) { add_child(id, mut out) }
+}
+
+/// Whether an identifier is read or written as a variable by its parent, and is not just a name, as
+/// `b` is in `a.b`. The rules are those of the `is-reference` package.
+pub fn Tree.is_reference(tree: Tree, id: u32, parent: u32) -> bool {
+  if tree.node(id).kind != .Identifier { return false }
+  let node = tree.node(parent)
+  match node.kind {
+    .Member => id == node.a
+    .Method => node.has(FLAG_COMPUTED)
+    .Field | .Property => node.has(FLAG_COMPUTED) || id == node.b
+    .ExportSpecifier => id == node.a
+    .ImportSpecifier => id == node.b
+    .Labeled | .Break | .Continue => false
+    _ => true
+  }
+}
+
+/// The left-most identifier of `a.b.c` or of `a` itself, or `NONE`.
+pub fn Tree.object(tree: Tree, expression: u32) -> u32 {
+  let id = expression
+  while tree.node(id).kind is .Member | .Index { id = tree.node(id).a }
+  if tree.node(id).kind == .Identifier { id } else { NONE }
+}
+
+/// The identifiers and member expressions that a pattern assigns to, in order.
+pub fn Tree.targets(tree: Tree, pattern: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  add_targets(tree, pattern, mut out)
+  out
+}
+
+priv fn add_targets(tree: Tree, pattern: u32, mut out: Vec<u32>) {
+  let node = tree.node(pattern)
+  match node.kind {
+    .Identifier | .Member | .Index => out.push(pattern)
+    .ObjectPattern | .ArrayPattern => {
+      for id in tree.list(node.a) { add_targets(tree, id, mut out) }
+    }
+    .Property => add_targets(tree, node.b, mut out)
+    .Rest | .AssignPattern => add_targets(tree, node.a, mut out)
+    _ => {}
+  }
+}
+
+/// Only the identifiers that a pattern assigns to.
+pub fn Tree.identifiers(tree: Tree, pattern: u32) -> Vec<u32> {
+  let out = tree.targets(pattern)
+  out.retain { id => tree.node(id).kind == .Identifier }
+  out
+}
+
+pub fn NodeKind.is_function(kind: NodeKind) -> bool { kind is .FunctionDeclaration | .FunctionExpression | .Arrow }
+
+/// Adds an identifier for a name that has no node of its own.
+pub fn Tree.add_identifier(mut tree: Tree, name: [u8], span: Span) -> u32 {
+  let a = tree.atoms.intern(name.to_vec())
+  let id = tree.nodes.len().to_u32()
+  tree.nodes.push(Node { kind: .Identifier, span, a })
+  id
+}

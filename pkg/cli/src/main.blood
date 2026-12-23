@@ -21,7 +21,7 @@ pub fn main() -> u8 {
   }
 }
 
-priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
   let paths = std.sys.Fs.read_text(list)?
   let index = first
   for path in paths.split("\n") {
@@ -51,8 +51,122 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
           if warnings.len() > 0 { std.sys.write_text("$out/$index.warnings", warnings)? }
         }
       }
+      "scopes" => {
+        let result = try { "${index}\n${scopes(source)?}" } catch {
+          runes.diagnostics.Diagnostic { code, message, start, end } => "error $code $start $end $message\n"
+        }
+        std.sys.write_text("$out/$index", result)?
+      }
+      "css-parse" | "css-output" => std.sys.Fs.write("$out/$index", run_css(phase, source)?)?
       _ => std.sys.Stdio.eprintln("runes: unknown phase $phase")
     }
     index += 1
   }
+}
+
+/// Runs a CSS phase over a bundle. Each part is a line with the length of the source and the words
+/// for the phase, and then the source. The result has a line of JSON for each part. The words are
+/// where the `<style>` is and where its content is, and `css-output` has more.
+priv fn run_css(phase: str, bundle: [u8]) -> Vec<u8> fails { std.Malformed, std.Overflow } {
+  let w = std.json.Writer.new()
+  let at: u64 = 0
+  while at < bundle.len() {
+    let words = std.bytes.to_str(bundle[at..std.bytes.next_line(bundle, mut at)])?.split(" ")
+    let end = at + std.num.parse_u64(words[0])?
+    let source = bundle[at..end]
+    at = end
+    let start = std.num.parse_u32(words[1])?
+    let content = std.num.parse_u32(words[2])?
+    w.object { mut w =>
+      try {
+        if phase == "css-parse" { parse_css(source, start, content, mut w)? } else {
+          let tree = runes.css.parse_style(source, start, content, false)?
+          render_css(tree, source, words[3..], mut w)?
+        }
+      } catch {
+        runes.diagnostics.Diagnostic { code, message, start, end } => w.field_object("error") { mut w =>
+          w.field_str("code", code)
+          w.field_str("message", message)
+          let position: Vec<u32> = [start, end]
+          w.field("position", position)
+        }
+      }
+    }
+    w.newline()
+  }
+  w.finish_bytes().into_vec()
+}
+
+/// The tree of a `<style>`, or of a bare stylesheet if `content` is 0.
+priv fn parse_css(source: [u8], start: u32, content: u32, mut w: std.json.Writer) fails { runes.diagnostics.Diagnostic } {
+  if content == 0 {
+    let source = runes.css.without_bom(source)
+    let tree = runes.css.parse_stylesheet(source)?
+    w.key("tree")
+    tree.write_file_json(source, mut w, runes.js.utf16_offsets(source))
+    return
+  }
+  let tree = runes.css.parse_style(source, start, content, false)?
+  w.key("tree")
+  tree.write_json(source, mut w, runes.js.utf16_offsets(source), { mut w => w.array { mut w => () } }) { mut w => w.null() }
+}
+
+/// What the analysis finds, and then the CSS for given results of pruning. The words are "inject",
+/// "dev", both or neither, then the file name, the output file name, and the positions of
+/// the complex selectors that are used and the relative selectors that are scoped.
+priv fn render_css(tree: runes.css.Tree, source: [u8], words: [str], mut w: std.json.Writer) fails { runes.diagnostics.Diagnostic } {
+  let a = runes.css.analyze(tree, source)?
+  write_positions(tree, mut w, "used", .ComplexSelector) { id => a.used.get(id) }
+  write_positions(tree, mut w, "global", .ComplexSelector) { id => a.global.get(id) }
+  write_positions(tree, mut w, "global_parts", .RelativeSelector) { id => a.global.get(id) }
+  write_positions(tree, mut w, "global_like", .RelativeSelector) { id => a.global_like.get(id) }
+  write_positions(tree, mut w, "global_blocks", .Rule) { id => a.global_blocks.get(id) }
+  write_positions(tree, mut w, "with_global", .Rule) { id => a.with_global.get(id) }
+  write_positions(tree, mut w, "with_local", .Rule) { id => a.with_local.get(id) }
+  w.field_array("rules") { mut w =>
+    for id in 1..tree.nodes.len() {
+      if a.rules[id] != runes.css.NONE { w.str("${tree.nodes[id].start} in ${tree.node(a.rules[id]).start}") }
+    }
+  }
+  w.field_array("keyframes") { mut w =>
+    for id in a.keyframes { w.str(std.text.from_utf8_lossy(tree.text(source, id))) }
+  }
+  w.field_bool("has_global", a.has_global)
+
+  a.used = nodes_at(tree, .ComplexSelector, words[3])
+  a.scoped = nodes_at(tree, .RelativeSelector, words[4])
+  w.field_array("warnings") { mut w =>
+    for warning in runes.css.warn_unused(tree, source, a) { w.str("${warning.start} ${warning.end} ${warning.message}") }
+  }
+
+  let inject = words[0].contains("inject")
+  let dev = words[0].contains("dev")
+  let hash = runes.css.class_name(source[tree.content_start.to_u64()..tree.content_end.to_u64()], words[1].replace("\\", "/"))
+  let output = runes.css.render(tree, source, a, runes.css.RenderOptions { hash, inject, dev })?
+  let map = output.source_map(source, words[1], words[2])
+  if inject && dev { output.embed_source_map(map) }
+  w.field_str("code", std.text.from_utf8_lossy(output.code))
+  w.field_str("map", map)
+}
+
+priv fn write_positions(tree: runes.css.Tree, mut w: std.json.Writer, key: str, kind: runes.css.Kind, has: |u64| -> bool) {
+  w.field_array(key) { mut w =>
+    for id in 1..tree.nodes.len() {
+      if tree.nodes[id].kind == kind && has(id) { w.u64(tree.nodes[id].start.to_u64()) }
+    }
+  }
+}
+
+/// The nodes of a kind that begin at one of the positions.
+priv fn nodes_at(tree: runes.css.Tree, kind: runes.css.Kind, positions: str) -> std.BitSet {
+  let starts = std.BitSet.new()
+  for position in positions.split(",") {
+    // position 0 has no selector
+    starts.set(std.num.parse_u64(position) ?? 0)
+  }
+  let nodes = std.BitSet.with_capacity(tree.nodes.len())
+  for id in 1..tree.nodes.len() {
+    if tree.nodes[id].kind == kind && starts.get(tree.nodes[id].start.to_u64()) { nodes.set(id) }
+  }
+  nodes
 }

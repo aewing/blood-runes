@@ -1,0 +1,69 @@
+namespace runes.analyze
+
+/// Everything known about a component after this phase. The output phases read it.
+pub struct Analysis {
+  pub component: runes.template.Component
+  pub scopes: Scopes
+}
+
+pub fn Analysis.new(move component: runes.template.Component) -> Analysis {
+  Analysis { component, scopes: Scopes.new() }
+}
+
+pub fn Analysis.js(a: Analysis, id: u32) -> runes.js.Node { a.component.js.node(id) }
+
+pub fn Analysis.data(a: Analysis, id: u32) -> runes.template.Data { a.component.node(id).data }
+
+/// The text of a name.
+pub fn Analysis.text(a: Analysis, atom: u32) -> [u8] { a.component.js.text(atom) }
+
+pub fn Analysis.name(a: Analysis, atom: u32) -> str { std.text.from_utf8_lossy(a.component.js.text(atom)) }
+
+pub fn Analysis.intern(mut a: Analysis, text: [u8]) -> u32 { a.component.js.atoms.intern(text) }
+
+pub fn Analysis.start(a: Analysis, node: Ref) -> u32 { a.span(node).start }
+
+pub fn Analysis.span(a: Analysis, node: Ref) -> runes.js.Span {
+  match node {
+    .None => runes.js.Span.nowhere()
+    .Js(id) => a.js(id).span
+    .Template(id) => a.component.node(id).span()
+  }
+}
+
+pub fn Analysis.parent(a: Analysis, node: Ref) -> Ref {
+  match node {
+    .None => .None
+    .Js(id) => if id.to_u64() < a.scopes.parents.len() { a.scopes.parents[id.to_u64()] } else { Ref.None }
+    .Template(id) => {
+      let parent = a.component.node(id).parent
+      if parent == NONE { .None } else { .Template(parent) }
+    }
+  }
+}
+
+priv fn set_parent(mut a: Analysis, id: u32, parent: Ref) {
+  while a.scopes.parents.len() <= id.to_u64() { a.scopes.parents.push(.None) }
+  a.scopes.parents[id.to_u64()] = parent
+}
+
+/// Adds an identifier that Svelte makes up, such as the one for the name of a component.
+priv fn make_identifier(mut a: Analysis, name: [u8], span: runes.js.Span, parent: Ref) -> u32 {
+  let id = a.component.js.add_identifier(name, span)
+  set_parent(mut a, id, parent)
+  id
+}
+
+/// The program of a script, or `None` if the component has no such script.
+priv fn program(a: Analysis, script: u32) -> Ref {
+  if script != NONE && a.data(script) is .Script(data) { .Js(data.program) } else { .None }
+}
+
+/// Finds the scopes of the scripts and the template.
+pub fn Analysis.find_scopes(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+  let module = program(a, a.component.module)
+  let instance = program(a, a.component.instance)
+  a.scopes.module = a.create_scopes(module, NONE, false)?
+  a.scopes.instance = a.create_scopes(instance, a.scopes.module, true)?
+  a.scopes.template = a.create_scopes(.Template(a.component.fragment), a.scopes.instance, false)?
+}

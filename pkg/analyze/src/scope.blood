@@ -1,0 +1,606 @@
+namespace runes.analyze
+
+pub fn Scopes.new() -> Scopes {
+  Scopes {
+    scopes: [Scope { parent: NONE, porous: false, function_depth: 0, declarations: Map.new(), references: Map.new() }],
+    bindings: [Binding { name: 0, node: NONE, scope: NONE, kind: .Normal, declaration: .Synthetic }],
+    of_node: Map.new(),
+    of_slot: Map.new(),
+    declarators: Map.new(),
+    parents: [],
+    each_index: Map.new(),
+    conflicts: std.IdSet.new(),
+    counters: Map.new(),
+    module: NONE,
+    instance: NONE,
+    template: NONE,
+  }
+}
+
+/// The scope inside another, or a top one when `parent` is `NONE`.
+pub fn Scopes.open(mut s: Scopes, parent: u32, porous: bool) -> u32 {
+  let depth = if parent == NONE { 0 } else { s.scopes[parent.to_u64()].function_depth + (if porous { 0 } else { 1 }) }
+  s.scopes.push(Scope { parent, porous, function_depth: depth, declarations: Map.new(), references: Map.new() })
+  (s.scopes.len() - 1).to_u32()
+}
+
+pub fn Scopes.parent(s: Scopes, scope: u32) -> u32 { s.scopes[scope.to_u64()].parent }
+
+pub fn Scopes.depth(s: Scopes, scope: u32) -> u32 { s.scopes[scope.to_u64()].function_depth }
+
+/// The scope that starts at a node, or `NONE`.
+pub fn Scopes.at(s: Scopes, node: Ref) -> u32 { s.of_node.lookup(node) ?? NONE }
+
+/// The binding that a name has in a scope, or `NONE`.
+pub fn Scopes.get(s: Scopes, scope: u32, name: u32) -> u32 {
+  let id = scope
+  while id != NONE {
+    if s.scopes[id.to_u64()].declarations.lookup(name) is .Some(binding) { return binding }
+    id = s.scopes[id.to_u64()].parent
+  }
+  NONE
+}
+
+/// The scope that declares a name, or `NONE`.
+pub fn Scopes.owner(s: Scopes, scope: u32, name: u32) -> u32 {
+  let id = scope
+  while id != NONE && !s.scopes[id.to_u64()].declarations.contains(name) { id = s.scopes[id.to_u64()].parent }
+  id
+}
+
+/// Records a use of an identifier in a scope and in the ones around it, up to its declaration.
+pub fn Analysis.reference(mut a: Analysis, scope: u32, node: u32) {
+  let name = a.js(node).a
+  let id = scope
+  loop {
+    let i = id.to_u64()
+    a.scopes.scopes[i].references.push_entry(name, node)
+    if a.scopes.scopes[i].declarations.lookup(name) is .Some(binding) {
+      a.scopes.bindings[binding.to_u64()].references.push(node)
+      return
+    }
+    id = a.scopes.scopes[i].parent
+    if id == NONE { break }
+  }
+  let _ = a.scopes.conflicts.insert(name)
+}
+
+/// Declares an identifier. `var` goes to the nearest function, and imports go to the top.
+pub fn Analysis.declare(mut a: Analysis, scope: u32, node: u32, kind: BindingKind, declaration: DeclarationKind, initial: Ref)
+  -> u32 fails { runes.diagnostics.Diagnostic } {
+  let owner = scope
+  let value = initial
+  loop {
+    let parent = a.scopes.parent(owner)
+    if parent == NONE { break }
+    if declaration == .Var && a.scopes.scopes[owner.to_u64()].porous {
+      value = .None
+    } else if declaration != .Import {
+      break
+    }
+    owner = parent
+  }
+  let name = a.js(node).a
+  let span = a.js(node).span
+  if a.scopes.scopes[owner.to_u64()].declarations.lookup(name) is .Some(existing) {
+    if a.scopes.bindings[existing.to_u64()].declaration != .Var && declaration != .Var {
+      fail runes.diagnostics.errors.declaration_duplicate(span.start, span.end, a.name(name))
+    }
+  }
+  let touches: Vec<Touch> = if value is .None { [] } else { [Touch { value, scope: owner }] }
+  a.scopes.bindings.push(Binding { name, node, scope: owner, kind, declaration, initial: value, touches })
+  let id = (a.scopes.bindings.len() - 1).to_u32()
+  validate_name(a, id, a.scopes.depth(owner))?
+  a.scopes.scopes[owner.to_u64()].declarations.insert(name, id)
+  let _ = a.scopes.conflicts.insert(name)
+  id
+}
+
+/// Names that start with `$` are for runes and stores, except for parameters and deep inside
+/// functions.
+priv fn validate_name(a: Analysis, id: u32, depth: u32) fails { runes.diagnostics.Diagnostic } {
+  let binding = a.scopes.bindings.get_view(id.to_u64()) ?? return
+  if binding.declaration is .Synthetic | .Param | .RestParam || depth > 1 { return }
+  let name = a.text(binding.name)
+  if name.is_empty() || name[0] != '$' { return }
+  let span = a.js(binding.node).span
+  if name.len() == 1 { fail runes.diagnostics.errors.dollar_binding_invalid(span.start, span.end) }
+  fail runes.diagnostics.errors.dollar_prefix_invalid(span.start, span.end)
+}
+
+/// `name` with everything that can't be in an identifier replaced by `_`. Svelte replaces UTF-16
+/// units, so a character outside the basic plane gives two.
+priv fn clean_name(name: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let i = 0u64
+  while i < name.len() {
+    let byte = name[i]
+    if byte < 0x80 {
+      out.push(if std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$' { byte } else { '_' })
+      i += 1
+      continue
+    }
+    let scalar = runes.js.decode(name, i)
+    out.push('_')
+    if scalar.value > 0xffff { out.push('_') }
+    i += scalar.width
+  }
+  out
+}
+
+/// A new name for use in a scope, as close to `preferred` as possible.
+pub fn Analysis.generate(mut a: Analysis, scope: u32, preferred: [u8]) -> u32 {
+  let owner = scope
+  while a.scopes.scopes[owner.to_u64()].porous { owner = a.scopes.parent(owner) }
+  let clean = clean_name(preferred)
+  if clean.len() > 0 && std.text.is_ascii_digit(clean[0]) { clean[0] = '_' }
+  let base = a.intern(clean)
+  let i = owner.to_u64()
+  let name = next_name(mut a, base, clean) { a, name =>
+    a.scopes.scopes[i].references.contains(name) || a.scopes.scopes[i].declarations.contains(name) || is_reserved(a.text(name))
+  }
+  a.scopes.scopes[i].references.insert(name, [])
+  name
+}
+
+/// A new name that nothing in the component uses.
+pub fn Analysis.unique(mut a: Analysis, preferred: [u8]) -> u32 {
+  let clean = clean_name(preferred)
+  let base = a.intern(clean)
+  next_name(mut a, base, clean) { _, _ => false }
+}
+
+/// Adds a number to a name until it is free. The numbers go on where they stopped the last time.
+priv fn next_name(mut a: Analysis, base: u32, text: [u8], taken: |Analysis, u32| -> bool) -> u32 {
+  let n = a.scopes.counters.lookup(base) ?? 0
+  let name = if n == 0 { base } else { numbered(mut a, text, n) }
+  n += 1
+  while a.scopes.conflicts.contains(name) || taken(a, name) {
+    name = numbered(mut a, text, n)
+    n += 1
+  }
+  a.scopes.counters.insert(base, n)
+  let _ = a.scopes.conflicts.insert(name)
+  name
+}
+
+priv fn numbered(mut a: Analysis, text: [u8], n: u32) -> u32 {
+  let name = text.to_vec()
+  name.push_bytes("_$n")
+  a.intern(name)
+}
+
+// Finding the scopes of a script or a template
+
+@derive(Copy)
+priv struct Update {
+  scope: u32
+  target: u32
+  value: Ref
+}
+
+priv struct Walk {
+  /// Identifiers and the scopes they are used in. They are looked up once everything is declared.
+  uses: Vec<(u32, u32)>
+  updates: Vec<Update>
+  /// The `a` in `$: a = b * 2`.
+  implicit: Vec<u32>
+  instance: bool
+  nested: bool
+}
+
+/// Finds the scopes in a program or fragment. Returns the top one.
+pub fn Analysis.create_scopes(mut a: Analysis, root: Ref, parent: u32, instance: bool) -> u32 fails { runes.diagnostics.Diagnostic } {
+  let scope = a.scopes.open(parent, false)
+  let w = Walk { uses: [], updates: [], implicit: [], instance, nested: parent != NONE }
+  if !(root is .None) {
+    a.scopes.of_node.insert(root, scope)
+    visit(mut a, mut w, root, .None, scope)?
+  }
+  for id in w.implicit {
+    if a.scopes.get(scope, a.js(id).a) == NONE { let _ = a.declare(scope, id, .LegacyReactive, .Let, .None)? }
+  }
+  for i in 0..w.uses.len() { a.reference(w.uses[i].1, w.uses[i].0) }
+  for update in w.updates {
+    for target in a.component.js.targets(update.target) {
+      let left = a.component.js.object(target)
+      if left == NONE { continue }
+      let id = a.scopes.get(update.scope, a.js(left).a)
+      if id == NONE || a.scopes.bindings[id.to_u64()].node == left { continue }
+      if left == target {
+        a.scopes.bindings[id.to_u64()].reassigned = true
+        if !(update.value is .None) { a.scopes.bindings[id.to_u64()].touches.push(Touch { value: update.value, scope: update.scope }) }
+      } else {
+        a.scopes.bindings[id.to_u64()].mutated = true
+      }
+    }
+  }
+  scope
+}
+
+/// Opens a scope for a node.
+priv fn open_at(mut a: Analysis, node: Ref, parent: u32, porous: bool) -> u32 {
+  let scope = a.scopes.open(parent, porous)
+  a.scopes.of_node.insert(node, scope)
+  scope
+}
+
+priv fn visit(mut a: Analysis, mut w: Walk, node: Ref, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  match node {
+    .None => {}
+    .Js(id) => {
+      set_parent(mut a, id, parent)
+      visit_js(mut a, mut w, id, parent, scope)?
+    }
+    .Template(id) => visit_template(mut a, mut w, id, scope)?
+  }
+}
+
+priv fn visit_child(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  if id != NONE { visit(mut a, mut w, .Js(id), parent, scope)? }
+}
+
+priv fn visit_children(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let children: Vec<u32> = []
+  a.component.js.children(id, mut children)
+  for child in children { visit(mut a, mut w, .Js(child), .Js(id), scope)? }
+}
+
+priv fn declare_pattern(mut a: Analysis, scope: u32, pattern: u32, kind: BindingKind, declaration: DeclarationKind)
+  fails { runes.diagnostics.Diagnostic } {
+  for id in a.component.js.identifiers(pattern) { let _ = a.declare(scope, id, kind, declaration, .None)? }
+}
+
+priv fn visit_js(mut a: Analysis, mut w: Walk, id: u32, parent: Ref, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let node = a.js(id)
+  match node.kind {
+    .Identifier => {
+      let used = if parent is .Js(outer) { a.component.js.is_reference(id, outer) } else { !(parent is .None) }
+      if used { w.uses.push((id, scope)) }
+    }
+    // The `import` of `import.meta` counts as a name.
+    .MetaProperty => {
+      let word = if node.op == .NewTarget { "new" } else { "import" }
+      let span = runes.js.Span { start: node.span.start, end: node.span.start + word.len().to_u32() }
+      w.uses.push((make_identifier(mut a, word, span, .Js(id)), scope))
+    }
+    .Labeled => {
+      let top = parent is .Js(outer) && a.js(outer).kind == .Program
+      if !w.instance || !top || !a.text(a.js(node.a).a).eq("$") { return visit_children(mut a, mut w, id, scope)? }
+      let inner = open_at(mut a, .Js(id), scope, false)
+      let body = a.js(node.b)
+      if body.kind == .ExpressionStatement && a.js(body.a).kind == .Assign {
+        for name in a.component.js.identifiers(a.js(body.a).a) {
+          if !a.text(a.js(name).a).starts_with("$") { w.implicit.push(name) }
+        }
+      }
+      visit_children(mut a, mut w, id, inner)?
+    }
+    .Assign => {
+      w.updates.push(Update { scope, target: node.a, value: .Js(node.b) })
+      visit_children(mut a, mut w, id, scope)?
+    }
+    .Update => {
+      w.updates.push(Update { scope, target: node.a, value: .Js(node.a) })
+      visit_children(mut a, mut w, id, scope)?
+    }
+    .Import => {
+      for specifier in a.component.js.list(node.a).to_vec() {
+        set_parent(mut a, specifier, .Js(id))
+        let item = a.js(specifier)
+        let local = if item.kind == .ImportSpecifier { item.b } else { item.a }
+        set_parent(mut a, local, .Js(specifier))
+        let _ = a.declare(scope, local, .Normal, .Import, .Js(id))?
+      }
+    }
+    .FunctionDeclaration | .FunctionExpression | .Arrow => {
+      if node.kind == .FunctionDeclaration && node.a != NONE { let _ = a.declare(scope, node.a, .Normal, .Function, .Js(id))? }
+      let inner = open_at(mut a, .Js(id), scope, true)
+      if node.kind == .FunctionExpression && node.a != NONE { let _ = a.declare(inner, node.a, .Normal, .Function, .None)? }
+      for parameter in a.component.js.list(node.b).to_vec() {
+        declare_pattern(mut a, inner, parameter, .Normal, if a.js(parameter).kind == .Rest { .RestParam } else { .Param })?
+      }
+      visit_children(mut a, mut w, id, inner)?
+    }
+    .For | .ForIn | .ForOf | .Switch => {
+      if node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT) && w.nested && a.scopes.depth(scope) == 1
+        && a.js(node.a).kind != .VariableDeclaration {
+        w.updates.push(Update { scope, target: node.a, value: .None })
+      }
+      let inner = open_at(mut a, .Js(id), scope, true)
+      visit_children(mut a, mut w, id, inner)?
+    }
+    .Block => {
+      let body = parent is .Js(outer) && a.js(outer).kind.is_function()
+      let inner = open_at(mut a, .Js(id), scope, !body)
+      visit_children(mut a, mut w, id, inner)?
+    }
+    .StaticBlock => {
+      let inner = open_at(mut a, .Js(id), scope, false)
+      visit_children(mut a, mut w, id, inner)?
+    }
+    .ClassDeclaration => {
+      if node.a != NONE { let _ = a.declare(scope, node.a, .Normal, .Let, .Js(id))? }
+      visit_children(mut a, mut w, id, scope)?
+    }
+    .VariableDeclaration => {
+      let constant = parent is .Template(outer) && a.data(outer) is .ConstTag { .. }
+      let declaration: DeclarationKind = match node.op {
+        .Const => .Const
+        .Let => .Let
+        .Using => .Using
+        .AwaitUsing => .AwaitUsing
+        _ => .Var
+      }
+      for declarator in a.component.js.list(node.a).to_vec() {
+        let item = a.js(declarator)
+        let simple = a.js(item.a).kind == .Identifier
+        let initial = if simple && item.b != NONE { Ref.Js(item.b) } else { Ref.None }
+        let bindings: Vec<u32> = []
+        for name in a.component.js.identifiers(item.a) {
+          let binding = a.declare(scope, name, if constant { .Template } else { .Normal }, declaration, initial)?
+          if !simple && item.b != NONE { a.scopes.bindings[binding.to_u64()].touches.push(Touch { value: .Js(item.b), scope }) }
+          a.scopes.bindings[binding.to_u64()].declared_by_statement = true
+          bindings.push(binding)
+        }
+        a.scopes.declarators.insert(.Js(declarator), bindings)
+      }
+      visit_children(mut a, mut w, id, scope)?
+    }
+    .CatchClause => {
+      if node.a == NONE { return visit_children(mut a, mut w, id, scope)? }
+      let inner = open_at(mut a, .Js(id), scope, true)
+      declare_pattern(mut a, inner, node.a, .Normal, .Let)?
+      visit_children(mut a, mut w, id, inner)?
+    }
+    _ => visit_children(mut a, mut w, id, scope)?
+  }
+}
+
+priv fn visit_siblings(mut a: Analysis, mut w: Walk, first: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  for id in a.component.siblings(first) { visit_template(mut a, mut w, id, scope)? }
+}
+
+priv fn visit_value(mut a: Analysis, mut w: Walk, value: runes.template.Value, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  match value {
+    .Expression(first) | .Parts(first) => visit_siblings(mut a, mut w, first, scope)?
+    .True => {}
+  }
+}
+
+priv fn visit_template(mut a: Analysis, mut w: Walk, id: u32, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let here = Ref.Template(id)
+  if id == NONE { return }
+  match a.data(id) {
+    .None | .Text(_) | .Comment(_) | .Script(_) | .Style(_) => {}
+    .Fragment(fragment) => {
+      let inner = open_at(mut a, here, scope, fragment.transparent)
+      visit_siblings(mut a, mut w, fragment.first, inner)?
+    }
+    .ExpressionTag { expression } | .HtmlTag { expression } | .RenderTag { expression } | .SpreadAttribute { expression }
+      | .AttachTag { expression } => visit_child(mut a, mut w, expression, here, scope)?
+    .ConstTag { declaration } | .DeclarationTag { declaration } => visit_child(mut a, mut w, declaration, here, scope)?
+    .DebugTag { names } => {
+      for name in a.component.list(names).to_vec() { visit_child(mut a, mut w, name, here, scope)? }
+    }
+    .IfBlock(block) => {
+      visit_child(mut a, mut w, block.condition, here, scope)?
+      visit_template(mut a, mut w, block.consequent, scope)?
+      visit_template(mut a, mut w, block.alternate, scope)?
+    }
+    .KeyBlock { expression, fragment } => {
+      visit_child(mut a, mut w, expression, here, scope)?
+      visit_template(mut a, mut w, fragment, scope)?
+    }
+    .EachBlock(block) => visit_each(mut a, mut w, id, block, scope)?
+    .AwaitBlock(block) => {
+      visit_child(mut a, mut w, block.expression, here, scope)?
+      visit_template(mut a, mut w, block.pending, scope)?
+      visit_result(mut a, mut w, block.fulfilled, block.value, here, scope)?
+      visit_result(mut a, mut w, block.rejected, block.error, here, scope)?
+    }
+    .SnippetBlock(block) => {
+      let _ = a.declare(scope, block.name, .Normal, .Function, here)?
+      let inner = open_at(mut a, here, scope, false)
+      let parameters = a.component.js.list(block.parameters).to_vec()
+      for parameter in parameters { declare_pattern(mut a, inner, parameter, .Snippet, .Let)? }
+      visit_child(mut a, mut w, block.name, here, inner)?
+      for parameter in parameters { visit_child(mut a, mut w, parameter, here, inner)? }
+      visit_template(mut a, mut w, block.body, inner)?
+      // The parameters and what the body declares end up in the same function.
+      let body = a.scopes.at(.Template(block.body)).to_u64()
+      for name in a.scopes.scopes[body].declarations.keys_view() {
+        if !a.scopes.scopes[inner.to_u64()].declarations.contains(name) { continue }
+        let binding = a.scopes.scopes[body].declarations.lookup(name) ?? NONE
+        let span = a.js(a.scopes.bindings[binding.to_u64()].node).span
+        fail runes.diagnostics.errors.declaration_duplicate(span.start, span.end, a.name(name))
+      }
+    }
+    .Element(element) => visit_element(mut a, mut w, id, element, scope)?
+    .Attribute(attribute) => visit_value(mut a, mut w, attribute.value, scope)?
+    .StyleDirective(directive) => {
+      if directive.value is .True {
+        let name = a.component.slice(directive.name).to_vec()
+        let node = make_identifier(mut a, name, runes.js.Span.nowhere(), here)
+        a.reference(scope, node)
+      }
+      visit_value(mut a, mut w, directive.value, scope)?
+    }
+    .Directive(directive) => match directive.kind {
+      .Animate | .In | .Out | .Transition | .Use => {
+        let name = a.component.slice(directive.name).to_vec()
+        let node = make_identifier(mut a, first_name(name), runes.js.Span.nowhere(), here)
+        a.reference(scope, node)
+        visit_child(mut a, mut w, directive.expression, here, scope)?
+      }
+      .Let => visit_let(mut a, id, directive, scope)?
+      .Bind => {
+        if directive.expression != NONE && a.js(directive.expression).kind != .Sequence {
+          w.updates.push(Update { scope, target: directive.expression, value: .Js(directive.expression) })
+        }
+        visit_child(mut a, mut w, directive.expression, here, scope)?
+      }
+      .Class | .On => visit_child(mut a, mut w, directive.expression, here, scope)?
+    }
+  }
+}
+
+/// The part of a name before the first `.` or `?.`, as `actions` in `use:actions.focus`.
+priv fn first_name(name: [u8]) -> Vec<u8> {
+  let end = std.bytes.find_byte(name, 0, name.len(), '.')
+  if end < name.len() && end > 0 && name[end - 1] == '?' { end -= 1 }
+  name[..end].to_vec()
+}
+
+priv fn visit_let(mut a: Analysis, id: u32, directive: runes.template.Directive, scope: u32) fails { runes.diagnostics.Diagnostic } {
+  let here = Ref.Template(id)
+  let names: Vec<u32> = []
+  if directive.expression == NONE {
+    let name = a.component.slice(directive.name).to_vec()
+    let span = a.component.node(id).span()
+    names.push(make_identifier(mut a, name, span, here))
+  } else {
+    add_destructured(a.component.js, directive.expression, mut names)
+  }
+  let bindings: Vec<u32> = []
+  for name in names {
+    bindings.push(a.declare(scope, name, .Template, .Const, .None)?)
+    set_parent(mut a, name, here)
+    a.reference(scope, name)
+  }
+  a.scopes.declarators.insert(here, bindings)
+}
+
+/// The names in `let:item={{ id, tags: [first] }}`, which is parsed as an expression.
+priv fn add_destructured(tree: runes.js.Tree, id: u32, mut out: Vec<u32>) {
+  let node = tree.node(id)
+  match node.kind {
+    .Identifier => out.push(id)
+    .Object | .Array => {
+      for item in tree.list(node.a) { add_destructured(tree, item, mut out) }
+    }
+    .Property => add_destructured(tree, node.b, mut out)
+    // In an array, a spread is not looked into.
+    .Spread => add_destructured(tree, node.a, mut out)
+    _ => {}
+  }
+}
+
+/// A `then` or `catch` part. Its pattern has a scope of its own, for the function that takes it apart.
+priv fn visit_result(mut a: Analysis, mut w: Walk, fragment: u32, pattern: u32, block: Ref, scope: u32)
+  fails { runes.diagnostics.Diagnostic } {
+  if fragment == NONE { return }
+  visit_template(mut a, mut w, fragment, scope)?
+  if pattern == NONE { return }
+  let body = a.scopes.at(.Template(fragment))
+  let value = open_at(mut a, .Js(pattern), scope, false)
+  visit(mut a, mut w, .Js(pattern), block, value)?
+  for id in a.component.js.identifiers(pattern) {
+    let _ = a.declare(body, id, .Template, .Const, .None)?
+    let _ = a.declare(value, id, .Normal, .Const, .None)?
+  }
+}
+
+priv fn visit_each(mut a: Analysis, mut w: Walk, id: u32, block: runes.template.EachBlock, outer: u32)
+  fails { runes.diagnostics.Diagnostic } {
+  let here = Ref.Template(id)
+  visit_child(mut a, mut w, block.expression, here, outer)?
+  visit_template(mut a, mut w, block.fallback, outer)?
+  let scope = open_at(mut a, here, outer, false)
+  if block.pattern != NONE {
+    let rest: Vec<u32> = []
+    add_rest_names(a.component.js, block.pattern, false, mut rest)
+    for name in a.component.js.identifiers(block.pattern) {
+      let binding = a.declare(scope, name, .Each, .Const, .None)?
+      a.scopes.bindings[binding.to_u64()].inside_rest = rest.contains(name)
+    }
+    visit_child(mut a, mut w, block.pattern, here, scope)?
+  }
+  if block.index is .Some(span) {
+    let name = a.component.slice(span).to_vec()
+    let node = make_identifier(mut a, name, runes.js.Span.nowhere(), here)
+    let _ = a.declare(scope, node, if is_keyed(a, block) { .Template } else { .Static }, .Const, here)?
+  }
+  visit_child(mut a, mut w, block.key, here, scope)?
+  visit_siblings(mut a, mut w, a.component.first(block.body), scope)?
+  let index = a.unique("$$$$index")
+  a.scopes.each_index.insert(id, index)
+}
+
+/// Whether an `{#each}` block has a key that is not just its index.
+pub fn is_keyed(a: Analysis, block: runes.template.EachBlock) -> bool {
+  if block.key == NONE { return false }
+  let key = a.js(block.key)
+  !(key.kind == .Identifier && block.index is .Some(index) && a.text(key.a).eq(a.component.slice(index)))
+}
+
+/// Every identifier under a rest element, default values included.
+priv fn add_rest_names(tree: runes.js.Tree, id: u32, inside: bool, mut out: Vec<u32>) {
+  let kind = tree.node(id).kind
+  if kind == .Identifier && inside { out.push(id) }
+  let children: Vec<u32> = []
+  tree.children(id, mut children)
+  for child in children { add_rest_names(tree, child, inside || kind == .Rest, mut out) }
+}
+
+priv fn visit_element(mut a: Analysis, mut w: Walk, id: u32, element: runes.template.Element, scope: u32)
+  fails { runes.diagnostics.Diagnostic } {
+  let here = Ref.Template(id)
+  if element.kind.is_component() { return visit_component(mut a, mut w, id, element, scope)? }
+  let inner = if element.kind is .Regular | .SvelteElement | .SvelteFragment | .Slot { open_at(mut a, here, scope, false) } else { scope }
+  visit_siblings(mut a, mut w, element.attributes, inner)?
+  visit_template(mut a, mut w, element.fragment, inner)?
+  if element.this is .Expression(expression) { visit_child(mut a, mut w, expression, here, inner)? }
+}
+
+priv fn visit_component(mut a: Analysis, mut w: Walk, id: u32, element: runes.template.Element, scope: u32)
+  fails { runes.diagnostics.Diagnostic } {
+  let here = Ref.Template(id)
+  if element.kind == .Component {
+    let name = a.component.slice(element.name).to_vec()
+    let end = std.bytes.find_byte(name, 0, name.len(), '.')
+    let node = make_identifier(mut a, name[..end], runes.js.Span.nowhere(), here)
+    a.reference(scope, node)
+  }
+  let default_slot = a.intern("default")
+  let default_scope = a.scopes.open(scope, false)
+  a.scopes.of_slot.insert((id, default_slot), default_scope)
+  if element.this is .Expression(expression) { visit_child(mut a, mut w, expression, here, scope)? }
+
+  // With a `slot` attribute, `let:` is about the component itself and not about its children.
+  let own_slot = slot_name(mut a, id) ?? NONE
+  let inner = if own_slot != NONE { scope } else { default_scope }
+  for attribute in a.component.siblings(element.attributes) {
+    let is_let = a.data(attribute) is .Directive(directive) && directive.kind == .Let
+    visit_template(mut a, mut w, attribute, if is_let { inner } else { scope })?
+  }
+  for child in a.component.siblings(a.component.first(element.fragment)) {
+    let child_scope = inner
+    if slot_name(mut a, child) is .Some(slot) {
+      child_scope = a.scopes.open(scope, false)
+      a.scopes.of_slot.insert((id, slot), child_scope)
+    }
+    visit_template(mut a, mut w, child, child_scope)?
+  }
+}
+
+/// The value of a `slot="name"` attribute.
+pub fn slot_name(mut a: Analysis, id: u32) -> Option<u32> {
+  let .Element(element) = a.data(id) else { return .None }
+  if !element.kind.is_element() { return .None }
+  for attribute in a.component.siblings(element.attributes) {
+    let .Attribute(attribute) = a.data(attribute) else { continue }
+    if !a.component.slice(attribute.name).eq("slot") { continue }
+    if text_value(a, attribute.value) is .Some(text) {
+      let name = a.component.data(text).to_vec()
+      return .Some(a.intern(name))
+    }
+  }
+  .None
+}
+
+/// The text of an attribute that is nothing but text.
+pub fn text_value(a: Analysis, value: runes.template.Value) -> Option<u32> {
+  let .Parts(first) = value else { return .None }
+  if first != NONE && a.component.node(first).next == NONE && a.data(first) is .Text(_) { .Some(first) } else { .None }
+}

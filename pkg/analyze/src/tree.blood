@@ -1,0 +1,122 @@
+namespace runes.analyze
+
+pub const NONE: u32 = 0
+
+/// A node of a component: one of its JavaScript tree or one of its template.
+@derive(Copy, Eq, Hash, Show)
+pub enum Ref {
+  None
+  Js(u32)
+  Template(u32)
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum BindingKind {
+  Normal
+  Prop
+  BindableProp
+  RestProp
+  RawState
+  State
+  Derived
+  Each
+  Snippet
+  StoreSub
+  LegacyReactive
+  Template
+  Static
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum DeclarationKind {
+  Const
+  Let
+  Var
+  Using
+  AwaitUsing
+  Function
+  Import
+  Param
+  RestParam
+  Synthetic
+}
+
+/// Something that adds to the value of a binding, and the scope it is in.
+@derive(Copy)
+pub struct Touch {
+  pub value: Ref
+  pub scope: u32
+}
+
+/// The promise a binding waits for: `list[index]`, where `list` is the name of the variable.
+@derive(Copy, Eq)
+pub struct Blocker {
+  pub list: u32
+  pub index: u32
+}
+
+/// A declared name. Names are atoms of the JavaScript tree, and `node` is an identifier in it.
+pub struct Binding {
+  pub name: u32
+  pub node: u32
+  pub scope: u32
+  pub kind: BindingKind
+  pub declaration: DeclarationKind
+  /// What the value starts as, or `None` for a destructured declaration. For a destructured prop it
+  /// is the default.
+  pub initial: Ref = .None
+  /// The identifiers that refer to it, including its own.
+  pub references: Vec<u32> = []
+  /// Everything that adds to its value, for tracing what a statement depends on.
+  pub touches: Vec<Touch> = []
+  /// The name of the prop, if it differs, as `class` in `{ class: klass } = $props()`.
+  pub alias: Option<u32> = .None
+  pub mutated: bool = false
+  pub reassigned: bool = false
+  pub inside_rest: bool = false
+  /// It comes from a variable declaration, in a script or in the template.
+  pub declared_by_statement: bool = false
+  pub deep: bool = false
+  /// For a rest prop, the names it leaves out.
+  pub excluded: Option<Vec<u32>> = .None
+  pub blocker: Option<Blocker> = .None
+}
+
+pub fn Binding.updated(binding: Binding) -> bool { binding.mutated || binding.reassigned }
+
+pub struct Scope {
+  pub parent: u32
+  /// `var` declarations pass through it.
+  pub porous: bool
+  /// How many functions deep it is. Blocks don't count.
+  pub function_depth: u32
+  /// Declared names in order, with their bindings.
+  pub declarations: Map<u32, u32>
+  /// Names used in this scope or below it and not declared below it, with the identifiers.
+  pub references: Map<u32, Vec<u32>>
+}
+
+/// Every scope and binding of a component. Index 0 of each list stands for none.
+pub struct Scopes {
+  pub scopes: Vec<Scope>
+  pub bindings: Vec<Binding>
+  /// The scope that starts at a node.
+  pub of_node: Map<Ref, u32>
+  /// The scope of each slot of a component, by the component and the name of the slot.
+  pub of_slot: Map<(u32, u32), u32>
+  /// What a declarator or a `let:` directive declares.
+  pub declarators: Map<Ref, Vec<u32>>
+  /// The parent of each JavaScript node that has been visited.
+  pub parents: Vec<Ref>
+  /// The name for the index of each `{#each}` block.
+  pub each_index: Map<u32, u32>
+  /// Names that generated ones must avoid.
+  priv conflicts: std.IdSet
+  /// The next number to try after a name.
+  priv counters: Map<u32, u32>
+  pub module: u32
+  pub instance: u32
+  pub template: u32
+}

@@ -406,7 +406,21 @@ priv fn read_attributes(mut p: Parser, static: bool) -> Vec<u32> fails { runes.d
       }
       if !slice(p, pair.1).eq("this") { used.push(pair) }
     }
-    ids.push(add_node(mut p, node))
+    let id = add_node(mut p, node)
+    let value = match node.data {
+      .Attribute(attribute) => attribute.value
+      .StyleDirective(directive) => directive.value
+      _ => Value.True
+    }
+    let part = match value {
+      .Expression(first) | .Parts(first) => first
+      .True => NONE
+    }
+    while part != NONE {
+      p.nodes[part.to_u64()].parent = id
+      part = node_at(p, part).next
+    }
+    ids.push(id)
     skip_white_space(mut p)
   }
 }

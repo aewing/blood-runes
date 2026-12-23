@@ -8,6 +8,8 @@ Package {
         Dep { name: "runes.js", source: .Path { path: "../js" } }
         Dep { name: "runes.print", source: .Path { path: "../print" } }
         Dep { name: "runes.template", source: .Path { path: "../template" } }
+        Dep { name: "runes.analyze", source: .Path { path: "../analyze" } }
+        Dep { name: "runes.css", source: .Path { path: "../css" } }
         Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
     ]
 }

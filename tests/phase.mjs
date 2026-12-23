@@ -2,16 +2,23 @@
 // When a file crashes the compiler, `OUT/N.crash` gets the report and the run goes on after it.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const WORKERS = 3;
+// A worker takes about 250 MB. This leaves 3 GB to everything else.
+const WORKERS = Math.max(2, Math.min(6, os.availableParallelism(), Math.floor((os.freemem() / 2 ** 30 - 3) * 4)));
 const MAX_CRASHES = 20;
 
 export async function runPhase(phase, files, out) {
 	fs.rmSync(out, { recursive: true, force: true });
 	fs.mkdirSync(out, { recursive: true });
+	// Compiles everything once. Workers that all start with nothing compiled get in each other's way.
+	const nothing = path.join(out, 'list-none');
+	fs.writeFileSync(nothing, '');
+	const report = await run([phase, nothing, out, '0']);
+	if (report) throw new Error(report);
 	const size = Math.ceil(files.length / WORKERS);
 	const jobs = [];
 	for (let first = 0; first < files.length; first += size) jobs.push(runPart(phase, files, first, Math.min(first + size, files.length), out));

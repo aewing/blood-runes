@@ -1,0 +1,83 @@
+namespace runes.cli
+
+// The analysis as text, one line for each thing, for the comparison with Svelte's. Positions are in
+// UTF-16 units, and `-` is a name without a position.
+
+priv struct Dump {
+  out: str
+  offsets: Vec<u32>
+  labels: Map<u32, str>
+}
+
+/// The scopes of the scripts and the template, before anything is known about runes.
+priv fn scopes(source: [u8]) -> str fails { runes.diagnostics.Diagnostic } {
+  let a = runes.analyze.Analysis.new(runes.template.parse(source, runes.template.ParseOptions {})?)
+  a.find_scopes()?
+  dump_scopes(a)
+}
+
+priv fn dump_scopes(a: runes.analyze.Analysis) -> str {
+  let d = Dump { out: "", offsets: runes.js.utf16_offsets(a.component.js.source), labels: Map.new() }
+  d.labels.insert(a.scopes.module, "module")
+  d.labels.insert(a.scopes.instance, "instance")
+  d.labels.insert(a.scopes.template, "template")
+  for node in a.scopes.of_node.keys_view() {
+    let scope = a.scopes.at(node)
+    if !d.labels.contains(scope) { d.labels.insert(scope, label(a, d, node)) }
+  }
+  for slot in a.scopes.of_slot.keys_view() {
+    let scope = a.scopes.of_slot.lookup(slot) ?? continue
+    d.labels.insert(scope, "slot ${a.name(slot.1)} ${label(a, d, .Template(slot.0))}")
+  }
+  for id in 1..a.scopes.scopes.len() { dump_scope(a, mut d, id.to_u32()) }
+  for id in a.scopes.each_index.keys_view() {
+    d.out.push("each ${label(a, d, .Template(id))} ${a.name(a.scopes.each_index.lookup(id) ?? 0)}\n")
+  }
+  d.out
+}
+
+priv fn dump_scope(a: runes.analyze.Analysis, mut d: Dump, id: u32) {
+  let scope = a.scopes.scopes.get_view(id.to_u64()) ?? return
+  // When a slot is there twice, the scope of the first one is lost.
+  let name = d.labels.get_cloned(id) ?? return
+  let outer = d.labels.get_cloned(scope.parent) ?? "-"
+  d.out.push("scope $name in $outer depth ${scope.function_depth}\n")
+  for declared in scope.declarations.keys_view() {
+    let binding = a.scopes.bindings.get_view((scope.declarations.lookup(declared) ?? 0).to_u64()) ?? continue
+    d.out.push("  ${a.name(binding.name)} ${position(a, d, .Js(binding.node))} ${binding.kind} ${binding.declaration} = ${position(a, d, binding.initial)}")
+    if binding.mutated { d.out.push(" mutated") }
+    if binding.reassigned { d.out.push(" reassigned") }
+    if binding.inside_rest { d.out.push(" rest") }
+    if binding.declared_by_statement { d.out.push(" statement") }
+    d.out.push(" used")
+    for reference in binding.references { d.out.push(" ${position(a, d, .Js(reference))}") }
+    d.out.push(" from")
+    for touch in binding.touches { d.out.push(" ${position(a, d, touch.value)} in ${d.labels.get_cloned(touch.scope) ?? "?"},") }
+    d.out.push("\n")
+  }
+  for used in scope.references.keys_view() {
+    d.out.push("  uses ${a.name(used)}")
+    let nodes = scope.references.get_view(used) ?? continue
+    for i in 0..nodes.len() { d.out.push(" ${position(a, d, .Js(nodes[i]))}") }
+    d.out.push("\n")
+  }
+}
+
+priv fn position(a: runes.analyze.Analysis, d: Dump, node: runes.analyze.Ref) -> str {
+  if node is .None { return "-" }
+  let span = a.span(node)
+  if span.start == runes.js.NOWHERE { return "-" }
+  "${d.offsets[span.start.to_u64()]}:${d.offsets[span.end.to_u64()]}"
+}
+
+/// The position of a node. A fragment is named after its children.
+priv fn label(a: runes.analyze.Analysis, d: Dump, node: runes.analyze.Ref) -> str {
+  if node is .Template(id) && a.data(id) is .Fragment(fragment) {
+    let children = a.component.siblings(fragment.first)
+    if children.is_empty() { return "fragment" }
+    let first = position(a, d, .Template(children[0]))
+    let last = position(a, d, .Template(children[children.len() - 1]))
+    return "fragment $first $last"
+  }
+  position(a, d, node)
+}

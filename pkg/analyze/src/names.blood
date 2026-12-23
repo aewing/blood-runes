@@ -1,0 +1,95 @@
+namespace runes.analyze
+
+/// The runes. `None` is for everything that is not one.
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Rune {
+  None
+  State
+  StateRaw
+  StateDeep
+  Derived
+  DerivedDeep
+  DerivedBy
+  StateEager
+  StateSnapshot
+  Props
+  PropsId
+  Bindable
+  Effect
+  EffectPre
+  EffectTracking
+  EffectRoot
+  EffectPending
+  Inspect
+  InspectWith
+  InspectTrace
+  Host
+}
+
+pub fn Rune.parse(name: str) -> Rune {
+  match name {
+    "$$state" => .State
+    "$$state.raw" => .StateRaw
+    "$$state.deep" => .StateDeep
+    "$$derived" => .Derived
+    "$$derived.deep" => .DerivedDeep
+    "$$derived.by" => .DerivedBy
+    "$$state.eager" => .StateEager
+    "$$state.snapshot" => .StateSnapshot
+    "$$props" => .Props
+    "$$props.id" => .PropsId
+    "$$bindable" => .Bindable
+    "$$effect" => .Effect
+    "$$effect.pre" => .EffectPre
+    "$$effect.tracking" => .EffectTracking
+    "$$effect.root" => .EffectRoot
+    "$$effect.pending" => .EffectPending
+    "$$inspect" => .Inspect
+    "$$inspect().with" => .InspectWith
+    "$$inspect.trace" => .InspectTrace
+    "$$host" => .Host
+    _ => .None
+  }
+}
+
+pub fn Rune.text(rune: Rune) -> str {
+  match rune {
+    .None => ""
+    .State => "$$state"
+    .StateRaw => "$$state.raw"
+    .StateDeep => "$$state.deep"
+    .Derived => "$$derived"
+    .DerivedDeep => "$$derived.deep"
+    .DerivedBy => "$$derived.by"
+    .StateEager => "$$state.eager"
+    .StateSnapshot => "$$state.snapshot"
+    .Props => "$$props"
+    .PropsId => "$$props.id"
+    .Bindable => "$$bindable"
+    .Effect => "$$effect"
+    .EffectPre => "$$effect.pre"
+    .EffectTracking => "$$effect.tracking"
+    .EffectRoot => "$$effect.root"
+    .EffectPending => "$$effect.pending"
+    .Inspect => "$$inspect"
+    .InspectWith => "$$inspect().with"
+    .InspectTrace => "$$inspect.trace"
+    .Host => "$$host"
+  }
+}
+
+pub fn Rune.creates_state(rune: Rune) -> bool { rune.is_state() || rune.is_derived() }
+
+pub fn Rune.is_state(rune: Rune) -> bool { rune is .State | .StateRaw | .StateDeep }
+
+pub fn Rune.is_derived(rune: Rune) -> bool { rune is .Derived | .DerivedDeep | .DerivedBy }
+
+priv const RESERVED: [str; 48] = [
+  "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum",
+  "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
+  "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true",
+  "try", "typeof", "var", "void", "while", "with", "yield",
+]
+
+pub fn is_reserved(name: [u8]) -> bool { std.slice.any(RESERVED) { word => name.eq(word) } }

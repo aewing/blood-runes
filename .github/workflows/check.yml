@@ -37,6 +37,8 @@ jobs:
           # --known is how many differences are left for now. More than that fails, and it only goes down.
           - name: template
             run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --outline --known 246
+          - name: scopes
+            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes --javascript --known 22
           - name: printer
             run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
           - name: css
@@ -52,5 +54,5 @@ jobs:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: mkdir -p out && blood build runes.cli -o out/runes
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
       - run: ${{ matrix.run }}
