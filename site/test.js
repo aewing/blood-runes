@@ -94,9 +94,9 @@ test('nothing moves while a page loads', async () => {
 
 test('axe finds no problem with accessibility', async () => {
 	const looks = [
-		{ colorScheme: 'light', viewport: { width: 1360, height: 900 } },
-		{ colorScheme: 'dark', viewport: { width: 1360, height: 900 } },
-		{ colorScheme: 'light', viewport: { width: 390, height: 844 } }
+		{ viewport: { width: 1360, height: 900 } },
+		{ viewport: { width: 900, height: 900 } },
+		{ viewport: { width: 390, height: 844 } }
 	];
 	const found = await Promise.all(
 		looks.map(async (look) => {
@@ -107,7 +107,7 @@ test('axe finds no problem with accessibility', async () => {
 				assert.equal(await other.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${path} is wider than the window`);
 				await other.evaluate(axe.source);
 				const { violations } = await other.evaluate(() => window.axe.run());
-				for (const { id, nodes } of violations) all.push(`${look.colorScheme} ${look.viewport.width} /${path}: ${id} ${nodes[0].target}`);
+				for (const { id, nodes } of violations) all.push(`${look.viewport.width} /${path}: ${id} ${nodes[0].target}`);
 			}
 			await other.close();
 			return all;
@@ -202,6 +202,42 @@ test('the components in Blood run next to their source', async () => {
 	assert.deepEqual(problems, []);
 });
 
+test('the race ends with the measured times', async () => {
+	const { results } = JSON.parse(await readFile(new URL('../bench/results.json', import.meta.url), 'utf8'));
+	await page.goto(start, { waitUntil: 'networkidle' });
+	const times = page.locator('#race b');
+	for (const [tab, key] of [['native', 'folder'], ['browser', 'client']]) {
+		const { svelte, runes } = results[key];
+		await page.getByRole('tab', { name: tab }).click();
+		assert.notEqual(await times.last().innerText(), `${(svelte.median / 1000).toFixed(2)} s`);
+		await page.locator('#race .svelte b', { hasText: `${(svelte.median / 1000).toFixed(2)} s` }).waitFor();
+		assert.equal(await times.first().innerText(), `${(runes.median / 1000).toFixed(2)} s`);
+		await page.locator('#speed .stamp', { hasText: `${(svelte.median / runes.median).toFixed(1)}×` }).waitFor();
+	}
+});
+
+test('the front page runs a component in Blood', async () => {
+	await page.goto(start, { waitUntil: 'networkidle' });
+	const numbers = page.locator('.running');
+	assert.equal(await numbers.locator('input').count(), 0);
+	await numbers.scrollIntoViewIfNeeded();
+	await numbers.getByLabel('200000 numbers').fill('1000000');
+	await numbers.getByText('1000000 numbers').waitFor();
+	assert.equal(await numbers.locator('.bars i').count(), 40);
+	assert.deepEqual(problems, []);
+});
+
+test('without motion, everything is there at once', async () => {
+	const calm = await browser.newPage({ reducedMotion: 'reduce' });
+	await calm.goto(start, { waitUntil: 'networkidle' });
+	assert.equal(await calm.locator('canvas.there').count(), 0);
+	assert.equal(await calm.locator('.stone img').isVisible(), true);
+	const before = await calm.locator('#race b').allInnerTexts();
+	await calm.getByRole('button', { name: 'replay' }).click();
+	assert.deepEqual(await calm.locator('#race b').allInnerTexts(), before);
+	await calm.close();
+});
+
 test('the example runs', async () => {
 	await page.goto(start, { waitUntil: 'networkidle' });
 	await page.getByLabel('Rune', { exact: true }).fill('law');
@@ -235,7 +271,7 @@ test('the playground compiles and runs what is typed', async () => {
 	await button.click();
 	await page.getByRole('button', { name: 'n is 2' }).waitFor();
 	assert.equal(await page.getByRole('button', { name: 'n is 2' }).evaluate((node) => getComputedStyle(node).color), 'rgb(1, 2, 3)');
-	await page.getByRole('tab', { name: 'Server' }).click();
+	await page.getByRole('tab', { name: 'Server JS' }).click();
 	await page.getByText('$$renderer.push').first().waitFor();
 	await page.locator('.panel pre span[class^=mtk]').first().waitFor();
 	await page.getByRole('tab', { name: 'CSS' }).press('ArrowLeft');
@@ -290,7 +326,7 @@ test('the editor has the colours of every language', async () => {
 			},
 			[line, word]
 		);
-	const [keyword, name, string] = ['rgb(160, 17, 31)', 'rgb(98, 44, 188)', 'rgb(3, 37, 99)'];
+	const [keyword, name, string] = ['rgb(255, 66, 88)', 'rgb(255, 255, 255)', 'rgb(216, 180, 106)'];
 	await write(
 		[
 			'<script lang="ts">',

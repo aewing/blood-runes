@@ -1,100 +1,81 @@
 <script>
-	/** @type {{ rows: { label: string, svelte: number, runes: number }[] }} */
+	/** @type {{ rows: { label: string, svelte: number, runes: number, show: (value: number) => string }[] }} */
 	let { rows } = $props();
-	const most = $derived(Math.max(...rows.flatMap((row) => [row.svelte, row.runes])));
-	const names = { svelte: 'Svelte’s compiler', runes: 'Blood Runes' };
-	const shown = (/** @type {number} */ time) => `${Math.round(time).toLocaleString('en')} ms`;
 </script>
 
-<figure>
-	<figcaption>
-		{#each Object.entries(names) as [name, label] (name)}<span><i class={name}></i>{label}</span>{/each}
-	</figcaption>
-	<dl>
-		{#each rows as row (row.label)}
-			<dt>{row.label} <b>{(row.svelte / row.runes).toFixed(1)}× as fast</b></dt>
-			{#each Object.entries(names) as [name, label] (name)}
-				<dd title="{label}: {shown(row[name])}">
-					<span class="track"><i class={name} style:width="{(row[name] / most) * 100}%"></i></span>
-					<span class="value"><span class="hidden">{label}: </span>{shown(row[name])}</span>
-				</dd>
-			{/each}
+<table>
+	<thead>
+		<tr><th>also</th><th class="wide"><span class="runes">Blood Runes</span><span>Svelte (100%)</span></th><th class="number"><span class="hidden">Improvement</span></th><th class="number">Runes</th><th class="number">Svelte</th></tr>
+	</thead>
+	<tbody>
+		{#each rows as { label, svelte, runes, show } (label)}
+			<tr>
+				<td>{label}</td>
+				<td class="wide"><div><i style:width="{(runes / svelte) * 100}%"></i></div></td>
+				<td class="number times">{(svelte / runes).toFixed(1)}×</td>
+				<td class="number">{show(runes)}</td>
+				<td class="number soft">{show(svelte)}</td>
+			</tr>
 		{/each}
-	</dl>
-</figure>
+	</tbody>
+</table>
 
 <style>
-	figure,
-	dl,
-	dd {
-		margin: 0;
-	}
-
-	figcaption {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.25rem 1.5rem;
-		color: var(--ink-soft);
-	}
-
-	figcaption span {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-
-	figcaption i {
-		width: 0.75rem;
-		height: 0.75rem;
-	}
-
-	dt {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 1rem;
-		margin: 1.5rem 0 0.25rem;
-	}
-
-	dt b {
-		font: 600 1.5rem / 1 var(--display);
-		font-variant-numeric: lining-nums;
-		color: var(--blood);
+	th,
+	td {
+		border: 0;
+		padding: 0.45rem 0 0.45rem 2ch;
+		vertical-align: middle;
 		white-space: nowrap;
 	}
 
-	dd {
-		display: grid;
-		grid-template-columns: 1fr 5rem;
-		align-items: center;
-		gap: 0.75rem;
-		height: 1.5rem;
+	:is(th, td):first-child {
+		padding-left: 0;
 	}
 
-	.track i {
-		display: block;
-		height: 1.125rem;
-		border-radius: 0 3px 3px 0;
+	th {
+		font-weight: 400;
+		color: var(--ink-soft);
 	}
 
-	i.svelte {
-		background: var(--bar-stone);
+	.wide {
+		width: 45%;
 	}
 
-	i.runes {
-		background: var(--bar-blood);
+	th.wide span:last-child {
+		float: right;
 	}
 
-	.value {
-		font-variant-numeric: tabular-nums;
+	.runes,
+	.times {
+		color: var(--blood);
+	}
+
+	.number {
 		text-align: right;
 	}
 
-	.hidden {
-		position: absolute;
-		clip-path: inset(50%);
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
+	.soft {
+		color: var(--ink-soft);
+	}
+
+	div {
+		background: var(--hatch);
+	}
+
+	i {
+		display: block;
+		height: 1rem;
+		background: var(--print);
+	}
+
+	@media (max-width: 48rem) {
+		.wide {
+			display: none;
+		}
+
+		:is(th, td) {
+			white-space: normal;
+		}
 	}
 </style>

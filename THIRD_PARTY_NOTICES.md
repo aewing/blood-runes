@@ -408,3 +408,7 @@ The character tables in `pkg/js` and `pkg/template` are derived from the Unicode
 > not be used in advertising or otherwise to promote the sale, use or other
 > dealings in these Data Files or Software without prior written
 > authorization of the copyright holder.
+
+## OpenMono
+
+Only the website uses it. The fonts in `site/src/lib/fonts` are from [the website of Blood](https://github.com/anomalyco/blood/tree/HEAD/site), under the SIL Open Font License 1.1. Its text is [next to them](site/src/lib/fonts/OpenMono-OFL.txt).

@@ -11,9 +11,9 @@
 <p class={feels}>That is {feels}.</p>
 
 <style>
-	input { display: block; width: 100%; accent-color: #a81a04 }
+	input { display: block; width: 100%; accent-color: #e8304a }
 	p { padding: 1rem; color: white }
 	.cold { background: #2b5a8c }
 	.mild { background: #4c6b2f }
-	.hot { background: #a81a04 }
+	.hot { background: #b3172d }
 </style>

@@ -15,7 +15,7 @@ export const groups = [
 	{
 		title: 'Evaluating it',
 		pages: [
-			{ slug: 'questions', title: 'Questions', description: 'Will it make your build faster? Can you trust a compiler written by AI? How does it compare with the Rust ports? Answers here.' },
+			{ slug: 'questions', title: 'Questions', description: 'Will it make your build faster? Does it work for real apps and libraries? How does it compare with the Rust ports? Answers here.' },
 			{ slug: 'benchmarks', title: 'Benchmarks', description: "Blood Runes and Svelte's compiler timed on 1,213 published components and on a whole Vite build, with steps to repeat it." },
 			{ slug: 'checks', title: 'How it is tested', description: "How we compare Blood Runes with Svelte's own compiler: code, source maps, CSS, warnings, errors and Svelte's own tests." },
 			{ slug: 'differences', title: 'Differences from Svelte', description: 'Blood Runes generates the same output as Svelte 5.63.0, byte for byte. This page lists the few exceptions and the reasons.' }

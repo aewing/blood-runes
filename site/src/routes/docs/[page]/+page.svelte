@@ -5,7 +5,6 @@
 	import Results from '#lib/Results.svelte';
 	import { copy_buttons } from '#lib/copy.js';
 	import { Current } from '#lib/current.svelte.js';
-	import Stone from '#lib/Stone.svelte';
 	import { groups, pages, repository } from '#lib/pages.js';
 
 	let { data } = $props();
@@ -39,7 +38,6 @@
 	<div class="title band">
 		<h1>{@html data.heading}</h1>
 		<p>{@html data.lead}</p>
-		<div class="stone"><Stone /></div>
 	</div>
 
 	<div class="docs band">
@@ -75,45 +73,22 @@
 
 <style>
 	.title {
-		position: relative;
-		overflow: hidden;
-		padding-block: 3rem;
-		color: #fff;
-		background: var(--field);
+		padding-block: 2.5rem 0.5rem;
 	}
 
 	h1 {
-		position: relative;
-		z-index: 1;
-		font-size: clamp(2.5rem, 5vw, 3.5rem);
+		font-size: clamp(1.75rem, 1.3rem + 2vw, 2.625rem);
 	}
 
 	.title p {
-		position: relative;
-		z-index: 1;
-		max-width: 44rem;
+		max-width: 46rem;
 		margin: 1rem 0 0;
-		font-size: 1.125rem;
-	}
-
-	.title :global(a) {
-		color: inherit;
-	}
-
-	.title :global(:focus-visible) {
-		outline-color: #fff;
-	}
-
-	.stone {
-		position: absolute;
-		top: -4rem;
-		left: calc(50% + 17rem);
-		width: 30rem;
+		color: var(--ink-soft);
 	}
 
 	.docs {
 		display: grid;
-		grid-template-columns: 12.5rem minmax(0, 44rem) 11rem;
+		grid-template-columns: 14rem minmax(0, 46rem) 12rem;
 		justify-content: space-between;
 		gap: 2rem;
 		padding-top: 3rem;
@@ -136,8 +111,10 @@
 	}
 
 	nav p {
-		margin: 0 0 0.375rem;
-		font-weight: 600;
+		margin: 0 0 0.5rem;
+		font: 500 1.1em var(--display);
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
 	}
 
 	nav ul {
@@ -160,7 +137,6 @@
 
 	nav a[aria-current] {
 		color: var(--blood);
-		font-weight: 600;
 	}
 
 	nav :focus-visible {
@@ -169,7 +145,7 @@
 
 	.here,
 	nav .sections {
-		font-size: 0.9375rem;
+		font-size: 0.875rem;
 		line-height: 1.35;
 	}
 
@@ -185,12 +161,12 @@
 		}
 
 		h2 {
-			font-size: 2rem;
+			font-size: 1.4em;
 			margin: 3rem 0 0.75rem;
 		}
 
 		h3 {
-			font-size: 1.5rem;
+			font-size: 1.15em;
 			margin: 2.25rem 0 0.5rem;
 		}
 
@@ -222,14 +198,16 @@
 		}
 
 		:not(pre) > code {
-			background: var(--sunk);
-			border-radius: 3px;
-			padding: 0.1em 0.35em;
+			color: #fff;
+			background: #211f1d;
+			padding: 0.05em 0.4ch;
 			white-space: nowrap;
 		}
 
 		:is(h2, h3) code {
-			font-size: 0.8em;
+			background: none;
+			padding: 0;
+			text-transform: none;
 		}
 
 		.table {
@@ -239,7 +217,7 @@
 
 		th {
 			color: var(--ink-soft);
-			font-size: 0.9375rem;
+			font-weight: 400;
 		}
 
 		td:first-child {
@@ -256,9 +234,8 @@
 
 	.after a {
 		border: 1px solid var(--edge);
-		border-radius: 6px;
-		padding: 0.75rem 1.125rem;
-		font: 600 1.375rem / 1.2 var(--display);
+		padding: 0.9rem 1.2rem;
+		color: var(--ink);
 		text-decoration: none;
 	}
 
@@ -270,7 +247,7 @@
 		display: block;
 		margin-bottom: 0.25rem;
 		color: var(--ink-soft);
-		font: 400 0.9375rem 'Source Sans 3 Variable', system-ui, sans-serif;
+		font-size: 0.875em;
 	}
 
 	.next {
@@ -280,13 +257,13 @@
 
 	.edit {
 		margin: 1.5rem 0 0;
-		font-size: 0.9375rem;
+		font-size: 0.875rem;
 	}
 
 	/* The sections of the page move into the menu. */
 	@media (max-width: 75rem) {
 		.docs {
-			grid-template-columns: 12.5rem minmax(0, 44rem);
+			grid-template-columns: 13rem minmax(0, 46rem);
 			justify-content: start;
 			column-gap: 3.5rem;
 		}
@@ -299,9 +276,6 @@
 			display: block;
 		}
 
-		.stone {
-			left: 78%;
-		}
 	}
 
 	@media (max-width: 56rem) {
@@ -318,7 +292,6 @@
 		.narrow {
 			display: block;
 			border: 1px solid var(--edge);
-			border-radius: 6px;
 			background: var(--raised);
 		}
 
@@ -336,13 +309,7 @@
 			padding-block: 0.375rem;
 		}
 
-		.title {
-			padding-block: 2rem;
-		}
 
-		.stone {
-			display: none;
-		}
 	}
 
 	@media (max-width: 40rem) {

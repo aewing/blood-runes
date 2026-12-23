@@ -4,18 +4,19 @@ import legacy from '#lib/examples/legacy.svelte?raw';
 import snippet from '#lib/examples/snippet.svelte?raw';
 import temperature from '#lib/examples/temperature.svelte?raw';
 import wait from '#lib/examples/await.svelte?raw';
+import numbers from '../../../docs/examples/Numbers.svelte?raw';
 import { copyable, highlight } from '#lib/highlight.server.js';
 import { peerDependencies } from '../../../npm/package.json';
 import benchmark from '../../../bench/results.json';
 
-const config = `// vite.config.js
-import { sveltekit } from '@sveltejs/kit/vite';
+const config = (plugin, from) => copyable(`// vite.config.js
+import { ${plugin} } from '${from}';
 import * as compiler from 'blood-runes';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-	plugins: [sveltekit({ compiler })]
-});`;
+	plugins: [${plugin}({ compiler })]
+});`, 'js');
 
 const example = first_example.trim();
 
@@ -29,7 +30,8 @@ export function load() {
 		// the text field over it takes the focus
 		first: { source: highlight(example, 'svelte').replace(' tabindex="0"', ''), js: highlight(js.code, 'js'), server: highlight(compiled('server').js.code, 'js'), css: highlight(css.code, 'css') },
 		install: copyable(`npm install -D blood-runes svelte@${peerDependencies.svelte}`, 'bash'),
-		config: copyable(config, 'js'),
+		configs: { sveltekit: config('sveltekit', '@sveltejs/kit/vite'), vite: config('svelte', '@sveltejs/vite-plugin-svelte') },
+		numbers: highlight(numbers.trim(), 'svelte').replace(' tabindex="0"', ''),
 		version: peerDependencies.svelte,
 		benchmark
 	};

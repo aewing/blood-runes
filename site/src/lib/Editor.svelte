@@ -1,11 +1,9 @@
 <script>
 	import { untrack } from 'svelte';
-	import { MediaQuery } from 'svelte/reactivity';
 
 	/** @type {{ value: string, label: string, coloured: string, problems?: any[], monaco?: any, onfocus?: () => void, oninput?: () => void }} */
 	let { value = $bindable(), label, coloured, problems = [], monaco = $bindable(), onfocus, oninput } = $props();
 
-	const dark = new MediaQuery('prefers-color-scheme: dark');
 	/** @type {HTMLTextAreaElement | undefined} */
 	let field = $state();
 	/** @type {HTMLElement | undefined} */
@@ -49,13 +47,13 @@
 			const editor = monaco.editor.create(node, {
 				value,
 				language: 'svelte',
-				theme: dark.current ? 'stone-dark' : 'stone-light',
+				theme: 'blood',
 				ariaLabel: label,
 				tabFocusMode: !typing,
 				automaticLayout: true,
 				fixedOverflowWidgets: true,
-				fontFamily: "'Source Code Pro Variable', ui-monospace, monospace",
-				fontSize: 14.5,
+				fontFamily: "'OpenMono', ui-monospace, monospace",
+				fontSize: 14,
 				lineHeight: 23,
 				lineNumbersMinChars: 3,
 				minimap: { enabled: false },
@@ -100,10 +98,6 @@
 		view.pushUndoStop();
 		view.setPosition({ lineNumber: 1, column: 1 });
 		view.setScrollTop(0);
-	});
-
-	$effect(() => {
-		monaco?.editor.setTheme(dark.current ? 'stone-dark' : 'stone-light');
 	});
 
 	/** What the compiler says, underlined where it says it. Its columns start at 0. */
@@ -176,7 +170,7 @@
 		margin: 0;
 		border: 0;
 		padding: 16px 1rem 16px 52px;
-		font: 14.5px / 23px var(--code);
+		font: 14px / 23px var(--code);
 		tab-size: 2;
 		white-space: pre;
 	}

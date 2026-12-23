@@ -48,8 +48,6 @@
 
 	.times {
 		color: var(--blood);
-		font: 600 1.5rem / 1.2 var(--display);
-		font-variant-numeric: lining-nums;
 	}
 
 	small {

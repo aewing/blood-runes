@@ -31,6 +31,6 @@
 		border: 0;
 		border-radius: 50%;
 		color: white;
-		background: radial-gradient(circle at 35% 25%, #d8472b, #a81a04 60%);
+		background: radial-gradient(circle at 35% 25%, #e8304a, #9c1629 65%);
 	}
 </style>
