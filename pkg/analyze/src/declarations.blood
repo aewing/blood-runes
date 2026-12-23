@@ -293,7 +293,11 @@ priv fn validate_assignment(mut a: Analysis, node: Ref, target: u32, s: State) f
     if a.props_id != NONE && binding.node == a.props_id {
       fail runes.diagnostics.errors.constant_assignment(span.start, span.end, "$$props.id()")
     }
-    if binding.kind == .Each && !a.legacy.active { fail runes.diagnostics.errors.each_item_invalid_assignment(span.start, span.end) }
+    if binding.kind == .Each {
+      if !a.legacy.active { fail runes.diagnostics.errors.each_item_invalid_assignment(span.start, span.end) }
+      if a.legacy.item_assignment is .None { a.legacy.item_assignment = node }
+      return
+    }
     if binding.kind == .Snippet { fail runes.diagnostics.errors.snippet_parameter_assignment(span.start, span.end) }
   }
   if !(argument.kind is .Member | .Index) || a.js(argument.a).kind != .This { return }

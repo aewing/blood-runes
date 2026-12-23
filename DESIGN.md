@@ -222,7 +222,7 @@ The official compiler rejects options it doesn't know, and editor tools built on
 
 ## Legacy mode
 
-Status: a design that waits for approval. Until its last step lands, the compiler has runes mode only, as [above](#options-and-modes).
+Status: approved, and being built. Until its last step lands, the compiler has runes mode only, as [above](#options-and-modes).
 
 Svelte 5 still compiles the syntax of Svelte 4: `export let`, `$:`, `$$props`, and variables that are state because the template uses them. An app needs this even if its own code has none of it, because it compiles the components of its npm libraries too. carbon-components-svelte (407 components), svelte-ux (106), svelte-motion (41) and lucide-svelte (1,687) are legacy in every file.
 

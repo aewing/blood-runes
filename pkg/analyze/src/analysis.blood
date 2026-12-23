@@ -67,7 +67,6 @@ pub struct Analysis {
   /// The class that scopes the style also has to stay when only a snippet is used.
   pub css_has_global: bool = false
   pub style: Option<runes.css.Analysis> = .None
-  /// Only for `Options.migrate`.
   pub legacy: Legacy = Legacy {}
   /// The first `on:` directive.
   priv event_directive: u32 = 0

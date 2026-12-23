@@ -82,12 +82,14 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
-      "analysis" | "analysis-dev" | "analysis-renderer" | "analysis-element" => {
+      "analysis" | "analysis-dev" | "analysis-renderer" | "analysis-element"
+        | "analysis-legacy" | "analysis-legacy-dev" | "analysis-legacy-renderer" | "analysis-legacy-element" => {
         let options = runes.analyze.Options {
           filename: .Some(path.clone()),
-          dev: phase == "analysis-dev",
-          custom_element: phase == "analysis-element",
-          custom_renderer: if phase == "analysis-renderer" { .Module("renderer") } else { .Default },
+          runes: if phase.contains("-legacy") { .None } else { .Some(true) },
+          dev: phase.ends_with("-dev"),
+          custom_element: phase.ends_with("-element"),
+          custom_renderer: if phase.ends_with("-renderer") { .Module("renderer") } else { .Default },
           experimental_async: true,
         }
         let result = try { "${index}\n${analysis(source, move options, false)?}" } catch {
@@ -262,6 +264,7 @@ priv fn compile(source: [u8], path: str, phase: str) -> runes.print.Printed fail
   let several = phase.ends_with("-options")
   let options = runes.analyze.Options {
     filename: .Some(path.clone()),
+    runes: if phase.contains("-legacy") { .None } else { .Some(true) },
     dev: phase.ends_with("-dev"),
     server: phase.starts_with("server"),
     custom_element: phase.ends_with("-element"),

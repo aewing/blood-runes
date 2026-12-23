@@ -42,6 +42,7 @@ pub fn Request.analysis(r: Request) -> runes.analyze.Options {
     name: r.name.clone(),
     dev: r.dev,
     typescript: r.typescript,
+    runes: .Some(true),
     server: r.generate == "server",
     custom_element: r.custom_element,
     inject_css: r.inject_css,

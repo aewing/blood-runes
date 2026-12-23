@@ -255,7 +255,7 @@ priv fn visit_text(mut a: Analysis, id: u32, before: [u32], s: State) fails { ru
 priv fn visit_const(mut a: Analysis, id: u32, declaration: u32, s: State) fails { runes.diagnostics.Diagnostic } {
   check_opening(a, id, '@')?
   let node = a.component.node(id)
-  a.warn(.Template(id), runes.diagnostics.warnings.const_tag_deprecated(node.start, node.end))
+  if !a.legacy.active { a.warn(.Template(id), runes.diagnostics.warnings.const_tag_deprecated(node.start, node.end)) }
   let around = if in_fragment(a, id) { container(a, id) } else { NONE }
   let valid = around != NONE && match a.data(around) {
     .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .SnippetBlock(_) | .KeyBlock { .. } => true
@@ -415,7 +415,7 @@ priv fn visit_each(mut a: Analysis, id: u32, block: runes.template.EachBlock, s:
   visit_fragment(mut a, block.body, s)?
   visit_js(mut a, block.key, s)?
   visit_fragment(mut a, block.fallback, s)?
-  if a.legacy.active { mark_list_as_state(mut a, block.pattern, inner.expression, s.scope) }
+  if a.legacy.active { find_list_sources(mut a, id, block.pattern, inner.expression, s.scope) }
   mark_dynamic(mut a, .Template(id))
 }
 

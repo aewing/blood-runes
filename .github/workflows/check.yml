@@ -56,6 +56,8 @@ jobs:
             run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer
           - name: analysis of custom elements
             run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element
+          - name: analysis in legacy mode
+            run: for phase in analysis-legacy analysis-legacy-dev analysis-legacy-renderer analysis-legacy-element; do node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done
           - name: analysis of modules
             run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module
           - name: accessibility
