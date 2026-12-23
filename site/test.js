@@ -206,9 +206,9 @@ test('the example runs', async () => {
 	await page.goto(start, { waitUntil: 'networkidle' });
 	await page.getByLabel('Rune', { exact: true }).fill('law');
 	await page.getByRole('button', { name: 'Carve' }).click();
-	await page.getByText('4 runes').waitFor();
+	await page.getByText('Runes: 4').waitFor();
 	await page.getByRole('button', { name: 'chaos' }).click();
-	await page.getByText('3 runes').waitFor();
+	await page.getByText('Runes: 3').waitFor();
 });
 
 /** Waits for Monaco, which loads when the pointer gets there. */
@@ -253,6 +253,29 @@ test('the playground compiles and runs what is typed', async () => {
 	await page.getByRole('button', { name: '2 doubled is 4' }).waitFor();
 	await write('<script lang="blood">\n\tlet n: i64 = $state(1)\n</script>\n<button onclick={() => n += 1}>{n}</button>');
 	await page.getByText('Blood components can’t run in this playground').waitFor();
+	assert.deepEqual(problems, []);
+});
+
+test('every example runs, and changes can be undone', async () => {
+	await page.goto(start, { waitUntil: 'networkidle' });
+	const choice = page.getByLabel('Example', { exact: true });
+	const shows = { 'Derived values': '37 °C is 98.6 °F', Snippets: 'chaos level 35', Await: 'Rolling…', 'Svelte 4 syntax': '0 doubled is 0', 'State and lists': 'Runes: 3' };
+	assert.deepEqual((await choice.locator('option').allInnerTexts()).sort(), Object.keys(shows).sort());
+	for (const [name, text] of Object.entries(shows)) {
+		await choice.selectOption(name);
+		await page.locator('.stage', { hasText: text }).waitFor();
+		assert.equal(await page.locator('.error').count(), 0, name);
+	}
+	// the colours come even if nobody went to the editor
+	await page.locator('.monaco-editor .view-lines span[class^=mtk]').first().waitFor();
+	const undo = page.getByRole('button', { name: 'Undo', exact: true });
+	assert.equal(await undo.count(), 0);
+	await write('<p>something else</p>');
+	await page.locator('.stage', { hasText: 'something else' }).waitFor();
+	await undo.click();
+	await page.locator('.stage', { hasText: 'Runes: 3' }).waitFor();
+	await page.locator('.view-lines', { hasText: 'function' }).waitFor();
+	assert.equal(await undo.count(), 0);
 	assert.deepEqual(problems, []);
 });
 

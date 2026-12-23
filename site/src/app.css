@@ -157,7 +157,7 @@ th {
 }
 
 /* What a component in the playground doesn't style itself. It has to win against this. */
-:where(.stage) :where(button, input:not([type])) {
+:where(.stage) :where(button, input:not([type='range'], [type='checkbox'], [type='radio'])) {
 	font: inherit;
 	color: inherit;
 	background: none;

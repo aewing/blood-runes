@@ -20,7 +20,7 @@
 
 	let asked = false;
 	/** Loads Monaco. It is most of a megabyte, so only for those who go to the editor. */
-	function prepare() {
+	export function prepare() {
 		// Monaco is not made for touch screens. A plain field works there, and wherever Monaco can't be loaded
 		if (asked || matchMedia('(pointer: coarse)').matches) return;
 		asked = true;
@@ -64,7 +64,7 @@
 				renderLineHighlight: 'line',
 				renderLineHighlightOnlyWhenFocus: true,
 				scrollBeyondLastLine: false,
-				scrollbar: { alwaysConsumeMouseWheel: false },
+				scrollbar: { alwaysConsumeMouseWheel: false, verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
 				stickyScroll: { enabled: false },
 				tabSize: 2,
 				insertSpaces: false,
@@ -73,6 +73,7 @@
 			});
 			document.fonts.ready.then(() => monaco.editor.remeasureFonts());
 			editor.onDidChangeModelContent(() => {
+				if (editor.getValue() === value) return;
 				value = editor.getValue();
 				changed();
 			});
@@ -91,6 +92,15 @@
 			};
 		});
 	}
+
+	/** Another text from outside, which can be undone like something that was typed. */
+	$effect(() => {
+		if (!view || view.getValue() === value) return;
+		view.executeEdits('example', [{ range: view.getModel().getFullModelRange(), text: value }]);
+		view.pushUndoStop();
+		view.setPosition({ lineNumber: 1, column: 1 });
+		view.setScrollTop(0);
+	});
 
 	$effect(() => {
 		monaco?.editor.setTheme(dark.current ? 'stone-dark' : 'stone-light');
