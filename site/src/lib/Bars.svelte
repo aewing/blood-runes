@@ -49,12 +49,18 @@
 	}
 
 	dt {
-		margin-top: 1.25rem;
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 1rem;
+		margin: 1.5rem 0 0.25rem;
 	}
 
 	dt b {
-		font-weight: 600;
-		float: right;
+		font: 600 1.5rem / 1 var(--display);
+		font-variant-numeric: lining-nums;
+		color: var(--blood);
+		white-space: nowrap;
 	}
 
 	dd {
@@ -62,17 +68,17 @@
 		grid-template-columns: 1fr 5rem;
 		align-items: center;
 		gap: 0.75rem;
-		height: 1.375rem;
+		height: 1.5rem;
 	}
 
 	.track i {
 		display: block;
-		height: 0.875rem;
-		border-radius: 0 4px 4px 0;
+		height: 1.125rem;
+		border-radius: 0 3px 3px 0;
 	}
 
 	i.svelte {
-		background: var(--stone);
+		background: var(--bar-stone);
 	}
 
 	i.runes {

@@ -73,6 +73,24 @@ test('every page says what it is', async () => {
 	assert.equal((await page.request.get(`${start}touch-icon.png`)).status(), 200);
 });
 
+test('an unknown address gets a page that helps', async () => {
+	const other = await browser.newPage();
+	await other.goto(`${start}404.html`);
+	await other.getByRole('heading', { level: 1, name: 'This page doesn’t exist' }).waitFor();
+	assert.equal(await other.title(), 'Page not found · Blood Runes');
+	await other.close();
+});
+
+test('nothing moves while a page loads', async () => {
+	for (const path of ['', 'docs/getting-started/']) {
+		const other = await browser.newPage();
+		await other.goto(start + path, { waitUntil: 'networkidle' });
+		const moved = await other.evaluate(() => new Promise((done) => new PerformanceObserver((list) => done(list.getEntries().reduce((sum, { value }) => sum + value, 0))).observe({ type: 'layout-shift', buffered: true }) ?? setTimeout(() => done(0), 300)));
+		assert.ok(moved < 0.05, `${path}: ${moved}`);
+		await other.close();
+	}
+});
+
 test('code can be copied, and a phone gets a menu that opens', async () => {
 	const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, permissions: ['clipboard-read', 'clipboard-write'] });
 	await phone.goto(`${start}docs/getting-started/`, { waitUntil: 'networkidle' });

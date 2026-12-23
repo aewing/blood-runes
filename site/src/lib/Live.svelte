@@ -50,6 +50,13 @@
 		input[type='range'],
 		input[type='checkbox'] {
 			accent-color: var(--blood);
+			height: 1.5rem;
+		}
+
+		input[type='checkbox'] {
+			flex: none;
+			width: 1.5rem;
+			margin: 0;
 		}
 
 		.bars {

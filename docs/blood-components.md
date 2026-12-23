@@ -44,7 +44,7 @@ About 3.5 kB of the Blood version is JavaScript that all Blood components share.
 
 This is the time in milliseconds from an event until the page has changed, before the browser draws it:
 
-| | JavaScript | Blood |
+| Measured | JavaScript | Blood |
 |---|---:|---:|
 | Click on the counter | 0.006 | 0.010 |
 | Create the counter | 0.10 | 0.17 |

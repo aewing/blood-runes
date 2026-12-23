@@ -21,9 +21,9 @@
 <p>
 	Each time is the median, with the fastest and slowest run below it.
 </p>
-<div class="table">
+<div class="table" role="region" aria-label="Results" tabindex="0">
 	<table>
-		<thead><tr><th></th><th>Svelte</th><th>Blood Runes</th><th>Improvement</th></tr></thead>
+		<thead><tr><th>What we timed</th><th>Svelte</th><th>Blood Runes</th><th>Improvement</th></tr></thead>
 		<tbody>
 			{#each Object.entries(rows) as [key, [label, unit]] (key)}
 				{@const { svelte, runes } = all[key]}

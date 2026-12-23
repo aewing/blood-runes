@@ -1,15 +1,19 @@
-/* The colours come from the rune: three greys of stone, the light on its edge, and blood. */
+/* White or night, the greys of the stone, and one red. The red field at the top is the same in both. */
 :root {
-	--ground: #eef0f3;
+	--ground: #ffffff;
 	--raised: #ffffff;
-	--sunk: #e2e5ea;
-	--edge: #c6cad3;
-	--ink: #25272c;
-	--ink-soft: #555a66;
+	--sunk: #f2f1f4;
+	--edge: #dbd9e0;
+	--ink: #1d1b20;
+	--ink-soft: #5c5966;
 	--blood: #a81a04;
 	--ember: #b85300;
 	--stone: #7b7f8c;
+	--bar-stone: #a9acb8;
 	--bar-blood: #b0200a;
+	--field: #a01803;
+	--slab: #1d1b20;
+	--shadow: 0 1.5rem 3rem -1rem rgb(29 27 32 / 0.28);
 	--code: 'Source Code Pro Variable', ui-monospace, monospace;
 	--display: 'Grenze', Georgia, serif;
 	color: var(--ink);
@@ -20,16 +24,20 @@
 
 @media (prefers-color-scheme: dark) {
 	:root {
-		--ground: #1c1e22;
-		--raised: #26292e;
-		--sunk: #15171a;
-		--edge: #3f434b;
-		--ink: #e6e8ed;
-		--ink-soft: #a7acb8;
+		--ground: #131215;
+		--raised: #1c1a1f;
+		--sunk: #242228;
+		--edge: #38353e;
+		--ink: #ebe9ef;
+		--ink-soft: #aaa6b4;
 		--blood: #ff7658;
 		--ember: #f09a4a;
 		--stone: #7d818e;
+		--bar-stone: #6c6f7c;
 		--bar-blood: #e0452b;
+		--field: #8a1402;
+		--slab: #211f25;
+		--shadow: 0 1.5rem 3rem -1rem rgb(0 0 0 / 0.7);
 	}
 	.shiki,
 	.shiki span {
@@ -45,6 +53,11 @@
 
 body {
 	margin: 0;
+}
+
+/* Colour runs from edge to edge, and what is on it is in the middle. */
+.band {
+	padding-inline: max(1.5rem, (100% - 73rem) / 2);
 }
 
 h1,
@@ -111,7 +124,8 @@ th {
 .code .shiki {
 	background: var(--raised) !important;
 	border: 1px solid var(--edge);
-	padding: 1rem;
+	border-radius: 6px;
+	padding: 1rem 1.125rem;
 	overflow-x: auto;
 	line-height: 1.55;
 }
@@ -125,6 +139,7 @@ th {
 	color: var(--ink-soft);
 	background: var(--raised);
 	border: 1px solid var(--edge);
+	border-radius: 3px;
 	padding: 0.125rem 0.625rem;
 	cursor: pointer;
 }
