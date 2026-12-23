@@ -3,7 +3,7 @@
 	import Editor from './Editor.svelte';
 	import Example from './Example.svelte';
 
-	/** @type {{ example: string, first: Record<'js' | 'server' | 'css', string> }} */
+	/** @type {{ example: string, first: Record<'source' | 'js' | 'server' | 'css', string> }} */
 	let { example, first } = $props();
 
 	const tabs = { result: 'Result', js: 'Browser', server: 'Server', css: 'CSS' };
@@ -117,7 +117,7 @@
 <div class="playground">
 	<div class="editor">
 		<span aria-hidden="true">App.svelte</span>
-		<Editor label="App.svelte" bind:value={source} bind:monaco problems={result?.problems} onfocus={() => load().catch(() => {})} oninput={() => update().catch(() => {})} />
+		<Editor label="App.svelte" coloured={first.source} bind:value={source} bind:monaco problems={result?.problems} onfocus={() => load().catch(() => {})} oninput={() => update().catch(() => {})} />
 	</div>
 
 	<div class="output">
