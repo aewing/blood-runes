@@ -32,7 +32,8 @@ export class BloodModule {
 				return job();
 			} catch (error) {
 				this.#exports = undefined;
-				throw new InternalError(`${name} stopped unexpectedly`, { cause: error });
+				const reason = error instanceof RangeError ? 'This file is nested too deeply' : `${name} stopped unexpectedly`;
+				throw new InternalError(reason, { cause: error });
 			}
 		};
 

@@ -55,6 +55,13 @@ test('components always have runes mode', () => {
 	assert.throws(() => compile('<script>let a = 1; $: b = a;</script>', {}), { code: 'legacy_reactive_statement_invalid' });
 });
 
+test('deep nesting works, up to a point with a clear error', () => {
+	const branches = (count) => `<script>let a;</script>{#if a}x${'{:else if a}x'.repeat(count)}{/if}`;
+	assert.ok(compile(branches(500), {}).js.code);
+	assert.throws(() => compile(branches(50_000), {}), { name: 'InternalError', message: /nested too deeply/ });
+	assert.ok(compile(branches(5), {}).js.code);
+});
+
 test('memory stays flat, and a failed call does not break the next', () => {
 	const blood = new BloodModule(readFileSync(new URL('../dist/runes.wasm', import.meta.url)));
 	const run = () => blood.call('runes_compile', [counter.repeat(1) + '<p>hello</p>'.repeat(500), '{"generate":"client"}']);

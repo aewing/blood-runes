@@ -26,5 +26,8 @@
 	"scripts": {
 		"build": "../tools/build-wasm.sh",
 		"test": "node --test test/*.test.js"
+	},
+	"dependencies": {
+		"@types/estree": "^1.0.6"
 	}
 }

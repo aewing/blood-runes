@@ -86,12 +86,35 @@ priv fn attribute_matches(x: Context, mut s: State, element: u32, name: [u8], wa
 }
 
 priv fn test_attribute(x: Context, mut s: State, wanted: Wanted, value: [u8]) -> bool {
-  if wanted.op is .Prefix | .Suffix | .Substring && has_half_pair(wanted.value) {
-    // It could match a part of a character, which can't be seen in UTF-8.
-    give_up(x, mut s, wanted.id, "Half of a surrogate pair in an attribute selector is not supported")
+  if wanted.ignore_case { return compare_text(wanted.op, runes.css.lower(value), runes.css.lower(wanted.value)) }
+  compare_text(wanted.op, value, wanted.value)
+}
+
+priv fn compare_text(op: runes.css.Op, value: [u8], expected: [u8]) -> bool {
+  if !has_half_pair(expected) { return compare(op, value, expected) }
+  // An escape can stand for half of a character, which matches a part of a whole one.
+  compare(op, split_pairs(value), split_pairs(expected))
+}
+
+/// Writes every character outside of the basic plane as the two halves that it has in UTF-16.
+priv fn split_pairs(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let at = 0u64
+  while at < text.len() {
+    let scalar = runes.js.decode(text, at)
+    if scalar.width == 4 {
+      let rest = scalar.value - 0x1_0000
+      for half in [0xd800 + (rest >> 10), 0xdc00 + (rest & 0x3ff)] {
+        out.push(0xed)
+        out.push((0x80 | half >> 6 & 0x3f).to_u8())
+        out.push((0x80 | half & 0x3f).to_u8())
+      }
+    } else {
+      out.push_bytes(text[at..at + scalar.width])
+    }
+    at += scalar.width
   }
-  if wanted.ignore_case { return compare(wanted.op, runes.css.lower(value), runes.css.lower(wanted.value)) }
-  compare(wanted.op, value, wanted.value)
+  out
 }
 
 priv fn has_half_pair(text: [u8]) -> bool {
@@ -138,8 +161,9 @@ priv fn attribute_chunks(c: runes.template.Component, value: runes.template.Valu
 /// Past this many combinations it is not worth to look further.
 priv const MAX_VALUES: u64 = 20
 
-/// Svelte has no limit in some cases, and would run out of memory at some point.
-priv const MAX_COMBINATIONS: u64 = 100_000
+/// Svelte has no limit where texts follow each other without a space, and runs out of memory at some point.
+/// With more than this, any value counts as possible.
+priv const MAX_COMBINATIONS: u64 = 1_000_000
 
 /// The values that texts and expressions can give together, cut at white space. `None` if that
 /// can't be known.
@@ -158,10 +182,7 @@ priv fn combined_values(x: Context, mut s: State, wanted: Wanted, chunks: [u32],
       }
       if !rest.is_empty() {
         if !spaced.is_empty() { possible.append_cloned(open) }
-        if open.len() * rest.len() > MAX_COMBINATIONS {
-          give_up(x, mut s, wanted.id, "An attribute this selector tests has too many possible values")
-          return .None
-        }
+        if open.len() * rest.len() > MAX_COMBINATIONS { return .None }
         let combined: Vec<Vec<u8>> = []
         for before in open {
           for value in rest {
@@ -285,14 +306,7 @@ priv fn literal_text(x: Context, mut s: State, id: u32, node: runes.js.Node) -> 
     .Null => b"null".to_vec()
     .Boolean => std.bytes.of_str(if node.has(runes.js.FLAG_TRUE) { "true" } else { "false" })
     .Number => {
-      let value = js.numbers[node.a.to_u64()]
-      if value.is_infinite() { return b"Infinity".to_vec() }
-      let text = ""
-      std.text.push_f64_shortest_compact(mut text, value)
-      if has_byte(text, 'e') {
-        give_up(x, mut s, id, "A number with an exponent in an attribute this selector tests is not supported")
-      }
-      std.bytes.of_str(text)
+      runes.js.number_text(js.numbers[node.a.to_u64()])
     }
     .BigInt => {
       // the parser has checked the digits
