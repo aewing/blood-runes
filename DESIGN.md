@@ -155,10 +155,11 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 A release has the npm package, and the `runes` command for Linux x64, Linux arm64 and macOS arm64.
 
-**The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Two things were in the way:
+**The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
 - Clang and the linker were those of the machine, and every version makes another module. They are pinned by checksum now.
 - Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `tools/wasm-ld` numbers them instead.
+- What Blood keeps from earlier builds can change the result. `tools/build-wasm.sh` always starts from nothing.
 
 `build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
 
