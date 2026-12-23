@@ -24,7 +24,12 @@
 		".": {
 			"types": "./src/index.d.ts",
 			"default": "./src/index.js"
-		}
+		},
+		"./vite": {
+			"types": "./src/vite.d.ts",
+			"default": "./src/vite.js"
+		},
+		"./component": "./src/component.js"
 	},
 	"imports": {
 		"#wasm": {
@@ -36,6 +41,8 @@
 	"files": [
 		"src",
 		"dist",
+		"blood",
+		"tools",
 		"THIRD_PARTY_NOTICES.md"
 	],
 	"engines": {
@@ -43,7 +50,7 @@
 	},
 	"scripts": {
 		"build": "../tools/build-wasm.sh",
-		"prepack": "cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
+		"prepack": "../tools/copy-bridge.sh && cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
 		"test": "node --test test/*.test.js"
 	},
 	"dependencies": {

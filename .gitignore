@@ -8,3 +8,6 @@ site/.svelte-kit/
 site/build/
 tests/app/.svelte-kit/
 tests/app/build/
+npm/blood/
+dev-*/
+tests/blood/dist/

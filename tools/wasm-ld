@@ -1,0 +1,43 @@
+#!/bin/sh
+# Links with the wasm-ld next to the Clang that `tools/build-wasm.sh` chose. Release builds optimise
+# while linking, so the linker makes the code, and an older one can't read what a newer Clang wrote.
+#
+# What it makes also depends on the names of the object files. Blood names them after a hash that has the
+# path of Clang in it, so every machine would get a module of its own. Here they are numbered instead.
+set -eu
+linker="$(dirname "$BLOOD_CC")/wasm-ld"
+here=$PWD
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+absolute() { case $1 in /*) echo "$1" ;; *) echo "$here/$1" ;; esac; }
+
+# The names are relative to the folder of the linker, so that one is new too, and paths can't be relative.
+count=$#
+previous=
+while [ "$count" -gt 0 ]; do
+	case "$previous $1" in
+		"-o "*) set -- "$@" "$(absolute "$1")" ;;
+		*' @'*)
+			number=1000
+			xargs -n 1 <"${1#@}" >"$work/files"
+			while IFS= read -r file; do
+				case $file in *.o) ;; *) echo "wasm-ld: expected only object files, and got $file" >&2; exit 1 ;; esac
+				number=$((number + 1))
+				ln -s "$(absolute "$file")" "$work/$number.o"
+				echo "$number.o"
+			done <"$work/files" >"$work/objects"
+			set -- "$@" @objects
+			;;
+		# That cache doesn't look at the names, so a build could differ from one that starts from nothing.
+		*' --thinlto-cache-dir='*) ;;
+		*) set -- "$@" "$1" ;;
+	esac
+	previous=$1
+	shift
+	count=$((count - 1))
+done
+
+# Code can be nested deeply, and the default is 64 KB. With this much, the stack of the JavaScript
+# engine runs out first.
+cd "$work"
+"$linker" "$@" -z stack-size=16777216

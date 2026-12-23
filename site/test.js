@@ -1,5 +1,6 @@
 // Opens the built site in a browser: every page and link, and the playground, which compiles in the page.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
@@ -79,6 +80,53 @@ test('the editor is only loaded for those who use it', async () => {
 	page.off('response', note);
 });
 
+test('the components in Blood run next to their source', async () => {
+	const programs = new Set();
+	const note = (response) => response.url().endsWith('.wasm') && programs.add(response.url());
+	page.on('response', note);
+	await page.goto(`${start}docs/benchmarks/`, { waitUntil: 'networkidle' });
+	assert.equal(programs.size, 0);
+	await page.goto(`${start}docs/blood-components/`, { waitUntil: 'networkidle' });
+	assert.equal(programs.size, 3);
+	page.off('response', note);
+
+	for (const name of ['Counter', 'Groceries', 'Numbers']) {
+		const file = await readFile(new URL(`../docs/examples/${name}.svelte`, import.meta.url), 'utf8');
+		const shown = await page.locator('figure', { hasText: `${name}.svelte` }).locator('.source code').evaluate((node) => node.textContent);
+		assert.equal(shown, file.trim());
+	}
+
+	const counter = page.getByRole('group', { name: 'Counter, running' });
+	await counter.getByRole('button').click();
+	await counter.getByRole('button').click();
+	await counter.getByText('2 doubled is 4').waitFor();
+
+	const list = page.getByRole('group', { name: 'Groceries, running' });
+	const names = () => list.getByLabel('Name', { exact: true }).evaluateAll((nodes) => nodes.map((node) => node.value));
+	await list.getByLabel('Something to buy').fill('Beans');
+	await list.getByLabel('Something to buy').press('Enter');
+	await list.getByText('9 things left to buy').waitFor();
+	await list.getByRole('button', { name: 'Sort' }).click();
+	assert.deepEqual(await names(), ['Apples', 'Beans', 'Bread', 'Coffee']);
+	await list.getByLabel('Name', { exact: true }).first().fill('Pears');
+	await list.getByRole('button', { name: 'One Pears less' }).click();
+	await list.getByText('8 things left to buy').waitFor();
+	await list.getByRole('button', { name: 'Remove Pears' }).click();
+	await list.getByText('3 things left to buy').waitFor();
+	assert.deepEqual(await names(), ['Beans', 'Bread', 'Coffee']);
+
+	const numbers = page.getByRole('group', { name: 'Numbers, running' });
+	const before = await numbers.locator('dd').allInnerTexts();
+	await numbers.getByLabel('200000 numbers').fill('1000000');
+	await numbers.getByText('1000000 numbers').waitFor();
+	const [mean, deviation, median] = await numbers.locator('dd').allInnerTexts();
+	assert.notDeepEqual([mean, deviation, median], before);
+	// the mean of three uniform numbers has the variance 1/36
+	assert.ok(Math.abs(mean - 0.5) < 0.001 && Math.abs(median - 0.5) < 0.001 && Math.abs(deviation - 1 / 6) < 0.001);
+	assert.equal(await numbers.locator('.bars i').count(), 40);
+	assert.deepEqual(problems, []);
+});
+
 test('the example runs', async () => {
 	await page.goto(start, { waitUntil: 'networkidle' });
 	await page.getByLabel('Rune', { exact: true }).fill('law');
@@ -126,6 +174,8 @@ test('the playground compiles and runs what is typed', async () => {
 	await write('<script>\n\texport let n = 1;\n\t$: double = n * 2;\n</script>\n<button on:click={() => (n += 1)}>{n} doubled is {double}</button>');
 	await page.getByRole('button', { name: '1 doubled is 2' }).click();
 	await page.getByRole('button', { name: '2 doubled is 4' }).waitFor();
+	await write('<script lang="blood">\n\tlet n: i64 = $state(1)\n</script>\n<button onclick={() => n += 1}>{n}</button>');
+	await page.getByText('Blood components can’t run in this playground').waitFor();
 	assert.deepEqual(problems, []);
 });
 

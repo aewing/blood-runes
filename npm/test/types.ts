@@ -1,4 +1,5 @@
 import * as ours from 'blood-runes';
+import { blood } from 'blood-runes/vite';
 import type * as theirs from 'svelte/compiler';
 
 // The types fit where those of Svelte do. tests/types.sh checks this file.
@@ -17,7 +18,11 @@ const url: string = result.js.map.toUrl();
 const group: ours.PreprocessorGroup = { script: async ({ content }) => ({ code: content }) };
 const { code } = await ours.preprocess('', group);
 const printed: string = ours.print(root.fragment, { indent: '  ' }).code;
+const program: string | undefined = result.blood?.code;
+const plugin = blood({ optimize: 's' });
+// @ts-expect-error unknown option
+blood({ optimize: 4 });
 // @ts-expect-error unknown option
 ours.compile('', { nope: true });
 for (const node of root.fragment.nodes) if (node.type === 'RegularElement') node.attributes[0]?.type satisfies string;
-export { compiler, rest, back, old, url, code, printed, theirRoot };
+export { program, plugin, compiler, rest, back, old, url, code, printed, theirRoot };

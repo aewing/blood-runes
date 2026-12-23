@@ -1,0 +1,70 @@
+namespace runes.bridge
+
+priv fn written<T: Put>(value: T) -> Vec<u8> {
+  let out = Out.new()
+  put(value, mut out)
+  let bytes: Vec<u8> = [0 for _ in 0..100]
+  let size = out.write_to(mut bytes.items.slice_mut(0, 100))
+  bytes[0..size.to_u64()].to_vec()
+}
+
+test "numbers take the smallest exact form" {
+  assert written(-2i64) == [9, 0, 0, 0, INT, 254, 255, 255, 255]
+  assert written(9007199254740991i64)[4] == FLOAT
+  assert written(9007199254740992i64)[4] == BIG_INT
+  assert written(-9007199254740992i64)[4] == BIG_INT
+  assert written(18446744073709551615u64)[4] == BIG_UINT
+  assert written(4294967295u32)[4] == FLOAT
+  assert written(255u8) == [9, 0, 0, 0, INT, 255, 0, 0, 0]
+}
+
+test "text comes after the structure and counts UTF-16 units" {
+  let list: Vec<str> = ["é", "😀"]
+  assert written(list) == [19, 0, 0, 0, LIST, 2, 0, 0, 0, TEXT, 1, 0, 0, 0, TEXT, 2, 0, 0, 0, 0xc3, 0xa9, 0xf0, 0x9f, 0x98, 0x80]
+}
+
+test "an answer that does not fit says what it needs" {
+  let out = Out.new()
+  put("hello", mut out)
+  let small: [u8; 4] = [7, 7, 7, 7]
+  assert out.write_to(mut small) == 14
+  assert small[0] == 7
+}
+
+test "missing values and problems" {
+  let none: Option<i64> = .None
+  assert written(none) == [5, 0, 0, 0, UNDEFINED]
+  let out = Out.new()
+  put(1i64, mut out)
+  out.problem("no")
+  let bytes: [u8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  assert out.write_to(mut bytes) == 11
+  assert bytes == [9, 0, 0, 0, PROBLEM, 2, 0, 0, 0, 'n', 'o']
+}
+
+test "whole numbers have to fit" {
+  let at = 0u64
+  assert take<i64>([INT, 254, 255, 255, 255], mut at)? == -2
+  assert at == 5
+  at = 0
+  assert (try take<u8>([INT, 0, 1, 0, 0], mut at)) is .Err(_)
+  assert at == 0
+  let half: [u8] = b"\x04\x00\x00\x00\x00\x00\x00\xe0\x3f"
+  assert (try take<i64>(half, mut at)) is .Err(_)
+  assert take<f64>(half, mut at)? == 0.5
+}
+
+test "lists, options and texts" {
+  let data: Vec<u8> = [LIST, 2, 0, 0, 0, UNDEFINED, TEXT, 2, 0, 0, 0, 0xc3, 0xa9]
+  let at = 0u64
+  let found = take<Vec<Option<str>>>(data, mut at)?
+  assert found.len() == 2
+  assert found[0] is .None
+  assert found[1] == .Some("é")
+  assert at == data.len()
+  at = 0
+  skip(data, mut at)
+  assert at == data.len()
+  at = 0
+  assert try { let _ = take<bool>(data, mut at)?; false } catch { Mismatch { want } => want == "bool" }
+}

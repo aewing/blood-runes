@@ -16,7 +16,6 @@ Both rows come from [benchmarks you can run](docs/benchmarks.md). In a small app
 
 **Before you try it:**
 
-- It only compiles components in runes mode, the syntax with `$state` and `$props`. Components with `export let` or `$:` are errors, including those in your `node_modules`.
 - It follows one version of Svelte at a time, now 5.63.0.
 - It is version 0.1, and few real apps have used it.
 - Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). [How we know that it works](docs/questions.md#how-can-code-written-by-ai-be-trusted) explains what checks it.
@@ -45,6 +44,7 @@ There is a playground on [the site](https://runes.vibes.dev/), which compiles in
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [Blood components](docs/blood-components.md): `<script lang="blood">`, experimental
 - [Questions](docs/questions.md): why it exists, and how it compares with the ports in Rust
 - [What differs](docs/differences.md) from Svelte's compiler
 - [How it is checked](docs/checks.md)
@@ -57,7 +57,7 @@ There is a playground on [the site](https://runes.vibes.dev/), which compiles in
 
 Every function of `svelte/compiler` is there, with every option: components with runes and in the syntax of Svelte 4, client and server output, source maps, scoped CSS, TypeScript, custom elements, hot reload, all errors and warnings, `parse`, `print`, `preprocess` and `migrate`. The package has no Svelte compiler inside and never falls back to it.
 
-Next come components with `<script lang="blood">`.
+Components can also have [a script in Blood](docs/blood-components.md), which becomes WebAssembly. That is experimental and not in a release yet.
 
 ## Licence
 

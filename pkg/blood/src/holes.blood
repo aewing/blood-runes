@@ -1,0 +1,255 @@
+namespace runes.blood
+
+// The Blood in a template. Each piece is replaced by a name of the same length, so that the template
+// parser reads everything else, with the same positions.
+
+@repr(u8)
+@derive(Copy, Eq)
+pub enum HoleKind {
+  Value
+  Condition
+  Each
+  Const
+  Argument
+  Snippet
+}
+
+@derive(Copy)
+pub struct Hole {
+  pub kind: HoleKind
+  pub code: Range
+  /// What `{#each}` and `{@const}` put before or after the code.
+  pub pattern: Range = Range { from: 0, to: 0 }
+  pub index: Range = Range { from: 0, to: 0 }
+  pub key: Range = Range { from: 0, to: 0 }
+}
+
+pub struct Holes {
+  pub list: Vec<Hole> = []
+  /// The hole whose code starts at a position.
+  pub at: Map<u32, u32> = Map.new<u32, u32>()
+  /// The source for the template parser.
+  pub masked: Vec<u8>
+  /// The content of the script with Blood in it.
+  pub script: Option<runes.js.Span> = .None
+}
+
+/// Finds the code, and where the script is.
+pub fn find_holes(mut code: Code) -> Holes fails { runes.diagnostics.Diagnostic } {
+  let source = code.source.clone()
+  let h = Holes { masked: source.clone() }
+  let at = 0u64
+  while at < source.len() {
+    if source[at] == '{' {
+      at = read_hole(mut code, mut h, at + 1)?
+      continue
+    }
+    if source[at] != '<' {
+      at += 1
+      continue
+    }
+    let rest = source[at..]
+    if rest.starts_with("<!--") {
+      at = std.bytes.find(source, at, source.len(), "-->")
+    } else if is_tag(rest, "<script") {
+      let open = tag_end(source, at)
+      let close = std.bytes.find(source, open, source.len(), "</script")
+      if has_blood(source[at..open]) {
+        if h.script is .Some(_) { fail problem(at, open, "A component can only have one script with Blood. A `<script module>` next to it has to be JavaScript") }
+        if is_module(source[at..open]) { fail unsupported(at.to_u32(), open.to_u32(), "`<script module>` can't be Blood. Types and functions can be in the other script") }
+        h.script = .Some(runes.js.Span { start: open.to_u32(), end: close.to_u32() })
+        for i in open..close { if h.masked[i] != '\n' { h.masked[i] = ' ' } }
+      } else if is_module(source[at..open]) && std.bytes.find(source, at, open, "lang=") < open {
+        fail unsupported(at.to_u32(), open.to_u32(), "Next to a script with Blood, `<script module>` has to be plain JavaScript")
+      }
+      at = close + 1
+    } else if is_tag(rest, "<style") {
+      at = std.bytes.find(source, tag_end(source, at), source.len(), "</style") + 1
+    } else if is_tag(rest, "<svelte:options") {
+      at = tag_end(source, at)
+    } else {
+      at += 1
+    }
+  }
+  h
+}
+
+priv fn is_tag(rest: [u8], name: str) -> bool {
+  rest.starts_with(name) && rest.len() > name.len() && (std.text.is_ascii_space(rest[name.len()]) || rest[name.len()] is '>' | '/')
+}
+
+/// The position after the `>` of a tag.
+priv fn tag_end(source: [u8], from: u64) -> u64 {
+  let at = from
+  let quote = 0u8
+  let depth = 0u64
+  while at < source.len() {
+    let byte = source[at]
+    at += 1
+    if quote != 0 {
+      if byte == quote { quote = 0 }
+    } else if byte == '"' || byte == '\'' {
+      quote = byte
+    } else if byte == '{' {
+      depth += 1
+    } else if byte == '}' && depth > 0 {
+      depth -= 1
+    } else if byte == '>' && depth == 0 {
+      return at
+    }
+  }
+  at
+}
+
+priv fn has_blood(tag: [u8]) -> bool {
+  for text in ["lang=\"blood\"", "lang='blood'", "lang=blood"] { if std.bytes.find(tag, 0, tag.len(), text) < tag.len() { return true } }
+  false
+}
+
+priv fn is_module(tag: [u8]) -> bool {
+  for text in [" module", "\tmodule", "\nmodule", "context=\"module\""] { if std.bytes.find(tag, 0, tag.len(), text) < tag.len() { return true } }
+  false
+}
+
+priv fn mask(mut h: Holes, code: Code, range: Range) {
+  if range.is_empty() { return }
+  h.at.insert(code.token(range.from).start, h.list.len().to_u32())
+  // The name of `{disabled}` is that of the attribute.
+  if range.to == range.from + 1 && code.token(range.from).kind == .Word { return }
+  hide(mut h, code, range)
+}
+
+priv fn hide(mut h: Holes, code: Code, range: Range) {
+  if range.is_empty() { return }
+  for i in code.token(range.from).start.to_u64()..code.token(range.to - 1).end.to_u64() { h.masked[i] = 'x' }
+}
+
+/// Reads what is between braces. Gives the position after the closing one.
+priv fn read_hole(mut code: Code, mut h: Holes, from: u64) -> u64 fails { runes.diagnostics.Diagnostic } {
+  let size = code.source.len()
+  let at = runes.js.after_white_space(code.source, from)
+  if at >= size { return size }
+  let mark = code.source[at]
+  let word_end = at + 1
+  while word_end < size && std.text.is_ascii_alpha(code.source[word_end]) { word_end += 1 }
+  let word = std.text.from_utf8_lossy(code.source[at..word_end])
+  if mark == '/' { return std.bytes.find(code.source, at, size, "}") + 1 }
+  let kind = HoleKind.Value
+  if mark is '#' | ':' | '@' {
+    let place = (at.to_u32(), word_end.to_u32())
+    match word {
+      "#if" => kind = .Condition
+      "#each" => kind = .Each
+      "#key" | "@html" | "@attach" => {}
+      "#snippet" => kind = .Snippet
+      "@render" => kind = .Argument
+      "@const" => kind = .Const
+      ":else" => {
+        let next = runes.js.after_white_space(code.source, word_end)
+        if !code.source.view_of()[next..].starts_with("if") { return word_end }
+        word_end = next + 2
+        kind = .Condition
+      }
+      "#await" | ":then" | ":catch" => fail unsupported(place.0, place.1, "Blood has no promises, so `{#await}` doesn't work here. Wait in a JavaScript component, and pass the result as a prop")
+      "@debug" => fail unsupported(place.0, place.1, "`{@debug}` doesn't work with Blood. Use an effect: `$$effect { console.log(value) }`")
+      // the template parser says what is wrong
+      _ => return word_end
+    }
+    at = word_end
+  } else if code.source.view_of()[at..].starts_with("...") {
+    fail unsupported(at.to_u32(), at.to_u32() + 3, "Values can't be spread in Blood. Write each attribute")
+  } else if word == "let" || word == "const" || word == "function" {
+    if word_end < size && std.text.is_ascii_space(code.source[word_end]) { fail unsupported(at.to_u32(), word_end.to_u32(), "Declarations in the template don't work with Blood. Use `{@const name = …}`") }
+  }
+  let start = at
+  let range = code.trim(code.read(mut at, size)?)
+  if at >= size { fail problem(from - 1, from, "This brace is never closed") }
+  if range.is_empty() && kind != .Snippet { fail problem(start, at + 1, "Blood code is missing here") }
+  match kind {
+    .Value | .Condition => {
+      mask(mut h, code, range)
+      h.list.push(Hole { kind, code: range })
+    }
+    .Each => read_each(code, mut h, range)?
+    .Const => {
+      let equals = find(code, range.from, range.to, ["="])
+      let pattern = code.trim(Range { from: range.from, to: equals })
+      if equals >= range.to || pattern.is_empty() { fail problem(start, at, "This has to be `{@const name = value}`") }
+      let value = code.trim(Range { from: equals + 1, to: range.to })
+      if value.is_empty() { fail problem(start, at, "This has to be `{@const name = value}`") }
+      hide(mut h, code, pattern)
+      hide(mut h, code, value)
+      h.at.insert(code.token(pattern.from).start, h.list.len().to_u32())
+      h.list.push(Hole { kind, code: value, pattern })
+    }
+    .Argument => {
+      let open = find(code, range.from, range.to, ["("])
+      if open < range.to {
+        let i = open + 1
+        let close = code.token(open).pair
+        while i < close {
+          let next = find(code, i, close, [","])
+          let argument = code.trim(Range { from: i, to: next })
+          mask(mut h, code, argument)
+          h.list.push(Hole { kind, code: argument })
+          i = next + 1
+        }
+      }
+    }
+    .Snippet => {
+      let open = find(code, range.from, range.to, ["("])
+      if open < range.to && open > range.from {
+        h.at.insert(code.token(open - 1).start, h.list.len().to_u32())
+        let parameters = Range { from: open + 1, to: code.token(open).pair }
+        h.list.push(Hole { kind, code: parameters })
+        // names without their types
+        let i = parameters.from
+        while i < parameters.to {
+          let next = find(code, i, parameters.to, [","])
+          let colon = find(code, i, next, [":"])
+          for j in colon..next {
+            let token = code.token(j)
+            for k in token.start..token.end { h.masked[k.to_u64()] = ' ' }
+          }
+          i = next + 1
+        }
+      }
+    }
+  }
+  at + 1
+}
+
+/// `items as item, i (item.id)`
+priv fn read_each(code: Code, mut h: Holes, range: Range) fails { runes.diagnostics.Diagnostic } {
+  let hole = Hole { kind: .Each, code: range }
+  let middle = find(code, range.from, range.to, ["as"])
+  if middle < range.to {
+    hole.code = code.trim(Range { from: range.from, to: middle })
+    let i = after_lines(code, middle + 1, range.to)
+    let end = if code.is(i, range.to, "(") {
+      code.token(i).pair + 1
+    } else {
+      let end = find(code, i, range.to, [",", "("])
+      // the fields of `Item { id, .. }` are in brackets of their own
+      end
+    }
+    hole.pattern = code.trim(Range { from: i, to: end })
+    if code.is(end, range.to, ",") {
+      hole.index = code.trim(Range { from: end + 1, to: find(code, end + 1, range.to, ["("]) })
+      end = after_lines(code, hole.index.to, range.to)
+    }
+    if code.is(end, range.to, "(") { hole.key = code.trim(Range { from: end + 1, to: code.token(end).pair }) }
+    if hole.pattern.is_empty() || hole.code.is_empty() {
+      let place = span_of(code, range)
+      fail problem(place.start.to_u64(), place.end.to_u64(), "This has to be `{#each list as item}`")
+    }
+  } else {
+    let comma = find(code, range.from, range.to, [","])
+    hole.code = code.trim(Range { from: range.from, to: comma })
+    if comma < range.to { hole.index = code.trim(Range { from: comma + 1, to: range.to }) }
+  }
+  mask(mut h, code, hole.code)
+  if hole.pattern.to != hole.pattern.from + 1 { hide(mut h, code, hole.pattern) }
+  hide(mut h, code, hole.key)
+  h.list.push(hole)
+}

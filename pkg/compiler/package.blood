@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "runes.js" }
         Dep { name: "runes.sourcemap" }
+        Dep { name: "runes.blood" }
         Dep { name: "runes.css" }
         Dep { name: "runes.template" }
         Dep { name: "runes.analyze" }

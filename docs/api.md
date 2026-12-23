@@ -21,6 +21,8 @@ const { js, css, warnings } = compile('<h1>Hello</h1>', { filename: 'Hello.svelt
 | `migrate(source, options)` | A Svelte 4 component in the syntax of Svelte 5 |
 | `VERSION` | The version of Svelte whose results these are |
 
+For [a component with Blood](blood-components.md), the result of `compile` also has `blood.code`, the program that the Vite plugin builds. That is not in a release yet.
+
 There is one more:
 
 | Class | What it is |

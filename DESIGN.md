@@ -3,12 +3,12 @@
 Blood Runes is Svelte 5 written in [Blood](https://github.com/anomalyco/blood). It is built in three stages, in this order:
 
 1. **The compiler, one-to-one.** `.svelte` in, the same JavaScript and CSS as the official compiler out. It ships as one WebAssembly module and plugs into existing Vite and SvelteKit apps.
-2. **Blood components.** `<script lang="blood">` with runes in an ordinary `.svelte` file, compiled to WebAssembly for the browser and to native windows through Blood's `ui` package.
+2. **Blood components.** `<script lang="blood">` with runes in an ordinary `.svelte` file, compiled to WebAssembly.
 3. **Template languages.** A per-file option that names the template language, so there can be alternatives to Svelte's own syntax.
 
 The compiler is the core and comes first. It has an exact definition of correct (the official compiler's output), it is useful by itself, and the later stages need its parser and analysis.
 
-Status: the compiler works, and passes Svelte's own tests through the npm wrapper. The Blood snippets below are sketches. [README.md](README.md) has the state of each part.
+Status: the compiler works, and passes Svelte's own tests through the npm wrapper. [README.md](README.md) has the state of each part.
 
 ## What the research found
 
@@ -16,7 +16,7 @@ Status: the compiler works, and passes Svelte's own tests through the npm wrappe
 |---|---|
 | Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.19, with a Linux arm64 build. | We can start now. |
 | Blood is pre-alpha and promises no compatibility before 1.0. | Pin the compiler version and upgrade on purpose. |
-| Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and ids instead. |
+| Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and numbers instead. |
 | Blood has one owner per value and no hidden reference counting. | Trees are flat arrays with `u32` ids, never linked objects. |
 | `vite-plugin-svelte` has a supported `compiler` option that takes `compile`, `compileModule` and `preprocess`. | No fork of the plugin is needed. |
 | [`ichor`](https://github.com/terror/ichor), a CC0 JavaScript engine in Blood, has a lexer, parser, scope analysis and printer (about 260 KB of source). It lists 1,152 known test262 failures, 12 of them language tests. | Start from its syntax package. |
@@ -128,6 +128,8 @@ pub struct Tree {
 | `runes.sourcemap` | Writes source maps, and merges them with those of preprocessors |
 | `runes.migrate` | Svelte 4 syntax to Svelte 5, for `migrate`. What the old syntax means comes from `legacy.blood` of `runes.analyze`, as for the compiler. |
 | `runes.compiler` | The whole compiler as one call, with options and results like those of `svelte/compiler` |
+| `runes.blood` | Lowers a component with Blood to an ordinary one and a program |
+| `runes.bridge` | The format of values between a program and JavaScript. It is built into programs, not into the compiler. |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
@@ -156,7 +158,7 @@ A release has the npm package, and the `runes` command for Linux x64, Linux arm6
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Two things were in the way:
 
 - Clang and the linker were those of the machine, and every version makes another module. They are pinned by checksum now.
-- Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `npm/tools/wasm-ld` numbers them instead.
+- Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `tools/wasm-ld` numbers them instead.
 
 `build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
 
@@ -203,7 +205,7 @@ Counts are sample folders in Svelte's `main` branch. Both compilers get the same
 ```svelte
 <script lang="blood">
 	let count: i64 = $state(0)
-	let double = $derived(count * 2)
+	let double: i64 = $derived(count * 2)
 
 	fn add() { count += 1 }
 </script>
@@ -211,21 +213,81 @@ Counts are sample folders in Svelte's `main` branch. Both compilers get the same
 <button onclick={add}>{count} doubled is {double}</button>
 ```
 
-Blood can't store closures, but a compiler doesn't need them. It knows every piece of state, every effect and every event handler, so it can generate:
+A Blood component stays a standard `.svelte` file: the same template syntax, runes and scoped styles. The script and the expressions in the template are Blood. The script compiles to WebAssembly and holds the state. **The DOM stays with Svelte's own runtime.**
 
-- a `State` struct with one typed field per `$state`, and a bit per field for "changed"
-- an `Event` enum with one case per handler, and one function that matches on it
-- one plain function per `$derived`, `$effect` and template update, run when the bits it reads are set
+### What the first step measured
 
-There is no signal graph on the heap and no dependency tracking while the program runs. Lists and nested components need per-item state, which is the hard part of this stage and needs its own design.
+A counter and a keyed list, written by hand in each shape, with the same operations and markup. Chromium on Linux x86-64, median time in ms for 1,000 rows, until the DOM is updated and before layout:
 
-**Browser:** updates are written to one command buffer in WebAssembly memory, and a small JavaScript host applies them in a single call per flush. That avoids the per-update crossing cost measured above.
+| Operation | Svelte, `$state` | Svelte, `$state.raw` | Blood, a call per cell | Blood, a snapshot per update | Blood, own DOM host |
+|---|---:|---:|---:|---:|---:|
+| Counter, one click | 0.008 | 0.008 | 0.008 | 0.008 | 0.002 |
+| Create 1,000 rows | 8.4 | 5.0 | 7.5 | 4.9 | 2.9 |
+| Change every 10th | 0.2 | 0.3 | 2.7 | 0.4 | 0.1 |
+| Select a row | 0.4 | 0.3 | 0.6 | 0.2 | 0.0 |
+| Remove a row | 1.6 | 0.1 | 2.0 | 0.2 | 0.0 |
 
-**Native:** Blood's `ui` package already uses this shape, with a `draw(state, view)` function and an `on(state, message)` function. A template becomes `draw` and the `Event` enum becomes the message type.
+- **A call per cell** is slow, as the numbers for the boundary said, and unsafe: a row that is about to go can still ask for an index that the list no longer has.
+- **A snapshot per update** crosses once: one call writes all values of all rows into one buffer. JavaScript keeps the row objects whose values are the same, so Svelte only touches the rows that changed.
+- **A DOM host of our own**, the command buffer this design first had, saves about 2 ms per 1,000 rows. It would have to rebuild transitions, bindings, hydration, server rendering, snippets and everything else of Svelte's runtime, and JavaScript components could not be used inside it.
+- **Size** is where Blood is worse: a small component is 30 to 35 KB of WebAssembly, 13 to 15 KB with gzip, before it does anything. The same component in Svelte is under 1 KB.
 
-A Blood component stays a standard `.svelte` file: the same template syntax, runes and scoped styles. Expressions in its template are Blood too, because they use the script's typed values. How Blood and JavaScript components pass props, events and snippets to each other in one app is not designed yet.
+So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#should-you-use-it): 13 to 25 KB with gzip, and lists close to `$state.raw`.
 
-This stage starts with a hand-written counter and keyed list, compared with the same components in Svelte. Their size and speed settle the design before the code generator is written.
+### Pipeline
+
+```text
+Counter.svelte
+  -> runes.blood    lowers it to  1. an ordinary Svelte component in JavaScript
+                                  2. a Blood program
+  1 -> the compiler of stage 1 -> client or server JavaScript, CSS, source map
+  2 -> `blood build`, which the Vite plugin runs -> WebAssembly
+```
+
+Lowering works like a preprocessor. It replaces the script and each Blood expression, leaves everything else, and has a source map for what it did. Stage 1 then compiles the result as it is, so every template feature, the server output and the scoped styles are the ones that Svelte's tests cover. Errors, warnings, source maps and the places in development output are translated back to the file. Components in JavaScript or TypeScript never pass through any of this.
+
+In the lowered component each `$state` and each prop is a signal that only counts changes. `{count * 2}` becomes a function that reads the signals that the expression depends on and asks the program for the value:
+
+```js
+let b$count = $state.raw(0);
+const b$0 = () => (b$count, b$.value(0));
+```
+
+### The program
+
+- A `State` struct with one typed field per `$state`, prop and `$derived`. Each instance of the component owns one.
+- Functions of the script get the state as a parameter if they need it, `mut` if they change it. The compiler finds out which, also through other functions.
+- Every change sets a bit for its variable. A call from JavaScript returns the bits, and only those signals count up. A number, `bool` or `str` that ends up with the value it had doesn't count.
+- A `$derived` is calculated when something reads it after a change, and kept until the next change.
+- An `{#each}` is one function that writes the key and values of each row. It follows the `{#if}` blocks inside, so an expression in a branch that is not shown never runs.
+- The module imports nothing. Calls to JavaScript, such as a callback prop, are written into the answer, and happen as soon as the Blood function returns. That is why they can't return a value.
+
+What an expression depends on is known from the source and not from running it. It can be more than what Svelte would see: `$effect { if a { log(b) } }` also runs when `b` changes while `a` is false.
+
+### Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| Who runs `blood build`? | A Vite plugin, `blood()` from `blood-runes/vite`. The compiler stays WebAssembly without imports and only writes the Blood source. | Compiling a component must stay synchronous and work everywhere. |
+| What do users install? | Blood, Clang 21 or newer and a `wasm-ld` at least as new as it. Only where the app is built: the output needs none of them. | They are what Blood itself needs. |
+| No toolchain? | The build stops with an error that says what is missing. There is no fallback. | Any other result would be a component that doesn't work. |
+| One module per component, or one for the app? | One per component | It keeps code splitting and quick rebuilds. It repeats about 13 KB of Blood's runtime (gzip) in each. |
+| Which build? | Always `--release`, for size (`--opt z`) unless the plugin is told otherwise | `--dev` makes invalid WebAssembly in Blood 0.0.19. |
+| How do values cross? | In a small binary format that describes itself. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums of the script. | It is smaller and faster than JSON, and keeps big integers exact. A value of the wrong type is an error that names it. |
+| Props | Declared with types: `let { start, label = "x" }: { start: i64, label: str } = $props()`. They are copied in when they change. | Blood needs types, and has no view of JavaScript objects. |
+| Events and callbacks | A handler is a function of the script or an arrow with Blood inside. A callback prop has a type such as `(i64) -> ()`. Fields of the event, such as `event.key`, are read in JavaScript and passed in. | It looks like Svelte. |
+| Snippets and child components | Both work in both directions. A `Snippet` prop stays in JavaScript, and only its arguments are Blood values. | The lowered component is an ordinary one. |
+| JavaScript from Blood | `import { save } from './storage.js'`, then `save(text)` | Blood has no imports of its own, so the syntax is free. |
+| Server rendering | The same module runs on the server, where it is part of the JavaScript. Hydration is Svelte's. | The same program gives the same values. |
+| Loading | In the browser the module is a file of its own, which the component's JavaScript waits for with top-level `await`. | Components are created synchronously. |
+| Errors in Blood code | The plugin asks for JSON, translates each place through a table that lowering made, and shows the lines of the `.svelte` file. | The generated program is not what someone wrote. |
+| Hot reload | A change makes a new module with a new name, and Svelte's own hot reload replaces the component. State starts again, as in Svelte. | |
+| A trap, such as an index out of range | An error with the reason. That instance of the program is given up, and components created later get a new one. | After a trap its memory can't be trusted. |
+| Something not supported | A compile error at its place | Never wrong output without a word. |
+
+The packages are `runes.blood`, which lowers, and `runes.bridge`, a small Blood library with the format of the values that every program is built with.
+
+**Native windows** through Blood's `ui` package are not part of this. The program has no DOM in it, so a `draw(state, view)` can be added next to it.
 
 ## Stage 3: template languages
 

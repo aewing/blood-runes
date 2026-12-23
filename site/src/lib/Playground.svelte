@@ -48,10 +48,10 @@
 		const options = { filename: 'App.svelte', discloseVersion: false };
 		try {
 			const start = performance.now();
-			const { js, css, warnings } = compile(source, options);
+			const { js, css, warnings, blood } = compile(source, options);
 			const time = performance.now() - start;
 			const server = compile(source, { ...options, generate: 'server' }).js.code;
-			result = { js: js.code, css: css?.code ?? '', server, time, problems: warnings, warnings: warnings.map((warning) => `${warning.message.split('\n')[0]} (line ${warning.start?.line ?? 1})`) };
+			result = { is_blood: !!blood, js: js.code, css: css?.code ?? '', server, time, problems: warnings, warnings: warnings.map((warning) => `${warning.message.split('\n')[0]} (line ${warning.start?.line ?? 1})`) };
 		} catch (error) {
 			const line = error.start ? ` (line ${error.start.line})` : '';
 			result = { error: `${error.message.split('\n')[0]}${line}`, problems: [{ start: error.start, end: error.end, message: error.message, code: error.code, error: true }] };
@@ -69,6 +69,10 @@
 		stop = undefined;
 		if (!stage || !result?.js) return;
 		stage.textContent = '';
+		if (result.is_blood) {
+			stage.textContent = 'Blood components can’t run in this playground: making WebAssembly from Blood takes Clang, which is a native program. The other tabs have the JavaScript around the Blood code. The page “Blood components” has some that run.';
+			return;
+		}
 		// a module made from text can't import, so it gets the runtime this way. This page has set it up already
 		globalThis.__svelte_runtime = runtime;
 		const code = result.js.replace("import 'svelte/internal/init-operations';\n", '').replace(legacy_flag, '').replace(/^import \* as \$ from 'svelte\/internal\/client';$/m, 'const $ = globalThis.__svelte_runtime;');

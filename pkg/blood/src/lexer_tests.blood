@@ -1,0 +1,28 @@
+namespace runes.blood
+
+priv fn tokens_of(text: str) -> str fails { runes.diagnostics.Diagnostic } {
+  let code = Code { source: std.bytes.of_str(text) }
+  let at = 0u64
+  let range = code.read(mut at, text.len())?
+  let out: Vec<str> = []
+  for i in range.from..range.to { out.push(if code.token(i).kind == .Line { "|" } else { code.text(i) }) }
+  if at < text.len() { out.push("STOP") }
+  std.text.join(out, " ")
+}
+
+test "tokens" {
+  assert tokens_of("count += 1 // more\nx.0..=5")? == "count += 1 | x . 0 ..= 5"
+  assert tokens_of("1.5e-3 1..2 0xfe-1 'a' '\\''")? == "1.5e-3 1 .. 2 0xfe - 1 'a' '\\''"
+  assert tokens_of("r#type r\"a\\\" b\"\\\"\" r#\"a\"b\"#")? == "r#type r\"a\\\" b\"\\\"\" r#\"a\"b\"#"
+  assert tokens_of("a } b")? == "a STOP"
+}
+
+test "values in strings are tokens" {
+  assert tokens_of(r#""a $b c$$x ${f("in $n")} }" y"#)? == r#""a  $b  c$$x  ${ f ( "in  $n " ) }  }" y"#
+}
+
+test "brackets have to match" {
+  assert (try tokens_of("(a]")) is .Err(_)
+  assert (try tokens_of("(a")) is .Err(_)
+  assert (try tokens_of("\"a")) is .Err(_)
+}

@@ -9,6 +9,10 @@ This page lists the exceptions.
 - **Casts like `(x: T)`** outside of parameters are an error here, as in TypeScript. Svelte drops the type or crashes.
 - **Comments stay in place** in files with a line break other than `\n` or `\r\n`, such as a lone `\r`. Svelte drops them or moves them into other code.
 
+## Scripts in Blood
+
+`<script lang="blood">` makes [a Blood component](blood-components.md), which is experimental and not in a release yet. Svelte reads such a script as JavaScript.
+
 ## Small things
 
 - **Very deep nesting** is an `InternalError` that says so. Svelte runs out of stack at about the same depth: some hundreds of elements inside each other.

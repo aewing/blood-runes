@@ -1,0 +1,269 @@
+namespace runes.blood
+
+// Tokens of Blood, as far as names, blocks and statements need them. What is wrong inside an expression
+// is for Blood itself to say.
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+  /// The end of a line, or of what was read.
+  Line
+  Word
+  /// `$state` and its like.
+  Rune
+  /// `$name` in a string.
+  Inserted
+  Number
+  /// A string, or a part of one between inserted values.
+  Text
+  Symbol
+}
+
+@derive(Copy)
+pub struct Token {
+  pub kind: TokenKind
+  pub start: u32
+  pub end: u32
+  /// For a bracket, the other one of the pair.
+  pub pair: u32 = 0
+}
+
+/// All Blood code of a component: the script, then each expression of the template.
+pub struct Code {
+  pub source: Vec<u8>
+  pub tokens: Vec<Token> = []
+}
+
+@derive(Copy, Eq)
+pub struct Range { pub from: u32, pub to: u32 }
+
+pub fn Range.is_empty(range: Range) -> bool { range.from >= range.to }
+
+pub fn Code.token(code: Code, at: u32) -> Token { code.tokens[at.to_u64()] }
+
+pub fn Code.slice(code: Code, token: u32) -> [u8] {
+  let found = code.tokens[token.to_u64()]
+  code.source.view_of()[found.start.to_u64()..found.end.to_u64()]
+}
+
+pub fn Code.text(code: Code, token: u32) -> str { std.text.from_utf8_lossy(code.slice(token)) }
+
+/// Whether the token at `at`, which has to be before `to`, is this symbol or word.
+pub fn Code.is(code: Code, at: u32, to: u32, text: str) -> bool {
+  at < to && !(code.token(at).kind is .Text | .Line | .Number) && code.slice(at).eq(text)
+}
+
+pub fn Code.kind(code: Code, at: u32, to: u32) -> TokenKind { if at < to { code.token(at).kind } else { .Line } }
+
+/// The source from the first token of a range to its last.
+pub fn Code.source_of(code: Code, range: Range) -> [u8] {
+  if range.is_empty() { return code.source.view_of()[0..0] }
+  code.source.view_of()[code.token(range.from).start.to_u64()..code.token(range.to - 1).end.to_u64()]
+}
+
+/// The range without the ends of lines around it.
+pub fn Code.trim(code: Code, range: Range) -> Range {
+  let from = range.from
+  let to = range.to
+  while from < to && code.token(from).kind == .Line { from += 1 }
+  while to > from && code.token(to - 1).kind == .Line { to -= 1 }
+  Range { from, to }
+}
+
+priv const SYMBOLS: [str; 27] = [
+  "<<=", ">>=", "...", "..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "..", "::",
+  "<<", ">>", "?.", "@#",
+]
+
+/// Reads tokens from `from` until `to`, or until a bracket closes that didn't open. Gives their range, and
+/// moves `from` to where it stopped.
+pub fn Code.read(mut code: Code, mut from: u64, to: u64) -> Range fails { runes.diagnostics.Diagnostic } {
+  let first = code.tokens.len().to_u32()
+  read_tokens(mut code, mut from, to, false)?
+  Range { from: first, to: code.tokens.len().to_u32() }
+}
+
+priv fn add(mut code: Code, kind: TokenKind, start: u64, end: u64) { code.tokens.push(Token { kind, start: start.to_u32(), end: end.to_u32() }) }
+
+priv fn read_tokens(mut code: Code, mut at: u64, to: u64, is_inserted: bool) fails { runes.diagnostics.Diagnostic } {
+  let open: Vec<u32> = []
+  while at < to {
+    let byte = code.source[at]
+    match byte {
+      ' ' | '\t' | '\r' => at += 1
+      '\n' => {
+        add(mut code, .Line, at, at + 1)
+        at += 1
+      }
+      '/' if at + 1 < to && code.source[at + 1] == '/' && !is_inserted => {
+        while at < to && code.source[at] != '\n' { at += 1 }
+      }
+      '"' => read_text(mut code, mut at, to, at)?
+      '\'' => {
+        let start = at
+        at += 1
+        if at < to && code.source[at] == '\\' {
+          // an escape, which can have several characters
+          at += 2
+          while at < to && code.source[at] != '\'' && code.source[at] != '\n' { at += 1 }
+        } else {
+          at += 1
+          while at < to && code.source[at] & 0xc0 == 0x80 { at += 1 }
+        }
+        if at >= to || code.source[at] != '\'' {
+          fail problem(start, start + 1, "Blood puts text in double quotes. Single quotes are for one byte, such as 'a'")
+        }
+        at += 1
+        add(mut code, .Number, start, at)
+      }
+      '(' | '[' | '{' => {
+        open.push(code.tokens.len().to_u32())
+        add(mut code, .Symbol, at, at + 1)
+        at += 1
+      }
+      ')' | ']' | '}' => {
+        let opening = open.pop() ?? break
+        let want = match code.slice(opening)[0] {
+          '(' => ')'
+          '[' => ']'
+          _ => '}'
+        }
+        if byte != want {
+          let start = code.token(opening).start.to_u64()
+          fail problem(start, start + 1, "This bracket is never closed")
+        }
+        let here = code.tokens.len().to_u32()
+        code.tokens.push(Token { kind: .Symbol, start: at.to_u32(), end: at.to_u32() + 1, pair: opening })
+        code.tokens[opening.to_u64()].pair = here
+        at += 1
+      }
+      _ if byte >= '0' && byte <= '9' => read_number(mut code, mut at, to)
+      _ if byte == '$' || is_word(byte) => read_word(mut code, mut at, to)?
+      _ => {
+        let length = 1u64
+        for symbol in SYMBOLS {
+          if code.source.view_of()[at..to].starts_with(symbol) {
+            length = symbol.len()
+            break
+          }
+        }
+        add(mut code, .Symbol, at, at + length)
+        at += length
+      }
+    }
+  }
+  if open.len() > 0 {
+    let start = code.token(open[open.len() - 1]).start.to_u64()
+    fail problem(start, start + 1, "This bracket is never closed")
+  }
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 0x80 }
+
+priv fn read_number(mut code: Code, mut at: u64, to: u64) {
+  let start = at
+  while at < to {
+    let byte = code.source[at]
+    // `1..2` is a range, and `1.max(2)` a call
+    let is_fraction = byte == '.' && at + 1 < to && std.text.is_ascii_digit(code.source[at + 1]) && at > start && code.source[at - 1] != '.'
+    let is_sign = (byte == '-' || byte == '+') && (code.source[at - 1] == 'e' || code.source[at - 1] == 'E') && !code.source.view_of()[start..at].starts_with("0x")
+    if !is_word(byte) && !is_fraction && !is_sign { break }
+    at += 1
+  }
+  add(mut code, .Number, start, at)
+}
+
+priv fn read_word(mut code: Code, mut at: u64, to: u64) fails { runes.diagnostics.Diagnostic } {
+  let start = at
+  at += 1
+  while at < to && is_word(code.source[at]) { at += 1 }
+  if code.source[start] == '$' { return add(mut code, .Rune, start, at) }
+  if at < to && at == start + 1 && (code.source[at] == '"' || code.source[at] == '#') {
+    if code.source[start] == 'r' {
+      if at + 1 < to && code.source[at] == '#' && is_word(code.source[at + 1]) {
+        at += 1
+        while at < to && is_word(code.source[at]) { at += 1 }
+        return add(mut code, .Word, start, at)
+      }
+      return read_raw(mut code, mut at, to, start)?
+    }
+    if code.source[at] == '"' && (code.source[start] == 'b' || code.source[start] == 'c') {
+      at += 1
+      while at < to && code.source[at] != '"' { at += if code.source[at] == '\\' { 2 } else { 1 } }
+      if at >= to { fail problem(start, start + 2, "This text is never closed") }
+      at += 1
+      return add(mut code, .Text, start, at)
+    }
+  }
+  add(mut code, .Word, start, at)
+}
+
+priv fn read_raw(mut code: Code, mut at: u64, to: u64, start: u64) fails { runes.diagnostics.Diagnostic } {
+  let hashes = 0u64
+  while at < to && code.source[at] == '#' {
+    hashes += 1
+    at += 1
+  }
+  at += 1
+  while at < to {
+    at += 1
+    if code.source[at - 1] != '"' { continue }
+    let count = 0u64
+    while count < hashes && at + count < to && code.source[at + count] == '#' { count += 1 }
+    if count == hashes {
+      at += count
+      return add(mut code, .Text, start, at)
+    }
+  }
+  fail problem(start, start + 1, "This text is never closed")
+}
+
+/// A string, or the rest of one after an inserted value.
+priv fn read_text(mut code: Code, mut at: u64, to: u64, from: u64) fails { runes.diagnostics.Diagnostic } {
+  let is_block = code.source.view_of()[at..to].starts_with("\"\"\"")
+  let quotes = if is_block { 3u64 } else { 1u64 }
+  let start = at
+  at += quotes
+  while at < to {
+    let byte = code.source[at]
+    if byte == '\\' {
+      at += 2
+    } else if byte == '"' && (!is_block || code.source.view_of()[at..to].starts_with("\"\"\"")) {
+      at += quotes
+      return add(mut code, .Text, start, at)
+    } else if byte == '$' && at + 1 < to && code.source[at + 1] == '$' {
+      at += 2
+    } else if byte == '$' && at + 1 < to && code.source[at + 1] == '{' {
+      add(mut code, .Text, start, at)
+      let open = code.tokens.len()
+      add(mut code, .Symbol, at, at + 2)
+      at += 2
+      read_tokens(mut code, mut at, to, true)?
+      if at >= to { break }
+      code.tokens[open].pair = code.tokens.len().to_u32()
+      code.tokens.push(Token { kind: .Symbol, start: at.to_u32(), end: at.to_u32() + 1, pair: open.to_u32() })
+      at += 1
+      start = at
+    } else if byte == '$' && at + 1 < to && is_word(code.source[at + 1]) && !std.text.is_ascii_digit(code.source[at + 1]) {
+      add(mut code, .Text, start, at)
+      let word = at
+      at += 1
+      while at < to && is_word(code.source[at]) { at += 1 }
+      add(mut code, .Inserted, word, at)
+      start = at
+    } else {
+      at += 1
+    }
+  }
+  fail problem(from, from + 1, "This text is never closed")
+}
+
+/// Something that a Blood component can't have, or that Blood code can't mean.
+priv fn problem(start: u64, end: u64, message: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.Diagnostic { code: "blood_invalid", message: message.clone(), start: start.to_u32(), end: end.to_u32() }
+}
+
+/// Something that works in other components, and doesn't in those with Blood.
+priv fn unsupported(start: u32, end: u32, message: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.Diagnostic { code: "blood_unsupported", message: message.clone(), start, end }
+}

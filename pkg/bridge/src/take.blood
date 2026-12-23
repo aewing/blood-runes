@@ -1,0 +1,173 @@
+namespace runes.bridge
+
+// Values from JavaScript have the same tags, with two differences: a text has its bytes right after
+// its length, which counts bytes, and nothing has rows.
+
+/// What JavaScript passed is not of the type `want`.
+pub struct Mismatch { pub want: str }
+
+/// A type whose values can come from JavaScript.
+pub trait Take {
+  fn take(data: [u8], mut at: u64) -> Self fails { Mismatch }
+}
+
+/// Reads a value and goes past it.
+pub fn take<T: Take>(data: [u8], mut at: u64) -> T fails { Mismatch } { T.take(data, mut at)? }
+
+/// The position in a list that comes before the values, without a tag.
+pub fn index(data: [u8], mut at: u64) -> u64 {
+  at += 4
+  std.bytes.load_u32_le(data, at - 4).to_u64()
+}
+
+/// Whether the next value is `undefined` or `null`.
+pub fn is_missing(data: [u8], at: u64) -> bool { at >= data.len() || data[at] == UNDEFINED }
+
+/// The count of a list or an object, if that is what comes next.
+pub fn count(data: [u8], mut at: u64, tag: u8) -> Option<u64> {
+  if at >= data.len() || data[at] != tag { return .None }
+  at += 1
+  .Some(index(data, mut at))
+}
+
+/// A text without its tag.
+pub fn name(data: [u8], mut at: u64) -> str {
+  let length = index(data, mut at)
+  at += length
+  std.text.from_utf8_lossy(data[at - length..at])
+}
+
+/// Goes past a value, whatever it is.
+pub fn skip(data: [u8], mut at: u64) {
+  at += 1
+  match data[at - 1] {
+    INT => at += 4
+    FLOAT | BIG_INT | BIG_UINT => at += 8
+    TEXT => { let _ = name(data, mut at) }
+    LIST => { for _ in 0..index(data, mut at) { skip(data, mut at) } }
+    OBJECT => {
+      for _ in 0..index(data, mut at) {
+        let _ = name(data, mut at)
+        skip(data, mut at)
+      }
+    }
+    _ => {}
+  }
+}
+
+/// A whole number, if the value is one and an `i64` can hold it.
+priv fn whole(data: [u8], mut at: u64) -> Option<i64> {
+  if at >= data.len() { return .None }
+  match data[at] {
+    INT => {
+      at += 5
+      .Some(std.bytes.load_i32_le(data, at - 4).to_i64())
+    }
+    FLOAT => {
+      let value = std.f64.from_bits(std.bytes.load_u64_le(data, at + 1))
+      if value != value.trunc() || value.abs() > MAX_SAFE.to_f64() { return .None }
+      at += 9
+      .Some(value.to_i64())
+    }
+    BIG_INT => {
+      at += 9
+      .Some(std.bytes.load_i64_le(data, at - 8))
+    }
+    _ => .None
+  }
+}
+
+priv fn between(data: [u8], mut at: u64, low: i64, high: i64, want: str) -> i64 fails { Mismatch } {
+  let start = at
+  if whole(data, mut at) is .Some(value) && value >= low && value <= high { return value }
+  at = start
+  fail Mismatch { want: want.clone() }
+}
+
+impl Take for i64 { fn take(data: [u8], mut at: u64) -> i64 fails { Mismatch } { between(data, mut at, std.i64.MIN, std.i64.MAX, "i64")? } }
+impl Take for i32 { fn take(data: [u8], mut at: u64) -> i32 fails { Mismatch } { between(data, mut at, -0x8000_0000, 0x7fff_ffff, "i32")?.to_i32() } }
+impl Take for i16 { fn take(data: [u8], mut at: u64) -> i16 fails { Mismatch } { between(data, mut at, -0x8000, 0x7fff, "i16")?.to_i16() } }
+impl Take for i8 { fn take(data: [u8], mut at: u64) -> i8 fails { Mismatch } { between(data, mut at, -0x80, 0x7f, "i8")?.to_i8() } }
+impl Take for u32 { fn take(data: [u8], mut at: u64) -> u32 fails { Mismatch } { between(data, mut at, 0, 0xffff_ffff, "u32")?.to_u32() } }
+impl Take for u16 { fn take(data: [u8], mut at: u64) -> u16 fails { Mismatch } { between(data, mut at, 0, 0xffff, "u16")?.to_u16() } }
+impl Take for u8 { fn take(data: [u8], mut at: u64) -> u8 fails { Mismatch } { between(data, mut at, 0, 0xff, "u8")?.to_u8() } }
+
+impl Take for u64 {
+  fn take(data: [u8], mut at: u64) -> u64 fails { Mismatch } {
+    if at < data.len() && data[at] == BIG_UINT {
+      at += 9
+      return std.bytes.load_u64_le(data, at - 8)
+    }
+    between(data, mut at, 0, std.i64.MAX, "u64")?.to_u64()
+  }
+}
+
+impl Take for f64 {
+  fn take(data: [u8], mut at: u64) -> f64 fails { Mismatch } {
+    if at < data.len() && data[at] == FLOAT {
+      at += 9
+      return std.f64.from_bits(std.bytes.load_u64_le(data, at - 8))
+    }
+    if at < data.len() && data[at] == INT {
+      at += 5
+      return std.bytes.load_i32_le(data, at - 4).to_f64()
+    }
+    fail Mismatch { want: "f64" }
+  }
+}
+
+impl Take for f32 {
+  fn take(data: [u8], mut at: u64) -> f32 fails { Mismatch } {
+    try { take<f64>(data, mut at)?.to_f32() } catch { Mismatch { .. } => fail Mismatch { want: "f32" } }
+  }
+}
+
+impl Take for bool {
+  fn take(data: [u8], mut at: u64) -> bool fails { Mismatch } {
+    if at >= data.len() || !(data[at] == TRUE || data[at] == FALSE) { fail Mismatch { want: "bool" } }
+    at += 1
+    data[at - 1] == TRUE
+  }
+}
+
+impl Take for str {
+  fn take(data: [u8], mut at: u64) -> str fails { Mismatch } {
+    if at >= data.len() || data[at] != TEXT { fail Mismatch { want: "str" } }
+    at += 1
+    name(data, mut at)
+  }
+}
+
+impl<T: Take> Take for Option<T> {
+  fn take(data: [u8], mut at: u64) -> Option<T> fails { Mismatch } {
+    if !is_missing(data, at) { return .Some(T.take(data, mut at)?) }
+    at += 1
+    .None
+  }
+}
+
+impl<T: Take> Take for Vec<T> {
+  fn take(data: [u8], mut at: u64) -> Vec<T> fails { Mismatch } {
+    let length = count(data, mut at, LIST) ?? fail Mismatch { want: "a list" }
+    let out: Vec<T> = []
+    for _ in 0..length { out.push(T.take(data, mut at)?) }
+    out
+  }
+}
+
+impl<A: Take, B: Take> Take for (A, B) {
+  fn take(data: [u8], mut at: u64) -> (A, B) fails { Mismatch } {
+    if count(data, mut at, LIST) != .Some(2) { fail Mismatch { want: "a list of 2" } }
+    let a = A.take(data, mut at)?
+    (a, B.take(data, mut at)?)
+  }
+}
+
+impl<A: Take, B: Take, C: Take> Take for (A, B, C) {
+  fn take(data: [u8], mut at: u64) -> (A, B, C) fails { Mismatch } {
+    if count(data, mut at, LIST) != .Some(3) { fail Mismatch { want: "a list of 3" } }
+    let a = A.take(data, mut at)?
+    let b = B.take(data, mut at)?
+    (a, b, C.take(data, mut at)?)
+  }
+}

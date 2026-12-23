@@ -1,0 +1,322 @@
+namespace runes.blood
+
+// Writes Blood code of the component into the program, with the names it uses put where they are there.
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Mode {
+  /// The code only looks at `runes_s`.
+  Reading
+  /// The code can change `runes_s`.
+  Changing
+  /// The first values of the variables are being made, and there is no `runes_s` yet.
+  Starting
+}
+
+/// How a name from the template is written.
+priv enum Binding {
+  /// It is a name in Blood too.
+  Name
+  /// The place of an item in its list, so that the item can change.
+  Place(str)
+  /// The event of a handler.
+  Event
+}
+
+/// What code needs to know about the places it is in.
+priv struct Frame {
+  mode: Mode
+  /// How the scopes are written that are not plain names.
+  bindings: Map<u32, Binding> = Map.new<u32, Binding>()
+  /// What the code reads of the event, as JavaScript, and the Blood type of it.
+  event: Vec<(str, str)> = []
+}
+
+priv fn edit(mut edits: Vec<Edit>, at: u32, skip: u32, text: str, order: u32) { edits.push(Edit { at, skip, text: text.clone(), order }) }
+
+priv fn hex(mask: u64) -> str { "${mask}u64" }
+
+priv fn derived_field(id: u32) -> str { "runes_d$id" }
+
+/// Writes the code of `range`, which `walked` is about.
+priv fn write_code(mut l: Lowering, mut out: Piece, range: Range, walked: Walk, mut frame: Frame) fails { runes.diagnostics.Diagnostic } {
+  let edits: Vec<Edit> = []
+  let from = l.code.token(range.from).start
+  let to = l.code.token(range.to - 1).end
+  let marks: Map<u32, u64> = Map.new<u32, u64>()
+  let stale: Map<u32, u64> = Map.new<u32, u64>()
+  // The deriveds that a statement reads as if they were variables, because they are brought up to date
+  // right before it.
+  let fresh: Map<u32, u64> = Map.new<u32, u64>()
+  for mention in walked.mentions {
+    let token = l.code.token(mention.token)
+    let name = l.code.text(mention.token)
+    match mention.target {
+      .Root(id) => {
+        if frame.mode == .Changing && mention.change != .No {
+          if l.script.roots[id.to_u64()].kind != .Variable { note(mut marks, mention.statement, bit(id)) }
+          add_stale(walked, mut stale, mention, l.a.stale_after(bit(id)))
+        }
+        if frame.mode != .Starting { place(mut edits, token, name, "runes_s.$name", mention.is_shorthand) }
+      }
+      .Derived(id) => {
+        if mention.change == .Yes { fail problem(token.start.to_u64(), token.end.to_u64(), "`$name` is derived, so it can't be changed") }
+        let is_ready = frame.mode == .Changing && is_ready_before(l, walked, mention)
+        if is_ready { note(mut fresh, home_of(walked, mention.statement), bit(id)) }
+        let text = match frame.mode {
+          .Changing if !is_ready => "runes_fresh_$id(mut runes_s)[0]"
+          .Reading | .Changing => "runes_s.${derived_field(id)}[0]"
+          .Starting => fail problem(token.start.to_u64(), token.end.to_u64(), "The first value of a variable can't use a `$$derived`, which comes later")
+        }
+        place(mut edits, token, name, text, mention.is_shorthand)
+      }
+      .Function(id) => {
+        let uses = l.a.function_uses[id.to_u64()]
+        let is_changing = l.a.changing[id.to_u64()]
+        if !is_changing && uses.roots == 0 && uses.deriveds == 0 { continue }
+        if frame.mode == .Starting { fail problem(token.start.to_u64(), token.end.to_u64(), "The first value of a variable can't use `$name`, which needs the state to be there") }
+        if mention.bracket == 0 { fail unsupported(token.start, token.end, "`$name` uses the state of the component, so it can only be called, not passed on") }
+        let close = l.code.token(mention.bracket).pair
+        let is_empty = l.code.trim(Range { from: mention.bracket + 1, to: close }).is_empty()
+        let state = if is_changing { "mut runes_s" } else { "runes_s" }
+        edit(mut edits, l.code.token(mention.bracket).end, 0, if is_empty { state } else { "$state, " }, 0)
+        let read = l.a.deriveds_of(Uses { functions: [id] })
+        if !is_changing && frame.mode == .Changing && read != 0 && is_ready_before(l, walked, mention) {
+          note(mut fresh, home_of(walked, mention.statement), read)
+        } else if !is_changing && frame.mode == .Changing && read != 0 {
+          // the function reads deriveds as if they were variables
+          edit(mut edits, token.start, 0, "({ runes_refresh(mut runes_s, ${hex(read)}); ", 1)
+          edit(mut edits, l.code.token(close).end, 0, " })", 6)
+        }
+        if is_changing {
+          add_stale(walked, mut stale, mention, l.a.stale_after(uses.changes | uses.may_change))
+          own_arguments(l, walked, mut edits, mention.bracket, close)
+        }
+      }
+      .Outside(id) => write_call(mut l, mut edits, mention, id)?
+      .Foreign(_) => fail unsupported(token.start, token.end, "`$name` is a snippet, which only JavaScript has. Use it with `{@render}`, alone in `{#if}`, or as a prop")
+      .Scope(id) => {
+        match frame.bindings.lookup(id) ?? .Name {
+          .Name => {
+            if mention.change == .Yes && frame.mode == .Changing && l.scopes[id.to_u64()].kind is .Item(_) {
+              fail unsupported(token.start, token.end, "`$name` can only change if the `{#each}` goes through a variable, as in `{#each items as $name}`")
+            }
+          }
+          .Place(text) => {
+            place(mut edits, token, name, text, mention.is_shorthand)
+            if frame.mode == .Changing && mention.change != .No {
+              let uses = l.scopes[id.to_u64()].roots
+              note_change(mut l, uses, runes.js.Span { start: token.start, end: token.end })?
+              note(mut marks, mention.statement, uses)
+              add_stale(walked, mut stale, mention, l.a.stale_after(uses))
+            }
+          }
+          .Event => write_event(mut l, mut edits, mention, mut frame)?
+        }
+      }
+      .Own => {}
+    }
+  }
+  for i in 0..walked.statements.len() {
+    let statement = walked.statements[i]
+    let id = i.to_u32()
+    let changed = marks.lookup(id) ?? 0
+    let read = fresh.lookup(id) ?? 0
+    if changed != 0 || read != 0 {
+      let before = if statement.is_arm { "{ " } else { "" }
+      if read != 0 { before.push("runes_refresh(mut runes_s, ${hex(read)}); ") }
+      if changed != 0 { before.push("runes_s.runes_dirty |= ${hex(changed)}; ") }
+      edit(mut edits, l.code.token(statement.start).start, 0, before, 0)
+      if statement.is_arm { edit(mut edits, l.code.token(statement.end - 1).end, 0, " }", 9) }
+    }
+    if !l.has_fresh_reads { continue }
+    if stale.lookup(id) is .Some(mask) && mask != 0 && statement.has_next && !leaves(l.code, statement) {
+      edit(mut edits, l.code.token(statement.end - 1).end, 0, "\nrunes_s.runes_stale |= ${hex(mask)}\n", 8)
+    }
+  }
+  if l.has_fresh_reads {
+    for body in walked.bodies {
+      let mask = 0u64
+      for mention in walked.mentions {
+        if mention.statement != body.statement || mention.token > body.open || mention.change == .No { continue }
+        if mention.target is .Root(id) { mask |= l.a.stale_after(bit(id)) }
+      }
+      if mask != 0 { edit(mut edits, l.code.token(body.open).end, 0, " runes_s.runes_stale |= ${hex(mask)}; ", 0) }
+    }
+  }
+  out.take_edited(l.code.source, from, to, mut edits)
+}
+
+priv fn note(mut masks: Map<u32, u64>, id: u32, mask: u64) { masks.insert(id, (masks.lookup(id) ?? 0) | mask) }
+
+/// The statement around closures.
+priv fn home_of(walked: Walk, statement: u32) -> u32 {
+  let id = statement
+  while walked.statements[id.to_u64()].in_closure { id = walked.statements[id.to_u64()].parent }
+  id
+}
+
+/// Whether nothing in the statement changes the state before the mention, so that it is enough to bring
+/// a derived up to date before the statement.
+priv fn is_ready_before(l: Lowering, walked: Walk, mention: Mention) -> bool {
+  let home = home_of(walked, mention.statement)
+  for other in walked.mentions {
+    if home_of(walked, other.statement) != home { continue }
+    let before = other.before
+    match other.target {
+      .Root(_) | .Scope(_) => { if other.change == .No { continue } }
+      .Function(id) => {
+        if !l.a.changing[id.to_u64()] || other.bracket == 0 { continue }
+        before = Range { from: other.bracket, to: l.code.token(other.bracket).pair }
+      }
+      _ => continue
+    }
+    // What stands before the change, or is a part of it, runs before it. A closure can run again.
+    let is_first = mention.token < other.end || mention.token > before.from && mention.token < before.to
+    if !is_first || other.statement != mention.statement || walked.statements[mention.statement.to_u64()].in_closure { return false }
+  }
+  // the condition runs again after the body
+  for at in walked.statements[home.to_u64()].start..mention.token { if l.code.is(at, mention.token, "while") { return false } }
+  true
+}
+
+/// Notes for a statement and those around it that these deriveds are out of date after it.
+priv fn add_stale(walked: Walk, mut stale: Map<u32, u64>, mention: Mention, mask: u64) {
+  let id = mention.statement
+  loop {
+    stale.insert(id, (stale.lookup(id) ?? 0) | mask)
+    let parent = walked.statements[id.to_u64()].parent
+    if parent == id { return }
+    id = parent
+  }
+}
+
+priv fn leaves(code: Code, statement: Statement) -> bool {
+  let word = code.text(statement.start)
+  word == "return" || word == "break" || word == "continue" || word == "fail"
+}
+
+/// Puts `text` where a name is, also in a string and as the field of a struct.
+priv fn place(mut edits: Vec<Edit>, token: Token, name: str, text: str, is_shorthand: bool) {
+  let length = token.end - token.start
+  if token.kind == .Inserted {
+    // the name starts after the `$`, and `text` has it with the `$` too
+    let bare = text.replace("$$", "")
+    edit(mut edits, token.start, length, "$${$bare}", 2)
+  } else if is_shorthand {
+    edit(mut edits, token.start, length, "$name: $text", 2)
+  } else {
+    edit(mut edits, token.start, length, text, 2)
+  }
+}
+
+/// A function that can change the state can't get a part of the state too, so it gets a copy.
+priv fn own_arguments(l: Lowering, walked: Walk, mut edits: Vec<Edit>, open: u32, close: u32) {
+  let from = open + 1
+  while from < close {
+    let next = find(l.code, from, close, [","])
+    let argument = l.code.trim(Range { from, to: next })
+    if !argument.is_empty() && is_place(walked, argument) { edit(mut edits, l.code.token(argument.to - 1).end, 0, ".clone()", 3) }
+    from = next + 1
+  }
+}
+
+/// Whether the code is only a name with fields and indexes, that is not a name of its own.
+priv fn is_place(walked: Walk, range: Range) -> bool {
+  walked.mentions.any({ mention => mention.token == range.from && mention.end == range.to && mention.bracket == 0 && mention.target is .Root(_) | .Derived(_) | .Scope(_) })
+}
+
+/// `save(a, b)`, where `save` is a function of JavaScript: the values go into the answer.
+priv fn write_call(mut l: Lowering, mut edits: Vec<Edit>, mention: Mention, id: u32) fails { runes.diagnostics.Diagnostic } {
+  let token = l.code.token(mention.token)
+  let name = l.code.text(mention.token)
+  let bracket = mention.bracket
+  let target = id
+  if bracket == 0 {
+    // `store.save(…)`
+    let method = mention.token + 2
+    let size = l.code.tokens.len().to_u32()
+    if !l.code.is(method - 1, size, ".") || !l.code.is(method + 1, size, "(") || l.script.outsides[id.to_u64()].prop is .Some(_) {
+      fail unsupported(token.start, token.end, "`$name` is from JavaScript, so Blood can only call it")
+    }
+    bracket = method + 1
+    target = outside_id(mut l, "$name.${l.code.text(method)}")
+  }
+  let outside = l.script.outsides[target.to_u64()].clone()
+  if !l.called.contains(target) { l.called.push(target) }
+  let close = l.code.token(bracket).pair
+  let arguments: Vec<Range> = []
+  let from = bracket + 1
+  while from < close {
+    let next = find(l.code, from, close, [","])
+    let argument = l.code.trim(Range { from, to: next })
+    if !argument.is_empty() { arguments.push(argument) }
+    from = next + 1
+  }
+  if outside.types is .Some(types) && types.len() != arguments.len() {
+    fail problem(token.start.to_u64(), token.end.to_u64(), "`$name` takes ${types.len()} values, and this passes ${arguments.len()}")
+  }
+  let start = token.start
+  let first = if arguments.is_empty() { l.code.token(close).start } else { l.code.token(arguments[0].from).start }
+  let opening = "{ let runes_o = runes.bridge.Out.new(); "
+  edit(mut edits, start, first - start, opening, 1)
+  for i in 0..arguments.len() {
+    let argument = arguments[i]
+    let ty = if outside.types is .Some(types) { "<${types[i]}>" } else { "" }
+    let put = if ty.is_empty() { put_name(l.code, argument) } else { "put" }
+    edit(mut edits, l.code.token(argument.from).start, 0, "runes.bridge.$put$ty(", 1)
+    let end = l.code.token(argument.to - 1).end
+    let next = if i + 1 < arguments.len() { l.code.token(arguments[i + 1].from).start } else { l.code.token(close).start }
+    edit(mut edits, end, next - end, ", mut runes_o); ", 7)
+  }
+  let end = l.code.token(close)
+  edit(mut edits, end.start, 1, "runes_call(mut runes_s, $target, ${arguments.len()}, runes_o) }", 7)
+}
+
+/// The number of a function of JavaScript that only its use names, such as `store.save`.
+priv fn outside_id(mut l: Lowering, name: str) -> u32 {
+  if std.slice.find_index(l.script.outsides, { item => item.name == name }) is .Some(i) { return i.to_u32() }
+  l.script.outsides.push(Outside { name: name.clone() })
+  l.script.outsides.len().to_u32() - 1
+}
+
+/// The Blood type of what an event has.
+priv fn event_type(path: str) -> Option<str> {
+  match path {
+    "key" | "code" | "type" | "pointerType" | "inputType" | "animationName" | "propertyName" => .Some("str")
+    "target.value" | "currentTarget.value" | "target.id" | "currentTarget.id" | "target.name" | "currentTarget.name" => .Some("str")
+    "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "repeat" | "isComposing" | "isPrimary" | "defaultPrevented" => .Some("bool")
+    "target.checked" | "currentTarget.checked" => .Some("bool")
+    "clientX" | "clientY" | "offsetX" | "offsetY" | "pageX" | "pageY" | "screenX" | "screenY" | "movementX" | "movementY" => .Some("f64")
+    "deltaX" | "deltaY" | "pressure" | "timeStamp" | "target.scrollTop" | "currentTarget.scrollTop" | "target.scrollLeft" | "currentTarget.scrollLeft" => .Some("f64")
+    "target.valueAsNumber" | "currentTarget.valueAsNumber" => .Some("f64")
+    "button" | "buttons" | "detail" | "pointerId" => .Some("i64")
+    _ => .None
+  }
+}
+
+/// `event.key`, which JavaScript reads, or `event.preventDefault()`, which it does.
+priv fn write_event(mut l: Lowering, mut edits: Vec<Edit>, mention: Mention, mut frame: Frame) fails { runes.diagnostics.Diagnostic } {
+  let size = l.code.tokens.len().to_u32()
+  let start = l.code.token(mention.token).start
+  let name = l.code.text(mention.token)
+  if l.code.is(mention.end, size, ".") && l.code.is(mention.end + 2, size, "(") && mention.end == mention.token + 1 {
+    let method = l.code.text(mention.end + 1)
+    let open = mention.end + 2
+    let close = l.code.token(open).pair
+    if method == "preventDefault" || method == "stopPropagation" || method == "stopImmediatePropagation" {
+      let target = outside_id(mut l, "event.$method")
+      if !l.called.contains(target) { l.called.push(target) }
+      return edit(mut edits, start, l.code.token(close).end - start, "runes_call(mut runes_s, $target, 0, runes.bridge.Out.new())", 1)
+    }
+  }
+  let path = if mention.end > mention.token + 2 {
+    std.text.from_utf8_lossy(l.code.source_of(Range { from: mention.token + 2, to: mention.end }))
+  } else { "" }
+  let ty = event_type(path) ?? fail unsupported(start, l.code.token(mention.end - 1).end, "Blood can use single values of an event, such as `$name.key`, `$name.clientX` or `$name.currentTarget.value`, and `$name.preventDefault()`")
+  let number = std.slice.find_index(frame.event, { item => item.0 == path }) ?? {
+    frame.event.push((path, ty))
+    frame.event.len() - 1
+  }
+  edit(mut edits, start, l.code.token(mention.end - 1).end - start, "runes_e$number", 2)
+}

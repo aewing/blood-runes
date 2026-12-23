@@ -29,5 +29,6 @@ if [ ! -d "$sdk" ]; then
 fi
 
 mkdir -p npm/dist
+tools/copy-bridge.sh
 unset BLOOD_CPU # it can be set for native builds, and would change this one
-BLOOD_CC="$sdk/bin/clang" BLOOD_WASM_LD="$PWD/npm/tools/wasm-ld" blood build runes.wasm --release --target wasm32-unknown-unknown --emit cdylib -o npm/dist/runes.wasm
+BLOOD_CC="$sdk/bin/clang" BLOOD_WASM_LD="$PWD/tools/wasm-ld" blood build runes.wasm --release --target wasm32-unknown-unknown --emit cdylib -o npm/dist/runes.wasm

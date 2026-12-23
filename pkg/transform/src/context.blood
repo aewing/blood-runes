@@ -18,6 +18,8 @@ pub struct Options {
   pub css_output_filename: str = ""
   /// The map of a preprocessor, as JSON.
   pub sourcemap: Option<str> = .None
+  /// What the source was before a component with Blood was lowered.
+  pub before: Option<runes.sourcemap.Before> = .None
 }
 
 @repr(u8)
@@ -484,12 +486,12 @@ pub fn Context.update_variable(mut c: Context, transform: Transform, id: u32, s:
 // Places in the source
 
 /// The line, counted from 1, and the column in UTF-16 units of a position.
-pub fn Context.locate(mut c: Context, at: u32) -> (u32, u32) {
+pub fn Context.locate(mut c: Context, from: u32) -> (u32, u32) {
+  let source = if c.options.before is .Some(before) { before.source.view_of() } else { c.a.component.js.source.view_of() }
+  let at = if c.options.before is .Some(before) { before.original(from) } else { from }
   if c.lines.is_empty() {
     c.lines.push(0)
-    for i in 0..c.a.component.js.source.len() {
-      if c.a.component.js.source[i] == '\n' { c.lines.push(i.to_u32() + 1) }
-    }
+    for i in 0..source.len() { if source[i] == '\n' { c.lines.push(i.to_u32() + 1) } }
   }
   let low = 0u64
   let high = c.lines.len()
@@ -497,7 +499,7 @@ pub fn Context.locate(mut c: Context, at: u32) -> (u32, u32) {
     let middle = (low + high) / 2
     if c.lines[middle] <= at { low = middle } else { high = middle }
   }
-  let column = runes.print.utf16_length(c.a.component.js.source[c.lines[low].to_u64()..at.to_u64()])
+  let column = runes.print.utf16_length(source[c.lines[low].to_u64()..at.to_u64()])
   (low.to_u32() + 1, column.to_u32())
 }
 

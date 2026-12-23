@@ -2,7 +2,7 @@
 
 ## Why does this exist?
 
-To make builds of Svelte apps faster, and to find out whether Blood is ready for a program of this size. The compiler is about 45,000 lines of Blood. It is also the first step towards components with `<script lang="blood">`, which need a compiler that can read both languages.
+To make builds of Svelte apps faster, and to find out whether Blood is ready for a program of this size. The compiler is about 45,000 lines of Blood. It also makes [components with `<script lang="blood">`](blood-components.md) possible, which are experimental.
 
 ## Is compiling the slow part of a build?
 

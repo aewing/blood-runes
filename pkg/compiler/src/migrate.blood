@@ -21,7 +21,7 @@ pub fn migrate(source: [u8], request: MigrateRequest) -> Vec<u8> {
       .Some(.Invalid { error, source: checked }) => {
         w.key("failure")
         let file = shown_file(Request { filename: request.filename.clone(), generate: "none" }, false)
-        write_problem(mut w, problem(checked, runes.js.Positions.new(checked), error, file))
+        write_problem(mut w, problem(Origin { source: checked.clone() }, runes.js.Positions.new(checked), error, file))
       }
       .Some(.Crashed { kind, message }) => w.field_object("failure") { mut w =>
         w.field_str("kind", kind)

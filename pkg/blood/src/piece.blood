@@ -1,0 +1,51 @@
+namespace runes.blood
+
+/// Generated text that knows which parts of it are from the component.
+pub struct Piece {
+  pub text: Vec<u8> = []
+  pub marks: Vec<runes.sourcemap.Mark> = []
+}
+
+pub fn Piece.add(mut piece: Piece, text: str) { piece.text.push_bytes(text) }
+
+/// Adds text that stands for a place in the component.
+pub fn Piece.add_for(mut piece: Piece, source: u32, text: str) {
+  piece.marks.push(runes.sourcemap.Mark { at: piece.text.len().to_u32(), source, length: 0 })
+  piece.text.push_bytes(text)
+}
+
+/// Copies a part of the component.
+pub fn Piece.take(mut piece: Piece, source: [u8], from: u32, to: u32) {
+  if from >= to { return }
+  piece.marks.push(runes.sourcemap.Mark { at: piece.text.len().to_u32(), source: from, length: to - from })
+  piece.text.push_bytes(source[from.to_u64()..to.to_u64()])
+}
+
+pub fn Piece.append(mut piece: Piece, other: Piece) {
+  let base = piece.text.len().to_u32()
+  for mark in other.marks { piece.marks.push(runes.sourcemap.Mark { at: mark.at + base, ..mark }) }
+  piece.text.push_bytes(other.text)
+}
+
+/// A change to a part of the component.
+pub struct Edit {
+  pub at: u32
+  /// The bytes that go.
+  pub skip: u32 = 0
+  pub text: str
+  /// Among edits at the same place, the lower one comes first.
+  pub order: u32 = 0
+}
+
+/// Copies a part of the component with changes.
+pub fn Piece.take_edited(mut piece: Piece, source: [u8], from: u32, to: u32, mut edits: Vec<Edit>) {
+  edits.sort_by { a, b => if a.at == b.at { a.order.cmp(b.order) } else { a.at.cmp(b.at) } }
+  let at = from
+  for edit in edits {
+    if edit.at < at { continue }
+    piece.take(source, at, edit.at)
+    piece.add_for(edit.at, edit.text)
+    at = edit.at + edit.skip
+  }
+  piece.take(source, at, to)
+}
