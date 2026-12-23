@@ -6,6 +6,7 @@ pub struct SourceMap {
   pub sources: Vec<str>
   /// The text of the first source.
   pub content: Vec<u8>
+  /// As JSON strings.
   pub names: Vec<str> = []
   pub mappings: Vec<u8>
   /// Sources that debuggers should skip. Only merged maps have it.
@@ -19,7 +20,7 @@ pub fn SourceMap.to_json(map: SourceMap) -> str {
     if map.file is .Some(file) { w.field_str("file", file) }
     w.field_array("sources") { mut w => for source in map.sources { w.str(source) } }
     w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(map.content)) }
-    w.field_array("names") { mut w => for name in map.names { w.str(name) } }
+    write_names(mut w, map.names)
     w.field_str("mappings", std.text.from_utf8_lossy(map.mappings))
     if map.ignore_list is .Some(list) { w.field_array("ignoreList") { mut w => for item in list { w.u64(item) } } }
   }

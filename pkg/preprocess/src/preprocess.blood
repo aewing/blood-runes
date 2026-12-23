@@ -1,0 +1,227 @@
+namespace runes.preprocess
+
+// The wrapper calls the preprocessors, which can take their time, so each step here is a call of its
+// own: find the tags, put the new contents in, and at the end make one map of all maps.
+
+@derive(Copy)
+priv struct Input {
+  markup: view [u8]
+  positions: view runes.js.Positions
+  name: view str
+  file: view Option<str>
+}
+
+/// The tags called `name` with their attributes, as JSON with UTF-16 offsets.
+pub fn tags_json(markup: [u8], name: str) -> Vec<u8> {
+  let offsets = runes.js.utf16_offsets(markup)
+  let w = std.json.Writer.new()
+  w.begin_array()
+  for tag in find_tags(markup, name) {
+    w.begin_object()
+    w.field_u64("start", offsets[tag.start].to_u64())
+    w.key("attributes")
+    write_range(mut w, offsets, tag.attributes, tag.attributes_end)
+    w.key("content")
+    write_range(mut w, offsets, tag.content, tag.content_end)
+    w.key("list")
+    w.begin_array()
+    for attribute in find_attributes(markup, tag.attributes, tag.attributes_end) {
+      w.begin_object()
+      w.key("name")
+      write_range(mut w, offsets, attribute.name, attribute.name_end)
+      w.key("value")
+      write_range(mut w, offsets, attribute.value, attribute.value_end)
+      w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+  }
+  w.end_array()
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+priv fn write_range(mut w: std.json.Writer, offsets: [u32], from: u64, to: u64) {
+  w.begin_array()
+  w.u64(offsets[from].to_u64())
+  w.u64(offsets[to].to_u64())
+  w.end_array()
+}
+
+/// What a preprocessor made of a tag. The texts are ranges of a text that holds all of them.
+priv struct Reply {
+  code: Vec<u8>
+  attributes: Option<Vec<u8>>
+  map: Option<Vec<u8>>
+}
+
+/// Puts what a preprocessor made into the markup. `replies` is JSON with `null` for each tag that stays
+/// as it is. The answer is JSON with `code`, `map` and `notes`, or with `badMap`.
+pub fn replace_json(markup: [u8], name: str, replies: [u8], texts: [u8]) -> Vec<u8> {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  try { replace(markup, name, replies, texts, mut w)? } catch {
+    std.json.Bad => w.field_str("badMap", "it is not JSON")
+    runes.sourcemap.BadMap { message } => w.field_str("badMap", message)
+  }
+  w.end_object()
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}
+
+priv fn replace(markup: [u8], name: str, replies: [u8], texts: [u8], mut w: std.json.Writer) fails { std.json.Bad, runes.sourcemap.BadMap } {
+  let request = std.json.Cursor.new(replies)
+  let file = request.opt_str("file")?
+  let positions = runes.js.Positions.new(markup)
+  let input = Input { markup, positions, name, file }
+  let offsets = runes.js.utf16_offsets(texts)
+  let out = Mapped {}
+  let from = 0u64
+  let notes: Vec<Note> = []
+  let items = request.field("replies")?
+  let index = 0u64
+  for tag in find_tags(markup, name) {
+    let item = items.next_elem()? ?? break
+    append(mut out, unchanged(input, markup[from..tag.start], input.positions.location(from.to_u32())))
+    if item.kind()? == .Null {
+      append(mut out, unchanged(input, markup[tag.start..tag.end], input.positions.location(tag.start.to_u32())))
+    } else {
+      let reply = Reply {
+        code: text_of(texts, offsets, item.field("code")?)?,
+        attributes: if item.opt_field("attributes")? is .Some(range) { .Some(text_of(texts, offsets, range)?) } else { .None },
+        map: if item.opt_str("map")? is .Some(map) { .Some(std.bytes.of_str(map)) } else { .None },
+      }
+      if take_attached(input, mut reply) is .Some(message) { notes.push(Note { index, message }) }
+      append(mut out, changed(input, tag, reply)?)
+    }
+    from = tag.end
+    index += 1
+  }
+  append(mut out, unchanged(input, markup[from..], input.positions.location(from.to_u32())))
+
+  w.key("code")
+  runes.js.write_text(mut w, out.text)
+  w.key("map")
+  write_map(mut w, out)
+  w.key("notes")
+  w.begin_array()
+  for note in notes {
+    w.begin_object()
+    w.field_u64("index", note.index)
+    w.field_str("message", note.message)
+    w.end_object()
+  }
+  w.end_array()
+}
+
+/// Something to tell the user about the reply for a tag.
+priv struct Note { index: u64, message: str }
+
+priv fn text_of(texts: [u8], offsets: [u32], range: std.json.Cursor) -> Vec<u8> fails { std.json.Bad } {
+  let from = range.index(0)?.as_u64()?
+  let to = range.index(1)?.as_u64()?
+  // The bytes after the first one of a character have the offset of the next.
+  let start = std.slice.partition_point(offsets) { offset => offset.to_u64() <= from } - 1
+  let end = std.slice.partition_point(offsets) { offset => offset.to_u64() <= to } - 1
+  texts[start..end].to_vec()
+}
+
+/// Takes a comment about the map off the code, and uses the map in it if there is no other.
+priv fn take_attached(input: Input, mut reply: Reply) -> Option<str> {
+  let found = find_attached(reply.code, input.name == "script") ?? return .None
+  let rest = reply.code[0..found.start].to_vec()
+  rest.push_bytes(reply.code[found.end..])
+  reply.code = rest
+  let data = data_of(found.url)
+  if data is .None {
+    if reply.map is .Some(_) { return .None }
+    let w = std.json.Writer.new()
+    w.str(std.text.from_utf8_lossy(found.url))
+    let url = w.finish()
+    return .Some("Found sourcemap path $url in processed.code, but no sourcemap data. Please update your preprocessor to return sourcemap data directly.")
+  }
+  if reply.map is .Some(_) {
+    return .Some("Not implemented. Found sourcemap in both processed.code and processed.map. Please update your preprocessor to return only one sourcemap.")
+  }
+  reply.map = data
+  .None
+}
+
+/// A tag with its new content and attributes.
+priv fn changed(input: Input, tag: Tag, reply: Reply) -> Mapped fails { runes.sourcemap.BadMap } {
+  let start = input.positions.location(tag.start.to_u32())
+  let old = input.markup[tag.attributes..tag.attributes_end]
+  let old_open = open_tag(input, old)
+  let open = open_tag(input, reply.attributes ?? old.to_vec())
+  let out = if utf16_length(old_open) == utf16_length(open) {
+    unchanged(input, open, start)
+  } else {
+    // Only the start, the end of the name and the end of the tag have a place.
+    let name_end = input.name.len() + 1
+    let place = runes.sourcemap.Segment { generated: 0, source: .Some(0) }
+    let lines: Vec<Vec<runes.sourcemap.Segment>> = [[place, runes.sourcemap.Segment { generated: name_end, column: name_end, ..place }]]
+    while lines.len() < count_lines(open) { lines.push([runes.sourcemap.Segment { column: name_end, ..place }]) }
+    let last = lines.len() - 1
+    let length = utf16_length(last_line(open))
+    // Svelte counts the line break too when there is one.
+    let column = if last == 0 { length - 1 } else { length }
+    lines[last].push(runes.sourcemap.Segment { generated: column, line: count_lines(old_open) - 1, column: utf16_length(last_line(old_open)), ..place })
+    move_places(mut lines, 0, start)
+    processed(open, .Some(Mapped { sources: [input.file.to_owned()], lines }))
+  }
+  // In `<style />` the content would start one further than the tag does, as there is a `/` before the `>`.
+  let content_start = input.positions.location((tag.attributes_end + 1).to_u32())
+  let map: Option<Mapped> = if reply.map is .Some(json) { .Some(read_content_map(json, input.file, content_start)?) } else { .None }
+  append(mut out, processed(reply.code, move map))
+  let content_end = tag.attributes_end + 1 + tag.content_end - tag.content
+  append(mut out, unchanged(input, "</${input.name}>", input.positions.location(content_end.to_u32())))
+  out
+}
+
+priv fn open_tag(input: Input, attributes: [u8]) -> Vec<u8> {
+  let out = std.bytes.of_str("<${input.name}")
+  out.push_bytes(attributes)
+  out.push('>')
+  out
+}
+
+priv fn write_map(mut w: std.json.Writer, m: Mapped) {
+  let mappings = runes.sourcemap.Mappings {}
+  for i in 0..m.lines.len() {
+    if i > 0 { mappings.next_line() }
+    for segment in m.lines[i] { mappings.add_segment(segment) }
+  }
+  w.begin_object()
+  w.field_u64("version", 3)
+  w.field_array("sources") { mut w => for source in m.sources { if source is .Some(name) { w.str(name) } else { w.null() } } }
+  runes.sourcemap.write_names(mut w, m.names)
+  w.field_str("mappings", std.text.from_utf8_lossy(mappings.text))
+  w.end_object()
+}
+
+/// Makes one map of the maps of all steps. `request` is JSON with `file`, the name of the component in
+/// the maps, and `maps`, with the last one first.
+pub fn combine_json(request: [u8]) -> Vec<u8> {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  try {
+    let c = std.json.Cursor.new(request)
+    let file = c.opt_str("file")?
+    let maps: Vec<runes.sourcemap.Origin> = []
+    let items = c.field("maps")?
+    while items.next_elem()? is .Some(item) { maps.push(runes.sourcemap.read_map(item.raw()?, "")?) }
+    let combined = runes.sourcemap.combine(move maps, file ?? "")
+    if combined.file is .Some(name) && !name.is_empty() { w.field_str("file", name) }
+    w.field_str("mappings", std.text.from_utf8_lossy(combined.mappings))
+    runes.sourcemap.write_names(mut w, combined.names)
+    w.field_array("ignoreList") { mut w => for number in combined.ignored { w.u64(number) } }
+    w.key("sources")
+    w.begin_array()
+    for source in combined.sources { w.str(source) }
+    if combined.sources.is_empty() { if file is .Some(name) { w.str(name) } else { w.null() } }
+    w.end_array()
+  } catch {
+    std.json.Bad => w.field_str("badMap", "it is not JSON")
+    runes.sourcemap.BadMap { message } => w.field_str("badMap", message)
+  }
+  w.end_object()
+  std.bytes.Bytes.into_vec(move w.finish_bytes())
+}

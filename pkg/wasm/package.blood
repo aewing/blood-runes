@@ -7,5 +7,6 @@ Package {
     ffi: Ffi { symbols: ["runes_*"] }
     deps: [
         Dep { name: "runes.compiler", source: .Path { path: "../compiler" } }
+        Dep { name: "runes.preprocess", source: .Path { path: "../preprocess" } }
     ]
 }

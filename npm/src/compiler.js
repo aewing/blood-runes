@@ -18,13 +18,13 @@ let blood;
  * @param {(question: any) => string} [answer]
  * @param {(warning: CompileWarning) => void} [warn]
  */
-function call(name, args, answer, warn = () => {}) {
+export function call(name, args, answer, warn = () => {}) {
 	blood ??= new BloodModule(readFileSync(wasm));
 	const result = blood.call(name, args, answer);
 	// an error comes with the warnings from before it
 	for (const warning of result.warnings ?? []) warn(new CompileWarning(warning));
 	if (result.error) throw new CompileError(result.error);
-	if (result.badMap) throw new SyntaxError(`The \`sourcemap\` option can't be used: ${result.badMap}`);
+	if (result.badMap) throw new SyntaxError(`The source map of a preprocessor can't be used: ${result.badMap}`);
 	if (result.badOptions) throw new InternalError('the compiler and its wrapper are from different versions');
 	return result;
 }

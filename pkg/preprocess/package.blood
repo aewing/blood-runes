@@ -1,0 +1,10 @@
+/// The text and source map work around preprocessors, which are JavaScript functions of the user.
+Package {
+    name: "runes.preprocess"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.sourcemap", source: .Path { path: "../sourcemap" } }
+    ]
+}

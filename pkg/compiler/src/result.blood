@@ -45,7 +45,7 @@ priv fn write_file(mut w: std.json.Writer, file: File, has_global: Option<bool>)
   w.field_object("map") { mut w =>
     if file.map.file is .Some(name) { w.field_str("file", name) }
     w.field_array("sources") { mut w => for source in file.map.sources { w.str(source) } }
-    w.field_array("names") { mut w => for name in file.map.names { w.str(name) } }
+    runes.sourcemap.write_names(mut w, file.map.names)
     w.field_str("mappings", std.text.from_utf8_lossy(file.map.mappings))
     if file.map.ignore_list is .Some(list) { w.field_array("ignoreList") { mut w => for item in list { w.u64(item) } } }
   }

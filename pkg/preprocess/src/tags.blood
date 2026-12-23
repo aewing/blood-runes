@@ -1,0 +1,180 @@
+namespace runes.preprocess
+
+// Finds the `<script>` and `<style>` tags whose content goes to a preprocessor. This happens before
+// parsing, since the content can be in any language, so it follows the patterns that Svelte searches with.
+
+/// A tag with its content. All are byte offsets in the markup.
+@derive(Copy, Eq, Show)
+pub struct Tag {
+  pub start: u64
+  pub attributes: u64
+  pub attributes_end: u64
+  /// Both are the end of the attributes in `<style />`.
+  pub content: u64
+  pub content_end: u64
+  pub end: u64
+}
+
+/// An attribute as it is written, without quotes. All are byte offsets.
+@derive(Copy, Eq, Show)
+pub struct Attribute {
+  pub name: u64
+  pub name_end: u64
+  pub value: u64 = 0
+  pub value_end: u64 = 0
+}
+
+/// The size of the white space character at `at`, or 0 for something else.
+priv fn space_at(text: [u8], at: u64) -> u64 {
+  if at >= text.len() { return 0 }
+  if text[at] < 0x80 { return if text[at] is ' ' | '\t' | '\n' | '\r' | 0x0b | 0x0c { 1 } else { 0 } }
+  let found = runes.js.decode(text, at)
+  if runes.js.is_space(found.value) || runes.js.is_line_terminator(found.value) { found.width } else { 0 }
+}
+
+priv fn skip_space(text: [u8], from: u64) -> u64 {
+  let at = from
+  loop {
+    let width = space_at(text, at)
+    if width == 0 { return at }
+    at += width
+  }
+}
+
+/// The end of the text without white space from `from` on.
+priv fn skip_word(text: [u8], from: u64) -> u64 {
+  let at = from
+  while at < text.len() && space_at(text, at) == 0 { at += 1 }
+  at
+}
+
+/// All tags called `name`, which is `script` or `style`. What is in a comment or in the other kind of
+/// tag doesn't count.
+pub fn find_tags(text: [u8], name: str) -> Vec<Tag> {
+  let other = if name == "style" { "script" } else { "style" }
+  let tags: Vec<Tag> = []
+  let at = 0u64
+  while std.bytes.find_byte_opt(text[at..], '<') is .Some(distance) {
+    at += distance
+    if text[at..].starts_with(b"<!--") {
+      let end = std.bytes.find(text, at + 4, text.len(), "-->")
+      if end < text.len() {
+        at = end + 3
+        continue
+      }
+    }
+    if match_tag(text, at, other) is .Some(tag) {
+      at = tag.end
+    } else if match_tag(text, at, name) is .Some(tag) {
+      tags.push(tag)
+      at = tag.end
+    } else {
+      at += 1
+    }
+  }
+  tags
+}
+
+/// Somewhere the attributes could go on, or end.
+@derive(Copy)
+priv struct Try { at: u64, ends: bool }
+
+priv fn match_tag(text: [u8], start: u64, name: str) -> Option<Tag> {
+  if !text[start + 1..].starts_with(name) { return .None }
+  let from = start + 1 + name.len()
+  // What a value without quotes takes in is not certain: `a=b/>` can be `b/` or the end of the tag.
+  // The first way that works counts.
+  let tries: Vec<Try> = [Try { at: from, ends: false }]
+  let seen: Set<u64> = Set.new()
+  while tries.try_pop() is .Some(next) {
+    if next.ends {
+      if close_tag(text, start, from, next.at, name) is .Some(tag) { return .Some(tag) }
+      continue
+    }
+    if !seen.insert(next.at) { continue }
+    tries.push(Try { at: next.at, ends: true })
+    push_attribute(text, next.at, mut tries)
+  }
+  .None
+}
+
+/// Adds the ends that the attribute at `at` can have. The one to try first is added last.
+priv fn push_attribute(text: [u8], at: u64, mut tries: Vec<Try>) {
+  let start = skip_space(text, at)
+  if start == at { return }
+  let end = start
+  while end < text.len() && !(text[end] is '=' | '>' | '\'' | '"' | '/') && space_at(text, end) == 0 { end += 1 }
+  if end == start { return }
+  if end == text.len() || text[end] != '=' {
+    tries.push(Try { at: end, ends: false })
+    return
+  }
+  let value = end + 1
+  let value_end = value
+  while value_end < text.len() && text[value_end] != '>' && space_at(text, value_end) == 0 { value_end += 1 }
+  if value_end > value {
+    if value_end < text.len() && text[value_end] == '>' && text[value_end - 1] == '/' && value_end - 1 > value {
+      tries.push(Try { at: value_end - 1, ends: false })
+    }
+    tries.push(Try { at: value_end, ends: false })
+  }
+  if value < text.len() && text[value] is '"' | '\'' && std.bytes.find_byte_opt(text[value + 1..], text[value]) is .Some(length) {
+    tries.push(Try { at: value + 1 + length + 1, ends: false })
+  }
+}
+
+/// The tag, if its attributes can end at `at`.
+priv fn close_tag(text: [u8], start: u64, attributes: u64, at: u64, name: str) -> Option<Tag> {
+  let end = skip_space(text, at)
+  if text[end..].starts_with(b"/>") {
+    return .Some(Tag { start, attributes, attributes_end: end, content: end, content_end: end, end: end + 2 })
+  }
+  if end >= text.len() || text[end] != '>' { return .None }
+  let from = end + 1
+  loop {
+    let close = std.bytes.find(text, from, text.len(), "</$name")
+    if close >= text.len() { return .None }
+    let last = skip_space(text, close + 2 + name.len())
+    if last < text.len() && text[last] == '>' {
+      return .Some(Tag { start, attributes, attributes_end: end, content: end + 1, content_end: close, end: last + 1 })
+    }
+    from = close + 1
+  }
+}
+
+priv fn is_word(text: [u8], at: u64) -> bool { at < text.len() && (std.text.is_ascii_alnum(text[at]) || text[at] == '_') }
+
+/// The attributes between two places.
+pub fn find_attributes(text: [u8], from: u64, to: u64) -> Vec<Attribute> {
+  let part = text[0..to]
+  let out: Vec<Attribute> = []
+  let at = from
+  while at < to {
+    let run = at
+    while run < to && (is_word(part, run) || part[run] is '-' | '$') { run += 1 }
+    // The name ends where a word starts or ends.
+    let end = run
+    while end > at && is_word(part, end - 1) == is_word(part, end) { end -= 1 }
+    if end == at {
+      at += 1
+      continue
+    }
+    let found = Attribute { name: at, name_end: end }
+    at = end
+    if end < to && part[end] == '=' {
+      let value = end + 1
+      let close: Option<u64> = if value < to && part[value] is '"' | '\'' { std.bytes.find_byte_opt(part[value + 1..], part[value]) } else { .None }
+      if close is .Some(length) {
+        found.value = value + 1
+        found.value_end = value + 1 + length
+        at = found.value_end + 1
+      } else {
+        found.value = value
+        found.value_end = skip_word(part, value)
+        if found.value_end > value { at = found.value_end }
+      }
+    }
+    out.push(found)
+  }
+  out
+}

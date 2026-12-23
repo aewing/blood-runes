@@ -24,6 +24,22 @@ pub fn runes_parse(source: [u8], loose: u32) -> u64 { done(runes.compiler.parse(
 @export("runes_parse_css")
 pub fn runes_parse_css(source: [u8]) -> u64 { done(runes.compiler.parse_css(source)) }
 
+/// The `<script>` or `<style>` tags whose content a preprocessor gets.
+@export("runes_preprocess_tags")
+pub fn runes_preprocess_tags(markup: [u8], name: [u8]) -> u64 {
+    done(runes.preprocess.tags_json(markup, std.text.from_utf8_lossy(name)))
+}
+
+/// Puts what a preprocessor made of those tags into the markup.
+@export("runes_preprocess_replace")
+pub fn runes_preprocess_replace(markup: [u8], name: [u8], replies: [u8], texts: [u8]) -> u64 {
+    done(runes.preprocess.replace_json(markup, std.text.from_utf8_lossy(name), replies, texts))
+}
+
+/// Makes one source map of those of all steps.
+@export("runes_preprocess_map")
+pub fn runes_preprocess_map(maps: [u8]) -> u64 { done(runes.preprocess.combine_json(maps)) }
+
 /// Whether the answer behind `handle` is a question.
 @export("runes_asks")
 pub fn runes_asks(handle: u64) -> bool {

@@ -24,3 +24,8 @@ export function css_map(map, source) {
 	const { file, sources, names, mappings, ignoreList } = map;
 	return Object.assign(new SourceMap(), { file, sources, sourcesContent: [source], names, mappings }, ignoreList && { ignoreList });
 }
+
+export function preprocessor_map(map) {
+	const { file, mappings, names, ignoreList, sources } = map;
+	return Object.assign(new SourceMap(), file && { file }, { mappings, names, ignoreList, sources });
+}

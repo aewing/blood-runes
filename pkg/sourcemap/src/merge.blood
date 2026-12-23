@@ -2,12 +2,29 @@ namespace runes.sourcemap
 
 // Merging with the map of a preprocessor, after `@jridgewell/remapping`.
 
-/// What a preprocessor knows of its output.
-priv struct Origin {
-  sources: Vec<str>
-  names: Vec<str>
-  ignored: Vec<u64>
+/// A map that was read, with what its sources are.
+pub struct Origin {
+  file: Option<str> = .None
+  /// How many sources it lists. The names below are resolved, and one that is not known is empty.
+  pub count: u64 = 0
+  sources: Vec<str> = []
+  /// As JSON strings.
+  names: Vec<str> = []
+  ignored: Vec<u64> = []
   lines: Vec<Vec<Segment>>
+  /// For each source the number of the map that it was made with, or `LEAF`.
+  made_by: Vec<u64> = []
+}
+
+priv const LEAF: u64 = 0xffff_ffff
+
+/// Several maps as one.
+pub struct Combined {
+  pub file: Option<str>
+  pub sources: Vec<str>
+  pub names: Vec<str>
+  pub mappings: Vec<u8>
+  pub ignored: Vec<u64>
 }
 
 /// Makes the map point to what the preprocessor read, instead of what it made. `preprocessor` is its
@@ -15,28 +32,48 @@ priv struct Origin {
 pub fn SourceMap.merge(mut map: SourceMap, preprocessor: [u8], filename: str) fails { BadMap } {
   let name = file_name(filename)
   let from = map.sources[0].clone()
-  let origin = read(preprocessor, name)?
-  let sources: Vec<str> = []
-  let names: Vec<str> = []
+  // Tools that don't say what they read mean the component.
+  let origin = read_map(preprocessor, name)?
+  let combined = combine([Origin { count: 1, sources: [name.clone()], lines: decode(map.mappings)? }, move origin], name)
+  if combined.sources.is_empty() { combined.sources.push(name.clone()) }
+  map.mappings = combined.mappings.clone()
+  map.names = combined.names.clone()
+  map.ignore_list = .Some(combined.ignored.clone())
+  // The output can be in another folder than the component.
+  map.sources = if name == from { combined.sources.clone() } else { [relative_path(from, source) for source in combined.sources] }
+}
+
+/// Combines the maps of tools that ran one after the other. The last tool comes first. If one of the
+/// later tools read several files, `filename` says which of them the tool before it made.
+pub fn combine(move maps: Vec<Origin>, filename: str) -> Combined {
+  let is_line = true
+  for i in 0..maps.len() - 1 { if maps[i].count != 1 { is_line = false } }
+  if is_line {
+    for i in 0..maps.len() { maps[i].made_by = [if i + 1 < maps.len() { i + 1 } else { LEAF } for _ in 0..maps[i].sources.len()] }
+  } else {
+    let next = 1u64
+    link(mut maps, 0, mut next, filename)
+  }
+  let sources = Numbered {}
+  let names = Numbered {}
   let ignored: Vec<u64> = []
   let lines: Vec<Vec<Segment>> = []
-  for line in decode(map.mappings)? {
+  for line in maps[0].lines {
     let out: Vec<Segment> = []
     for segment in line {
-      let found = trace(origin, segment) ?? continue
+      let found = trace(maps, segment) ?? continue
       let next = Segment { generated: segment.generated }
-      let source = if found.source is .Some(index) { origin.sources[index].clone() } else { "" }
-      if source.is_empty() {
+      if found.source.is_empty() {
         if out.is_empty() || out[out.len() - 1].source is .None { continue }
         out.push(next)
         continue
       }
-      let number = put(mut sources, source)
+      let number = sources.put(found.source)
       next.source = .Some(number)
       next.line = found.line
       next.column = found.column
-      if found.name is .Some(index) && !origin.names[index].is_empty() { next.name = .Some(put(mut names, origin.names[index])) }
-      if origin.ignored.contains(found.source ?? 0) && !ignored.contains(number) { ignored.push(number) }
+      if found.name.len() > 2 { next.name = .Some(names.put(found.name)) }
+      if found.is_ignored && !ignored.contains(number) { ignored.push(number) }
       if !out.is_empty() && is_same_place(out[out.len() - 1], next) { continue }
       out.push(next)
     }
@@ -48,53 +85,95 @@ pub fn SourceMap.merge(mut map: SourceMap, preprocessor: [u8], filename: str) fa
     if i > 0 { mappings.next_line() }
     for segment in lines[i] { mappings.add_segment(segment) }
   }
-  if sources.is_empty() { sources.push(name.clone()) }
-  map.mappings = mappings.text.clone()
-  map.names = names
-  map.ignore_list = .Some(ignored)
-  // The output can be in another folder than the component.
-  map.sources = if name == from { sources } else { [relative_path(from, source) for source in sources] }
+  Combined { file: maps[0].file.clone(), sources: sources.list.clone(), names: names.list.clone(), mappings: mappings.text.clone(), ignored }
+}
+
+/// Gives each source called `filename` the next map that is not used yet, from the first source on.
+priv fn link(mut maps: Vec<Origin>, at: u64, mut next: u64, filename: str) {
+  for i in 0..maps[at].sources.len() {
+    if filename.is_empty() || maps[at].sources[i] != filename || next >= maps.len() {
+      maps[at].made_by.push(LEAF)
+      continue
+    }
+    let child = next
+    next += 1
+    maps[at].made_by.push(child)
+    link(mut maps, child, mut next, filename)
+  }
 }
 
 priv fn is_same_place(a: Segment, b: Segment) -> bool { a.source == b.source && a.line == b.line && a.column == b.column && a.name == b.name }
 
-priv fn put(mut list: Vec<str>, text: str) -> u64 {
-  for i in 0..list.len() { if list[i] == text { return i } }
-  list.push(text.clone())
-  list.len() - 1
+/// Texts with the number that each one got when it first came.
+priv struct Numbered {
+  list: Vec<str> = []
+  numbers: Map<str, u64> = Map.new()
 }
 
-/// The segment at or before a place in the preprocessor's output.
-priv fn trace(origin: Origin, segment: Segment) -> Option<Segment> {
-  if segment.source is .None { return .Some(segment) }
-  if segment.line >= origin.lines.len() { return .None }
-  let line = origin.lines[segment.line].view_of()
-  let at = std.slice.partition_point(line) { known => known.generated < segment.column }
-  if at < line.len() && line[at].generated == segment.column { return .Some(line[at]) }
+priv fn Numbered.put(mut n: Numbered, text: str) -> u64 {
+  if n.numbers.lookup(text) is .Some(number) { return number }
+  let number = n.list.len()
+  n.numbers.insert(text.clone(), number)
+  n.list.push(text.clone())
+  number
+}
+
+/// A place in a file that no tool made.
+priv struct Place {
+  source: str = ""
+  line: u64 = 0
+  column: u64 = 0
+  name: str = ""
+  is_ignored: bool = false
+}
+
+/// Follows a segment of the first map to where it comes from.
+priv fn trace(maps: [Origin], first: Segment) -> Option<Place> {
+  let segment = first
+  let at = 0u64
+  let name = ""
+  loop {
+    let map = maps[at]
+    let source = segment.source ?? return .Some(Place {})
+    if segment.name is .Some(index) { name = map.names[index].clone() }
+    let next = map.made_by[source]
+    if next == LEAF {
+      return .Some(Place { source: map.sources[source].clone(), line: segment.line, column: segment.column, name, is_ignored: map.ignored.contains(source) })
+    }
+    at = next
+    segment = segment_at(maps[at], segment.line, segment.column) ?? return .None
+  }
+}
+
+/// The segment at or before a place in the output of a map.
+priv fn segment_at(map: Origin, number: u64, column: u64) -> Option<Segment> {
+  if number >= map.lines.len() { return .None }
+  let line = map.lines[number].view_of()
+  let at = std.slice.partition_point(line) { known => known.generated < column }
+  if at < line.len() && line[at].generated == column { return .Some(line[at]) }
   if at == 0 { .None } else { .Some(line[at - 1]) }
 }
 
-priv fn read(text: [u8], filename: str) -> Origin fails { BadMap } {
-  try { read_json(text, filename)? } catch {
-    std.json.Bad => fail BadMap { message: "the preprocessor's map is not a source map in JSON" }
+/// Reads a map in JSON. `unnamed` is the name of its only source, if it has none.
+pub fn read_map(text: [u8], unnamed: str) -> Origin fails { BadMap } {
+  try { read_json(text, unnamed)? } catch {
+    std.json.Bad => fail BadMap { message: "it is not a source map in JSON" }
     BadMap { message } => fail BadMap { message }
   }
 }
 
-priv fn read_json(text: [u8], filename: str) -> Origin fails { std.json.Bad, BadMap } {
+priv fn read_json(text: [u8], unnamed: str) -> Origin fails { std.json.Bad, BadMap } {
   let c = std.json.Cursor.new(text)
   let root = c.opt_str("sourceRoot")? ?? ""
   let sources: Vec<str> = []
-  let list = c.field("sources")?
-  while list.next_elem()? is .Some(item) { sources.push(if item.kind()? == .Str { item.as_str()? } else { "" }) }
-  // Tools that don't say what they read mean the component.
-  if sources.len() == 1 && sources[0].is_empty() { sources[0] = filename.clone() }
-  for i in 0..sources.len() { sources[i] = resolve(if root.is_empty() { sources[i].clone() } else { "$root/${sources[i]}" }) }
-  let names: Vec<str> = []
-  if c.opt_field("names")? is .Some(found) {
-    let items = found
-    while items.next_elem()? is .Some(item) { names.push(item.as_str()?) }
+  // An empty map can come without sources.
+  if c.opt_field("sources")? is .Some(found) {
+    let list = found
+    while list.next_elem()? is .Some(item) { sources.push(if item.kind()? == .Str { item.as_str()? } else { "" }) }
   }
+  if sources.len() == 1 && sources[0].is_empty() { sources[0] = unnamed.clone() }
+  for i in 0..sources.len() { sources[i] = resolve(if root.is_empty() { sources[i].clone() } else { "$root/${sources[i]}" }) }
+  let names = read_names(c)?
   let ignored: Vec<u64> = []
   let ignore = c.opt_field("ignoreList")?
   if ignore is .None { ignore = c.opt_field("x_google_ignoreList")? }
@@ -102,15 +181,41 @@ priv fn read_json(text: [u8], filename: str) -> Origin fails { std.json.Bad, Bad
     let items = found
     while items.next_elem()? is .Some(item) { ignored.push(item.as_u64()?) }
   }
-  let mappings = c.field("mappings")?
-  let lines = if mappings.kind()? == .Str { decode(std.bytes.of_str(mappings.as_str()?))? } else { read_lines(mappings)? }
+  let lines = read_mappings(c.field("mappings")?)?
+  check_numbers(lines, sources.len(), names.len())?
+  Origin { file: c.opt_str("file")?, count: sources.len(), sources, names, ignored, lines }
+}
+
+/// Reads the `names` of a map. They stay JSON strings, which can have half of a surrogate pair.
+pub fn read_names(map: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+  let names: Vec<str> = []
+  let items = map.opt_field("names")? ?? return names
+  while items.next_elem()? is .Some(item) {
+    let _ = item.as_str_raw()?
+    names.push(std.text.from_utf8_lossy(item.raw()?))
+  }
+  names
+}
+
+pub fn write_names(mut w: std.json.Writer, names: [str]) {
+  w.key("names")
+  w.begin_array()
+  for name in names { w.raw(name) ?? w.str("") }
+  w.end_array()
+}
+
+/// Reads the `mappings` of a map, which are a string or arrays of numbers.
+pub fn read_mappings(from: std.json.Cursor) -> Vec<Vec<Segment>> fails { std.json.Bad, BadMap } {
+  if from.kind()? == .Str { decode(std.bytes.of_str(from.as_str()?))? } else { read_lines(from)? }
+}
+
+pub fn check_numbers(lines: [Vec<Segment>], sources: u64, names: u64) fails { BadMap } {
   for line in lines {
     for segment in line {
-      let is_known = (segment.source is .None || (segment.source ?? 0) < sources.len()) && (segment.name is .None || (segment.name ?? 0) < names.len())
+      let is_known = (segment.source is .None || (segment.source ?? 0) < sources) && (segment.name is .None || (segment.name ?? 0) < names)
       if !is_known { fail BadMap { message: "the mappings use a source or a name that is not there" } }
     }
   }
-  Origin { sources, names, ignored, lines }
 }
 
 /// Mappings that are arrays of numbers, which some tools give.

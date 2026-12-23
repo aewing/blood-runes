@@ -1,0 +1,75 @@
+namespace runes.preprocess
+
+// Source maps in a comment at the end of the code, as `//# sourceMappingURL=...`.
+
+priv struct Attached {
+  start: u64
+  end: u64
+  url: Vec<u8>
+}
+
+/// The comment that says where the map of the code is. In a script it can be of both kinds.
+priv fn find_attached(code: [u8], is_script: bool) -> Option<Attached> {
+  let at = 0u64
+  while std.bytes.find_byte_opt(code[at..], '/') is .Some(distance) {
+    let start = at + distance
+    at = start + 1
+    if at >= code.len() { break }
+    let is_line = code[at] == '/'
+    if !(is_line && is_script || code[at] == '*') { continue }
+    if at + 1 >= code.len() || !(code[at + 1] is '#' | '@') { continue }
+    let word = skip_space(code, at + 2)
+    if !code[word..].starts_with(b"sourceMappingURL") { continue }
+    let equals = skip_space(code, word + 16)
+    if equals >= code.len() || code[equals] != '=' { continue }
+    let url = skip_space(code, equals + 1)
+    if is_line {
+      let end = skip_word(code, url)
+      return .Some(Attached { start, end, url: code[url..end].to_vec() })
+    }
+    // The other kind only counts at the very end.
+    if !code.ends_with(b"*/") || url + 2 > code.len() { continue }
+    let end = skip_word(code[0..code.len() - 2], url)
+    if skip_space(code, end) == code.len() - 2 { return .Some(Attached { start, end: code.len(), url: code[url..end].to_vec() }) }
+  }
+  .None
+}
+
+/// The data in a `data:application/json;base64,...` URL.
+priv fn data_of(url: [u8]) -> Option<Vec<u8>> {
+  let at = 0u64
+  loop {
+    at = std.bytes.find(url, at, url.len(), "data:")
+    if at >= url.len() { return .None }
+    at += 5
+    let rest = url[at..]
+    let kind = if rest.starts_with(b"application/json;") { 17u64 } else if rest.starts_with(b"text/json;") { 10u64 } else { continue }
+    let from = at + kind
+    if url[from..].starts_with(b"charset:") || url[from..].starts_with(b"charset=") {
+      let end = std.bytes.find(url, from + 9, url.len(), ";base64,")
+      if end < url.len() && from + 9 <= url.len() { return non_empty(url[end + 8..]) }
+    }
+    if url[from..].starts_with(b"base64,") { return non_empty(url[from + 7..]) }
+  }
+}
+
+priv fn non_empty(data: [u8]) -> Option<Vec<u8>> { if data.is_empty() { .None } else { .Some(decode_base64(data)) } }
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Like Node, this leaves out what is not base64, and takes the alphabet for URLs too.
+priv fn decode_base64(data: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let bits = 0u32
+  let count = 0u32
+  for byte in data {
+    if byte == '=' { break }
+    let digit = std.bytes.find_byte_opt(BASE64, if byte == '-' { '+' } else if byte == '_' { '/' } else { byte }) ?? continue
+    bits = (bits & 0xffff) << 6 | digit.to_u32()
+    count += 6
+    if count < 8 { continue }
+    count -= 8
+    out.push((bits >> count & 0xff).to_u8())
+  }
+  out
+}

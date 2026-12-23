@@ -1,0 +1,164 @@
+namespace runes.preprocess
+
+/// Code together with its source map. `lines` has the columns of each line of the code.
+priv struct Mapped {
+  text: Vec<u8> = []
+  /// The UTF-16 length of the last line.
+  column: u64 = 0
+  /// A component without a file name is a source without a name.
+  sources: Vec<Option<str>> = []
+  /// As JSON strings.
+  names: Vec<str> = []
+  lines: Vec<Vec<runes.sourcemap.Segment>> = []
+}
+
+priv fn utf16_length(text: [u8]) -> u64 {
+  let units = 0u64
+  for byte in text { if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2 } else { 1 } } }
+  units
+}
+
+/// The text after the last line break.
+priv fn last_line(text: [u8]) -> [u8] {
+  let at = text.len()
+  while at > 0 && text[at - 1] != '\n' { at -= 1 }
+  text[at..]
+}
+
+priv fn count_lines(text: [u8]) -> u64 {
+  let count = 1u64
+  for byte in text { if byte == '\n' { count += 1 } }
+  count
+}
+
+/// The numbers that the items of `list` have in `table`, where the ones that are not there yet are added.
+/// Svelte only uses new numbers when there was something to add. Without that the old ones stay, even
+/// if they mean something else in `table`.
+priv fn merge_table<T: std.Eq + std.Clone>(mut table: Vec<T>, list: [T]) -> Vec<u64> {
+  let numbers: Vec<u64> = []
+  let known = table.len()
+  for item in list {
+    let at = known
+    for i in 0..known { if table[i] == item { at = i; break } }
+    if at == known {
+      at = table.len()
+      table.push(item.clone())
+    }
+    numbers.push(at)
+  }
+  if table.len() == known { [i for i in 0..list.len()] } else { numbers }
+}
+
+/// Adds code after the code that is there.
+priv fn append(mut m: Mapped, move other: Mapped) {
+  if other.text.is_empty() { return }
+  if m.text.is_empty() {
+    m = move other
+    return
+  }
+  let shift = m.column
+  m.text.push_bytes(other.text)
+  m.column = if std.bytes.find_byte_opt(other.text, '\n') is .Some(_) { other.column } else { m.column + other.column }
+  if other.lines.is_empty() { return }
+  let sources = merge_table(mut m.sources, other.sources)
+  let names = merge_table(mut m.names, other.names)
+  for i in 0..other.lines.len() {
+    let line: Vec<runes.sourcemap.Segment> = []
+    for segment in other.lines[i] {
+      let next = segment
+      if next.source is .Some(number) && number < sources.len() { next.source = .Some(sources[number]) }
+      if next.name is .Some(number) && number < names.len() { next.name = .Some(names[number]) }
+      if i == 0 { next.generated += shift }
+      line.push(next)
+    }
+    if i == 0 {
+      let last = m.lines.len() - 1
+      for segment in line { m.lines[last].push(segment) }
+    } else {
+      m.lines.push(line)
+    }
+  }
+}
+
+/// Code that a preprocessor made, with its map if it gave one.
+priv fn processed(text: [u8], move map: Option<Mapped>) -> Mapped {
+  let out = match move map { .Some(found) => found, .None => Mapped {} }
+  out.text = text.to_vec()
+  out.column = utf16_length(last_line(text))
+  // Some tools leave out the lines at the end.
+  while out.lines.len() < count_lines(text) { out.lines.push([]) }
+  out
+}
+
+/// Code that is still as it was at `start` of the markup, with a place for each word and character.
+priv fn unchanged(input: Input, text: [u8], start: runes.js.Location) -> Mapped {
+  let out = Mapped { text: text.to_vec(), column: utf16_length(last_line(text)), sources: [input.file.to_owned()] }
+  if text.is_empty() { return out }
+  let number = 0u64
+  let line: Vec<runes.sourcemap.Segment> = []
+  let column = 0u64
+  let at = 0u64
+  while at < text.len() {
+    if text[at] == '\n' {
+      out.lines.push(line)
+      line = []
+      number += 1
+      column = 0
+      at += 1
+      continue
+    }
+    let shift = if number == 0 { start.column.to_u64() } else { 0 }
+    let place = runes.sourcemap.Segment { generated: column, source: .Some(0), line: start.line.to_u64() - 1 + number, column: column + shift }
+    line.push(place)
+    let from = at
+    if is_word(text, at) {
+      while is_word(text, at) { at += 1 }
+    } else if space_at(text, at) > 0 {
+      while at < text.len() && text[at] != '\n' && space_at(text, at) > 0 { at += space_at(text, at) }
+    } else {
+      at += runes.js.decode(text, at).width
+      // The two halves of a surrogate pair count as characters.
+      if text[from] >= 0xf0 { line.push(runes.sourcemap.Segment { generated: column + 1, column: place.column + 1, ..place }) }
+    }
+    column += utf16_length(text[from..at])
+  }
+  out.lines.push(line)
+  out
+}
+
+/// Reads the map of what a preprocessor made from the content of a tag, which starts at `start`.
+priv fn read_content_map(json: [u8], file: Option<str>, start: runes.js.Location) -> Mapped fails { runes.sourcemap.BadMap } {
+  let out = try { read_mapped(json)? } catch {
+    std.json.Bad => fail runes.sourcemap.BadMap { message: "it is not a source map in JSON" }
+    runes.sourcemap.BadMap { message } => fail runes.sourcemap.BadMap { message }
+  }
+  let own = out.sources.len()
+  for i in 0..out.sources.len() { if out.sources[i] == file { own = i; break } }
+  if own < out.sources.len() { move_places(mut out.lines, own, start) }
+  out
+}
+
+/// Moves the places in a source to where the piece that they are in starts.
+priv fn move_places(mut lines: Vec<Vec<runes.sourcemap.Segment>>, source: u64, start: runes.js.Location) {
+  for i in 0..lines.len() {
+    for j in 0..lines[i].len() {
+      if lines[i][j].source != .Some(source) { continue }
+      if lines[i][j].line == 0 { lines[i][j].column += start.column.to_u64() }
+      lines[i][j].line += start.line.to_u64() - 1
+    }
+  }
+}
+
+priv fn read_mapped(json: [u8]) -> Mapped fails { std.json.Bad, runes.sourcemap.BadMap } {
+  let c = std.json.Cursor.new(json)
+  let out = Mapped {}
+  // An empty map can come without sources and names.
+  if c.opt_field("sources")? is .Some(found) {
+    let items = found
+    while items.next_elem()? is .Some(item) { out.sources.push(if item.kind()? == .Str { .Some(item.as_str()?) } else { .None }) }
+  }
+  out.names = runes.sourcemap.read_names(c)?
+  out.lines = runes.sourcemap.read_mappings(c.field("mappings")?)?
+  runes.sourcemap.check_numbers(out.lines, std.num.max(out.sources.len(), 1), out.names.len())?
+  out
+}
