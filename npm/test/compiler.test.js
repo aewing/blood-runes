@@ -40,6 +40,30 @@ test('errors look like those of Svelte', () => {
 	assert.throws(() => compile('<p></p>', { sourcemap: 'nonsense' }), SyntaxError);
 });
 
+test('errors can be copied, however many there were', () => {
+	// V8 in Node 22 hides the message of an error once it has optimised a class like that of Svelte
+	for (let i = 0; i < 20_000; i++) {
+		try {
+			compile('', { nonsense: 1 });
+		} catch (error) {
+			if (!{ ...error }.message) assert.fail(`error ${i} has no message`);
+		}
+	}
+});
+
+test('a comment that ignores warnings only counts for what follows it in its block', () => {
+	const source = `<script>
+	let a = $state(0);
+	if (a) {
+		// nothing
+	} else {
+		// svelte-ignore state_referenced_locally
+	}
+	console.log(a);
+</script>`;
+	assert.deepEqual(compile(source, {}).warnings.map(({ start }) => start.line), [3, 8]);
+});
+
 test('cssHash can compile other components', () => {
 	const styled = '<p>a</p><style>p { color: red }</style>';
 	const { css } = compile(styled, { cssHash: ({ css, hash }) => `a${compile(styled, {}).css.code.length}-${hash(css)}` });

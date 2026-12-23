@@ -41,7 +41,9 @@ If you need a newer Svelte before we have caught up, take the `compiler` option 
 
 ## Will my component library work?
 
-It will if its components use runes. We compiled the components of 31 more libraries, from Lucide to Svelte Flow. For each of those in runes mode, the result was the same as Svelte's.
+It will if its components use runes. We compared 133,000 different components from 3,200 npm packages, from Lucide to Svelte Flow. With both compilers in runes mode, the code, styles, source maps and warnings were the same for every one. About a quarter of them, most in the older syntax, don't compile in runes mode, and those gave the same errors.
+
+We also built two open source apps with it, the desktop and web apps of [GitButler](https://github.com/gitbutlerapp/gitbutler) and [svelte.dev](https://github.com/sveltejs/svelte.dev). Everything in runes mode came out the same as with Svelte's compiler. But each app has a dependency that needs legacy mode, so neither can switch yet.
 
 Libraries in the older syntax don't work. Among those are `carbon-components-svelte`, `svelte-ux`, `svelte-motion`, `svelte-french-toast` and `lucide-svelte`, which `@lucide/svelte` replaces. [Legacy mode](https://github.com/aewing/blood-runes/blob/master/DESIGN.md#legacy-mode) is planned.
 

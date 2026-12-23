@@ -22,6 +22,7 @@ Svelte picks the mode for each component, and one without any runes gets legacy 
 - **Very deep nesting** is an `InternalError` that says so. Svelte runs out of stack at about the same depth: some hundreds of elements inside each other.
 - **Trees have no keys without a value.** Where Svelte's `parse` gives `index: undefined`, the key is missing here. As JSON, the trees are the same.
 - **`ast` in the result of `compile`** is made when it is first read.
+- **`ast` has no types.** With `lang="ts"`, Svelte takes them out of this tree as well, but leaves some in the `extend` function of `<svelte:options customElement>`.
 - **Half of an emoji**, which only broken text has, is shown as `�` in messages.
 
 If you find another difference, [please report it](https://github.com/aewing/blood-runes/issues). A component and the options are all it takes.

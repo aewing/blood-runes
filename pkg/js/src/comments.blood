@@ -6,9 +6,11 @@ namespace runes.js
 pub struct Attached {
   pub leading: Map<u32, Vec<u32>>
   pub trailing: Map<u32, Vec<u32>>
+  /// For a comment, those that count as its own `trailingComments`.
+  pub nested: Map<u32, Vec<u32>>
 }
 
-pub fn Attached.new() -> Attached { Attached { leading: Map.new(), trailing: Map.new() } }
+pub fn Attached.new() -> Attached { Attached { leading: Map.new(), trailing: Map.new(), nested: Map.new() } }
 
 /// The comments that Svelte calls the node's `leadingComments`.
 pub fn Tree.leading_comments(tree: Tree, id: u32) -> Vec<u32> { tree.attached.leading.lookup(id) ?? [] }
@@ -89,6 +91,8 @@ priv fn attach_comments(mut p: Parser, root: u32, start: u32) {
   while next < waiting.len() && visits.try_pop() is .Some(visit) {
     let node = node_at(p, visit.id)
     if visit.done {
+      next += attach_inside(mut p, visit.id, node, waiting.view_of()[next..])
+      if next == waiting.len() { break }
       let count = attach_after(mut p, visit, node, waiting.view_of()[next..])
       next += count
       continue
@@ -111,6 +115,20 @@ priv fn attach_comments(mut p: Parser, root: u32, start: u32) {
   if next < waiting.len() && (node.kind == .Program || comment_start(p, waiting[next]) >= node.span.end) {
     for i in next..waiting.len() { add_comment_to(mut p.attached.trailing, root, waiting[i]) }
   }
+}
+
+/// Gives the comments in an empty block, array or object to the first comment in front of it, if there is
+/// one, and says how many. Svelte's walk visits the comments that it has just added to a node as if they
+/// were children of it, and takes such a comment for the last item of an empty list.
+priv fn attach_inside(mut p: Parser, id: u32, node: Node, waiting: [u32]) -> u64 {
+  if !(node.kind is .Block | .Program | .Array | .Object) || list_length(p, node.a) != 0 { return 0 }
+  let leading = p.attached.leading.lookup(id) ?? return 0
+  let count = 0u64
+  while count < waiting.len() && comment_start(p, waiting[count]) < node.span.end {
+    add_comment_to(mut p.attached.nested, leading[0], waiting[count])
+    count += 1
+  }
+  count
 }
 
 /// Gives a node the comments behind it, and says how many it took.

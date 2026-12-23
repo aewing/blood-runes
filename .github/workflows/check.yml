@@ -121,7 +121,30 @@ jobs:
       # components of published libraries
       - run: npm ci --prefix bench --ignore-scripts
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" bench/node_modules --seed $seed; done
+      - run: node tests/libraries.mjs out/libraries
+      - run: for seed in 1 2 3; do node tests/api.mjs "$SVELTE" out/libraries --seed $seed; done
+      - run: for seed in 1 2; do node tests/api.mjs "$SVELTE" out/libraries --modules --seed $seed; done
+      - run: for seed in 1 2; do node tests/api.mjs "$SVELTE" out/libraries --trees --seed $seed; done
+      - run: node tests/api.mjs "$SVELTE" out/libraries --damage --seed 1
+      - run: node tests/migrate.mjs "$SVELTE" out/libraries
       - run: for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
+
+  # A whole SvelteKit app: its build, its dev server and hot reload in a browser, with each compiler.
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - run: npm ci --prefix tests/app --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests/app
+      - run: node tests/app.mjs
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
   suites:

@@ -59,7 +59,18 @@ priv fn erase_node(mut p: Parser, id: u32) {
     }
     _ => {}
   }
+  if changes_keys(node, fact_of(p, id)) { p.nodes[index].flags |= FLAG_RESHAPED }
   p.nodes[index].flags &= ~FLAG_FACTS
+}
+
+/// Whether the JSON of a node shows that it had types.
+priv fn changes_keys(node: Node, fact: Fact) -> bool {
+  match node.kind {
+    .Arrow => fact.type_parameters != NONE && !fact.marks.has(.Late)
+    .FunctionExpression => fact.type_parameters != NONE
+    .ClassExpression => is_nameless(node, fact)
+    _ => false
+  }
 }
 
 priv fn without_first(mut p: Parser, list: u32) -> u32 {

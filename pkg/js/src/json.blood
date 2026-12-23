@@ -123,6 +123,8 @@ priv fn write_attached(tree: Tree, mut w: std.json.Writer, positions: Positions,
   for id in comments {
     w.begin_object()
     write_comment(tree, mut w, positions, tree.comments[id.to_u64()], false)
+    // these have none of their own
+    write_attached(tree, mut w, positions, "trailingComments", tree.attached.nested.lookup(id) ?? [])
     w.end_object()
   }
   w.end_array()
@@ -472,7 +474,7 @@ priv fn write_fields(tree: Tree, mut w: std.json.Writer, positions: Positions, i
       w.field_bool("computed", node.has(FLAG_COMPUTED))
       write_child(tree, mut w, positions, "key", node.a)
       // Where acorn-typescript has its own version, the kind is set before the function is read.
-      let early = tree.typescript && (node.op != .Init || node.has(FLAG_METHOD) && tree.fact(node.b).type_parameters != NONE)
+      let early = tree.typescript && (node.op != .Init || node.has(FLAG_METHOD) && has_early_kind(tree, node.b))
       if early { w.field_str("kind", node.op.text()) }
       write_child(tree, mut w, positions, "value", node.b)
       if !early { w.field_str("kind", node.op.text()) }
@@ -565,14 +567,25 @@ priv fn write_attributes(tree: Tree, mut w: std.json.Writer, positions: Position
   if !tree.typescript || list != NONE { write_children(tree, mut w, positions, "attributes", list) }
 }
 
+/// Whether the method of an object has type parameters, or had them.
+priv fn has_early_kind(tree: Tree, method: u32) -> bool {
+  tree.fact(method).type_parameters != NONE || tree.node(method).has(FLAG_RESHAPED)
+}
+
+/// Whether a class starts like `class implements A {}`, where acorn-typescript stops before it says there is
+/// no name.
+priv fn is_nameless(node: Node, fact: Fact) -> bool {
+  node.kind == .ClassExpression && fact.heritage != 0 && node.a == NONE && node.b == NONE && fact.type_parameters == NONE
+}
+
 priv fn write_function(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
   let late = fact.marks.has(.Late)
   let generic = fact.type_parameters != NONE && !late
   write_marks(mut w, fact.marks, false)
   if node.kind == .Arrow {
-    if generic {
+    if generic || node.has(FLAG_RESHAPED) {
       // `async <T>() => x` is read as a whole.
-      write_child(tree, mut w, positions, "typeParameters", fact.type_parameters)
+      if generic { write_child(tree, mut w, positions, "typeParameters", fact.type_parameters) }
       write_children(tree, mut w, positions, "params", node.b)
     }
     write_optional(tree, mut w, positions, "returnType", fact.annotation)
@@ -582,7 +595,7 @@ priv fn write_function(tree: Tree, mut w: std.json.Writer, positions: Positions,
   w.field_bool("generator", node.has(FLAG_GENERATOR))
   w.field_bool("async", node.has(FLAG_ASYNC))
   if node.kind == .Arrow {
-    if !generic { write_children(tree, mut w, positions, "params", node.b) }
+    if !generic && !node.has(FLAG_RESHAPED) { write_children(tree, mut w, positions, "params", node.b) }
   } else {
     if generic { write_child(tree, mut w, positions, "typeParameters", fact.type_parameters) }
     write_children(tree, mut w, positions, "params", node.b)
@@ -596,9 +609,7 @@ priv fn write_function(tree: Tree, mut w: std.json.Writer, positions: Positions,
 priv fn write_class(tree: Tree, mut w: std.json.Writer, positions: Positions, node: Node, fact: Fact) {
   write_marks(mut w, fact.marks, false)
   write_items(tree, mut w, positions, "decorators", fact.decorators)
-  // In `class implements A {}`, acorn-typescript stops before it says there is no name.
-  let nameless = node.kind == .ClassExpression && fact.heritage != 0 && node.a == NONE && node.b == NONE && fact.type_parameters == NONE
-  if !nameless { write_child(tree, mut w, positions, "id", node.a) }
+  if !is_nameless(node, fact) && !node.has(FLAG_RESHAPED) { write_child(tree, mut w, positions, "id", node.a) }
   write_optional(tree, mut w, positions, "typeParameters", fact.type_parameters)
   write_child(tree, mut w, positions, "superClass", node.b)
   write_optional(tree, mut w, positions, "superTypeParameters", fact.type_arguments)
