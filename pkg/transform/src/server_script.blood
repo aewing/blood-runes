@@ -1,0 +1,5 @@
+namespace runes.transform
+
+pub fn Context.visit_on_server(mut c: Context, id: u32, s: State) -> u32 { c.visit_children(id, s) }
+
+pub fn Context.server_build_assignment(mut c: Context, op: runes.js.Op, left: u32, right: u32, s: State) -> u32 { NONE }

@@ -1,0 +1,183 @@
+namespace runes.transform
+
+// Assignments and loops, as in Svelte's `shared/assignments.js`.
+
+/// The receiver of a private field, without turning the field into a read.
+pub fn Context.visit_receiver(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let object = c.visit(node.a, s)
+  if object == node.a { id } else { c.with_a(id, object) }
+}
+
+/// The field of a class with state that a member expression or a field definition is about.
+pub fn Context.state_field(c: Context, class: u32, id: u32) -> Option<runes.analyze.StateField> {
+  let node = c.js(id)
+  let is_field = node.kind == .Field
+  if class == NONE || is_field && node.has(runes.js.FLAG_STATIC) { return .None }
+  let key_id = if is_field { node.a } else { node.b }
+  let key = c.js(key_id)
+  let i = class.to_u64()
+  if key.kind == .PrivateName { return c.a.classes[i].private.lookup(key.a) }
+  let is_computed = if is_field { node.has(runes.js.FLAG_COMPUTED) } else { node.kind == .Index }
+  if is_field && is_computed {
+    let field = c.a.classes[i].public.lookup(.Computed(id))
+    if field is .Some(_) || !is_literal(key.kind) { return field }
+  }
+  if is_computed && !is_literal(key.kind) { return .None }
+  let name = c.key_name(key_id)
+  if name.is_empty() && key.kind != .String { return .None }
+  c.a.classes[i].public.lookup(.Name(c.a.component.js.atoms.find(name) ?? return .None))
+}
+
+/// The name of a property: `a`, `#a` or the text of a literal.
+pub fn Context.key_name(c: Context, key: u32) -> Vec<u8> {
+  let node = c.js(key)
+  if node.kind == .Identifier { return c.text(node.a).to_vec() }
+  if node.kind == .PrivateName {
+    let out = b"#".to_vec()
+    out.push_bytes(c.text(node.a))
+    return out
+  }
+  if is_literal(node.kind) { c.a.literal(key).to_text() } else { [] }
+}
+
+pub fn Context.assign_state_field(mut c: Context, left: u32, field: runes.analyze.StateField, value: u32, s: State) -> u32 {
+  let target = c.member_of(c.this(), c.private_name(field.key))
+  let assignment = c.assign(.None, target, value)
+  // A declared `[key]` without a value can hide the accessor, so it goes when the field is set.
+  if c.kind(c.js(left).b) != .PrivateName && s.class != NONE && c.a.classes[s.class.to_u64()].has_computed_declaration {
+    return c.sequence([assignment, c.unary(.Delete, left)])
+  }
+  assignment
+}
+
+pub fn Context.write_field(mut c: Context, target: u32, value: u32, proxy: bool) -> u32 {
+  if c.a.options.server { c.call_of(target, [value]) } else { c.call("$$.set", [target, value, c.true_if(proxy)]) }
+}
+
+pub fn Context.read_field(mut c: Context, target: u32) -> u32 {
+  if c.a.options.server { c.call_of(target, []) } else { c.get_value(target) }
+}
+
+/// An assignment to a private field with state.
+pub fn Context.assign_private(mut c: Context, op: runes.js.Op, left: u32, right: u32, s: State, proxy: bool) -> u32 {
+  let field = c.visit_receiver(left, s)
+  let value = c.visit(right, s)
+  let wrap = proxy && (op == .None || is_logical(op)) && c.a.should_proxy(s.scope, value)
+  if op == .None { return c.write_field(field, value, wrap) }
+  if c.kind(c.js(field).a) is .This | .Identifier {
+    let read = c.read_field(field)
+    if is_logical(op) { return c.logical(op, read, c.write_field(field, value, wrap)) }
+    let changed = c.assigned_value(op, read, value)
+    return c.write_field(field, changed, wrap)
+  }
+  // The receiver is evaluated once. It stays a compound assignment, so that the right side can still
+  // be skipped, wait or yield.
+  let source = c.member(c.this(), "source")
+  let name = c.a.intern("value")
+  let target = c.object([
+    c.init("source", field),
+    c.get(name, [c.return_(c.read_field(source))]),
+    c.set(name, [c.stmt(c.write_field(source, c.id("$$$$value"), false))]),
+  ])
+  let place = c.member(target, "value")
+  c.assign(op, place, if wrap { c.call("$$.proxy", [value]) } else { value })
+}
+
+/// What an assignment turns into, or `NONE` if nothing about it is special.
+pub fn Context.visit_assignment(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if !(c.kind(node.a) is .ArrayPattern | .ObjectPattern | .Rest) { return c.build_assignment(node.op, node.a, node.b, s) }
+  let value = c.visit(node.b, s)
+  // A computed key can yield, so the pattern can't move into a function.
+  let in_generator = c.path.any({ step => step is .Js(outer) && c.js(outer).kind.is_function() && c.js(outer).has(runes.js.FLAG_GENERATOR) })
+  if in_generator && c.a.component.js.targets(node.a).any({ target => c.kind(target) == .Identifier }) && c.only_names(node.a) {
+    let pattern = c.with_setters(node.a, s)
+    return c.assign(.None, c.visit(pattern, s), value)
+  }
+  let should_cache = true
+  if c.kind(value) == .Identifier {
+    let binding = c.binding(s.scope, c.js(value).a)
+    should_cache = binding != NONE && c.a.scopes.bindings[binding.to_u64()].reassigned
+  }
+  let result = if should_cache { c.id("$$$$value") } else { value }
+  let paths = c.extract_paths_in_order(node.a, result, s.scope)
+  let needs_block = should_cache || paths.any({ path => path.is_intermediate })
+  let changed = false
+  let statements: Vec<u32> = []
+  let assignments: Vec<u32> = []
+  for path in paths {
+    if path.is_intermediate {
+      statements.push(c.var_(path.node, c.visit(path.expression, s)))
+      continue
+    }
+    let assignment = c.build_assignment(.None, path.node, path.expression, s)
+    if assignment != NONE { changed = true } else {
+      let target = c.visit(path.node, s)
+      assignment = c.assign(.None, target, c.visit(path.expression, s))
+    }
+    if needs_block { statements.push(c.stmt(assignment)) } else { assignments.push(assignment) }
+  }
+  if !changed { return NONE }
+  let is_standalone = c.ancestor_js(1).kind == .ExpressionStatement
+  if !needs_block {
+    // As part of an expression, it has to end with the value.
+    if !is_standalone { assignments.push(result) }
+    return c.sequence(assignments)
+  }
+  if !is_standalone { statements.push(c.return_(result)) }
+  let block = c.block(statements)
+  let waits = c.is_async(value) || c.has_await(block)
+  let function = if waits && s.is_instance && c.a.scopes.depth(s.scope) == 1 {
+    c.async_arrow(block, [result])
+  } else {
+    c.arrow([result], block, waits)
+  }
+  let call = c.call_of(function, [value])
+  if waits { c.await_(call) } else { call }
+}
+
+/// Whether a pattern only assigns to variables.
+pub fn Context.only_names(c: Context, pattern: u32) -> bool {
+  !c.a.component.js.targets(pattern).any({ target => c.kind(target) != .Identifier })
+}
+
+/// Puts `{ set value($$value) { name = $$value } }.value` in the place of the names in a pattern that
+/// hold state, for patterns that have to stay where they are.
+pub fn Context.with_setters(mut c: Context, pattern: u32, s: State) -> u32 {
+  let outer = std.mem.replace(mut c.targets, c.a.component.js.identifiers(pattern))
+  let inner = s
+  inner.pass = .Setters
+  let out = c.visit(pattern, inner)
+  c.targets = outer
+  out
+}
+
+pub fn Context.set_targets(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if node.kind != .Identifier { return c.visit_children(id, s) }
+  let binding = c.binding(s.scope, node.a)
+  if !c.targets.contains(id) || binding != NONE && c.binding_kind(binding) == .Normal { return id }
+  let setter = c.set(c.a.intern("value"), [c.stmt(c.assign(.None, id, c.id("$$$$value")))])
+  c.member(c.object([setter]), "value")
+}
+
+/// Moves the target of a `for await` at the top of the instance script into the body, which runs with
+/// the context restored.
+pub fn Context.visit_for_of(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let left = c.js(node.a)
+  let is_lexical = left.kind == .VariableDeclaration && left.op != .Var
+  let target = if left.kind == .VariableDeclaration { c.js(c.items(left.a)[0]).a } else { node.a }
+  if !node.has(runes.js.FLAG_AWAIT) || !s.is_instance || c.a.scopes.depth(s.scope) != 1 || is_lexical && c.kind(target) == .Identifier {
+    return c.visit_children(id, s)
+  }
+  let value = c.id("$$$$value")
+  let init = if is_lexical { c.declaration(left.op, [c.declarator(target, value)]) } else {
+    let is_pattern = c.kind(target) is .ArrayPattern | .ObjectPattern && c.has_await(target)
+    c.stmt(c.assign(.None, if is_pattern { c.with_setters(target, s) } else { target }, value))
+  }
+  let right = c.visit(node.b, s)
+  let body = c.block([c.visit(init, s), c.visit(node.c, s)])
+  c.for_await(c.const_(value, NONE), right, body)
+}

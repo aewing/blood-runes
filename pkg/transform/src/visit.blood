@@ -1,0 +1,95 @@
+namespace runes.transform
+
+// The walk over JavaScript, as `zimmerframe` does it: a node is copied when anything in it changes.
+
+/// Visits a node and returns what to put in its place, which is the node itself if nothing changes.
+pub fn Context.visit(mut c: Context, id: u32, s: State) -> u32 {
+  if id == NONE { return NONE }
+  match s.pass {
+    .Save => return c.save_awaits(id, s)
+    .Setters => return c.set_targets(id, s)
+    .Transform => {}
+  }
+  c.path.push(.Js(id))
+  let inner = c.enter(.Js(id), s)
+  let out = if c.a.options.server { c.visit_on_server(id, inner) } else { c.visit_on_client(id, inner) }
+  let _ = c.path.try_pop()
+  out
+}
+
+pub fn Context.visit_list(mut c: Context, list: u32, s: State) -> u32 {
+  if list == NONE { return NONE }
+  let items = c.items(list)
+  let changed = false
+  for i in 0..items.len() {
+    let item = c.visit(items[i], s)
+    if item != items[i] {
+      items[i] = item
+      changed = true
+    }
+  }
+  if changed { c.list(items) } else { list }
+}
+
+/// Visits what is in a node, in the order of `Tree.children`.
+pub fn Context.visit_children(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let a = node.a
+  let b = node.b
+  let e = node.c
+  match node.kind {
+    .Program | .Block | .ClassBody | .StaticBlock | .VariableDeclaration | .Array | .ArrayPattern | .Object | .ObjectPattern | .Sequence
+      => a = c.visit_list(a, s)
+    .ExpressionStatement | .Return | .Throw | .Spread | .Rest | .Await | .Yield | .Unary | .Update | .Chain | .Continue | .Break
+      | .ImportDefault | .ImportNamespace | .ExportDefault => a = c.visit(a, s)
+    .If | .Conditional | .ForIn | .ForOf | .Try | .ClassDeclaration | .ClassExpression => {
+      a = c.visit(a, s)
+      b = c.visit(b, s)
+      e = c.visit(e, s)
+    }
+    .For => {
+      a = c.visit_list(a, s)
+      e = c.visit(e, s)
+    }
+    .While | .DoWhile | .With | .CatchClause | .Declarator | .ImportSpecifier | .TaggedTemplate
+      | .Property | .Method | .Field | .Binary | .Logical | .Assign | .AssignPattern | .Member | .Index | .ImportCall => {
+      a = c.visit(a, s)
+      b = c.visit(b, s)
+    }
+    .ExportSpecifier => {
+      // `export { a }` has one node for both names in Svelte.
+      let is_one = c.js(b).span == c.js(a).span
+      a = c.visit(a, s)
+      b = if is_one { a } else { c.visit(b, s) }
+      if is_one && a == node.a { b = node.b }
+    }
+    .Labeled => {
+      b = c.visit(b, s)
+      a = c.visit(a, s)
+    }
+    .Switch | .Call | .New => {
+      a = c.visit(a, s)
+      b = c.visit_list(b, s)
+    }
+    .SwitchCase => {
+      b = c.visit_list(b, s)
+      a = c.visit(a, s)
+    }
+    .FunctionDeclaration | .FunctionExpression | .Arrow => {
+      a = c.visit(a, s)
+      b = c.visit_list(b, s)
+      e = c.visit(e, s)
+    }
+    .ExportNamed => {
+      a = c.visit(a, s)
+      b = c.visit_list(b, s)
+    }
+    .Template => b = c.visit_list(b, s)
+    _ => {}
+  }
+  if a == node.a && b == node.b && e == node.c { return id }
+  node.a = a
+  node.b = b
+  node.c = e
+  c.add(node)
+}

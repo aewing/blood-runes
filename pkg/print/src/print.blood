@@ -395,8 +395,7 @@ priv fn print_literal(tree: runes.js.Tree, mut w: Printer, node: runes.js.Node) 
   match node.kind {
     .Boolean => write(mut w, if node.has(runes.js.FLAG_TRUE) { "true" } else { "false" })
     .Number => {
-      let value = tree.numbers[node.a.to_u64()]
-      write(mut w, "$value")
+      write(mut w, runes.js.number_text(tree.numbers[node.a.to_u64()]))
     }
     .String => write(mut w, quote(tree.text(node.a)))
     .BigInt => {

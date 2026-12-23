@@ -1,0 +1,519 @@
+namespace runes.transform
+
+// Blocks and tags, for the browser.
+
+/// In development, tells the runtime where a block or component comes from.
+pub fn Context.with_place(mut c: Context, call: u32, id: u32, kind: [u8], extra: u32) -> u32 {
+  if !c.dev() { return c.stmt(call) }
+  let (line, column) = c.locate(c.a.component.node(id).start)
+  c.stmt(c.call("$$.add_svelte_meta", [c.arrow([], call, false), c.string(kind), c.component_name(), c.number(line), c.number(column), extra]))
+}
+
+/// Adds statements to `init`. If an expression waits, they go into `$.async`, where `name` is the value
+/// it had.
+pub fn Context.collect_waiting(mut c: Context, meta: u32, expression: u32, name: [u8], statements: [u32], is_grouped: bool, s: State) {
+  if !c.waits(meta) {
+    if !is_grouped { return c.collect_all(s.init, statements) }
+    return c.collect(s.init, c.block(statements))
+  }
+  let awaits = c.awaits(meta)
+  let parameters: Vec<u32> = [s.node]
+  if awaits { parameters.push(c.id(name)) }
+  let blockers = c.blockers(meta)
+  let values = if awaits { c.array([c.async_arrow(expression, [])]) } else { c.void0() }
+  c.collect(s.init, c.stmt(c.call("$$.async", [s.node, blockers, values, c.arrow(parameters, c.block(statements), false)])))
+}
+
+/// `$.run_after_blockers(blockers, () => { statement })` if an expression waits.
+pub fn Context.after_blockers(mut c: Context, meta: u32, statement: u32) -> u32 {
+  if !c.waits(meta) { return statement }
+  let blockers = c.blockers(meta)
+  c.stmt(c.call("$$.run_after_blockers", [blockers, c.thunk(c.block([statement]))]))
+}
+
+/// `$.derived(() => expression)`, with a name for messages in development.
+pub fn Context.derived(mut c: Context, expression: u32, label: [u8]) -> u32 {
+  let call = c.call("$$.derived", [c.thunk(expression)])
+  if c.dev() && !label.is_empty() { c.call("$$.tag", [call, c.string(label)]) } else { call }
+}
+
+/// `($$anchor) => { … }`
+pub fn Context.branch(mut c: Context, body: u32) -> u32 { c.arrow([c.anchor()], body, false) }
+
+/// Whether anything is in a block of statements.
+pub fn Context.has_statements(c: Context, block: u32) -> bool { c.js(block).a != NONE }
+
+/// Declares a variable from the pattern of a snippet parameter or an item. Each is there for the next
+/// ones, as their defaults can use it. `each` is the block of the items.
+pub fn Context.declare_path(mut c: Context, path: PatternPath, each: Option<u32>, mut out: Vec<u32>, s: State) {
+  let expression = c.visit(path.expression, s)
+  // Stores can change an object in place, so this compares only primitives.
+  let memoized = path.is_intermediate || path.has_default
+  let function = c.thunk(expression)
+  let name = c.name_of(path.node)
+  let transform: Transform = if memoized { .Get } else { .Call }
+  if each is .Some(block) && !path.is_intermediate { transform = .EachPath { each: block, memoized } }
+  c.set_transform(s.transform, name, transform)
+  out.push(c.let_(path.node, if memoized { c.call("$$.derived_safe_equal", [function]) } else { function }))
+  // Reading a variable before its declaration has to fail here and not later.
+  if c.dev() && !path.is_intermediate {
+    let id = c.name(name)
+    out.push(c.stmt(if memoized { c.get_value(id) } else { c.call_of(id, []) }))
+  }
+}
+
+pub fn Context.client_if(mut c: Context, id: u32, block: runes.template.IfBlock, s: State) {
+  c.push_comment(s.template, "")
+  let meta = c.meta(id)
+  let expression = c.visit(block.condition, s)
+  let statements: Vec<u32> = []
+  let branches: Vec<u32> = [id]
+  if c.a.flattened.lookup(id) is .Some(more) { branches.append_copy(more) }
+  let tests: Vec<(u32, u32)> = []
+  let alternate = NONE
+  for i in 0..branches.len() {
+    let .IfBlock(branch) = c.data(branches[i]) else { continue }
+    let consequent = c.visit_template(branch.consequent, s)
+    let name = c.name(c.a.generate(s.scope, "consequent"))
+    statements.push(c.var_(name, c.branch(consequent)))
+    let own = c.meta(branches[i])
+    // `$.async` has the value of a condition with `await`.
+    let condition = if c.awaits(own) { c.get_value(c.id("$$$$condition")) } else {
+      let value = c.visit(branch.condition, s)
+      if c.has_call(own) {
+        let derived = c.name(c.a.generate(s.scope, "d"))
+        statements.push(c.var_(derived, c.call("$$.derived", [c.arrow([], value, false)])))
+        c.get_value(derived)
+      } else {
+        value
+      }
+    }
+    tests.push((condition, c.stmt(c.call("$$$$render", [name, if i == 0 { NONE } else { c.number(i.to_u32()) }]))))
+    alternate = branch.alternate
+  }
+  let chain = NONE
+  if alternate != NONE {
+    let body = c.visit_template(alternate, s)
+    let name = c.name(c.a.generate(s.scope, "alternate"))
+    statements.push(c.var_(name, c.branch(body)))
+    chain = c.stmt(c.call("$$$$render", [name, c.minus_one()]))
+  }
+  for i in 0..tests.len() {
+    let (condition, render) = tests[tests.len() - 1 - i]
+    chain = c.if_(condition, render, chain)
+  }
+  // A transition in `{:else if}` plays when any of the conditions changes, and one in an `{#if}` in
+  // `{:else}` only for its own. The runtime has to know which it is.
+  let function = c.arrow([c.id("$$$$render")], c.block([chain]), false)
+  let call = c.call("$$.if", [s.node, function, c.true_if(block.elseif)])
+  statements.push(c.with_place(call, id, "if", NONE))
+  c.collect_waiting(meta, expression, "$$$$condition", statements, true, s)
+}
+
+priv const EACH_ITEM_REACTIVE: u32 = 1
+priv const EACH_INDEX_REACTIVE: u32 = 2
+priv const EACH_IS_CONTROLLED: u32 = 4
+priv const EACH_IS_ANIMATED: u32 = 8
+priv const EACH_ITEM_IMMUTABLE: u32 = 16
+
+pub fn Context.client_each(mut c: Context, id: u32, block: runes.template.EachBlock, s: State) {
+  let meta = c.meta(id)
+  let parent = c.a.scopes.scopes[s.scope.to_u64()].parent
+  // The list is outside of the scope that the block makes.
+  let outer = s
+  outer.scope = parent
+  let collection = c.visit(block.expression, outer)
+  let is_controlled = c.controlled.contains(id)
+  if !is_controlled { c.push_comment(s.template, "") }
+  let is_keyed = runes.analyze.is_keyed(c.a, block)
+  let has_group = c.a.group_blocks.contains(id)
+  let store = NONE
+  let reads_outside = false
+  let depth = c.a.scopes.scopes[s.scope.to_u64()].function_depth
+  for binding in c.a.expressions[meta.to_u64()].dependencies.clone() {
+    if store == NONE && c.binding_kind(binding) == .StoreSub { store = c.a.scopes.bindings[binding.to_u64()].name }
+    let from = c.a.scopes.bindings[binding.to_u64()].scope
+    if c.a.scopes.scopes[from.to_u64()].function_depth < depth { reads_outside = true }
+  }
+  let is_name = block.pattern != NONE && c.kind(block.pattern) == .Identifier
+  let key_is_item = is_name && block.key != NONE && c.kind(block.key) == .Identifier && c.name_of(block.key) == c.name_of(block.pattern)
+  let item_reactive = reads_outside && (!key_is_item || store != NONE)
+  let index_reactive = is_keyed && block.index is .Some(_)
+  let flags: u32 = 0
+  if index_reactive { flags |= EACH_INDEX_REACTIVE }
+  // A list that does not depend on state never gives an item another value.
+  if item_reactive { flags |= EACH_ITEM_REACTIVE }
+  if store == NONE { flags |= EACH_ITEM_IMMUTABLE }
+  if block.key != NONE && c.is_animated(block.body) { flags |= EACH_IS_ANIMATED }
+  if is_controlled { flags |= EACH_IS_CONTROLLED }
+  // If something in the block hides a name from outside, the list may only be there as a parameter.
+  let collection_id = NONE
+  for (name, _) in c.a.scopes.scopes[s.scope.to_u64()].declarations.entries() {
+    if c.binding(parent, name) != NONE {
+      collection_id = c.name(c.a.unique("$$$$array"))
+      break
+    }
+  }
+  let index_name: Option<u32> = if block.index is .Some(span) { .Some(c.a.intern(c.slice(span).to_vec())) } else { .None }
+  let index = c.name(if has_group || index_name is .None { c.a.scopes.each_index.lookup(id) ?? 0 } else { index_name ?? 0 })
+  let item = if is_name { block.pattern } else { c.id("$$$$item") }
+  let invalidate = if store == NONE { NONE } else { c.call("$$.invalidate_store", [c.id("$$$$stores"), c.string_of(store)]) }
+  let each = c.eaches.len().to_u32()
+  c.eaches.push(Each { index_reactive, item_reactive, uses_index: has_group, invalidate })
+  let child = s
+  child.transform = c.fork(s.transform)
+  child.store_to_invalidate = store
+  let key_state = s
+  key_state.transform = c.fork(s.transform)
+  if index_name is .Some(name) {
+    c.set_transform(child.transform, name, .EachIndex { each })
+    c.set_transform(key_state.transform, name, .EachKeyIndex { each })
+  }
+  let declarations: Vec<u32> = []
+  if is_name {
+    c.set_transform(child.transform, c.name_of(item), .EachItem { each })
+    c.remove_transform(key_state.transform, c.name_of(item))
+  } else if block.pattern != NONE {
+    let unwrapped = if item_reactive { c.get_value(item) } else { item }
+    for path in c.extract_paths_in_order(block.pattern, unwrapped, s.scope) {
+      c.declare_path(path, .Some(each), mut declarations, child)
+      if !path.is_intermediate { c.remove_transform(key_state.transform, c.name_of(path.node)) }
+    }
+  }
+  let body = c.visit_template(block.body, child)
+  let key = c.id("$$.index")
+  if is_keyed {
+    let pattern = c.visit(block.pattern, key_state)
+    let expression = c.visit(block.key, key_state)
+    let parameters: Vec<u32> = [pattern]
+    if c.eaches[each.to_u64()].key_uses_index { parameters.push(index) }
+    key = c.arrow(parameters, expression, false)
+  }
+  // The index has a name of its own for `bind:group`, and the block uses the one it was given.
+  if has_group && index_name is .Some(name) { declarations.push(c.let_(c.name(name), index)) }
+  let awaits = c.awaits(meta)
+  let list = if awaits { c.thunk(c.get_value(c.id("$$$$collection"))) } else { c.thunk(collection) }
+  let parameters: Vec<u32> = [c.anchor(), item]
+  if c.eaches[each.to_u64()].uses_index || collection_id != NONE { parameters.push(index) }
+  if collection_id != NONE { parameters.push(collection_id) }
+  declarations.append_copy(c.items(c.js(body).a))
+  let render = c.arrow(parameters, c.block(declarations), false)
+  let fallback = NONE
+  if block.fallback != NONE {
+    let content = c.visit_template(block.fallback, s)
+    // Without anything in it, the effect would have no nodes.
+    if c.has_statements(content) { fallback = c.branch(content) }
+  }
+  let call = c.call("$$.each", [s.node, c.number(flags), list, key, render, fallback])
+  let statement = c.with_place(call, id, "each", NONE)
+  c.collect_waiting(meta, collection, "$$$$collection", [statement], false, s)
+}
+
+/// Whether an element right in the fragment has `animate:`.
+pub fn Context.is_animated(c: Context, fragment: u32) -> bool {
+  c.a.component.siblings(c.a.component.first(fragment)).any({ id =>
+    let element = c.element(id) ?? return false
+    element.kind is .Regular | .SvelteElement
+      && c.a.component.siblings(element.attributes).any({ item => c.data(item) is .Directive(directive) && directive.kind == .Animate })
+  })
+}
+
+pub fn Context.client_await_block(mut c: Context, id: u32, block: runes.template.AwaitBlock, s: State) {
+  c.push_comment(s.template, "")
+  let meta = c.meta(id)
+  // The names in it have to be made before those in the branches.
+  let input = c.visit(block.expression, s)
+  let expression = if c.awaits(meta) { c.async_arrow(input, []) } else { c.thunk(input) }
+  let fulfilled = NONE
+  let rejected = NONE
+  if block.fulfilled != NONE {
+    let inner = s
+    inner.transform = c.fork(s.transform)
+    fulfilled = c.await_branch(block.value, block.fulfilled, inner)
+  }
+  if block.rejected != NONE { rejected = c.await_branch(block.error, block.rejected, s) }
+  let pending = if block.pending == NONE { c.null() } else { c.branch(c.visit_template(block.pending, s)) }
+  let call = c.call("$$.await", [s.node, expression, pending, fulfilled, rejected])
+  let statement = c.with_place(call, id, "await", NONE)
+  if !c.waits(meta) { return c.collect(s.init, statement) }
+  // The promise itself is not waited for, only what the expression needs.
+  let blockers = c.blockers(meta)
+  c.collect(s.init, c.stmt(c.call("$$.async", [s.node, blockers, c.array([]), c.arrow([s.node], c.block([statement]), false)])))
+}
+
+/// `($$anchor, value) => { … }` for `{:then value}` and `{:catch error}`.
+pub fn Context.await_branch(mut c: Context, pattern: u32, fragment: u32, s: State) -> u32 {
+  let parameters: Vec<u32> = [c.anchor()]
+  let statements: Vec<u32> = []
+  if pattern != NONE && c.kind(pattern) == .Identifier {
+    c.set_transform(s.transform, c.name_of(pattern), .Get)
+    parameters.push(pattern)
+  } else if pattern != NONE {
+    let visited = c.visit(pattern, s)
+    let names = c.a.component.js.identifiers(pattern)
+    let source = c.id("$$$$source")
+    let value = c.id("$$$$value")
+    parameters.push(source)
+    let properties: Vec<u32> = []
+    for name in names { properties.push(c.property(.Init, name, name, false)) }
+    let block = c.block([c.var_(visited, c.get_value(source)), c.return_(c.object(properties))])
+    statements.push(c.var_(value, c.derived(block, "")))
+    for name in names {
+      c.set_transform(s.transform, c.name_of(name), .Get)
+      statements.push(c.var_(name, c.derived(c.member_of(c.get_value(value), name), "")))
+    }
+  }
+  let body = c.visit_template(fragment, s)
+  statements.append_copy(c.items(c.js(body).a))
+  c.arrow(parameters, c.block(statements), false)
+}
+
+pub fn Context.client_key(mut c: Context, id: u32, key: u32, fragment: u32, s: State) {
+  c.push_comment(s.template, "")
+  let meta = c.meta(id)
+  let expression = c.visit(key, s)
+  let value = c.thunk(if c.awaits(meta) { c.get_value(c.id("$$$$key")) } else { expression })
+  let body = c.visit_template(fragment, s)
+  let statement = c.with_place(c.call("$$.key", [s.node, value, c.branch(body)]), id, "key", NONE)
+  c.collect_waiting(meta, expression, "$$$$key", [statement], false, s)
+}
+
+/// `[App[$.FILENAME], line, column]` in development, or `NONE`.
+pub fn Context.place_array(mut c: Context, id: u32, with_file: bool) -> u32 {
+  if !c.dev() { return NONE }
+  let (line, column) = c.locate(c.a.component.node(id).start)
+  if with_file { c.array([c.file_name_of(), c.number(line), c.number(column)]) } else { c.array([c.number(line), c.number(column)]) }
+}
+
+pub fn Context.client_html(mut c: Context, id: u32, html: u32, s: State) {
+  let is_controlled = c.controlled.contains(id)
+  if !is_controlled { c.push_comment(s.template, "") }
+  let meta = c.meta(id)
+  let expression = c.visit(html, s)
+  let value = if c.awaits(meta) { c.get_value(c.id("$$$$html")) } else { expression }
+  let place = c.place_array(id, true)
+  let statement = c.stmt(c.call("$$.html", [
+    s.node, c.thunk(value), c.true_if(is_controlled), c.true_if(!is_controlled && s.space == .Svg), c.true_if(!is_controlled && s.space == .Mathml),
+    c.true_if(c.is_ignored(.Template(id), "hydration_html_changed")), place,
+  ]))
+  c.collect_waiting(meta, expression, "$$$$html", [statement], false, s)
+}
+
+pub fn Context.client_render(mut c: Context, id: u32, expression: u32, s: State) {
+  c.push_comment(s.template, "")
+  let is_optional = c.kind(expression) == .Chain
+  let call = c.js(if is_optional { c.js(expression).a } else { expression })
+  let memoizer = c.new_memoizer()
+  let arguments: Vec<u32> = [s.node]
+  let metas = c.a.arguments_of.lookup(id) ?? []
+  let items = c.items(call.b)
+  for i in 0..items.len() {
+    let value = c.visit(items[i], s)
+    arguments.push(c.thunk(c.apply_memo(.Get(memoizer), value, metas[i])))
+  }
+  let _ = c.number_memos(memoizer)
+  let statements = c.memo_deriveds(memoizer)
+  let snippet = c.visit(call.a, s)
+  let name = c.a.component.js.slice(c.js(call.a).span).to_vec()
+  let extra = if c.dev() { c.object([c.init("snippetName", c.string(name))]) } else { NONE }
+  if c.has_renderer() { snippet = c.call("$$.validate_snippet_renderer", [snippet]) }
+  let render = if c.a.dynamic_renderers.contains(id) {
+    if is_optional { snippet = c.logical(.Coalesce, snippet, c.id("$$.noop")) }
+    let all: Vec<u32> = [s.node, c.thunk(snippet)]
+    for i in 1..arguments.len() { all.push(arguments[i]) }
+    c.call("$$.snippet", all)
+  } else if is_optional { c.maybe_call(snippet, arguments) } else { c.call_of(snippet, arguments) }
+  statements.push(c.with_place(render, id, "render", extra))
+  if !c.wrap_memos(memoizer, s.node, s.node, mut statements) { return c.collect(s.init, if statements.len() == 1 { statements[0] } else { c.block(statements) }) }
+  c.collect_all(s.init, statements)
+  if s.is_standalone { c.collect(s.init, c.stmt(c.call("$$.next", []))) }
+}
+
+/// Puts statements into `$.async` if anything in a memoizer waits.
+pub fn Context.wrap_memos(mut c: Context, memoizer: u32, node: u32, parameter: u32, mut statements: Vec<u32>) -> bool {
+  let values = c.async_values(memoizer)
+  let blockers = c.memo_blockers(memoizer)
+  if values == NONE && blockers == NONE { return false }
+  let parameters: Vec<u32> = [parameter]
+  parameters.append_copy(c.async_memos(memoizer))
+  let function = c.arrow(parameters, c.block(statements), false)
+  statements = [c.stmt(c.call("$$.async", [node, blockers, values, function]))]
+  true
+}
+
+/// With custom renderers, snippets remember the one they were compiled for.
+pub fn Context.with_renderer(mut c: Context, snippet: u32) -> u32 {
+  match c.a.options.custom_renderer {
+    .Default => snippet
+    .Off => c.call("$$.renderer_snippet", [c.null(), snippet])
+    .Module(_) => c.call("$$.renderer_snippet", [c.id("$$renderer"), snippet])
+  }
+}
+
+pub fn Context.client_snippet(mut c: Context, id: u32, block: runes.template.SnippetBlock, s: State) {
+  let parameters: Vec<u32> = [c.anchor()]
+  let declarations: Vec<u32> = []
+  let inner = s
+  inner.transform = c.fork(s.transform)
+  let patterns = c.items(block.parameters)
+  for i in 0..patterns.len() {
+    if patterns[i] == NONE { continue }
+    if c.kind(patterns[i]) == .Identifier {
+      parameters.push(c.make(.AssignPattern, patterns[i], c.id("$$.noop")))
+      c.set_transform(inner.transform, c.name_of(patterns[i]), .Call)
+      continue
+    }
+    let argument = "$$$$arg$i"
+    parameters.push(c.id(argument))
+    let value = c.maybe_call(c.id(argument), [])
+    for path in c.extract_paths_in_order(patterns[i], value, s.scope) { c.declare_path(path, .None, mut declarations, inner) }
+  }
+  let content = c.visit_template(block.body, inner)
+  declarations.append_copy(c.items(c.js(content).a))
+  let body = c.block(declarations)
+  let meta = c.a.parameters_of.lookup(id) ?? 0
+  if c.has_blockers(meta) {
+    let blockers = c.blockers(meta)
+    let anchor = c.anchor()
+    let call = c.call("$$.async", [anchor, blockers, c.void0(), c.arrow([anchor], body, false)])
+    body = c.block([c.stmt(call), c.stmt(c.call("$$.next", []))])
+  }
+  let snippet = NONE
+  if c.dev() {
+    let statements: Vec<u32> = [c.stmt(c.call("$$.validate_snippet_args", [c.spread(c.id("arguments"))]))]
+    statements.append_copy(c.items(c.js(body).a))
+    snippet = c.call("$$.wrap_snippet", [c.component_name(), c.function(NONE, parameters, c.block(statements))])
+  } else {
+    snippet = c.arrow(parameters, body, false)
+  }
+  let declaration = c.const_(block.name, c.with_renderer(snippet))
+  // The script can use snippets at the top of the component.
+  if c.path.len() == 2 && c.path[0] is .Template(root) && c.data(root) is .Fragment(_) {
+    if c.a.hoisted_snippets.contains(id) { c.module_snippets.push(declaration) } else { c.instance_snippets.push(declaration) }
+  } else {
+    c.collect(s.snippets, declaration)
+  }
+}
+
+pub fn Context.client_constant(mut c: Context, id: u32, declaration: u32, s: State) {
+  let meta = c.meta(id)
+  let declarator = c.js(c.items(c.js(declaration).a)[0])
+  if c.kind(declarator.a) == .Identifier {
+    let init = c.visit(declarator.b, s)
+    let name = c.name_of(declarator.a)
+    let signal = c.constant_signal(init, c.text(name).to_vec(), meta)
+    c.set_transform(s.transform, name, .Get)
+    return c.declare_constant(id, meta, declarator.a, signal, s)
+  }
+  let names = c.a.component.js.identifiers(declarator.a)
+  let temporary = c.a.generate(s.scope, "computed_const")
+  // In the function that computes them, they are plain variables.
+  let inner = s
+  inner.transform = c.fork(s.transform)
+  for name in names { c.remove_transform(inner.transform, c.name_of(name)) }
+  let init = c.visit(declarator.b, inner)
+  let block = if c.picks_names(declarator.a) { c.block([c.return_(init)]) } else {
+    let pattern = c.visit(declarator.a, inner)
+    let properties: Vec<u32> = []
+    for name in names { properties.push(c.property(.Init, name, name, false)) }
+    c.block([c.const_(pattern, init), c.return_(c.object(properties))])
+  }
+  let signal = c.constant_signal(block, "[@const]", meta)
+  c.declare_constant(id, meta, c.name(temporary), signal, s)
+  for name in names { c.set_transform(s.transform, c.name_of(name), .MemberOf { object: temporary }) }
+}
+
+pub fn Context.constant_signal(mut c: Context, expression: u32, label: [u8], meta: u32) -> u32 {
+  if !c.awaits(meta) { return c.derived(expression, label) }
+  c.await_(c.call("$$.async_derived", [c.async_arrow(expression, []), if c.dev() { c.string(label) } else { NONE }]))
+}
+
+/// Whether a pattern is like `{ a, b }`.
+pub fn Context.picks_names(c: Context, pattern: u32) -> bool {
+  let node = c.js(pattern)
+  node.kind == .ObjectPattern && !c.items(node.a).any({ id =>
+    let property = c.js(id)
+    let is_plain = property.kind == .Property && !property.has(runes.js.FLAG_COMPUTED) && c.kind(property.a) == .Identifier
+    !(is_plain && c.kind(property.b) == .Identifier && c.name_of(property.a) == c.name_of(property.b))
+  })
+}
+
+pub fn Context.declare_constant(mut c: Context, id: u32, meta: u32, name: u32, signal: u32, s: State) {
+  if c.a.promises_of.lookup(id) is .Some(promises) {
+    return c.declare_waiting(promises, meta, [name], [c.stmt(c.assign(.None, name, signal))], .Let, s)
+  }
+  c.collect(s.constants, c.const_(name, signal))
+  // Reading a variable before its declaration has to fail here and not later.
+  if c.dev() { c.collect(s.constants, c.stmt(c.get_value(name))) }
+}
+
+/// Declares names whose values come in a step of `$.run`.
+pub fn Context.declare_waiting(mut c: Context, promises: u32, meta: u32, names: [u32], assignments: [u32], kind: runes.js.Op, s: State) {
+  let i = s.async_constants.to_u64()
+  if c.async_constants[i].name == NONE { c.async_constants[i].name = promises }
+  for name in names {
+    let id = c.name(c.name_of(name))
+    c.collect(s.constants, if kind == .Var { c.var_(id, NONE) } else { c.let_(id, NONE) })
+  }
+  let blockers: Vec<u32> = []
+  for binding in c.a.expressions[meta.to_u64()].references.clone() {
+    let blocker = c.a.scopes.bindings[binding.to_u64()].blocker
+    if blocker != NONE && c.a.blockers[blocker.to_u64()].list != c.async_constants[i].name { blockers.push(blocker) }
+  }
+  if blockers.len() == 1 {
+    let promise = c.member(c.blocker(blockers[0]), "promise")
+    c.async_constants[i].thunks.push(c.thunk(promise))
+  } else if !blockers.is_empty() {
+    let list = c.blocker_array(blockers)
+    c.async_constants[i].thunks.push(c.thunk(c.call("$$.wait", [list])))
+  }
+  let awaits = c.awaits(meta) || std.slice.any(assignments) { assignment => c.has_await(assignment) }
+  let body = if assignments.len() == 1 { c.js(assignments[0]).a } else { c.block(assignments) }
+  let thunk = if awaits { c.async_arrow(body, []) } else { c.thunk(body) }
+  c.async_constants[i].thunks.push(thunk)
+}
+
+pub fn Context.client_declaration_tag(mut c: Context, id: u32, declaration: u32, s: State) {
+  // Later names in it can use earlier ones.
+  c.add_state_transforms(s)
+  let visited = c.visit(declaration, s)
+  let node = c.js(visited)
+  let promises = c.a.promises_of.lookup(id)
+  if promises is .None || node.kind != .VariableDeclaration || c.kind(declaration) != .VariableDeclaration { return c.collect(s.constants, visited) }
+  let names: Vec<u32> = []
+  let assignments: Vec<u32> = []
+  for item in c.items(node.a) {
+    let declarator = c.js(item)
+    for name in c.a.component.js.identifiers(declarator.a) {
+      let known = names.any({ other => c.name_of(other) == c.name_of(name) })
+      if !known { names.push(name) }
+    }
+    if declarator.b != NONE { assignments.push(c.stmt(c.assign(.None, declarator.a, declarator.b))) }
+  }
+  c.declare_waiting(promises ?? 0, c.meta(id), names, assignments, node.op, s)
+}
+
+pub fn Context.client_debug(mut c: Context, names: u32, s: State) {
+  let blockers: Vec<u32> = []
+  let properties: Vec<u32> = []
+  for name in c.a.component.list(names).to_vec() {
+    let binding = c.binding(s.scope, c.name_of(name))
+    if binding != NONE && c.a.scopes.bindings[binding.to_u64()].blocker != NONE { blockers.push(c.a.scopes.bindings[binding.to_u64()].blocker) }
+    let value = c.call("$$.snapshot", [c.visit(name, s)])
+    properties.push(c.property(.Init, name, value, false))
+  }
+  let object = c.object(properties)
+  let body = c.block([c.stmt(c.call("console.log", [object])), c.make(.Debugger, NONE, NONE)])
+  let arguments: Vec<u32> = [c.thunk(body)]
+  if !blockers.is_empty() { arguments.append_copy([c.array([]), c.array([]), c.blocker_array(blockers)].to_vec()) }
+  c.collect(s.init, c.stmt(c.call("$$.template_effect", arguments)))
+}
+
+/// `{$inspect(…)}`, in development.
+pub fn Context.client_inspection(mut c: Context, id: u32, expression: u32, s: State) {
+  let value = c.visit(expression, s)
+  let meta = c.meta(id)
+  if !c.has_blockers(meta) { return c.collect(s.init, c.stmt(value)) }
+  let blockers = c.blockers(meta)
+  c.collect(s.init, c.stmt(c.call("$$.template_effect", [c.thunk(value), c.array([]), c.array([]), blockers])))
+}

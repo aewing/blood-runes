@@ -26,6 +26,11 @@ pub const DOM_PROPERTIES: [str; 42] = [
   "disableRemotePlayback",
 ]
 
+/// Attributes that only work as properties.
+pub const NON_STATIC_PROPERTIES: [str; 4] = [
+  "autofocus", "muted", "defaultValue", "defaultChecked",
+]
+
 /// Elements with `load` and `error` events that can fire before hydration.
 pub const LOAD_ERROR_ELEMENTS: [str; 9] = [
   "body", "embed", "iframe", "img", "link", "object", "script", "style", "track",
@@ -48,6 +53,25 @@ pub const MATHML_ELEMENTS: [str; 30] = [
   "annotation", "annotation-xml", "maction", "math", "merror", "mfrac", "mi", "mmultiscripts", "mn", "mo", "mover",
   "mpadded", "mphantom", "mprescripts", "mroot", "mrow", "ms", "mspace", "msqrt", "mstyle", "msub", "msubsup", "msup",
   "mtable", "mtd", "mtext", "mtr", "munder", "munderover", "semantics",
+]
+
+/// Attributes of SVG elements with an upper-case letter.
+pub const SVG_ATTRIBUTES: [str; 64] = [
+  "allowReorder", "attributeName", "attributeType", "autoReverse", "baseFrequency", "baseProfile", "calcMode",
+  "clipPathUnits", "contentScriptType", "contentStyleType", "diffuseConstant", "edgeMode", "externalResourcesRequired",
+  "filterRes", "filterUnits", "glyphRef", "gradientTransform", "gradientUnits", "kernelMatrix", "kernelUnitLength",
+  "keyPoints", "keySplines", "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight", "markerUnits",
+  "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength", "patternContentUnits", "patternTransform",
+  "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX",
+  "refY", "repeatCount", "repeatDur", "requiredExtensions", "requiredFeatures", "specularConstant", "specularExponent",
+  "spreadMethod", "startOffset", "stdDeviation", "stitchTiles", "surfaceScale", "systemLanguage", "tableValues",
+  "targetX", "targetY", "textLength", "viewBox", "viewTarget", "xChannelSelector", "yChannelSelector", "zoomAndPan",
+]
+
+/// Properties whose name is not the one of the attribute in lower case.
+pub const ATTRIBUTE_ALIASES: [str; 12] = [
+  "formNoValidate", "isMap", "noModule", "playsInline", "readOnly", "defaultValue", "defaultChecked", "srcObject",
+  "noValidate", "allowFullscreen", "disablePictureInPicture", "disableRemotePlayback",
 ]
 
 /// What `bind:name` needs to know. `only_on` and `not_on` are elements, separated by spaces.

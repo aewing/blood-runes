@@ -2,7 +2,7 @@
 
 A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.com/anomalyco/blood). The goal is the same JavaScript and CSS as the official compiler, byte for byte, from one WebAssembly module that plugs into existing Vite and SvelteKit apps.
 
-**It does not compile components yet.** Don't use it in an app.
+**It compiles components for the browser, but there is no package to install yet.** Don't use it in an app.
 
 | Part | State |
 |---|---|
@@ -12,7 +12,8 @@ A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.
 | Errors and warnings | Every message is generated from Svelte's source. |
 | CSS | Works. Same output, class names, source maps and unused-selector warnings as Svelte. |
 | Analysis | Works for components and modules in JavaScript. Same scopes, runes checks, errors and warnings as Svelte on its own test components. |
-| Client and server output, source maps | Not started |
+| Client output | Works for components and modules in JavaScript, with every compiler option. Same bytes as Svelte on its own test components. |
+| Server output, JavaScript source maps | Not started |
 
 The target is Svelte 5.63.0 in runes mode. Components in the older syntax will get a clear error. After the compiler come components with `<script lang="blood">` and other template languages.
 

@@ -35,7 +35,7 @@ priv fn in_fragment(a: Analysis, id: u32) -> bool {
 priv fn is_top_level(a: Analysis, id: u32) -> bool { a.component.node(id).parent == a.component.fragment }
 
 /// Whether the component is rendered by something else than the DOM.
-priv fn has_custom_renderer(a: Analysis) -> bool { a.options.custom_renderer is .Module(_) }
+pub fn has_custom_renderer(a: Analysis) -> bool { a.options.custom_renderer is .Module(_) }
 
 priv fn check_renderer(a: Analysis, id: u32, what: str) fails { runes.diagnostics.Diagnostic } {
   if !has_custom_renderer(a) { return }

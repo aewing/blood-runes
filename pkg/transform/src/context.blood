@@ -1,0 +1,480 @@
+namespace runes.transform
+
+/// The compiler options that only the output needs.
+pub struct Options {
+  /// The whole file, for source maps. The parser leaves out white space at the end.
+  pub source: Vec<u8> = []
+  /// Components also have the API of Svelte 4.
+  pub legacy_api: bool = false
+  pub preserve_comments: bool = false
+  pub preserve_whitespace: bool = false
+  /// Templates are made with calls and not from HTML.
+  pub tree_fragments: bool = false
+  pub hmr: bool = false
+  pub disclose_version: bool = true
+  /// The class that scopes the style.
+  pub css_hash: str = ""
+  /// The name of the CSS file, for its source map.
+  pub css_output_filename: str = ""
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Namespace {
+  Html
+  Svg
+  Mathml
+}
+
+/// What a name turns into where it is used.
+@derive(Copy)
+pub enum Transform {
+  /// Nothing. It hides the transform of an outer scope.
+  Removed
+  /// `$.get(x)`, or `$.safe_get(x)` for a `var`. The scope is where a store with the name can be.
+  State { safe: bool, scope: u32 }
+  Store { binding: u32 }
+  /// A prop that has a getter of its own.
+  PropSource
+  /// `$$props.name`, with the name that the prop has outside.
+  PropMember { name: Option<u32> }
+  /// `$.get(x)`, which can't change.
+  Get
+  /// `x()`, which can't change.
+  Call
+  /// `$.get(object).x`
+  MemberOf { object: u32 }
+  /// The index, the item, or a part of the item of an `{#each}` block, by its number in `eaches`.
+  EachIndex { each: u32 }
+  EachKeyIndex { each: u32 }
+  EachItem { each: u32 }
+  EachPath { each: u32, memoized: bool }
+}
+
+@derive(Copy)
+pub struct Entry {
+  transform: Transform
+  /// Reading it gives the plain name, as in the parameters of `bind:this`.
+  plain: bool
+}
+
+/// The transforms of a scope, on top of those outside of it.
+pub struct Frame {
+  parent: u32
+  entries: Map<u32, Entry>
+}
+
+/// An `{#each}` block while its body is visited.
+@derive(Copy)
+pub struct Each {
+  index_reactive: bool
+  item_reactive: bool
+  uses_index: bool = false
+  key_uses_index: bool = false
+  /// What a change to an item has to do for a store, or `NONE`.
+  invalidate: u32
+}
+
+/// Expressions that move out of a template effect into `$0`, `$1` and so on.
+pub struct Memoizer {
+  sync: Vec<(u32, u32)> = []
+  asynchronous: Vec<(u32, u32)> = []
+  blockers: Vec<u32> = []
+}
+
+/// Declarations of a fragment that wait for a promise.
+pub struct AsyncConstants {
+  name: u32
+  thunks: Vec<u32>
+}
+
+/// Where the walk is. It is copied and changed on the way down. The lists are ids in `Context.lists`.
+@derive(Copy)
+pub struct State {
+  pub scope: u32
+  /// The frame with the transforms in force.
+  pub transform: u32
+  /// The instance script is being visited.
+  pub is_instance: bool = false
+  /// The class whose fields `this` has.
+  pub class: u32 = 0
+  pub in_constructor: bool = false
+  pub in_async: bool = false
+  /// The kind of elements around it.
+  pub space: Namespace = .Html
+  pub bound_contenteditable: bool = false
+  pub preserve_whitespace: bool = false
+  /// The fragment is a single component that can use the anchor around it.
+  pub is_standalone: bool = false
+  /// The name of the store that the items of the `{#each}` block come from.
+  pub store_to_invalidate: u32 = 0
+  /// The expression for the current element or anchor.
+  pub node: u32 = 0
+  pub init: u32 = 0
+  pub update: u32 = 0
+  pub after_update: u32 = 0
+  pub snippets: u32 = 0
+  pub constants: u32 = 0
+  pub let_directives: u32 = 0
+  pub async_constants: u32 = 0
+  pub memoizer: u32 = 0
+  pub template: u32 = 0
+  /// What visiting a JavaScript node does.
+  priv pass: Pass = .Transform
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Pass {
+  Transform
+  /// Wraps the awaits in `Context.pickled`, for `async_arrow`.
+  Save
+  /// Puts setters in the place of the names in `Context.targets`.
+  Setters
+}
+
+pub struct Context {
+  pub a: runes.analyze.Analysis
+  pub options: Options
+  /// The nodes around the current one, which is the last.
+  priv path: Vec<runes.analyze.Ref>
+  priv frames: Vec<Frame>
+  priv eaches: Vec<Each> = []
+  /// The state that the names in the instance script are looked up with.
+  priv instance: State
+  priv stores: Map<u32, u32>
+  priv lists: Vec<Vec<u32>>
+  priv memoizers: Vec<Memoizer>
+  priv templates: Vec<TemplateParts>
+  priv async_constants: Vec<AsyncConstants> = []
+  /// Blocks that are all the content of an element, and use that as their anchor.
+  priv controlled: std.IdSet
+  /// Statements for the top of the module.
+  priv hoisted: Vec<u32> = []
+  priv instance_snippets: Vec<u32> = []
+  priv module_snippets: Vec<u32> = []
+  priv events: Vec<u32> = []
+  /// The variable of each template, by its text.
+  priv known_templates: Map<Vec<u8>, u32>
+  /// The variable that all classes use for computed keys.
+  priv class_key: u32 = 0
+  priv uses_tracing: bool = false
+  priv validates_mutations: bool = false
+  priv pickled: std.IdSet
+  priv targets: Vec<u32> = []
+  /// The loop that is all that an async function has.
+  priv standalone_loop: u32 = 0
+  /// The path of the file from the root folder.
+  priv file: str
+  /// The start of each line of the source, once something has asked.
+  priv lines: Vec<u32> = []
+}
+
+pub fn Context.new(move a: runes.analyze.Analysis, move options: Options) -> Context {
+  let file = relative_path(a.options.filename ?? "(unknown)", a.options.root_dir ?? "")
+  if options.css_hash.is_empty() && a.component.css is .Some(css) {
+    options.css_hash = runes.css.class_name(a.component.js.source[css.content_start.to_u64()..css.content_end.to_u64()], file)
+  }
+  Context {
+    a,
+    file,
+    options,
+    path: [],
+    frames: [Frame { parent: 0, entries: Map.new() }],
+    instance: State { scope: NONE, transform: 0 },
+    stores: Map.new(),
+    lists: [[]],
+    memoizers: [Memoizer {}],
+    templates: [],
+    known_templates: Map.new(),
+    pickled: std.IdSet.new(),
+    controlled: std.IdSet.new(),
+  }
+}
+
+/// A path without the folder it is in, if that is where it is.
+priv fn relative_path(filename: str, root: str) -> str {
+  let path = filename.replace("\\", "/")
+  let folder = root.replace("\\", "/")
+  if folder.is_empty() || !path.starts_with(folder) { return path }
+  let rest = std.bytes.of_str(path)[folder.len()..].to_vec()
+  let start = if rest.len() > 0 && rest[0] == '/' { 1u64 } else { 0 }
+  std.text.from_utf8_lossy(rest[start..])
+}
+
+pub fn Context.dev(c: Context) -> bool { c.a.options.dev }
+
+pub fn Context.accessors(c: Context) -> bool { c.a.custom_element || c.options.legacy_api }
+
+/// A binding by the name it has in a scope, or `NONE`.
+pub fn Context.binding(c: Context, scope: u32, name: u32) -> u32 { c.a.scopes.get(scope, name) }
+
+pub fn Context.binding_kind(c: Context, binding: u32) -> runes.analyze.BindingKind { c.a.scopes.bindings[binding.to_u64()].kind }
+
+pub fn Context.data(c: Context, id: u32) -> runes.template.Data { c.a.component.node(id).data }
+
+pub fn Context.slice(c: Context, span: runes.js.Span) -> [u8] { c.a.component.slice(span) }
+
+/// An empty list to collect statements in.
+pub fn Context.new_list(mut c: Context) -> u32 {
+  c.lists.push([])
+  (c.lists.len() - 1).to_u32()
+}
+
+pub fn Context.collect(mut c: Context, list: u32, node: u32) { c.lists[list.to_u64()].push(node) }
+
+/// The ancestors of the current node. 1 is its parent.
+pub fn Context.ancestor(c: Context, steps: u64) -> runes.analyze.Ref {
+  if steps < c.path.len() { c.path[c.path.len() - 1 - steps] } else { .None }
+}
+
+pub fn Context.ancestor_js(c: Context, steps: u64) -> runes.js.Node {
+  c.js(match c.ancestor(steps) {
+    .Js(id) => id
+    _ => NONE
+  })
+}
+
+/// The parent of a JavaScript node, or `NONE` when that is in the template.
+pub fn Context.parent_js(c: Context) -> u32 {
+  match c.ancestor(1) {
+    .Js(id) => id
+    _ => NONE
+  }
+}
+
+// Transforms
+
+pub fn Context.fork(mut c: Context, frame: u32) -> u32 {
+  let parent = frame
+  while parent != 0 && c.frames[parent.to_u64()].entries.is_empty() { parent = c.frames[parent.to_u64()].parent }
+  c.frames.push(Frame { parent, entries: Map.new() })
+  (c.frames.len() - 1).to_u32()
+}
+
+pub fn Context.set_transform(mut c: Context, frame: u32, name: u32, transform: Transform) {
+  c.frames[frame.to_u64()].entries.insert(name, Entry { transform, plain: false })
+}
+
+pub fn Context.remove_transform(mut c: Context, frame: u32, name: u32) {
+  if c.transform_of(frame, name) is .Some(_) { c.set_transform(frame, name, .Removed) }
+}
+
+/// Reads of a name leave it as it is from now on.
+pub fn Context.read_plainly(mut c: Context, frame: u32, name: u32) {
+  if c.transform_of(frame, name) is .Some(entry) {
+    c.frames[frame.to_u64()].entries.insert(name, Entry { transform: entry.transform, plain: true })
+  }
+}
+
+pub fn Context.transform_of(c: Context, frame: u32, name: u32) -> Option<Entry> {
+  let at = frame
+  loop {
+    if c.frames[at.to_u64()].entries.lookup(name) is .Some(entry) {
+      return if entry.transform is .Removed { Option<Entry>.None } else { .Some(entry) }
+    }
+    if at == 0 { return .None }
+    at = c.frames[at.to_u64()].parent
+  }
+}
+
+/// The state for the inside of a scope, where the names it declares hide those outside.
+pub fn Context.enter(mut c: Context, node: runes.analyze.Ref, s: State) -> State {
+  let scope = c.a.scopes.at(node)
+  if scope == NONE || scope == s.scope { return s }
+  let inner = s
+  inner.scope = scope
+  inner.transform = c.fork(s.transform)
+  for (name, binding) in c.a.scopes.scopes[scope.to_u64()].declarations.entries() {
+    let kind = c.binding_kind(binding)
+    if kind == .Normal || kind is .State | .RawState && !c.is_state_source(binding) { c.remove_transform(inner.transform, name) }
+  }
+  inner
+}
+
+/// Whether a variable is a source, and not just a value that never changes.
+pub fn Context.is_state_source(c: Context, binding: u32) -> bool {
+  let found = c.a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  found.kind is .State | .RawState && (found.reassigned || c.accessors())
+}
+
+pub fn Context.is_prop_source(c: Context, binding: u32) -> bool {
+  let found = c.a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  found.kind is .Prop | .BindableProp && (c.accessors() || found.updated() || !(found.initial is .None))
+}
+
+/// Makes the variables of a scope that hold state be read and set as such.
+pub fn Context.add_state_transforms(mut c: Context, s: State) {
+  for (name, binding) in c.a.scopes.scopes[s.scope.to_u64()].declarations.entries() {
+    if !c.is_state_source(binding) && c.binding_kind(binding) != .Derived { continue }
+    let safe = c.a.scopes.bindings[binding.to_u64()].declaration == .Var
+    c.set_transform(s.transform, name, .State { safe, scope: s.scope })
+  }
+}
+
+/// `$.get(node)`
+pub fn Context.get_value(mut c: Context, node: u32) -> u32 { c.call("$$.get", [node]) }
+
+/// What reading a variable turns into.
+pub fn Context.read(mut c: Context, entry: Entry, node: u32) -> u32 {
+  if entry.plain { return node }
+  match entry.transform {
+    .Removed => node
+    .State { safe, .. } => c.call(if safe { "$$.safe_get" } else { "$$.get" }, [node])
+    .Get => c.get_value(node)
+    .Store { .. } | .PropSource | .Call => c.call_of(node, [])
+    .PropMember { name } => {
+      let props = c.id("$$$$props")
+      if name is .Some(outside) { c.member_or_index(props, outside) } else { c.member_of(props, node) }
+    }
+    .MemberOf { object } => c.member_of(c.get_value(c.name(object)), node)
+    .EachIndex { each } => {
+      c.eaches[each.to_u64()].uses_index = true
+      if c.eaches[each.to_u64()].index_reactive { c.get_value(node) } else { node }
+    }
+    .EachKeyIndex { each } => {
+      c.eaches[each.to_u64()].key_uses_index = true
+      node
+    }
+    .EachItem { each } => if c.eaches[each.to_u64()].item_reactive { c.get_value(node) } else { node }
+    .EachPath { memoized, .. } => if memoized { c.get_value(node) } else { c.call_of(node, []) }
+  }
+}
+
+/// `object.name`, or `object['name']` if it is not an identifier.
+pub fn Context.member_or_index(mut c: Context, object: u32, name: u32) -> u32 {
+  let key = c.key(name)
+  if c.kind(key) == .Identifier { c.member_of(object, key) } else { c.index(object, key) }
+}
+
+/// What an identifier turns into where it is read.
+pub fn Context.getter(mut c: Context, node: u32, s: State) -> u32 {
+  let name = c.js(node).a
+  let entry = c.transform_of(s.transform, name) ?? return node
+  let binding = c.binding(s.scope, name)
+  if binding != NONE && c.a.scopes.bindings[binding.to_u64()].node == node { return node }
+  c.read(entry, node)
+}
+
+/// The value of a store, given the name of its subscription.
+pub fn Context.store(mut c: Context, binding: u32) -> u32 {
+  if c.stores.lookup(binding) is .Some(node) { return node }
+  let name = c.a.scopes.bindings[binding.to_u64()].name
+  let plain = c.text(name)[1..].to_vec()
+  let path = std.mem.replace(mut c.path, [])
+  let node = c.visit(c.id(plain), c.instance)
+  c.path = path
+  c.stores.insert(binding, node)
+  node
+}
+
+/// What setting a variable turns into, or `None` if it stays an assignment.
+pub fn Context.set_variable(mut c: Context, transform: Transform, node: u32, value: u32, proxy: bool) -> Option<u32> {
+  match transform {
+    .State { scope, .. } => {
+      let call = c.call("$$.set", [node, value, c.true_if(proxy)])
+      let name = b"$".to_vec()
+      name.push_bytes(c.text(c.js(node).a))
+      let store = c.a.intern(name)
+      let binding = c.binding(scope, store)
+      if binding != NONE && c.binding_kind(binding) == .StoreSub {
+        call = c.call("$$.store_unsub", [call, c.string_of(store), c.id("$$$$stores")])
+      }
+      .Some(call)
+    }
+    .Store { binding } => {
+      let store = c.store(binding)
+      .Some(c.call("$$.store_set", [store, value]))
+    }
+    .PropSource => .Some(c.call_of(node, [value]))
+    _ => .None
+  }
+}
+
+/// What changing something inside of a variable turns into.
+pub fn Context.change_variable(mut c: Context, transform: Transform, node: u32, mutation: u32, s: State) -> Option<u32> {
+  match transform {
+    .State { .. } => .Some(mutation)
+    .Store { binding } => {
+      let untracked = c.call("$$.untrack", [node])
+      let store = c.store(binding)
+      let change = c.js(mutation)
+      let target = c.replace_object(change.a, untracked)
+      let changed = c.make_with(change.kind, change.op, target, change.b)
+      c.a.component.js.nodes[changed.to_u64()].flags = change.flags & runes.js.FLAG_PREFIX
+      .Some(c.call("$$.store_mutate", [store, changed, untracked]))
+    }
+    .PropSource => {
+      let binding = c.binding(s.scope, c.js(node).a)
+      .Some(if c.binding_kind(binding) == .BindableProp { c.call_of(node, [mutation, c.boolean(true)]) } else { mutation })
+    }
+    .EachItem { each } => {
+      c.eaches[each.to_u64()].uses_index = true
+      .Some(c.change_item(each, mutation))
+    }
+    .EachPath { each, .. } => .Some(c.change_item(each, mutation))
+    _ => .None
+  }
+}
+
+pub fn Context.change_item(mut c: Context, each: u32, mutation: u32) -> u32 {
+  let invalidate = c.eaches[each.to_u64()].invalidate
+  if invalidate == NONE { c.sequence([mutation]) } else { c.sequence([mutation, invalidate]) }
+}
+
+/// Puts another node in the place of the left-most object of `a.b.c`.
+pub fn Context.replace_object(mut c: Context, id: u32, object: u32) -> u32 {
+  let node = c.js(id)
+  if node.kind is .Member | .Index { c.with_a(id, c.replace_object(node.a, object)) } else { object }
+}
+
+/// What `x++` turns into.
+pub fn Context.update_variable(mut c: Context, transform: Transform, id: u32, s: State) -> Option<u32> {
+  let node = c.js(id)
+  let is_prefix = node.has(runes.js.FLAG_PREFIX)
+  let step = if node.op == .Decrement { c.minus_one() } else { NONE }
+  match transform {
+    .State { .. } => .Some(c.call(if is_prefix { "$$.update_pre" } else { "$$.update" }, [node.a, step]))
+    .Store { binding } => {
+      let plain = c.text(c.a.scopes.bindings[binding.to_u64()].name)[1..].to_vec()
+      let store = c.getter(c.id(plain), c.instance)
+      .Some(c.call(if is_prefix { "$$.update_pre_store" } else { "$$.update_store" }, [store, c.call_of(node.a, []), step]))
+    }
+    .PropSource => .Some(c.call(if is_prefix { "$$.update_pre_prop" } else { "$$.update_prop" }, [node.a, step]))
+    _ => .None
+  }
+}
+
+// Places in the source
+
+/// The line, counted from 1, and the column in UTF-16 units of a position.
+pub fn Context.locate(mut c: Context, at: u32) -> (u32, u32) {
+  if c.lines.is_empty() {
+    c.lines.push(0)
+    for i in 0..c.a.component.js.source.len() {
+      if c.a.component.js.source[i] == '\n' { c.lines.push(i.to_u32() + 1) }
+    }
+  }
+  let low = 0u64
+  let high = c.lines.len()
+  while high - low > 1 {
+    let middle = (low + high) / 2
+    if c.lines[middle] <= at { low = middle } else { high = middle }
+  }
+  let column = runes.print.utf16_length(c.a.component.js.source[c.lines[low].to_u64()..at.to_u64()])
+  (low.to_u32() + 1, column.to_u32())
+}
+
+/// `file:line:column` for messages. Slashes get a zero-width space, so that consoles don't link them.
+pub fn Context.place(mut c: Context, at: u32) -> Vec<u8> {
+  let (line, column) = c.locate(at)
+  let out: Vec<u8> = []
+  for x in std.bytes.of_str(c.file) {
+    out.push(x)
+    if x == '/' { out.push_bytes("\u{200b}") }
+  }
+  out.push_bytes(":$line:$column")
+  out
+}
+
+pub fn Context.is_ignored(c: Context, node: runes.analyze.Ref, code: str) -> bool { c.dev() && c.a.is_ignored(node, code) }

@@ -1,0 +1,210 @@
+namespace runes.transform
+
+// Values of the template: what moves out of an effect, texts with expressions in them, and attributes.
+
+/// What happens to the value of an expression in an attribute or text. The number is a memoizer.
+@derive(Copy)
+pub enum Memo {
+  Keep
+  Add(u32)
+  /// Also turns a value for `class` into text.
+  Class(u32)
+  /// Read back with `$.get`, when it has moved.
+  Get(u32)
+  /// The same for expressions that read state.
+  GetState(u32)
+  /// Like `Get`, but blockers count only when it moves.
+  Slot(u32)
+}
+
+pub fn Context.new_memoizer(mut c: Context) -> u32 {
+  c.memoizers.push(Memoizer {})
+  (c.memoizers.len() - 1).to_u32()
+}
+
+/// The metadata of a node of the template.
+pub fn Context.meta(c: Context, id: u32) -> u32 { c.a.expression_of.lookup(id) ?? 0 }
+
+pub fn Context.has_state(c: Context, meta: u32) -> bool { c.a.expressions[meta.to_u64()].has_state }
+
+pub fn Context.has_call(c: Context, meta: u32) -> bool { c.a.expressions[meta.to_u64()].has_call }
+
+/// Whether the expression has an `await` of its own.
+pub fn Context.awaits(c: Context, meta: u32) -> bool { c.a.expressions[meta.to_u64()].has_await }
+
+pub fn Context.has_blockers(mut c: Context, meta: u32) -> bool { !c.a.blockers_of(meta).is_empty() }
+
+pub fn Context.waits(mut c: Context, meta: u32) -> bool { c.awaits(meta) || c.has_blockers(meta) }
+
+/// `$$promises[1]`
+pub fn Context.blocker(mut c: Context, id: u32) -> u32 {
+  let blocker = c.a.blockers[id.to_u64()]
+  c.index(c.name(blocker.list), c.number(blocker.index))
+}
+
+pub fn Context.blocker_array(mut c: Context, ids: [u32]) -> u32 {
+  let out: Vec<u32> = []
+  for id in ids { out.push(c.blocker(id)) }
+  c.array(out)
+}
+
+/// The promises of an expression as an array, which can be empty.
+pub fn Context.blockers(mut c: Context, meta: u32) -> u32 { c.blocker_array(c.a.blockers_of(meta)) }
+
+pub fn Context.check_blockers(mut c: Context, memoizer: u32, meta: u32) {
+  let i = memoizer.to_u64()
+  for binding in c.a.expressions[meta.to_u64()].references.clone() {
+    let blocker = c.a.scopes.bindings[binding.to_u64()].blocker
+    if blocker != NONE && !c.memoizers[i].blockers.contains(blocker) { c.memoizers[i].blockers.push(blocker) }
+  }
+}
+
+/// Moves an expression with a call or an `await` out, and returns the name for it. That gets its
+/// number later.
+pub fn Context.memoize(mut c: Context, memoizer: u32, expression: u32, meta: u32, if_state: bool) -> u32 {
+  c.check_blockers(memoizer, meta)
+  if !c.has_call(meta) && !c.awaits(meta) && !(if_state && c.has_state(meta)) { return expression }
+  let id = c.id("#")
+  if c.awaits(meta) { c.memoizers[memoizer.to_u64()].asynchronous.push((id, expression)) } else { c.memoizers[memoizer.to_u64()].sync.push((id, expression)) }
+  id
+}
+
+/// Gives the expressions their names and returns those.
+pub fn Context.number_memos(mut c: Context, memoizer: u32) -> Vec<u32> {
+  let ids: Vec<u32> = []
+  for (id, _) in c.memoizers[memoizer.to_u64()].sync { ids.push(id) }
+  ids.append_copy(c.async_memos(memoizer))
+  for i in 0..ids.len() { c.a.component.js.nodes[ids[i].to_u64()].a = c.a.intern("$$$i") }
+  ids
+}
+
+pub fn Context.async_memos(c: Context, memoizer: u32) -> Vec<u32> {
+  let ids: Vec<u32> = []
+  for (id, _) in c.memoizers[memoizer.to_u64()].asynchronous { ids.push(id) }
+  ids
+}
+
+/// `let $0 = $.derived(…)` for each expression that does not wait.
+pub fn Context.memo_deriveds(mut c: Context, memoizer: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for (id, expression) in c.memoizers[memoizer.to_u64()].sync.clone() { out.push(c.let_(id, c.call("$$.derived", [c.thunk(expression)]))) }
+  out
+}
+
+/// The functions for the expressions that don't wait, as an array or `NONE`.
+pub fn Context.sync_values(mut c: Context, memoizer: u32) -> u32 {
+  let out: Vec<u32> = []
+  for (_, expression) in c.memoizers[memoizer.to_u64()].sync.clone() { out.push(c.arrow([], expression, false)) }
+  if out.is_empty() { NONE } else { c.array(out) }
+}
+
+pub fn Context.async_values(mut c: Context, memoizer: u32) -> u32 {
+  let out: Vec<u32> = []
+  for (_, expression) in c.memoizers[memoizer.to_u64()].asynchronous.clone() { out.push(c.async_arrow(expression, [])) }
+  if out.is_empty() { NONE } else { c.array(out) }
+}
+
+pub fn Context.memo_blockers(mut c: Context, memoizer: u32) -> u32 {
+  let ids = c.memoizers[memoizer.to_u64()].blockers.clone()
+  if ids.is_empty() { NONE } else { c.blocker_array(ids) }
+}
+
+/// `$.template_effect(($0) => …, [() => …])` with a function that takes the moved expressions.
+pub fn Context.effect(mut c: Context, name: [u8], memoizer: u32, body: u32) -> u32 {
+  let ids = c.number_memos(memoizer)
+  let function = c.arrow(ids, body, false)
+  let sync = c.sync_values(memoizer)
+  let asynchronous = c.async_values(memoizer)
+  c.call(name, [function, sync, asynchronous, c.memo_blockers(memoizer)])
+}
+
+/// The effect with all updates of a fragment or element.
+pub fn Context.render_statement(mut c: Context, s: State) -> u32 {
+  let update = c.lists[s.update.to_u64()].clone()
+  let single = update.len() == 1 && c.kind(update[0]) == .ExpressionStatement
+  let body = if single { c.js(update[0]).a } else { c.block(update) }
+  c.stmt(c.effect("$$.template_effect", s.memoizer, body))
+}
+
+pub fn Context.apply_memo(mut c: Context, memo: Memo, value: u32, meta: u32) -> u32 {
+  match memo {
+    .Keep => value
+    .Add(memoizer) => c.memoize(memoizer, value, meta, false)
+    .Class(memoizer) => c.memoize(memoizer, c.call("$$.clsx", [value]), meta, false)
+    .Get(memoizer) => {
+      let id = c.memoize(memoizer, value, meta, false)
+      if id == value { value } else { c.get_value(id) }
+    }
+    .GetState(memoizer) => {
+      let id = c.memoize(memoizer, value, meta, true)
+      if id == value { value } else { c.get_value(id) }
+    }
+    .Slot(memoizer) => if c.has_call(meta) || c.awaits(meta) { c.get_value(c.memoize(memoizer, value, meta, false)) } else { value }
+  }
+}
+
+/// The text that a known value shows as. Null and undefined are empty.
+pub fn shown_text(value: runes.analyze.Value) -> Vec<u8> { if value is .Null | .Undefined { [] } else { value.to_text() } }
+
+/// Texts and `{expressions}` that make one value, and whether that can change.
+pub fn Context.template_chunk(mut c: Context, parts: [u32], memo: Memo, s: State) -> (u32, bool) {
+  let quasis: Vec<u32> = []
+  let expressions: Vec<u32> = []
+  let text: Vec<u8> = []
+  let has_state = false
+  let has_await = false
+  for part in parts {
+    let .ExpressionTag { expression } = c.data(part) else {
+      text.push_bytes(c.a.component.data(part))
+      continue
+    }
+    if is_literal(c.kind(expression)) {
+      text.push_bytes(shown_text(c.a.literal(expression)))
+      continue
+    }
+    if c.is_named(expression, "undefined") && c.binding(s.scope, c.name_of(expression)) == NONE { continue }
+    let meta = c.meta(part)
+    let visited = c.visit(expression, s)
+    let value = c.apply_memo(memo, visited, meta)
+    let evaluated = c.a.evaluate(s.scope, value)
+    if c.waits(meta) { has_await = true }
+    if has_await || c.has_state(meta) && !evaluated.is_known { has_state = true }
+    if parts.len() == 1 {
+      // By itself the runtime turns it into text.
+      return (if evaluated.is_known { c.string(shown_text(evaluated.value)) } else { value }, has_state)
+    }
+    let node = c.js(value)
+    if node.kind == .Logical && node.op is .Coalesce | .Or && c.kind(node.b) == .Null { value = c.with_b(value, c.string("")) }
+    if evaluated.is_known {
+      text.push_bytes(shown_text(evaluated.value))
+      continue
+    }
+    expressions.push(if evaluated.is_defined { value } else { c.logical(.Coalesce, value, c.string("")) })
+    quasis.push(c.quasi(text))
+    text = []
+  }
+  if expressions.is_empty() { return (c.string(text), has_state) }
+  quasis.push(c.quasi(text))
+  (c.template(quasis, expressions), has_state)
+}
+
+/// The value of an attribute, and whether it can change.
+pub fn Context.attribute_value(mut c: Context, value: runes.template.Value, memo: Memo, s: State) -> (u32, bool) {
+  let parts = c.value_parts(value)
+  if value is .True { return (c.boolean(true), false) }
+  if parts.len() != 1 { return c.template_chunk(parts, memo, s) }
+  let .ExpressionTag { expression } = c.data(parts[0]) else { return (c.string(c.a.component.data(parts[0]).to_vec()), false) }
+  let meta = c.meta(parts[0])
+  let visited = c.visit(expression, s)
+  let out = c.apply_memo(memo, visited, meta)
+  (out, c.has_state(meta) || c.waits(meta))
+}
+
+/// The texts and tags in a value.
+pub fn Context.value_parts(c: Context, value: runes.template.Value) -> Vec<u32> {
+  match value {
+    .True => []
+    .Expression(tag) => [tag].to_vec()
+    .Parts(first) => c.a.component.siblings(first)
+  }
+}

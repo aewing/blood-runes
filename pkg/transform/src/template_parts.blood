@@ -1,0 +1,240 @@
+namespace runes.transform
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum PartKind {
+  Element
+  Comment
+  Text
+}
+
+/// An element, comment or text of a template that is cloned at run time.
+pub struct Part {
+  kind: PartKind
+  /// The name of an element, or the content of a comment. For a text it is what the browser sees.
+  text: Vec<u8> = []
+  /// A text as it is in the source.
+  raw: Vec<u8> = []
+  attributes: Vec<(Vec<u8>, Vec<u8>)> = []
+  children: Vec<u32> = []
+  is_html: bool = false
+  start: u32 = 0
+}
+
+/// The static part of a fragment.
+pub struct TemplateParts {
+  /// The first has the roots as its children.
+  parts: Vec<Part>
+  /// The elements around the current place.
+  stack: Vec<u32>
+  /// The last element that was added.
+  element: u64 = 0
+  /// Scripts have to be made anew, because cloned ones don't run.
+  has_script: bool = false
+}
+
+pub fn Context.new_template(mut c: Context) -> u32 {
+  c.templates.push(TemplateParts { parts: [Part { kind: .Element }], stack: [0] })
+  (c.templates.len() - 1).to_u32()
+}
+
+pub fn TemplateParts.push(mut t: TemplateParts, move part: Part) -> u32 {
+  let id = t.parts.len().to_u32()
+  let parent = t.stack[t.stack.len() - 1].to_u64()
+  t.parts.push(part)
+  t.parts[parent].children.push(id)
+  id
+}
+
+pub fn Context.push_element(mut c: Context, template: u32, name: [u8], start: u32, is_html: bool) {
+  let i = template.to_u64()
+  let id = c.templates[i].push(Part { kind: .Element, text: name.to_vec(), is_html, start })
+  c.templates[i].stack.push(id)
+  c.templates[i].element = id.to_u64()
+}
+
+pub fn Context.pop_element(mut c: Context, template: u32) { let _ = c.templates[template.to_u64()].stack.try_pop() }
+
+pub fn Context.push_comment(mut c: Context, template: u32, text: [u8]) {
+  let _ = c.templates[template.to_u64()].push(Part { kind: .Comment, text: text.to_vec() })
+}
+
+pub fn Context.push_text(mut c: Context, template: u32, data: [u8], raw: [u8]) {
+  let _ = c.templates[template.to_u64()].push(Part { kind: .Text, text: data.to_vec(), raw: raw.to_vec() })
+}
+
+pub fn Context.set_property(mut c: Context, template: u32, name: [u8], value: [u8]) {
+  let i = template.to_u64()
+  let element = c.templates[i].element
+  for j in 0..c.templates[i].parts[element].attributes.len() {
+    if c.templates[i].parts[element].attributes[j].0[..].eq(name) {
+      c.templates[i].parts[element].attributes[j].1 = value.to_vec()
+      return
+    }
+  }
+  c.templates[i].parts[element].attributes.push((name.to_vec(), value.to_vec()))
+}
+
+/// Text for between tags, or for between double quotes in an attribute.
+pub fn escape_html(text: [u8], in_attribute: bool) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for x in text {
+    if x == '&' { out.push_bytes("&amp;") } else if x == '<' { out.push_bytes("&lt;") } else if x == '"' && in_attribute { out.push_bytes("&quot;") } else {
+      out.push(x)
+    }
+  }
+  out
+}
+
+priv fn to_lower(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for x in text { out.push(if x >= 'A' && x <= 'Z' { x + 32 } else { x }) }
+  out
+}
+
+pub fn TemplateParts.write_html(t: TemplateParts, id: u32, mut out: Vec<u8>) {
+  let part = t.parts.get_view(id.to_u64()) ?? return
+  if part.kind == .Text { return out.push_bytes(part.raw) }
+  if part.kind == .Comment {
+    if part.text.is_empty() { return out.push_bytes("<!>") }
+    out.push_bytes("<!--")
+    out.push_bytes(part.text)
+    return out.push_bytes("-->")
+  }
+  out.push('<')
+  out.push_bytes(part.text)
+  for i in 0..part.attributes.len() {
+    out.push(' ')
+    if part.is_html { out.push_bytes(to_lower(part.attributes[i].0)) } else { out.push_bytes(part.attributes[i].0) }
+    out.push_bytes("=\"")
+    out.push_bytes(escape_html(part.attributes[i].1, true))
+    out.push('"')
+  }
+  if runes.template.is_void(part.text) { return out.push_bytes("/>") }
+  out.push('>')
+  for i in 0..part.children.len() { t.write_html(part.children[i], mut out) }
+  out.push_bytes("</")
+  out.push_bytes(part.text)
+  out.push('>')
+}
+
+/// An attribute in the spelling that SVG has for it.
+priv fn fix_casing(name: [u8]) -> Vec<u8> {
+  let lower = to_lower(name)
+  for known in runes.analyze.SVG_ATTRIBUTES {
+    let bytes = std.bytes.of_str(known)
+    if to_lower(bytes)[..].eq(lower) { return bytes }
+  }
+  lower
+}
+
+/// A part as an array for `$.from_tree`.
+pub fn Context.part_tree(mut c: Context, template: u32, id: u32) -> u32 {
+  let t = template.to_u64()
+  let i = id.to_u64()
+  let text = c.templates[t].parts[i].text.clone()
+  if c.templates[t].parts[i].kind == .Text { return c.string(text) }
+  if c.templates[t].parts[i].kind == .Comment {
+    if text.is_empty() { return NONE }
+    let content = b"// ".to_vec()
+    content.push_bytes(text)
+    return c.array([c.string(content)])
+  }
+  let items: Vec<u32> = [c.string(text)]
+  let properties: Vec<u32> = []
+  let is_html = c.templates[t].parts[i].is_html
+  for (name, value) in c.templates[t].parts[i].attributes.clone() {
+    let key = c.key(c.a.intern(if is_html { fix_casing(name) } else { name.clone() }))
+    properties.push(c.property(.Init, key, c.string(value), false))
+  }
+  let children = c.templates[t].parts[i].children.clone()
+  if !properties.is_empty() { items.push(c.object(properties)) } else if !children.is_empty() { items.push(c.null()) }
+  for j in 0..children.len() {
+    let child = children[j].to_u64()
+    // The browser leaves out a line break at the start of these.
+    if j == 0 && c.templates[t].parts[child].kind == .Text && (text[..].eq("pre") || text[..].eq("textarea")) {
+      let content = c.templates[t].parts[child].text.clone()
+      let skip: u64 = if content[..].starts_with(b"\r\n") { 2 } else if content[..].starts_with(b"\n") { 1 } else { 0 }
+      items.push(c.string(content[skip..]))
+    } else {
+      items.push(c.part_tree(template, children[j]))
+    }
+  }
+  c.array(items)
+}
+
+/// `[[line, column, [children]], …]` for the elements under a part.
+pub fn Context.part_locations(mut c: Context, template: u32, id: u32) -> Vec<u32> {
+  let t = template.to_u64()
+  let out: Vec<u32> = []
+  for child in c.templates[t].parts[id.to_u64()].children.clone() {
+    if c.templates[t].parts[child.to_u64()].kind != .Element { continue }
+    let (line, column) = c.locate(c.templates[t].parts[child.to_u64()].start)
+    let items: Vec<u32> = [c.number(line), c.number(column)]
+    let inner = c.part_locations(template, child)
+    if !inner.is_empty() { items.push(c.array(inner)) }
+    out.push(c.array(items))
+  }
+  out
+}
+
+pub const TEMPLATE_FRAGMENT: u32 = 1
+priv const TEMPLATE_USE_SVG: u32 = 4
+priv const TEMPLATE_USE_MATHML: u32 = 8
+
+/// `App[$.FILENAME]`
+pub fn Context.file_name_of(mut c: Context) -> u32 { c.index(c.component_name(), c.id("$$.FILENAME")) }
+
+pub fn Context.component_name(mut c: Context) -> u32 { c.name(c.a.component_name) }
+
+/// Declares a template at the top of the module, and returns the name of the function that clones it.
+pub fn Context.declare_template(mut c: Context, template: u32, space: Namespace, name: [u8], flags: u32) -> u32 {
+  let t = template.to_u64()
+  let roots = c.templates[t].parts[0].children.clone()
+  // This is cheaper than cloning a template with nothing but the anchor.
+  if roots.len() == 1 && c.templates[t].parts[roots[0].to_u64()].kind == .Comment { return c.id("$$.comment") }
+  let is_tree = c.options.tree_fragments || c.has_renderer()
+  let space_name = match space {
+    .Html => "html"
+    .Svg => "svg"
+    .Mathml => "mathml"
+  }
+  let expression = NONE
+  let key: Vec<u8> = []
+  let all_flags = flags
+  if is_tree {
+    let items: Vec<u32> = []
+    // An anchor at the start needs one more for `effect.start`.
+    if !roots.is_empty() && c.templates[t].parts[roots[0].to_u64()].kind == .Comment { items.push(NONE) }
+    for root in roots { items.push(c.part_tree(template, root)) }
+    expression = c.array(items)
+    if space == .Svg { all_flags |= TEMPLATE_USE_SVG }
+    if space == .Mathml { all_flags |= TEMPLATE_USE_MATHML }
+  } else {
+    let html: Vec<u8> = []
+    for root in roots { c.templates[t].write_html(root, mut html) }
+    expression = c.template([c.quasi(html)], [])
+    if !c.dev() {
+      key = std.bytes.of_str("$space_name $flags ")
+      key.push_bytes(html)
+      if c.known_templates.lookup(key) is .Some(known) { return known }
+    }
+  }
+  let call = c.call(if is_tree { "$$.from_tree" } else { "$$.from_$space_name" }, [expression, if all_flags == 0 { NONE } else { c.number(all_flags) }])
+  if c.templates[t].has_script && !c.has_renderer() { call = c.call("$$.with_script", [call]) }
+  if c.dev() {
+    let locations = c.part_locations(template, 0)
+    if !locations.is_empty() { call = c.call("$$.add_locations", [call, c.file_name_of(), c.array(locations)]) }
+  }
+  let id = c.name(c.a.unique(name))
+  c.hoisted.push(c.var_(id, call))
+  if !key.is_empty() { c.known_templates.insert(key, id) }
+  id
+}
+
+/// In development, a statement that notes where the elements come from once they are hydrated.
+pub fn Context.hydration_locations(mut c: Context, template: u32, function: u32, node: u32) -> u32 {
+  let t = template.to_u64()
+  if !c.dev() || !c.templates[t].parts[0].children.any({ id => c.templates[t].parts[id.to_u64()].kind == .Element }) { return NONE }
+  c.stmt(c.call_of(c.member(function, "hydrate_assign_locations"), [node]))
+}

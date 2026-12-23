@@ -1,0 +1,233 @@
+namespace runes.transform
+
+// White space and namespaces, as in Svelte's `3-transform/utils.js`.
+
+/// The nodes of a fragment as they are rendered.
+pub struct Cleaned {
+  /// Declarations and other nodes that go before the rest.
+  hoisted: Vec<u32> = []
+  trimmed: Vec<u32> = []
+  /// All there is can use the anchor of the block around it.
+  is_standalone: bool = false
+  /// The text needs a comment before it, so that it does not run into other text.
+  is_text_first: bool = false
+}
+
+pub fn Context.has_renderer(c: Context) -> bool { runes.analyze.has_custom_renderer(c.a) }
+
+pub fn Context.element(c: Context, id: u32) -> Option<runes.template.Element> {
+  if c.data(id) is .Element(element) { .Some(element) } else { .None }
+}
+
+/// Whether a node is a plain element with one of the names, which are separated by spaces.
+pub fn Context.is_tag(c: Context, id: u32, names: str) -> bool {
+  let element = c.element(id) ?? return false
+  if element.kind != .Regular { return false }
+  let name = std.text.from_utf8_lossy(c.slice(element.name))
+  for known in names.split(" ") { if known == name { return true } }
+  false
+}
+
+priv fn is_blank(text: [u8]) -> bool { trim_start(text).is_empty() }
+
+priv fn is_white(x: u8) -> bool { x == ' ' || x == '\t' || x == '\r' || x == '\n' }
+
+priv fn trim_start(text: [u8]) -> [u8] {
+  let i = 0u64
+  while i < text.len() && is_white(text[i]) { i += 1 }
+  text[i..]
+}
+
+priv fn trim_end(text: [u8]) -> [u8] {
+  let i = text.len()
+  while i > 0 && is_white(text[i - 1]) { i -= 1 }
+  text[..i]
+}
+
+pub fn Context.is_text(c: Context, id: u32) -> bool { c.data(id) is .Text(_) }
+
+pub fn Context.is_expression(c: Context, id: u32) -> bool { c.data(id) is .ExpressionTag { .. } }
+
+/// `{$inspect(…)}`
+pub fn Context.is_inspection(c: Context, id: u32, scope: u32) -> bool {
+  c.data(id) is .ExpressionTag { expression } && c.a.rune(scope, expression) is .Inspect | .InspectWith
+}
+
+/// Replaces the white space at the start or the end of a text.
+pub fn Context.replace_space(mut c: Context, id: u32, at_start: bool, with_: [u8]) {
+  let data = c.a.component.data(id).to_vec()
+  let raw = c.a.component.raw(id).to_vec()
+  let new_data: Vec<u8> = []
+  let new_raw: Vec<u8> = []
+  if at_start {
+    let rest = trim_start(data)
+    if rest.len() != data.len() { new_data.push_bytes(with_) }
+    new_data.push_bytes(rest)
+    let raw_rest = trim_start(raw)
+    if raw_rest.len() != raw.len() { new_raw.push_bytes(with_) }
+    new_raw.push_bytes(raw_rest)
+  } else {
+    let rest = trim_end(data)
+    new_data.push_bytes(rest)
+    if rest.len() != data.len() { new_data.push_bytes(with_) }
+    let raw_rest = trim_end(raw)
+    new_raw.push_bytes(raw_rest)
+    if raw_rest.len() != raw.len() { new_raw.push_bytes(with_) }
+  }
+  if new_data != data || new_raw != raw { c.a.component.set_text(id, new_raw, new_data) }
+}
+
+/// Takes out the declarations, and the white space that does not matter:
+///
+/// - at the start and the end it goes
+/// - between a text and something else it becomes one space
+/// - inside of elements that can't have text, such as `<tr>`, it goes
+///
+/// `parent` is the node with the fragment, or the fragment itself at the top.
+pub fn Context.clean_nodes(mut c: Context, parent: u32, fragment: u32, nodes: [u32], space: Namespace, preserve_whitespace: bool, s: State) -> Cleaned {
+  let out = Cleaned {}
+  let regular: Vec<u32> = []
+  let inspections: Vec<u32> = []
+  for id in nodes {
+    if c.is_inspection(id, s.scope) {
+      if c.dev() { inspections.push(id) }
+      continue
+    }
+    match c.data(id) {
+      .Comment(_) => if c.options.preserve_comments { regular.push(id) }
+      .ConstTag { .. } | .DeclarationTag { .. } | .DebugTag { .. } | .SnippetBlock(_) => out.hoisted.push(id)
+      .Element(element) if element.kind is .SvelteBody | .SvelteWindow | .SvelteDocument | .SvelteHead | .Title => out.hoisted.push(id)
+      _ => regular.push(id)
+    }
+  }
+  out.hoisted.append_copy(inspections)
+  let is_fallback = c.data(parent) is .EachBlock(block) && block.fallback == fragment
+  if preserve_whitespace { out.trimmed = regular } else { c.trim_nodes(parent, regular, space, mut out.trimmed) }
+  // A fallback with nothing but declarations still needs a place to put items before.
+  if is_fallback && out.trimmed.is_empty() && !out.hoisted.is_empty() { out.trimmed.push(c.a.component.add_comment()) }
+  if out.trimmed.is_empty() { return out }
+  // The browser leaves out a line break at the start of a `<pre>`.
+  if c.is_tag(parent, "pre") && c.is_text(out.trimmed[0]) {
+    let data = c.a.component.data(out.trimmed[0])
+    if data.eq("\n") || data.eq("\r\n") { out.trimmed = out.trimmed[1..].to_vec() }
+  }
+  if out.trimmed.is_empty() { return out }
+  let first = out.trimmed[0]
+  // A script is replaced to make it run, and that needs a parent.
+  if out.trimmed.len() == 1 && c.is_tag(first, "script") { out.trimmed.push(c.a.component.add_comment()) }
+  out.is_standalone = !is_fallback && out.trimmed.len() == 1 && c.can_stand_alone(first)
+  let needs_anchor = match c.data(parent) {
+    .Fragment(_) | .SnippetBlock(_) | .EachBlock(_) => true
+    .Element(element) => element.kind is .SvelteComponent | .SvelteBoundary | .Component | .SvelteSelf
+    _ => false
+  }
+  out.is_text_first = needs_anchor && (c.is_text(first) || c.is_expression(first))
+  out
+}
+
+pub fn Context.can_stand_alone(c: Context, id: u32) -> bool {
+  if c.a.dynamic_renderers.contains(id) { return false }
+  match c.data(id) {
+    .RenderTag { .. } => true
+    .Element(element) if element.kind == .Component => !c.options.hmr
+      && !c.a.component.siblings(element.attributes).any({ item => c.data(item) is .Attribute(attribute) && c.slice(attribute.name).starts_with(b"--") })
+    _ => false
+  }
+}
+
+pub fn Context.trim_nodes(mut c: Context, parent: u32, nodes: [u32], space: Namespace, mut out: Vec<u32>) {
+  let start = 0u64
+  let end = nodes.len()
+  while start < end && c.is_text(nodes[start]) && is_blank(c.a.component.data(nodes[start])) { start += 1 }
+  if start < end && c.is_text(nodes[start]) { c.replace_space(nodes[start], true, "") }
+  while start < end && c.is_text(nodes[end - 1]) && is_blank(c.a.component.data(nodes[end - 1])) { end -= 1 }
+  if start < end && c.is_text(nodes[end - 1]) { c.replace_space(nodes[end - 1], false, "") }
+  let in_text = c.path.any({ step => step is .Template(outer) && c.is_tag(outer, "text") })
+  let goes = space == .Svg && !in_text || c.is_tag(parent, "select tr table tbody thead tfoot colgroup datalist")
+  for i in start..end {
+    let id = nodes[i]
+    if !c.is_text(id) {
+      out.push(id)
+      continue
+    }
+    if i == start || !c.is_expression(nodes[i - 1]) {
+      let after_space = i > start && c.is_text(nodes[i - 1]) && {
+        let before = c.a.component.data(nodes[i - 1])
+        !before.is_empty() && is_white(before[before.len() - 1])
+      }
+      c.replace_space(id, true, if after_space { "" } else { " " })
+    }
+    if i + 1 == end || !c.is_expression(nodes[i + 1]) { c.replace_space(id, false, " ") }
+    let data = c.a.component.data(id)
+    if !data.is_empty() && !(data.eq(" ") && goes) { out.push(id) }
+  }
+}
+
+pub fn Context.element_data(c: Context, id: u32) -> runes.analyze.ElementData { c.a.element_data.lookup(id) ?? runes.analyze.ElementData {} }
+
+/// The kind of elements that the children of an element are.
+pub fn Context.inner_space(c: Context, id: u32) -> Namespace {
+  let element = c.element(id) ?? return .Html
+  let data = c.element_data(id)
+  if c.slice(element.name).eq("foreignObject") { return .Html }
+  if data.svg { .Svg } else if data.mathml { .Mathml } else { .Html }
+}
+
+/// The namespace for a fragment, from where it is and what is in it.
+pub fn Context.infer_space(c: Context, space: Namespace, parent: u32, nodes: [u32]) -> Namespace {
+  let looks_inside = match c.data(parent) {
+    .Element(element) => {
+      if element.kind is .Regular | .SvelteElement { return c.inner_space(parent) }
+      element.kind is .Component | .SvelteComponent | .SvelteFragment | .Slot
+    }
+    .Fragment(_) | .SnippetBlock(_) => true
+    _ => false
+  }
+  if looks_inside && c.find_space(nodes) is .Some(found) { return found }
+  let found: Option<Namespace> = .None
+  for id in nodes {
+    let element = c.element(id) ?? continue
+    if element.kind != .Regular { continue }
+    let data = c.element_data(id)
+    let own: Namespace = if data.mathml { .Mathml } else if data.svg { .Svg } else { return .Html }
+    found = .Some(if found is .None { own } else if found == .Some(own) { own } else { .Html })
+  }
+  found ?? space
+}
+
+/// The namespace that the outermost elements have, looking into blocks. `None` means that there are
+/// none, or that there is text, which says nothing.
+pub fn Context.find_space(c: Context, nodes: [u32]) -> Option<Namespace> {
+  let seen = SeenSpace {}
+  c.look_for_space(nodes, mut seen)
+  if seen.is_html { return .Some(.Html) }
+  if seen.has_text { .None } else { seen.first }
+}
+
+pub struct SeenSpace {
+  is_html: bool = false
+  has_text: bool = false
+  first: Option<Namespace> = .None
+}
+
+pub fn Context.look_for_space(c: Context, nodes: [u32], mut seen: SeenSpace) {
+  for id in nodes {
+    if seen.is_html { return }
+    match c.data(id) {
+      .Text(_) => if !runes.analyze.trim(c.a.component.data(id)).is_empty() { seen.has_text = true }
+      .Element(element) if element.kind is .Regular | .SvelteElement => {
+        let data = c.element_data(id)
+        if !data.svg && !data.mathml { seen.is_html = true } else if seen.first is .None { seen.first = .Some(if data.svg { Namespace.Svg } else { .Mathml }) }
+      }
+      .EachBlock(block) => c.look_in_fragments([block.body, block.fallback], mut seen)
+      .IfBlock(block) => c.look_in_fragments([block.consequent, block.alternate], mut seen)
+      .AwaitBlock(block) => c.look_in_fragments([block.pending, block.fulfilled, block.rejected], mut seen)
+      .KeyBlock { fragment, .. } => c.look_in_fragments([fragment], mut seen)
+      _ => {}
+    }
+  }
+}
+
+pub fn Context.look_in_fragments(c: Context, fragments: [u32], mut seen: SeenSpace) {
+  for fragment in fragments { if fragment != NONE { c.look_for_space(c.a.component.siblings(c.a.component.first(fragment)), mut seen) } }
+}

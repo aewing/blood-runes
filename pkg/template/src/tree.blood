@@ -53,10 +53,12 @@ pub struct Fragment {
   pub transparent: bool
 }
 
-/// `decoded` is a part of `Component.text`, for text with character references.
+/// `decoded` is a part of `Component.text`, for text with character references. So is `raw`, once white
+/// space has been taken out of the text.
 @derive(Copy)
 pub struct Text {
   pub decoded: Option<runes.js.Span> = .None
+  pub raw: Option<runes.js.Span> = .None
 }
 
 @derive(Copy)
@@ -240,6 +242,16 @@ pub fn Node.span(node: Node) -> runes.js.Span { runes.js.Span { start: node.star
 pub fn Component.data(c: Component, id: u32) -> [u8] {
   let node = c.node(id)
   if node.data is .Text(text) && text.decoded is .Some(span) {
+    c.text[span.start.to_u64()..span.end.to_u64()]
+  } else {
+    c.slice(node.span())
+  }
+}
+
+/// The text of a `Text` node as it is in the source, with its character references.
+pub fn Component.raw(c: Component, id: u32) -> [u8] {
+  let node = c.node(id)
+  if node.data is .Text(text) && text.raw is .Some(span) {
     c.text[span.start.to_u64()..span.end.to_u64()]
   } else {
     c.slice(node.span())

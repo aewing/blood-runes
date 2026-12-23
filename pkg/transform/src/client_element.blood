@@ -1,0 +1,583 @@
+namespace runes.transform
+
+// Plain elements and their attributes, for the browser.
+
+/// The attributes of an element by what they are. Everything is an id in the template.
+pub struct Attributes {
+  /// Attributes and spreads
+  plain: Vec<u32> = []
+  classes: Vec<u32> = []
+  styles: Vec<u32> = []
+  others: Vec<u32> = []
+  bindings: Vec<Vec<u8>> = []
+  has_use: bool = false
+}
+
+pub fn Attributes.binds(a: Attributes, name: [u8]) -> bool { a.bindings.any({ known => known[..].eq(name) }) }
+
+pub fn Context.attribute(c: Context, id: u32) -> Option<runes.template.Attribute> {
+  if c.data(id) is .Attribute(attribute) { .Some(attribute) } else { .None }
+}
+
+/// The last attribute with a name.
+pub fn Context.named_attribute(c: Context, ids: [u32], name: [u8]) -> Option<runes.template.Attribute> {
+  let out: Option<runes.template.Attribute> = .None
+  for id in ids { if c.attribute(id) is .Some(attribute) && c.slice(attribute.name).eq(name) { out = .Some(attribute) } }
+  out
+}
+
+pub fn Context.is_text_attribute(c: Context, attribute: runes.template.Attribute) -> bool { runes.analyze.text_value(c.a, attribute.value) is .Some(_) }
+
+/// The name of an attribute as the browser has it in its properties.
+pub fn Context.property_name(c: Context, element: u32, attribute: runes.template.Attribute) -> str {
+  let name = c.slice(attribute.name)
+  let data = c.element_data(element)
+  if c.has_renderer() || data.svg || data.mathml { return std.text.from_utf8_lossy(name) }
+  let lower = to_lower(name)
+  for known in runes.analyze.ATTRIBUTE_ALIASES { if to_lower(std.bytes.of_str(known))[..].eq(lower) { return known } }
+  std.text.from_utf8_lossy(lower)
+}
+
+priv fn is_one_of(names: [str], name: str) -> bool { std.slice.any(names) { known => known == name } }
+
+/// The class for the style of the component, if it can match the element.
+pub fn Context.style_class(c: Context, element: u32) -> str {
+  if c.element_data(element).scoped { c.options.css_hash.clone() } else { "" }
+}
+
+pub fn Context.client_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  let has_renderer = c.has_renderer()
+  let source_name = c.slice(element.name).to_vec()
+  let is_html = s.space == .Html && !source_name[..].eq("svg") && !has_renderer
+  let name = if is_html { to_lower(source_name) } else { source_name.clone() }
+  c.push_element(s.template, name, c.a.component.node(id).start, is_html)
+  if name[..].eq("noscript") { return c.pop_element(s.template) }
+  let is_custom = c.a.is_custom_element(id) && !has_renderer
+  let is_select = name[..].eq("select")
+  if name[..].eq("script") { c.templates[s.template.to_u64()].has_script = true }
+  let list = Attributes {}
+  let lets = c.new_list()
+  let has_spread = c.element_data(id).has_spread
+  for item in c.a.component.siblings(element.attributes) {
+    match c.data(item) {
+      .Attribute(attribute) => {
+        // `is` only works when it is there from the start.
+        if c.slice(attribute.name).eq("is") && s.space == .Html {
+          let (value, _) = c.attribute_value(attribute.value, .Keep, s)
+          if c.kind(value) == .String {
+            c.set_property(s.template, "is", c.text(c.js(value).a).to_vec())
+            continue
+          }
+        }
+        list.plain.push(item)
+      }
+      .SpreadAttribute { .. } => list.plain.push(item)
+      .StyleDirective(_) => list.styles.push(item)
+      .AttachTag { .. } => list.others.push(item)
+      .Directive(directive) => match directive.kind {
+        .Class => list.classes.push(item)
+        .Let => {
+          let inner = s
+          inner.let_directives = lets
+          let _ = c.visit_template(item, inner)
+        }
+        .Bind => {
+          list.bindings.push(c.slice(directive.name).to_vec())
+          list.others.push(item)
+        }
+        .Use => {
+          list.has_use = true
+          list.others.push(item)
+        }
+        _ => list.others.push(item)
+      }
+      _ => {}
+    }
+  }
+  let element_state = s
+  element_state.init = c.new_list()
+  element_state.after_update = c.new_list()
+  for item in list.others {
+    if c.data(item) is .Directive(directive) && directive.kind == .On {
+      let handler = c.visit_template(item, s)
+      if list.has_use { c.collect(element_state.init, c.stmt(c.call("$$.effect", [c.thunk(handler)]))) } else { c.collect(element_state.after_update, c.stmt(handler)) }
+    } else {
+      let _ = c.visit_template(item, element_state)
+    }
+  }
+  let removes_defaults = false
+  if name[..].eq("input") && c.has_input_defaults(list, has_spread) {
+    // With a spread, `$.attribute_effect` does it.
+    if has_spread { removes_defaults = true } else { c.collect(s.init, c.stmt(c.call("$$.remove_input_defaults", [s.node]))) }
+  }
+  if name[..].eq("textarea") {
+    let value = c.named_attribute(list.plain, "value")
+    if value is .None { value = c.named_attribute(list.plain, "checked") }
+    if has_spread || list.binds("value") || value is .Some(attribute) && !c.is_text_attribute(attribute) {
+      c.collect(s.init, c.stmt(c.call("$$.remove_textarea_child", [s.node])))
+    }
+  }
+  // These go first, because attributes and `{@const}` tags can use them.
+  c.collect_all(s.let_directives, c.lists[lets.to_u64()].clone())
+  let is_special = !has_renderer && (name[..].eq("option") || is_select || list.binds("group") || list.binds("checked"))
+  let multiple_waits = false
+  if has_spread {
+    // The spread can have `multiple`. See `isolated_update`.
+    if is_html && is_select { c.set_property(s.template, "multiple", "") }
+    c.attribute_effect(id, list.plain, list.classes, list.styles, removes_defaults, s)
+  } else {
+    for item in list.plain {
+      let attribute = c.attribute(item) ?? continue
+      if c.is_event(attribute) {
+        c.client_event_attribute(item, attribute, s)
+        continue
+      }
+      if is_special && c.slice(attribute.name).eq("value") { continue }
+      let property = c.property_name(id, attribute)
+      // It selects one of the options, so those have to be there.
+      if !has_renderer && source_name[..].eq("select") && property == "defaultValue" { continue }
+      if !is_custom && c.is_static_attribute(source_name, attribute, property, list) {
+        let value = match runes.analyze.text_value(c.a, attribute.value) {
+          .Some(text) => c.a.component.data(text).to_vec()
+          .None => []
+        }
+        if property == "class" {
+          let class = c.style_class(id)
+          if !value.is_empty() && !class.is_empty() { value.push(' ') }
+          value.push_bytes(class)
+          if value.is_empty() && !(attribute.value is .True) { continue }
+        }
+        c.set_property(s.template, c.slice(attribute.name).to_vec(), value)
+      } else if property == "autofocus" && !has_renderer {
+        let (value, _) = c.attribute_value(attribute.value, .Keep, s)
+        c.collect(s.init, c.stmt(c.call("$$.autofocus", [s.node, value])))
+      } else if property == "class" {
+        c.set_class(id, item, list.classes, is_html, s)
+      } else if property == "style" {
+        c.set_style(attribute, list.styles, s)
+      } else if is_custom || is_html && source_name[..].eq("select") && property == "multiple" {
+        multiple_waits = c.isolated_update(attribute, is_custom, s)
+      } else {
+        let (value, has_state) = c.attribute_value(attribute.value, .Add(s.memoizer), s)
+        let update = c.set_attribute(id, element, property, value, list.plain, s)
+        c.collect(if has_state { s.update } else { s.init }, c.stmt(update))
+      }
+    }
+  }
+  if is_one_of(runes.analyze.LOAD_ERROR_ELEMENTS, std.text.from_utf8_lossy(name))
+    && (has_spread || list.has_use || c.named_attribute(list.plain, "onload") is .Some(_) || c.named_attribute(list.plain, "onerror") is .Some(_)) {
+    c.collect(s.after_update, c.stmt(c.call("$$.replay_events", [s.node])))
+  }
+  c.element_children(id, element, name, list, element_state, s)
+  if name[..].eq("selectedcontent") && !has_renderer {
+    let update = c.arrow([c.id("$$$$element")], c.assign(.None, s.node, c.id("$$$$element")), false)
+    c.collect(s.init, c.stmt(c.call("$$.selectedcontent", [s.node, update])))
+  }
+  if c.named_attribute(list.plain, "dir") is .Some(_) {
+    // Chromium does not see changes to the text with `dir="auto"` until this is set again.
+    let direction = c.member(s.node, "dir")
+    c.collect(s.update, c.stmt(c.assign(.None, direction, direction)))
+  }
+  if !has_spread && is_special {
+    let from = c.element_data(id).value_node
+    // An option without a `value` has the value of the only expression in it.
+    if from != NONE { c.special_value(name, .Parts(from), true, false, s) } else {
+      for item in list.plain {
+        if c.attribute(item) is .Some(attribute) && c.slice(attribute.name).eq("value") {
+          c.special_value(name, attribute.value, false, multiple_waits, s)
+          break
+        }
+      }
+    }
+  }
+  if !has_renderer && !has_spread && is_select { c.finish_select(id, list, multiple_waits, s) }
+  c.pop_element(s.template)
+}
+
+/// Whether the attributes of an `<input>` in the HTML would be in the way of its value.
+pub fn Context.has_input_defaults(c: Context, list: Attributes, has_spread: bool) -> bool {
+  let has_value = false
+  for id in list.plain {
+    let attribute = c.attribute(id) ?? continue
+    let name = std.text.from_utf8_lossy(c.slice(attribute.name))
+    if name is "defaultValue" | "defaultChecked" { return false }
+    if name is "value" | "checked" && !c.is_text_attribute(attribute) { has_value = true }
+  }
+  has_spread || list.binds("value") || list.binds("checked") || list.binds("group") || has_value
+}
+
+/// Whether an attribute can be in the template.
+pub fn Context.is_static_attribute(c: Context, element: [u8], attribute: runes.template.Attribute, property: str, list: Attributes) -> bool {
+  if is_one_of(runes.analyze.NON_STATIC_PROPERTIES, std.text.from_utf8_lossy(c.slice(attribute.name))) { return false }
+  if !(attribute.value is .True) && !c.is_text_attribute(attribute) { return false }
+  match property {
+    "value" => !element.eq("textarea")
+    "class" => list.classes.is_empty()
+    "style" => list.styles.is_empty()
+    _ => true
+  }
+}
+
+/// The children of an element, and the statements for them.
+pub fn Context.element_children(mut c: Context, id: u32, element: runes.template.Element, name: [u8], list: Attributes, element_state: State, s: State) {
+  let has_renderer = c.has_renderer()
+  let state = c.enter(.Template(element.fragment), s)
+  state.space = c.inner_space(id)
+  if (list.binds("innerHTML") || list.binds("innerText") || list.binds("textContent")) && c.named_attribute(list.plain, "contenteditable") is .Some(editable) {
+    state.bound_contenteditable = editable.value is .True || runes.analyze.text_value(c.a, editable.value) is .Some(text) && c.a.component.data(text).eq("true")
+  }
+  if name.eq("pre") || name.eq("textarea") { state.preserve_whitespace = true }
+  let nodes = c.a.component.siblings(c.a.component.first(element.fragment))
+  let cleaned = c.clean_nodes(id, element.fragment, nodes, state.space, state.preserve_whitespace || name.eq("script"), state)
+  let has_declarations = c.data(element.fragment) is .Fragment(fragment) && !fragment.transparent
+  let needs_block = has_declarations || nodes.any({ node => c.data(node) is .SnippetBlock(_) })
+  let child = state
+  child.init = c.new_list()
+  child.update = c.new_list()
+  child.after_update = c.new_list()
+  child.snippets = c.new_list()
+  if has_declarations {
+    child.constants = c.new_list()
+    child.async_constants = c.new_async_constants()
+  }
+  // An effect of its own must not evaluate the expressions of the one outside.
+  if needs_block { child.memoizer = c.new_memoizer() }
+  for node in cleaned.hoisted { let _ = c.visit_template(node, child) }
+  let trimmed = cleaned.trimmed
+  if !has_renderer && c.is_plain_text(trimmed) {
+    // Text that never changes needs no node of its own.
+    let (value, _) = c.template_chunk(trimmed, .Add(child.memoizer), child)
+    if !(c.kind(value) == .String && c.text(c.js(value).a).is_empty()) {
+      c.collect(child.init, c.stmt(c.assign(.None, c.member(s.node, "textContent"), value)))
+    }
+  } else if !has_renderer && runes.analyze.has_rich_content(c.a, element.fragment, c.slice(element.name)) {
+    c.rich_select(name, trimmed, state, child, s)
+  } else {
+    let argument = s.node
+    // Children that move the hydration on mean that it has to come back.
+    let needs_reset = trimmed.any({ node => !c.is_text(node) && !c.is_static(node) })
+    if name.eq("template") && !has_renderer {
+      needs_reset = true
+      c.collect(child.init, c.stmt(c.call("$$.hydrate_template", [argument])))
+      argument = c.member(argument, "content")
+    }
+    c.process_children(trimmed, .Child(argument), true, child)
+    if needs_reset && !c.fold_reset(child.init, s.node) { c.collect(child.init, c.stmt(c.call("$$.reset", [s.node]))) }
+  }
+  if needs_block {
+    let run = if has_declarations { c.run_constants(child) } else { NONE }
+    if run != NONE { c.collect(child.constants, run) }
+    let body = c.lists[child.snippets.to_u64()].clone()
+    body.append_copy(c.lists[child.constants.to_u64()])
+    body.append_copy(c.lists[child.init.to_u64()])
+    body.append_copy(c.lists[element_state.init.to_u64()])
+    body.push(if c.lists[child.update.to_u64()].is_empty() { c.empty() } else { c.render_statement(child) })
+    body.append_copy(c.lists[child.after_update.to_u64()])
+    body.append_copy(c.lists[element_state.after_update.to_u64()])
+    return c.collect(s.init, c.block(body))
+  }
+  if c.a.dynamic.contains(element.fragment) {
+    c.collect_all(s.init, c.lists[child.init.to_u64()].clone())
+    c.collect_all(s.update, c.lists[child.update.to_u64()].clone())
+    c.collect_all(s.after_update, c.lists[child.after_update.to_u64()].clone())
+  }
+  c.collect_all(s.init, c.lists[element_state.init.to_u64()].clone())
+  c.collect_all(s.after_update, c.lists[element_state.after_update.to_u64()].clone())
+}
+
+/// Whether nodes are only text and expressions, with at least one of those, and never change.
+pub fn Context.is_plain_text(mut c: Context, nodes: [u32]) -> bool {
+  let has_expression = false
+  for id in nodes {
+    if c.is_text(id) { continue }
+    if !c.is_expression(id) { return false }
+    let meta = c.meta(id)
+    if c.has_state(meta) || c.waits(meta) { return false }
+    has_expression = true
+  }
+  has_expression
+}
+
+/// The content of an `<option>` or `<select>` with more in it than text. Browsers that don't know this
+/// leave only the text, so it has a template of its own.
+pub fn Context.rich_select(mut c: Context, name: [u8], nodes: [u32], state: State, child: State, s: State) {
+  c.push_comment(s.template, "")
+  let fragment = c.name(c.a.generate(s.scope, "fragment"))
+  let anchor = c.name(c.a.generate(s.scope, "anchor"))
+  let inner = state
+  inner.init = c.new_list()
+  inner.update = c.new_list()
+  inner.after_update = c.new_list()
+  inner.memoizer = c.new_memoizer()
+  inner.template = c.new_template()
+  c.process_children(nodes, .FirstChild(fragment), false, inner)
+  let template_name = name.to_vec()
+  template_name.push_bytes("_content")
+  let function = c.declare_template(inner.template, inner.space, template_name, TEMPLATE_FRAGMENT)
+  let locations = c.hydration_locations(inner.template, function, fragment)
+  let body: Vec<u32> = [c.var_(anchor, c.call("$$.child", [s.node])), c.var_(fragment, c.call_of(function, []))]
+  body.append_copy(c.lists[inner.init.to_u64()])
+  if !c.lists[inner.update.to_u64()].is_empty() { body.push(c.render_statement(inner)) }
+  body.append_copy(c.lists[inner.after_update.to_u64()])
+  if locations != NONE { body.push(locations) }
+  body.push(c.stmt(c.call("$$.append", [anchor, fragment])))
+  c.collect(child.init, c.stmt(c.call("$$.customizable_select", [s.node, c.arrow([], c.block(body), false)])))
+}
+
+/// Turns `var x = $.child(p, true); $.reset(p);` into `var x = $.only_child(p, true)`, given that the
+/// first is the last statement.
+pub fn Context.fold_reset(mut c: Context, init: u32, node: u32) -> bool {
+  let statements = c.lists[init.to_u64()].clone()
+  if statements.is_empty() || c.kind(node) != .Identifier { return false }
+  let last = c.js(statements[statements.len() - 1])
+  if last.kind != .VariableDeclaration { return false }
+  let declarators = c.items(last.a)
+  if declarators.len() != 1 { return false }
+  let call = c.js(declarators[0]).b
+  if c.kind(call) != .Call || !c.is_named(c.js(call).a, "$$.child") { return false }
+  let argument = c.first_argument(call)
+  if c.kind(argument) != .Identifier || c.name_of(argument) != c.name_of(node) { return false }
+  c.a.component.js.nodes[call.to_u64()].a = c.id("$$.only_child")
+  true
+}
+
+/// `$.attribute_effect(…)`, for elements with spread attributes.
+pub fn Context.attribute_effect(mut c: Context, id: u32, attributes: [u32], classes: [u32], styles: [u32], removes_defaults: bool, s: State) {
+  let memoizer = c.new_memoizer()
+  let is_select = !c.has_renderer() && c.is_tag(id, "select")
+  let values: Vec<u32> = []
+  for item in attributes {
+    let .Attribute(attribute) = c.data(item) else {
+      let expression = c.visit_template(item, s)
+      values.push(c.spread(c.memoize(memoizer, expression, c.meta(item), false)))
+      continue
+    }
+    let (value, _) = c.attribute_value(attribute.value, .Add(memoizer), s)
+    let name = c.slice(attribute.name).to_vec()
+    if c.is_event(attribute) && c.kind(value) is .Arrow | .FunctionExpression {
+      // Functions in event attributes get a stable identity.
+      let handler = c.name(c.a.generate(s.scope, "event_handler"))
+      c.collect(s.init, c.var_(handler, value))
+      values.push(c.init(name, handler))
+    } else {
+      values.push(c.init(if is_select && to_lower(name)[..].eq("defaultvalue") { b"defaultValue".to_vec() } else { name }, value))
+    }
+  }
+  if !classes.is_empty() { values.push(c.property(.Init, c.array([c.id("$$.CLASS")]), c.class_object(classes, memoizer, s), false)) }
+  if !styles.is_empty() { values.push(c.property(.Init, c.array([c.id("$$.STYLE")]), c.style_object(styles, memoizer, s), false)) }
+  let ids = c.number_memos(memoizer)
+  let class = c.style_class(id)
+  let function = c.arrow(ids, c.object(values), false)
+  let sync = c.sync_values(memoizer)
+  let asynchronous = c.async_values(memoizer)
+  let blockers = c.memo_blockers(memoizer)
+  c.collect(s.init, c.stmt(c.call("$$.attribute_effect", [
+    s.node, function, sync, asynchronous, blockers, if class.is_empty() { NONE } else { c.string(class) }, c.true_if(removes_defaults),
+    c.true_if(c.is_ignored(.Template(id), "hydration_attribute_changed")),
+  ])))
+}
+
+/// `{ name: condition }` for the `class:` directives.
+pub fn Context.class_object(mut c: Context, directives: [u32], memoizer: u32, s: State) -> u32 {
+  let properties: Vec<u32> = []
+  for id in directives {
+    let .Directive(directive) = c.data(id) else { continue }
+    let expression = c.visit(directive.expression, s)
+    properties.push(c.init(c.slice(directive.name).to_vec(), c.memoize(memoizer, expression, c.meta(id), false)))
+  }
+  c.object(properties)
+}
+
+/// The same for the `style:` directives. Important ones go into a second object.
+pub fn Context.style_object(mut c: Context, directives: [u32], memoizer: u32, s: State) -> u32 {
+  let normal: Vec<u32> = []
+  let important: Vec<u32> = []
+  for id in directives {
+    let .StyleDirective(directive) = c.data(id) else { continue }
+    let name = c.slice(directive.name).to_vec()
+    let expression = if directive.value is .True { c.getter(c.id(name), s) } else {
+      let (value, _) = c.attribute_value(directive.value, .Keep, s)
+      value
+    }
+    let property = c.init(name, c.memoize(memoizer, expression, c.meta(id), false))
+    if c.has_modifier(directive.modifiers, "important") { important.push(property) } else { normal.push(property) }
+  }
+  let object = c.object(normal)
+  if important.is_empty() { object } else { c.array([object, c.object(important)]) }
+}
+
+pub fn Context.has_modifier(c: Context, modifiers: u32, name: [u8]) -> bool {
+  let ends = c.a.component.list(modifiers)
+  let i = 0u64
+  while i + 1 < ends.len() {
+    if c.slice(runes.js.Span { start: ends[i], end: ends[i + 1] }).eq(name) { return true }
+    i += 2
+  }
+  false
+}
+
+/// Whether any of the directives can change its value.
+pub fn Context.any_state(mut c: Context, directives: [u32]) -> bool {
+  for id in directives { if c.has_state(c.meta(id)) || c.waits(c.meta(id)) { return true } }
+  false
+}
+
+/// `classes = $.set_class(node, 1, value, hash, classes, { … })`
+pub fn Context.set_class(mut c: Context, element: u32, item: u32, directives: [u32], is_html: bool, s: State) {
+  let attribute = c.attribute(item) ?? return
+  let memo: Memo = if c.a.needs_clsx.contains(item) { .Class(s.memoizer) } else { .Add(s.memoizer) }
+  let (value, has_state) = c.attribute_value(attribute.value, memo, s)
+  let previous = NONE
+  let next = NONE
+  let is_kept = false
+  if !directives.is_empty() {
+    next = c.class_object(directives, s.memoizer, s)
+    if c.any_state(directives) { has_state = true }
+    is_kept = has_state
+    previous = if has_state { c.keep_previous("classes", s) } else { c.object([]) }
+  }
+  let class = c.style_class(element)
+  let hash = NONE
+  if !class.is_empty() {
+    if c.kind(value) == .Null || c.kind(value) == .String && c.text(c.js(value).a).is_empty() { value = c.string(class) } else if c.kind(value) == .String {
+      let text = escape_html(c.text(c.js(value).a), true)
+      text.push(' ')
+      text.push_bytes(class)
+      value = c.string(text)
+    } else {
+      hash = c.string(class)
+    }
+  }
+  if hash == NONE && next != NONE { hash = c.null() }
+  let call = c.call("$$.set_class", [s.node, c.number(if is_html { 1 } else { 0 }), value, hash, previous, next])
+  if is_kept { call = c.assign(.None, previous, call) }
+  c.collect(if has_state { s.update } else { s.init }, c.stmt(call))
+}
+
+/// A variable for the last value that the directives gave.
+pub fn Context.keep_previous(mut c: Context, name: [u8], s: State) -> u32 {
+  let id = c.name(c.a.generate(s.scope, name))
+  c.collect(s.init, c.let_(id, NONE))
+  id
+}
+
+pub fn Context.set_style(mut c: Context, attribute: runes.template.Attribute, directives: [u32], s: State) {
+  let (value, has_state) = c.attribute_value(attribute.value, .Add(s.memoizer), s)
+  let previous = NONE
+  let next = NONE
+  let is_kept = false
+  if !directives.is_empty() {
+    next = c.style_object(directives, s.memoizer, s)
+    if c.any_state(directives) { has_state = true }
+    is_kept = has_state
+    previous = if has_state { c.keep_previous("styles", s) } else { c.object([]) }
+  }
+  let call = c.call("$$.set_style", [s.node, value, previous, next])
+  if is_kept { call = c.assign(.None, previous, call) }
+  c.collect(if has_state { s.update } else { s.init }, c.stmt(call))
+}
+
+/// Sets one attribute or property of an element.
+pub fn Context.set_attribute(mut c: Context, id: u32, element: runes.template.Element, name: str, value: u32, attributes: [u32], s: State) -> u32 {
+  let has_renderer = c.has_renderer()
+  match name {
+    // Firefox needs it as a property.
+    "muted" if !has_renderer => return c.assign(.None, c.member(s.node, "muted"), value)
+    "value" => return c.call("$$.set_value", [s.node, value])
+    "checked" => return c.call("$$.set_checked", [s.node, value])
+    "selected" => return c.call("$$.set_selected", [s.node, value])
+    // The value in the template is also the default one. Changing that must not change the value.
+    "defaultValue" => {
+      let has_value = c.named_attribute(attributes, "value") is .Some(found) && c.is_text_attribute(found)
+      if has_value || c.slice(element.name).eq("textarea") && c.a.component.first(element.fragment) != NONE {
+        return c.call("$$.set_default_value", [s.node, value])
+      }
+    }
+    "defaultChecked" => if c.named_attribute(attributes, "checked") is .Some(found) && found.value is .True {
+      return c.call("$$.set_default_checked", [s.node, value])
+    }
+    _ => {}
+  }
+  if !has_renderer && is_one_of(runes.analyze.DOM_PROPERTIES, name) { return c.assign(.None, c.member(s.node, name), value) }
+  let is_xlink = !has_renderer && name.starts_with("xlink")
+  c.call(if is_xlink { "$$.set_xlink_attribute" } else { "$$.set_attribute" }, [
+    s.node, c.string(name), value, c.true_if(c.is_ignored(.Template(id), "hydration_attribute_changed")),
+  ])
+}
+
+/// Sets an attribute in an effect of its own, or right away. `multiple` of a `<select>` has to be there
+/// before its value. Returns whether that waits for a promise.
+pub fn Context.isolated_update(mut c: Context, attribute: runes.template.Attribute, is_custom: bool, s: State) -> bool {
+  let waits = false
+  if !is_custom {
+    for part in c.value_parts(attribute.value) { if c.is_expression(part) && c.waits(c.meta(part)) { waits = true } }
+  }
+  let memoizer = if waits { s.memoizer } else { c.new_memoizer() }
+  let (value, has_state) = c.attribute_value(attribute.value, .Add(memoizer), s)
+  let call = NONE
+  if is_custom {
+    // Setters of custom elements see upper case, and can do something each time.
+    call = c.call("$$.set_custom_element_data", [s.node, c.string(c.slice(attribute.name).to_vec()), value])
+  } else {
+    // With `multiple` in the HTML, the browser does not select the first option by itself.
+    c.set_property(s.template, "multiple", "")
+    if c.kind(value) == .Boolean && c.js(value).has(runes.js.FLAG_TRUE) { return false }
+    call = c.call("$$.set_multiple", [s.node, value])
+    if waits {
+      // It is in the same effect as the value, so both wait for the same promises.
+      c.collect(s.update, c.stmt(call))
+      return true
+    }
+  }
+  c.collect(s.init, c.stmt(if has_state { c.effect("$$.template_effect", memoizer, call) } else { call }))
+  false
+}
+
+/// Sets the value of a `<select>`, `<option>` or `<input>` along with the hidden `__value`, which can
+/// be more than text.
+pub fn Context.special_value(mut c: Context, element: [u8], from: runes.template.Value, is_synthetic: bool, multiple_waits: bool, s: State) {
+  // Even with the same value the options can change, so this counts as something that changes.
+  let is_select = element.eq("select") && !(from is .True) && runes.analyze.text_value(c.a, from) is .None
+  let (value, has_state) = c.attribute_value(from, .Add(s.memoizer), s)
+  let is_defined = c.a.evaluate(s.scope, value).is_defined
+  if !has_state { return c.init_value(c.special_update(value, is_select, is_synthetic, is_defined, s), multiple_waits, "__value", s) }
+  let name = c.text(c.name_of(s.node)).to_vec()
+  name.push_bytes("_value")
+  let id = c.name(c.a.generate(s.scope, name))
+  // An option with the value `undefined` has to get the empty text, so this is something else first.
+  c.collect(s.init, c.var_(id, if element.eq("option") { c.object([]) } else { NONE }))
+  let changed = c.binary(.StrictNotEqual, id, c.assign(.None, id, value))
+  c.collect(s.update, c.if_(changed, c.block([c.special_update(id, is_select, is_synthetic, is_defined, s)]), NONE))
+}
+
+pub fn Context.special_update(mut c: Context, value: u32, is_select: bool, is_synthetic: bool, is_defined: bool, s: State) -> u32 {
+  let assignment = c.assign(.None, c.member(s.node, "__value"), value)
+  if is_synthetic && !is_select { return c.stmt(assignment) }
+  let update = c.assign(.None, c.member(s.node, "value"), if is_defined { assignment } else { c.logical(.Coalesce, assignment, c.string("")) })
+  if !is_select { return c.stmt(update) }
+  // The value of a select is no attribute, so `$.init_select` does not see that it changes.
+  c.stmt(c.sequence([update, c.call("$$.select_option", [s.node, value])]))
+}
+
+pub fn Context.init_value(mut c: Context, statement: u32, multiple_waits: bool, property: [u8], s: State) {
+  if !multiple_waits { return c.collect(s.init, statement) }
+  // It waits for `multiple`, but runs only once.
+  let is_new = c.unary(.Not, c.binary(.In, c.string(property), s.node))
+  c.collect(s.update, c.if_(is_new, c.block([statement]), NONE))
+}
+
+/// What a `<select>` does once its options are there.
+pub fn Context.finish_select(mut c: Context, id: u32, list: Attributes, multiple_waits: bool, s: State) {
+  let has_default = false
+  for item in list.plain {
+    let attribute = c.attribute(item) ?? continue
+    if c.property_name(id, attribute) != "defaultValue" { continue }
+    let (value, has_state) = c.attribute_value(attribute.value, .Add(s.memoizer), s)
+    let update = c.stmt(c.call("$$.set_default_select_value", [s.node, value]))
+    if has_state { c.collect(s.update, update) } else { c.init_value(update, multiple_waits, "__defaultValue", s) }
+    has_default = true
+    break
+  }
+  let is_dynamic = c.named_attribute(list.plain, "value") is .Some(value) && !(value.value is .True) && !c.is_text_attribute(value)
+  if has_default || is_dynamic || list.binds("value") { c.collect(s.init, c.stmt(c.call("$$.init_select", [s.node]))) }
+}

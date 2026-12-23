@@ -1,0 +1,324 @@
+namespace runes.transform
+
+// Making functions keep their context after an `await`, as in Svelte's `transform-async.js`.
+
+pub struct Awaits {
+  /// Awaits before the current place that did not need the context so far.
+  pending: Vec<u32> = []
+  has_pickled: bool = false
+  in_loop: bool = false
+  has_for_await: bool = false
+}
+
+/// `async (…) => body`, where each `await` before code that can read state or context restores it.
+pub fn Context.async_arrow(mut c: Context, body: u32, parameters: [u32]) -> u32 {
+  let outer = std.mem.replace(mut c.pickled, std.IdSet.new())
+  let w = Awaits {}
+  c.find_awaits(body, mut w)
+  let out = if c.pickled.is_empty() && !w.has_for_await { c.arrow(parameters, body, true) } else {
+    c.restoring_arrow(body, parameters, w.has_for_await)
+  }
+  c.pickled = outer
+  out
+}
+
+pub fn Context.restoring_arrow(mut c: Context, body: u32, parameters: [u32], has_for_await: bool) -> u32 {
+  // A loop on its own has nothing after it, and its body cleans up after itself.
+  let standalone = NONE
+  if c.kind(body) == .Block {
+    let statements = c.items(c.js(body).a)
+    if statements.len() == 1 { standalone = statements[0] }
+  }
+  c.standalone_loop = standalone
+  let transformed = c.visit(body, State { scope: NONE, transform: 0, pass: .Save })
+  let block = if c.kind(transformed) == .Block { transformed } else { c.block([c.return_(transformed)]) }
+  let is_loop = standalone != NONE && c.kind(standalone) == .ForOf && c.js(standalone).has(runes.js.FLAG_AWAIT)
+  let statements = if is_loop && c.pickled.is_empty() { block } else { c.block([c.try_finally(block, "$$.unsave")]) }
+  if has_for_await {
+    let list = [c.const_(c.id("$$$$restore"), c.call("$$.save_context", []))].to_vec()
+    list.append_copy(c.items(c.js(statements).a))
+    statements = c.with_a(statements, c.list(list))
+  }
+  c.arrow(parameters, statements, true)
+}
+
+pub fn Context.try_finally(mut c: Context, block: u32, cleanup: [u8]) -> u32 {
+  let finalizer = c.block([c.stmt(c.call(cleanup, []))])
+  c.add(runes.js.Node { kind: .Try, span: runes.js.Span.nowhere(), a: block, c: finalizer })
+}
+
+/// Notes that the context is needed after all the pending awaits.
+pub fn Context.need_context(mut c: Context, mut w: Awaits) {
+  if w.pending.is_empty() { return }
+  for id in w.pending { let _ = c.pickled.insert(id) }
+  w.pending = []
+  w.has_pickled = true
+}
+
+pub fn Context.find_awaits_in(mut c: Context, id: u32, mut w: Awaits) {
+  let children: Vec<u32> = []
+  c.a.component.js.children(id, mut children)
+  for child in children { c.find_awaits(child, mut w) }
+}
+
+/// Walks in the order of execution to find the awaits that need to restore the context.
+pub fn Context.find_awaits(mut c: Context, id: u32, mut w: Awaits) {
+  if id == NONE { return }
+  let node = c.js(id)
+  match node.kind {
+    .FunctionDeclaration | .FunctionExpression | .Arrow => {}
+    .Await => {
+      c.find_awaits_in(id, mut w)
+      // `await` reads `.then` of its argument, and what follows an await that restores has to clean up.
+      c.need_context(mut w)
+      if w.has_pickled || w.in_loop {
+        let _ = c.pickled.insert(id)
+        w.has_pickled = true
+      } else {
+        w.pending.push(id)
+      }
+    }
+    .Call => {
+      if c.is_context_free(node) {
+        for argument in c.items(node.b) { c.find_awaits(argument, mut w) }
+      } else {
+        c.find_awaits_in(id, mut w)
+        c.need_context(mut w)
+      }
+    }
+    .Binary => {
+      c.find_awaits_in(id, mut w)
+      if !(node.op is .StrictEqual | .StrictNotEqual) && !(c.is_primitive(node.a) && c.is_primitive(node.b)) { c.need_context(mut w) }
+    }
+    .Template => {
+      for expression in c.items(node.b) {
+        c.find_awaits(expression, mut w)
+        if !c.is_primitive(expression) { c.need_context(mut w) }
+      }
+    }
+    .Unary => {
+      c.find_awaits_in(id, mut w)
+      if node.op == .Delete || node.op is .Plus | .Minus | .BitNot && !c.is_primitive(node.a) { c.need_context(mut w) }
+    }
+    .Assign => match c.kind(node.a) {
+      .Identifier => {
+        c.find_awaits(node.b, mut w)
+        if node.op != .None && !is_logical(node.op) { c.need_context(mut w) }
+      }
+      .Member | .Index => {
+        c.find_awaits(node.a, mut w)
+        c.find_awaits(node.b, mut w)
+        c.need_context(mut w)
+      }
+      _ => {
+        c.find_awaits(node.b, mut w)
+        c.find_awaits(node.a, mut w)
+        c.need_context(mut w)
+      }
+    }
+    .Property => {
+      if node.has(runes.js.FLAG_COMPUTED) { c.find_awaits_in_key(node.a, mut w) }
+      c.find_awaits(node.b, mut w)
+    }
+    .ClassExpression => {
+      if node.b != NONE {
+        c.find_awaits(node.b, mut w)
+        c.need_context(mut w)
+      }
+      c.find_awaits(node.c, mut w)
+    }
+    .ClassBody => {
+      // All computed keys are evaluated before any static fields or blocks.
+      let members = c.items(node.a)
+      for member in members {
+        let m = c.js(member)
+        if m.kind != .StaticBlock && m.has(runes.js.FLAG_COMPUTED) { c.find_awaits_in_key(m.a, mut w) }
+      }
+      for member in members {
+        let m = c.js(member)
+        if m.kind == .StaticBlock { c.find_awaits(member, mut w) } else if m.kind == .Field && m.has(runes.js.FLAG_STATIC) {
+          c.find_awaits(m.b, mut w)
+        }
+      }
+    }
+    .Conditional => {
+      c.find_awaits(node.a, mut w)
+      let pending = w.pending.clone()
+      let has_pickled = w.has_pickled
+      c.find_awaits(node.b, mut w)
+      let first = std.mem.replace(mut w.pending, pending)
+      let first_pickled = std.mem.replace(mut w.has_pickled, has_pickled)
+      c.find_awaits(node.c, mut w)
+      for id in first { if !w.pending.contains(id) { w.pending.push(id) } }
+      w.has_pickled = w.has_pickled || first_pickled
+    }
+    .DoWhile | .ForIn | .ForOf | .For | .While => {
+      if node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT) {
+        c.need_context(mut w)
+        w.has_for_await = true
+        w.has_pickled = true
+      }
+      // A later iteration can use the context before the awaits already seen.
+      let outer = w.in_loop
+      w.in_loop = true
+      c.find_awaits_in(id, mut w)
+      w.in_loop = outer
+    }
+    .Declarator => {
+      c.find_awaits(node.b, mut w)
+      if c.kind(node.a) != .Identifier {
+        c.find_awaits(node.a, mut w)
+        c.need_context(mut w)
+      }
+    }
+    .ImportCall | .Member | .Index | .New | .Spread | .TaggedTemplate | .Update => {
+      c.find_awaits_in(id, mut w)
+      c.need_context(mut w)
+    }
+    _ => c.find_awaits_in(id, mut w)
+  }
+}
+
+pub fn Context.find_awaits_in_key(mut c: Context, key: u32, mut w: Awaits) {
+  c.find_awaits(key, mut w)
+  if !c.is_primitive(key) { c.need_context(mut w) }
+}
+
+/// Calls that the compiler makes and that read neither state nor context.
+pub fn Context.is_context_free(c: Context, call: runes.js.Node) -> bool {
+  let callee = c.js(call.a)
+  if callee.kind == .Identifier && (c.text(callee.a).eq("$$.escape") || c.text(callee.a).eq("$$.html")) { return true }
+  let is_push = callee.kind == .Identifier && c.text(callee.a).eq("$$$$renderer.push")
+    || callee.kind == .Member && c.is_named(callee.a, "$$$$renderer") && c.is_named(callee.b, "push")
+  let arguments = c.items(call.b)
+  is_push && arguments.len() == 1 && !(c.kind(arguments[0]) is .Arrow | .FunctionExpression)
+}
+
+pub fn Context.is_named(c: Context, id: u32, name: [u8]) -> bool { c.kind(id) == .Identifier && c.text(c.js(id).a).eq(name) }
+
+/// Rewrites the awaits that were found.
+pub fn Context.save_awaits(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  match node.kind {
+    .FunctionDeclaration | .FunctionExpression | .Arrow => id
+    .Labeled => {
+      let body = c.visit(node.b, s)
+      if c.kind(body) == .Try && c.kind(node.b) != .Try {
+        // The label stays on the loop, so that `continue` with it is still possible.
+        let handled = c.js(body)
+        let statements = c.items(c.js(handled.a).a)
+        statements[0] = c.with_b(id, statements[0])
+        return c.with_a(body, c.with_a(handled.a, c.list(statements)))
+      }
+      c.with_b(id, body)
+    }
+    .ForOf => {
+      let loop_ = c.visit_children(id, s)
+      if !node.has(runes.js.FLAG_AWAIT) { return loop_ }
+      // The iterator and the body run with the context. The awaits between them must not leak it.
+      let changed = c.js(loop_)
+      let statements = [c.stmt(c.call("$$$$restore", []))].to_vec()
+      if c.kind(changed.c) == .Block { statements.append_copy(c.items(c.js(changed.c).a)) } else { statements.push(changed.c) }
+      let iteration = c.try_finally(c.block(statements), "$$.unsave")
+      let iterable = c.call("$$.for_await", [changed.b, c.id("$$$$restore"), c.id("$$.unsave")])
+      let out = c.for_await(changed.a, iterable, c.block([iteration]))
+      if id == c.standalone_loop { out } else { c.try_finally(c.block([out]), "$$$$restore") }
+    }
+    .Await => {
+      let argument = c.visit(node.a, s)
+      if c.pickled.contains(id) { return c.call_of(c.with_a(id, c.call("$$.save", [argument])), []) }
+      if argument == node.a { id } else { c.with_a(id, argument) }
+    }
+    _ => c.visit_children(id, s)
+  }
+}
+
+pub fn Context.for_await(mut c: Context, left: u32, right: u32, body: u32) -> u32 {
+  c.add(runes.js.Node { kind: .ForOf, flags: runes.js.FLAG_AWAIT, span: runes.js.Span.nowhere(), a: left, b: right, c: body })
+}
+
+/// The statements of the instance script. Those after the first `await` become steps that run in
+/// order, and what they declare is declared up front.
+pub fn Context.instance_body(mut c: Context, s: State) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in c.a.body.sync.clone() {
+    let node = if c.kind(id) == .Declarator { c.lone_declaration(id) } else { id }
+    out.push(c.visit(node, s))
+  }
+  let declared = c.a.body.declarations.clone()
+  if declared.len() > 0 {
+    let list: Vec<u32> = []
+    for name in declared { list.push(c.declarator(name, NONE)) }
+    out.push(c.declaration(.Var, list))
+  }
+  if c.a.body.async_steps.is_empty() { return out }
+  let names: Vec<u32> = []
+  for id in declared { names.push(c.name_of(id)) }
+  let thunks: Vec<u32> = []
+  for i in 0..c.a.body.async_steps.len() {
+    let statements: Vec<u32> = []
+    for id in c.a.body.async_steps[i].nodes.clone() { c.add_step(id, names, mut statements, s) }
+    if statements.is_empty() {
+      // The number of the step has to stay the same.
+      thunks.push(c.thunk(c.void0()))
+      continue
+    }
+    let is_expression = statements.len() == 1 && c.kind(statements[0]) == .ExpressionStatement
+    let body = if is_expression { c.js(statements[0]).a } else { c.block(statements) }
+    thunks.push(if c.a.body.async_steps[i].has_await { c.unthunk(c.async_arrow(body, [])) } else { c.thunk(body) })
+  }
+  let runner = if c.a.options.server { "$$$$renderer.run" } else { "$$.run" }
+  out.push(c.var_(c.id("$$$$promises"), c.call(runner, [c.array(thunks)])))
+  out
+}
+
+/// A declaration for one of several declarators.
+pub fn Context.lone_declaration(mut c: Context, declarator: u32) -> u32 {
+  let op: runes.js.Op = .Var
+  if c.a.parent(.Js(declarator)) is .Js(parent) { op = c.js(parent).op }
+  c.declaration(op, [declarator])
+}
+
+/// Whether an identifier has one of the names.
+pub fn Context.has_name(c: Context, names: [u32], identifier: u32) -> bool {
+  let own = c.name_of(identifier)
+  std.slice.any(names) { name => name == own }
+}
+
+/// Adds what one statement or declarator of a step turns into.
+pub fn Context.add_step(mut c: Context, id: u32, hoisted: [u32], mut out: Vec<u32>, s: State) {
+  let node = c.js(id)
+  match node.kind {
+    .Declarator => {
+      let visited = c.js(c.visit(c.var_(node.a, node.b), s))
+      if visited.kind != .VariableDeclaration { return }
+      for declarator in c.items(visited.a) {
+        let d = c.js(declarator)
+        // Temporary variables stay in the step.
+        out.push(if c.kind(d.a) == .Identifier && !c.has_name(hoisted, d.a) {
+          c.var_(d.a, d.b)
+        } else {
+          c.stmt(c.assign(.None, d.a, if d.b == NONE { c.void0() } else { d.b }))
+        })
+      }
+    }
+    .ClassDeclaration => {
+      let visited = c.js(c.visit(id, s))
+      visited.kind = .ClassExpression
+      out.push(c.stmt(c.assign(.None, node.a, c.add(visited))))
+    }
+    .ExpressionStatement => {
+      let expression = c.visit(node.a, s)
+      match c.kind(expression) {
+        // `$inspect` leaves nothing.
+        .Empty => {}
+        .Await => out.push(c.stmt(expression))
+        _ => out.push(c.stmt(c.unary(.Void, expression)))
+      }
+    }
+    _ => {
+      let statement = c.visit(id, s)
+      if c.kind(statement) != .Empty { out.push(statement) }
+    }
+  }
+}

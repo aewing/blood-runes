@@ -1,0 +1,224 @@
+namespace runes.transform
+
+// Elements that Svelte gives a meaning of its own, for the browser.
+
+/// `<svelte:window>`, `<svelte:document>` and `<svelte:body>`
+pub fn Context.client_special(mut c: Context, element: runes.template.Element, node: [u8], s: State) {
+  let inner = s
+  inner.node = c.id(node)
+  for item in c.a.component.siblings(element.attributes) {
+    let out = c.visit_template(item, inner)
+    if c.data(item) is .Directive(directive) && directive.kind == .On { c.collect(s.init, c.stmt(out)) }
+  }
+}
+
+pub fn Context.client_dynamic_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  c.push_comment(s.template, "")
+  let node = c.name(c.a.generate(s.scope, "$$$$element"))
+  let inner = s
+  inner.node = node
+  inner.init = c.new_list()
+  inner.update = c.new_list()
+  inner.after_update = c.new_list()
+  inner.memoizer = c.new_memoizer()
+  let items = c.a.component.siblings(element.attributes)
+  let plain: Vec<u32> = []
+  let classes: Vec<u32> = []
+  let styles: Vec<u32> = []
+  let namespace_value: Option<runes.template.Value> = .None
+  // Other attributes can use these.
+  for item in items { if c.is_let_directive(item) { let _ = c.visit_template(item, s) } }
+  for item in items {
+    match c.data(item) {
+      .Attribute(attribute) => {
+        if c.slice(attribute.name).eq("xmlns") && !c.is_text_attribute(attribute) { namespace_value = .Some(attribute.value) }
+        plain.push(item)
+      }
+      .SpreadAttribute { .. } => plain.push(item)
+      .StyleDirective(_) => styles.push(item)
+      .Directive(directive) if directive.kind == .Class => classes.push(item)
+      .Directive(directive) if directive.kind == .Let => {}
+      .Directive(directive) if directive.kind == .On => {
+        let handler = c.visit_template(item, inner)
+        c.collect(inner.after_update, c.stmt(handler))
+      }
+      _ => { let _ = c.visit_template(item, inner) }
+    }
+  }
+  let is_class = plain.len() == 1 && c.attribute(plain[0]) is .Some(only) && to_lower(c.slice(only.name))[..].eq("class") && c.is_text_attribute(only)
+  if is_class { c.set_class(id, plain[0], classes, false, inner) } else if !plain.is_empty() {
+    // It can turn out to be a custom element, so the runtime decides how to set them.
+    c.attribute_effect(id, plain, classes, styles, false, inner)
+  }
+  let meta = c.meta(id)
+  let expression = match element.this {
+    .Expression(tag) => c.visit(tag, s)
+    .Text(text) => c.string(c.a.component.data(text).to_vec())
+    .None => NONE
+  }
+  let tag = c.thunk(if c.awaits(meta) { c.get_value(c.id("$$$$tag")) } else { expression })
+  let body = c.lists[inner.init.to_u64()].clone()
+  if !c.lists[inner.update.to_u64()].is_empty() { body.push(c.render_statement(inner)) }
+  body.append_copy(c.lists[inner.after_update.to_u64()])
+  let content = s
+  content.space = c.inner_space(id)
+  body.append_copy(c.items(c.js(c.visit_template(element.fragment, content)).a))
+  let statements: Vec<u32> = []
+  if c.dev() {
+    statements.push(c.stmt(c.call("$$.validate_dynamic_element_tag", [tag])))
+    if c.a.component.first(element.fragment) != NONE { statements.push(c.stmt(c.call("$$.validate_void_dynamic_element", [tag]))) }
+  }
+  let data = c.element_data(id)
+  let render = if body.is_empty() { NONE } else { c.arrow([node, c.anchor()], c.block(body), false) }
+  let space = if namespace_value is .Some(value) {
+    let (out, _) = c.attribute_value(value, .Keep, s)
+    c.thunk(out)
+  } else if data.mathml { c.thunk(c.string("http://www.w3.org/1998/Math/MathML")) } else { NONE }
+  let place = c.place_array(id, false)
+  statements.push(c.stmt(c.call("$$.element", [s.node, tag, c.boolean(data.svg), render, space, place])))
+  c.collect_waiting(meta, expression, "$$$$tag", statements, statements.len() > 1, s)
+}
+
+pub fn Context.is_let_directive(c: Context, id: u32) -> bool { c.data(id) is .Directive(directive) && directive.kind == .Let }
+
+pub fn Context.client_boundary(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  let is_async = c.a.options.experimental_async
+  let properties: Vec<u32> = []
+  for item in c.a.component.siblings(element.attributes) {
+    let attribute = c.attribute(item) ?? continue
+    let parts = c.value_parts(attribute.value)
+    if parts.is_empty() { continue }
+    let .ExpressionTag { expression } = c.data(parts[0]) else { continue }
+    let value = c.visit(expression, s)
+    let name = c.slice(attribute.name).to_vec()
+    properties.push(if c.has_state(c.meta(parts[0])) { c.get(c.a.intern(name), [c.return_(value)]) } else { c.init(name, value) })
+  }
+  let children = c.a.component.siblings(c.a.component.first(element.fragment))
+  let inner = s
+  inner.scope = c.a.scopes.at(.Template(element.fragment))
+  if inner.scope == NONE { inner.scope = s.scope }
+  // `{@const}` tags are inside the boundary, but its snippets can use them too. So they are copied into
+  // those.
+  let constants = c.new_list()
+  let has_declarations = children.any({ child => c.data(child) is .ConstTag { .. } | .DeclarationTag { .. } })
+  if !is_async {
+    let state = inner
+    state.constants = constants
+    for child in children { if c.data(child) is .ConstTag { .. } { let _ = c.visit_template(child, state) } }
+  }
+  let nodes: Vec<u32> = []
+  let hoisted: Vec<u32> = []
+  for child in children {
+    match c.data(child) {
+      .ConstTag { .. } => if is_async { nodes.push(child) }
+      .SnippetBlock(snippet) => {
+        let is_own = c.text(c.name_of(snippet.name)).eq("failed") || c.text(c.name_of(snippet.name)).eq("pending")
+        if is_async && has_declarations && !is_own {
+          nodes.push(child)
+          continue
+        }
+        let state = s
+        state.snippets = c.new_list()
+        let _ = c.visit_template(child, state)
+        let declaration = c.lists[state.snippets.to_u64()][0]
+        if !is_async { c.copy_constants(declaration, constants) }
+        if is_own { properties.push(c.property(.Init, snippet.name, snippet.name, false)) }
+        hoisted.push(declaration)
+      }
+      _ => nodes.push(child)
+    }
+  }
+  let block = c.visit_part(element.fragment, nodes, inner)
+  if !is_async {
+    let body = c.lists[constants.to_u64()].clone()
+    body.append_copy(c.items(c.js(block).a))
+    block = c.block(body)
+  }
+  let boundary = c.stmt(c.call("$$.boundary", [s.node, c.object(properties), c.arrow([c.anchor()], block, false)]))
+  c.push_comment(s.template, "")
+  if hoisted.is_empty() { return c.collect(s.init, boundary) }
+  hoisted.push(boundary)
+  c.collect(s.init, c.block(hoisted))
+}
+
+/// Puts declarations at the start of the function of a snippet.
+pub fn Context.copy_constants(mut c: Context, declaration: u32, constants: u32) {
+  let function = c.js(c.items(c.js(declaration).a)[0]).b
+  // Development and custom renderers have calls around it, with the function as the last argument.
+  while c.kind(function) == .Call {
+    let arguments = c.items(c.js(function).b)
+    function = arguments[arguments.len() - 1]
+  }
+  let body: Vec<u32> = []
+  for statement in c.lists[constants.to_u64()].clone() { if c.kind(statement) == .VariableDeclaration { body.push(statement) } }
+  let block = c.js(function).c
+  body.append_copy(c.items(c.js(block).a))
+  c.a.component.js.nodes[block.to_u64()].a = c.list(body)
+}
+
+pub fn Context.client_slot(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  c.push_comment(s.template, "")
+  let properties: Vec<u32> = []
+  let spreads: Vec<u32> = []
+  let lets = c.new_list()
+  let memoizer = c.new_memoizer()
+  let name = c.string("default")
+  for item in c.a.component.siblings(element.attributes) {
+    match c.data(item) {
+      .SpreadAttribute { .. } => spreads.push(c.thunk(c.visit_template(item, s)))
+      .Attribute(attribute) => {
+        let (value, has_state) = c.attribute_value(attribute.value, .Slot(memoizer), s)
+        let key = c.slice(attribute.name).to_vec()
+        if key[..].eq("name") { name = value } else if !key[..].eq("slot") {
+          properties.push(if has_state { c.get(c.a.intern(key), [c.return_(value)]) } else { c.init(key, value) })
+        }
+      }
+      .Directive(directive) if directive.kind == .Let => {
+        let inner = s
+        inner.let_directives = lets
+        let _ = c.visit_template(item, inner)
+      }
+      _ => {}
+    }
+  }
+  let _ = c.number_memos(memoizer)
+  c.collect_all(s.init, c.lists[lets.to_u64()].clone())
+  let statements = c.memo_deriveds(memoizer)
+  let props = c.object(properties)
+  if !spreads.is_empty() {
+    let arguments: Vec<u32> = [props]
+    arguments.append_copy(spreads)
+    props = c.call("$$.spread_props", arguments)
+  }
+  let fallback = if c.a.component.first(element.fragment) == NONE { c.null() } else { c.arrow([c.anchor()], c.visit_template(element.fragment, s), false) }
+  let place = c.place_array(id, true)
+  statements.push(c.stmt(c.call("$$.slot", [s.node, c.id("$$$$props"), name, props, fallback, place])))
+  let _ = c.wrap_memos(memoizer, s.node, s.node, mut statements)
+  c.collect(s.init, if statements.len() == 1 { statements[0] } else { c.block(statements) })
+}
+
+pub fn Context.client_title(mut c: Context, element: runes.template.Element, s: State) {
+  let children: Vec<u32> = []
+  for child in c.a.component.siblings(c.a.component.first(element.fragment)) {
+    if !c.is_inspection(child, s.scope) { children.push(child) } else if c.dev() { let _ = c.visit_template(child, s) }
+  }
+  let memoizer = c.new_memoizer()
+  let (value, has_state) = c.template_chunk(children, .Add(memoizer), s)
+  let evaluated = c.a.evaluate(s.scope, value)
+  if evaluated.is_known { value = c.literal(evaluated.value) } else if !evaluated.is_defined { value = c.logical(.Coalesce, value, c.string("")) }
+  let title = c.member_of(c.id("$$.document"), c.id_at("title", element.name))
+  let body = c.block([c.stmt(c.assign(.None, title, value))])
+  // The title changes only once everything that waits is done.
+  c.collect(s.after_update, c.stmt(if has_state { c.effect("$$.deferred_template_effect", memoizer, body) } else { c.call("$$.effect", [c.thunk(body)]) }))
+}
+
+/// A literal for a known value.
+pub fn Context.literal(mut c: Context, value: runes.analyze.Value) -> u32 {
+  match value {
+    .Boolean(yes) => c.boolean(yes)
+    .Number(x) => c.float(x)
+    .Null => c.null()
+    .Undefined => c.id("undefined")
+    _ => c.string(value.to_text())
+  }
+}

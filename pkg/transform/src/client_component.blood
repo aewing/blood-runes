@@ -1,0 +1,445 @@
+namespace runes.transform
+
+// Components, for the browser.
+
+/// The arguments for `$.spread_props`: objects of properties, and the spreads between them.
+pub enum PropGroup {
+  Props(Vec<u32>)
+  Spread(u32)
+}
+
+priv fn push_prop(mut groups: Vec<PropGroup>, property: u32) {
+  let last = groups.len()
+  if last > 0 && groups[last - 1] is .Props(_) {
+    if groups[last - 1] is .Props(list) {
+      let more = list.clone()
+      more.push(property)
+      groups[last - 1] = .Props(more)
+    }
+    return
+  }
+  groups.push(.Props([property]))
+}
+
+/// What a component is called with.
+pub struct ComponentCall {
+  id: u32
+  /// The name in the source, which can have dots, or the name of the variable for a dynamic one.
+  name: Vec<u8>
+  span: runes.js.Span
+  is_dynamic: bool
+  props: u32 = 0
+  /// The expression of `bind:this`.
+  bind_this: u32 = 0
+  /// Checks for `bind:` in development.
+  checks: Vec<u32> = []
+}
+
+/// `a.b.c` from a name with dots.
+pub fn Context.member_path(mut c: Context, name: [u8]) -> u32 {
+  let out = NONE
+  for part in std.text.from_utf8_lossy(name).split(".") {
+    let id = c.id(part)
+    out = if out == NONE { id } else { c.member_of(out, id) }
+  }
+  out
+}
+
+/// The slot that a node goes into, or `None` without a `slot` attribute.
+pub fn Context.slot_of(mut c: Context, id: u32) -> Option<u32> { runes.analyze.slot_name(mut c.a, id) }
+
+pub fn Context.is_let(c: Context, id: u32) -> bool { c.data(id) is .Directive(directive) && directive.kind == .Let }
+
+/// The statement or block that renders a component.
+pub fn Context.client_component_tag(mut c: Context, id: u32, element: runes.template.Element, s: State) -> u32 {
+  let anchor = s.node
+  let groups: Vec<PropGroup> = []
+  let delayed: Vec<u32> = []
+  let lets = c.new_list()
+  let events: Vec<(Vec<u8>, Vec<u32>)> = []
+  let css: Vec<u32> = []
+  let memoizer = c.new_memoizer()
+  let default_slot = c.a.intern("default")
+  let inside = s
+  inside.scope = c.a.scopes.of_slot.lookup((id, default_slot)) ?? s.scope
+  inside.transform = c.fork(s.transform)
+  let is_dynamic = element.kind == .SvelteComponent || element.kind == .Component && c.a.dynamic_renderers.contains(id)
+  let name = match element.kind {
+    .SvelteComponent => b"$$component".to_vec()
+    .SvelteSelf => c.text(c.a.component_name).to_vec()
+    _ => c.slice(element.name).to_vec()
+  }
+  let call = ComponentCall { id, name: name.clone(), span: if element.kind == .SvelteComponent { runes.js.Span.nowhere() } else { element.name }, is_dynamic }
+  // The parameter with the component in `$.component`.
+  let variable = name.clone()
+  if is_dynamic && element.kind == .Component { variable = c.a.text(c.a.generate(s.scope, name)).to_vec() }
+  // With a `slot` attribute, `let:` is for the component itself and not only for what is in it.
+  let is_slotted = c.slot_of(id) is .Some(_)
+  let has_children_prop = false
+  let attributes = c.a.component.siblings(element.attributes)
+  let let_state = if is_slotted { s } else { inside }
+  let_state.let_directives = lets
+  if is_slotted { for item in attributes { if c.is_let(item) { let _ = c.visit_template(item, let_state) } } }
+  for item in attributes {
+    match c.data(item) {
+      .Directive(directive) if directive.kind == .Let => if !is_slotted { let _ = c.visit_template(item, let_state) }
+      .Directive(directive) if directive.kind == .On => {
+        if directive.expression == NONE { c.a.needs_props = true }
+        let handler = c.event_handler(directive.expression, c.meta(item), s)
+        if c.has_modifier(directive.modifiers, "once") { handler = c.call("$$.once", [handler]) }
+        let event = c.slice(directive.name).to_vec()
+        let known = false
+        for i in 0..events.len() {
+          if events[i].0 == event {
+            events[i].1.push(handler)
+            known = true
+          }
+        }
+        if !known { events.push((event, [handler])) }
+      }
+      .Directive(directive) if directive.kind == .Bind => c.bind_prop(item, directive, variable, memoizer, mut call, mut groups, mut delayed, s)
+      .SpreadAttribute { .. } => {
+        let expression = c.visit_template(item, s)
+        let meta = c.meta(item)
+        let value = c.apply_memo(.Get(memoizer), expression, meta)
+        let is_live = value != expression || c.has_state(meta) || c.awaits(meta)
+        groups.push(.Spread(if is_live { c.thunk(value) } else { value }))
+      }
+      .Attribute(attribute) => {
+        let key = c.slice(attribute.name).to_vec()
+        if key[..].starts_with(b"--") {
+          let (value, _) = c.attribute_value(attribute.value, .Get(memoizer), s)
+          css.push(c.init(key, value))
+          continue
+        }
+        if key[..].eq("slot") { is_slotted = true }
+        if key[..].eq("children") { has_children_prop = true }
+        // Something that is computed has to be memoized, so that the component does not see more
+        // changes than there are.
+        let is_computed = c.value_parts(attribute.value).any({ part =>
+          c.data(part) is .ExpressionTag { expression } && !(c.kind(expression) is .Identifier | .Member | .Index)
+        })
+        let (value, has_state) = c.attribute_value(attribute.value, if is_computed { .GetState(memoizer) } else { .Get(memoizer) }, s)
+        push_prop(mut groups, if has_state { c.get(c.a.intern(key), [c.return_(value)]) } else { c.init(key, value) })
+      }
+      .AttachTag { expression } => {
+        let meta = c.meta(item)
+        let is_function = c.a.evaluate(s.scope, expression).is_function
+        let value = c.visit(expression, s)
+        if c.has_state(meta) {
+          let node = c.id("$$$$node")
+          let callee = if is_function { value } else { c.logical(.Or, value, c.id("$$.noop")) }
+          value = c.arrow([node], c.call_of(callee, [node]), false)
+        }
+        c.check_blockers(memoizer, meta)
+        push_prop(mut groups, c.property(.Init, c.call("$$.attachment", []), value, true))
+      }
+      _ => {}
+    }
+  }
+  // Bindings go last, so that a spread does not replace them.
+  for property in delayed { push_prop(mut groups, property) }
+  if is_slotted { c.collect_all(s.init, c.lists[lets.to_u64()].clone()) }
+  if !events.is_empty() {
+    let properties: Vec<u32> = []
+    for (event, handlers) in events { properties.push(c.init(event, if handlers.len() > 1 { c.array(handlers) } else { handlers[0] })) }
+    push_prop(mut groups, c.init("$$$$events", c.object(properties)))
+  }
+  let snippets = c.new_list()
+  let slots = c.component_slots(id, element, is_slotted, has_children_prop, snippets, lets, inside, mut groups, s)
+  if !slots.is_empty() { push_prop(mut groups, c.init("$$$$slots", c.object(slots))) }
+  call.props = c.component_props(groups)
+  if is_dynamic { call.name = variable.clone() }
+  if element.kind != .SvelteSelf { c.check_blockers(memoizer, c.meta(id)) }
+  let statements = c.lists[snippets.to_u64()].clone()
+  statements.append_copy(c.memo_deriveds(memoizer))
+  if !is_dynamic { statements.append_copy(call.checks) }
+  let _ = c.number_memos(memoizer)
+  if css.is_empty() {
+    c.push_comment(s.template, "")
+    let extra = if c.dev() { c.object([c.init("componentTag", c.string(c.slice(element.name).to_vec()))]) } else { NONE }
+    let rendered = c.render_component(call, element, anchor, s)
+    statements.push(c.with_place(rendered, id, "component", extra))
+  } else {
+    c.wrap_in_css(call, element, css, memoizer, mut statements, s)
+  }
+  let waits = c.wrap_memos(memoizer, anchor, c.anchor(), mut statements)
+  if waits && s.is_standalone { statements.push(c.stmt(c.call("$$.next", []))) }
+  if statements.len() > 1 { c.block(statements) } else { statements[0] }
+}
+
+pub fn Context.component_props(mut c: Context, groups: Vec<PropGroup>) -> u32 {
+  if groups.is_empty() { return c.object([]) }
+  let arguments: Vec<u32> = []
+  for i in 0..groups.len() {
+    match groups[i].clone() {
+      .Props(list) => arguments.push(c.object(list))
+      .Spread(value) => arguments.push(value)
+    }
+  }
+  if arguments.len() == 1 && groups[0] is .Props(_) { arguments[0] } else { c.call("$$.spread_props", arguments) }
+}
+
+/// `Component(anchor, props)`, with what `bind:this` and a dynamic component need around it.
+pub fn Context.render_component(mut c: Context, call: ComponentCall, element: runes.template.Element, node: u32, s: State) -> u32 {
+  if !call.is_dynamic { return c.call_component(call, node, s) }
+  let source = match element.this {
+    .Expression(id) => id
+    _ => c.member_path(c.slice(element.name).to_vec())
+  }
+  let component = c.thunk(c.visit(source, s))
+  let statements = call.checks.clone()
+  statements.push(c.stmt(c.call_component(call, c.anchor(), s)))
+  c.call("$$.component", [node, component, c.arrow([c.anchor(), c.id(call.name)], c.block(statements), false)])
+}
+
+pub fn Context.call_component(mut c: Context, call: ComponentCall, node: u32, s: State) -> u32 {
+  let callee = if call.is_dynamic { c.id(call.name) } else { c.visit(c.member_path(call.name), s) }
+  // Stack traces then show the tag.
+  c.a.component.js.nodes[callee.to_u64()].span = call.span
+  let out = c.call_of(callee, [node, call.props])
+  if call.bind_this == NONE { out } else { c.bind_this(call.bind_this, out, s) }
+}
+
+/// Puts an element around a component that takes custom properties for its style, such as `--color`.
+pub fn Context.wrap_in_css(mut c: Context, call: ComponentCall, element: runes.template.Element, css: [u32], memoizer: u32, mut statements: Vec<u32>, s: State) {
+  let start = c.a.component.node(call.id).start
+  let waits = !c.memoizers[memoizer.to_u64()].asynchronous.is_empty() || !c.memoizers[memoizer.to_u64()].blockers.is_empty()
+  // `$.async` has an anchor of its own, and the wrapper goes inside of it.
+  let template = if waits { c.new_template() } else { s.template }
+  let wrapper = if waits { c.name(c.a.generate(s.scope, "css_wrapper")) } else { s.node }
+  if s.space == .Svg { c.push_element(template, "g", start, false) } else {
+    c.push_element(template, "svelte-css-wrapper", start, false)
+    c.set_property(template, "style", "display: contents")
+  }
+  c.push_comment(template, "")
+  c.pop_element(template)
+  let function = NONE
+  if waits {
+    function = c.declare_template(template, s.space, "root", 0)
+    c.push_comment(s.template, "")
+    statements.push(c.var_(wrapper, c.call_of(function, [])))
+  }
+  statements.push(c.stmt(c.call("$$.css_props", [wrapper, c.thunk(c.object(css))])))
+  let last = if c.has_renderer() { c.call("$$.get_last_child", [wrapper]) } else { c.member(wrapper, "lastChild") }
+  statements.push(c.stmt(c.render_component(call, element, last, s)))
+  statements.push(c.stmt(c.call("$$.reset", [wrapper])))
+  if function == NONE { return }
+  let locations = c.hydration_locations(template, function, wrapper)
+  if locations != NONE { statements.push(locations) }
+  statements.push(c.stmt(c.call("$$.append", [c.anchor(), wrapper])))
+}
+
+/// Adds the snippets and children of a component to its props, and returns the entries of `$$slots`.
+pub fn Context.component_slots(
+  mut c: Context, id: u32, element: runes.template.Element, is_slotted: bool, has_children_prop: bool, snippets: u32, lets: u32, inside: State,
+  mut groups: Vec<PropGroup>, s: State,
+) -> Vec<u32> {
+  let slots: Vec<u32> = []
+  let default_slot = c.a.intern("default")
+  let children: Vec<(u32, Vec<u32>)> = []
+  for child in c.a.component.siblings(c.a.component.first(element.fragment)) {
+    if c.data(child) is .SnippetBlock(snippet) {
+      let inner = s
+      inner.snippets = snippets
+      let _ = c.visit_template(child, inner)
+      push_prop(mut groups, c.property(.Init, snippet.name, snippet.name, false))
+      // A component that still has slots can use the snippet.
+      let name = c.text(c.name_of(snippet.name)).to_vec()
+      slots.push(c.init(if name[..].eq("children") { b"default".to_vec() } else { name }, c.boolean(true)))
+      continue
+    }
+    let slot = c.slot_of(child) ?? default_slot
+    let known = false
+    for i in 0..children.len() {
+      if children[i].0 == slot {
+        children[i].1.push(child)
+        known = true
+      }
+    }
+    if !known { children.push((slot, [child])) }
+  }
+  for i in 0..children.len() {
+    let slot = children[i].0
+    let nodes = children[i].1.clone()
+    let is_default = slot == default_slot
+    let state = if is_default && !is_slotted { inside } else { s }
+    if !is_default {
+      state.scope = c.a.scopes.of_slot.lookup((id, slot)) ?? s.scope
+      state.transform = c.fork(s.transform)
+    }
+    let content = c.items(c.js(c.visit_part(element.fragment, nodes, state)).a)
+    if content.is_empty() { continue }
+    let body: Vec<u32> = if is_default && !is_slotted { c.lists[lets.to_u64()].clone() } else { [] }
+    body.append_copy(content)
+    let function = c.arrow([c.anchor(), c.id("$$$$slotProps")], c.block(body), false)
+    let name = c.text(slot).to_vec()
+    if !is_default || has_children_prop {
+      slots.push(c.init(name, function))
+      continue
+    }
+    let has_lets = !c.lists[lets.to_u64()].is_empty()
+      || nodes.any({ node =>
+        c.element(node) is .Some(inner) && inner.kind == .SvelteFragment && c.a.component.siblings(inner.attributes).any({ item => c.is_let(item) })
+      })
+    if has_lets {
+      slots.push(c.init(name, function))
+      push_prop(mut groups, c.init("children", c.id("$$.invalid_default_snippet")))
+    } else {
+      if c.dev() { function = c.call("$$.wrap_snippet", [c.component_name(), function]) }
+      push_prop(mut groups, c.init("children", c.with_renderer(function)))
+      // With this a `<slot>` in the component finds it too.
+      slots.push(c.init(name, c.boolean(true)))
+    }
+  }
+  slots
+}
+
+/// `bind:name` on a component.
+pub fn Context.bind_prop(
+  mut c: Context, item: u32, directive: runes.template.Directive, variable: [u8], memoizer: u32, mut call: ComponentCall, mut groups: Vec<PropGroup>,
+  mut delayed: Vec<u32>, s: State,
+) {
+  let inner = s
+  inner.memoizer = memoizer
+  let expression = c.visit(directive.expression, inner)
+  let meta = c.meta(item)
+  // Bindings are never memoized.
+  c.check_blockers(memoizer, meta)
+  let name = c.slice(directive.name).to_vec()
+  let is_this = name[..].eq("this")
+  let is_pair = c.kind(directive.expression) == .Sequence
+  let component: runes.analyze.Ref = .Template(call.id)
+  if c.dev() && !is_this && !is_pair && !c.is_ignored(component, "ownership_invalid_binding") {
+    let left = c.a.component.js.object(directive.expression)
+    let binding = if left == NONE { NONE } else { c.binding(s.scope, c.name_of(left)) }
+    if binding != NONE && c.binding_kind(binding) is .Prop | .BindableProp {
+      c.validates_mutations = true
+      let outside = c.a.scopes.bindings[binding.to_u64()].alias ?? c.a.scopes.bindings[binding.to_u64()].name
+      let target = c.id(if call.is_dynamic { variable.to_vec() } else { call.name.clone() })
+      call.checks.push(c.stmt(c.call("$$$$ownership_validator.binding", [c.string_of(outside), target, c.thunk(expression)])))
+    }
+  }
+  if is_this { call.bind_this = directive.expression }
+  let key = c.a.intern(name)
+  if c.kind(expression) == .Sequence {
+    if is_this { return }
+    let pair = c.items(c.js(expression).a)
+    let get = c.name(c.a.generate(s.scope, "bind_get"))
+    let set = c.name(c.a.generate(s.scope, "bind_set"))
+    c.collect(s.init, c.var_(get, pair[0]))
+    c.collect(s.init, c.var_(set, pair[1]))
+    push_prop(mut groups, c.get(key, [c.return_(c.call_of(get, []))]))
+    return push_prop(mut groups, c.set(key, [c.stmt(c.call_of(set, [c.id("$$$$value")]))]))
+  }
+  if c.dev() && c.kind(expression) is .Member | .Index && !c.is_ignored(component, "binding_property_non_reactive") {
+    c.validate_binding(item, directive, expression, s)
+  }
+  if is_this { return }
+  let is_store = c.kind(directive.expression) == .Identifier && {
+    let binding = c.binding(s.scope, c.name_of(directive.expression))
+    binding != NONE && c.binding_kind(binding) == .StoreSub
+  }
+  let body: Vec<u32> = []
+  if is_store { body.push(c.stmt(c.call("$$.mark_store_binding", []))) }
+  body.push(c.return_(expression))
+  let get = c.get(key, body)
+  let assignment = c.visit(c.assign(.None, directive.expression, c.id("$$$$value")), s)
+  let set = c.set(key, [c.stmt(assignment)])
+  for accessor in [get, set] { c.a.component.js.nodes[c.js(accessor).a.to_u64()].span = directive.name }
+  delayed.push(get)
+  delayed.push(set)
+}
+
+/// In development, checks that changes to what a property is bound to can be seen.
+pub fn Context.validate_binding(mut c: Context, id: u32, directive: runes.template.Directive, expression: u32, s: State) {
+  if c.kind(directive.expression) == .Sequence { return }
+  let left = c.a.component.js.object(directive.expression)
+  if left != NONE {
+    let binding = c.binding(s.scope, c.name_of(left))
+    if binding != NONE && c.binding_kind(binding) == .StoreSub { return }
+  }
+  let place = c.a.component.node(id)
+  let (line, column) = c.locate(place.start)
+  let node = c.js(expression)
+  let blockers = c.blockers(c.meta(id))
+  let object = c.thunk(if s.store_to_invalidate != NONE { c.sequence([c.call("$$.mark_store_binding", []), node.a]) } else { node.a })
+  let property = c.thunk(if node.kind == .Index { node.b } else { c.string_of(c.name_of(node.b)) })
+  let source = c.string(c.slice(place.span()).to_vec())
+  c.collect(s.init, c.stmt(c.call("$$.validate_binding", [source, blockers, object, property, c.number(line), c.number(column)])))
+}
+
+/// `$.bind_this(value, set, get, () => [item])`
+pub fn Context.bind_this(mut c: Context, expression: u32, value: u32, s: State) -> u32 {
+  let getter = NONE
+  let setter = NONE
+  if c.kind(expression) == .Sequence {
+    let pair = c.items(c.js(expression).a)
+    getter = pair[0]
+    setter = pair[1]
+  }
+  // The functions get the items of the blocks around them, so that they can still find the old place
+  // when the item has changed.
+  let inner = s
+  inner.transform = c.fork(s.transform)
+  let ids: Vec<u32> = []
+  let values: Vec<u32> = []
+  let seen: Vec<u32> = []
+  c.find_items(if getter != NONE { getter } else { expression }, NONE, inner.transform, mut seen, mut ids, mut values, s)
+  let get = c.make_optional(c.visit(if getter != NONE { getter } else { expression }, inner))
+  let set = c.visit(if setter != NONE { setter } else { c.assign(.None, expression, c.id("$$$$value")) }, inner)
+  let get_node = c.js(get)
+  get = if get_node.kind == .Arrow { c.arrow(ids, get_node.c, false) } else if get_node.kind == .FunctionExpression { c.function(NONE, ids, get_node.c) } else if getter != NONE {
+    get
+  } else {
+    c.arrow(ids, get, false)
+  }
+  let set_node = c.js(set)
+  let is_function = set_node.kind is .Arrow | .FunctionExpression
+  if is_function || setter == NONE {
+    let given = if is_function { c.items(set_node.b) } else { [c.id("$$$$value")].to_vec() }
+    let parameters: Vec<u32> = [if given.is_empty() { c.id("_") } else { given[0] }]
+    parameters.append_copy(ids)
+    set = if set_node.kind == .FunctionExpression { c.function(NONE, parameters, set_node.c) } else { c.arrow(parameters, if is_function { set_node.c } else { set }, false) }
+  }
+  c.call("$$.bind_this", [value, set, get, if values.is_empty() { NONE } else { c.thunk(c.array(values)) }])
+}
+
+/// Finds the items of `{#each}` blocks in an expression.
+pub fn Context.find_items(mut c: Context, id: u32, parent: u32, frame: u32, mut seen: Vec<u32>, mut ids: Vec<u32>, mut values: Vec<u32>, s: State) {
+  if id == NONE { return }
+  let node = c.js(id)
+  if node.kind != .Identifier {
+    let children: Vec<u32> = []
+    c.a.component.js.children(id, mut children)
+    for child in children { c.find_items(child, id, frame, mut seen, mut ids, mut values, s) }
+    return
+  }
+  if seen.contains(node.a) { return }
+  seen.push(node.a)
+  if !c.a.component.js.is_reference(id, parent) { return }
+  let binding = c.binding(s.scope, node.a)
+  // The signal of a declaration tag has to stay, or it can't be set.
+  if binding == NONE || c.is_state_source(binding) || c.binding_kind(binding) == .Derived { return }
+  let scope = c.a.scopes.bindings[binding.to_u64()].scope
+  if !c.is_each_scope(scope) { return }
+  ids.push(id)
+  values.push(c.visit(id, s))
+  c.read_plainly(frame, node.a)
+}
+
+pub fn Context.is_each_scope(c: Context, scope: u32) -> bool {
+  for (owner, found) in c.a.scopes.of_node.entries() {
+    if found == scope && owner is .Template(id) && c.data(id) is .EachBlock(_) { return true }
+  }
+  false
+}
+
+/// `a?.b?.c` for `a.b.c`
+pub fn Context.make_optional(mut c: Context, id: u32) -> u32 {
+  let node = c.js(id)
+  if !(node.kind is .Member | .Index) { return id }
+  node.flags |= runes.js.FLAG_OPTIONAL
+  node.a = c.make_optional(node.a)
+  c.add(node)
+}

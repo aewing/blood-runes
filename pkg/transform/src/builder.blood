@@ -1,0 +1,308 @@
+namespace runes.transform
+
+// Makes nodes, as `utils/builders.js` does in Svelte. The nodes have no position. `NONE` stands for
+// something that is left out.
+
+pub const NONE: u32 = 0
+
+pub fn Context.js(c: Context, id: u32) -> runes.js.Node { c.a.component.js.node(id) }
+
+pub fn Context.kind(c: Context, id: u32) -> runes.js.NodeKind { c.a.component.js.node(id).kind }
+
+pub fn Context.text(c: Context, atom: u32) -> [u8] { c.a.component.js.text(atom) }
+
+/// The items of a list in the JavaScript tree.
+pub fn Context.items(c: Context, list: u32) -> Vec<u32> { c.a.component.js.list(list).to_vec() }
+
+pub fn Context.add(mut c: Context, node: runes.js.Node) -> u32 {
+  c.a.component.js.nodes.push(node)
+  (c.a.component.js.nodes.len() - 1).to_u32()
+}
+
+pub fn Context.make(mut c: Context, kind: runes.js.NodeKind, a: u32, b: u32) -> u32 {
+  c.add(runes.js.Node { kind, span: runes.js.Span.nowhere(), a, b })
+}
+
+pub fn Context.make_with(mut c: Context, kind: runes.js.NodeKind, op: runes.js.Op, a: u32, b: u32) -> u32 {
+  c.add(runes.js.Node { kind, op, span: runes.js.Span.nowhere(), a, b })
+}
+
+pub fn Context.list(mut c: Context, ids: [u32]) -> u32 {
+  if ids.is_empty() { return NONE }
+  let start = c.a.component.js.extra.len().to_u32()
+  c.a.component.js.extra.push(ids.len().to_u32())
+  for id in ids { c.a.component.js.extra.push(id) }
+  start
+}
+
+/// A node that is nothing but a list.
+pub fn Context.make_list(mut c: Context, kind: runes.js.NodeKind, ids: [u32]) -> u32 {
+  let a = c.list(ids)
+  c.make(kind, a, NONE)
+}
+
+pub fn Context.name(mut c: Context, atom: u32) -> u32 { c.make(.Identifier, atom, NONE) }
+
+pub fn Context.id(mut c: Context, name: [u8]) -> u32 {
+  let atom = c.a.intern(name)
+  c.name(atom)
+}
+
+pub fn Context.private_name(mut c: Context, atom: u32) -> u32 { c.make(.PrivateName, atom, NONE) }
+
+pub fn Context.string(mut c: Context, text: [u8]) -> u32 {
+  let atom = c.a.intern(text)
+  c.make(.String, atom, NONE)
+}
+
+/// The text of a name as a string.
+pub fn Context.string_of(mut c: Context, atom: u32) -> u32 { c.make(.String, atom, NONE) }
+
+pub fn Context.float(mut c: Context, value: f64) -> u32 {
+  c.a.component.js.numbers.push(value)
+  c.make(.Number, (c.a.component.js.numbers.len() - 1).to_u32(), NONE)
+}
+
+pub fn Context.number(mut c: Context, value: u32) -> u32 { c.float(value.to_f64()) }
+
+pub fn Context.minus_one(mut c: Context) -> u32 { c.float(-1.0) }
+
+pub fn Context.boolean(mut c: Context, value: bool) -> u32 {
+  let flags: u16 = if value { runes.js.FLAG_TRUE } else { 0 }
+  c.add(runes.js.Node { kind: .Boolean, flags, span: runes.js.Span.nowhere() })
+}
+
+/// `true`, or nothing.
+pub fn Context.true_if(mut c: Context, value: bool) -> u32 { if value { c.boolean(true) } else { NONE } }
+
+pub fn Context.null(mut c: Context) -> u32 { c.make(.Null, NONE, NONE) }
+
+pub fn Context.this(mut c: Context) -> u32 { c.make(.This, NONE, NONE) }
+
+pub fn Context.empty(mut c: Context) -> u32 { c.make(.Empty, NONE, NONE) }
+
+pub fn Context.void0(mut c: Context) -> u32 { c.unary(.Void, c.number(0)) }
+
+pub fn Context.unary(mut c: Context, op: runes.js.Op, argument: u32) -> u32 { c.make_with(.Unary, op, argument, NONE) }
+
+pub fn Context.binary(mut c: Context, op: runes.js.Op, left: u32, right: u32) -> u32 { c.make_with(.Binary, op, left, right) }
+
+pub fn Context.logical(mut c: Context, op: runes.js.Op, left: u32, right: u32) -> u32 { c.make_with(.Logical, op, left, right) }
+
+/// `op` is `None` for a plain `=`.
+pub fn Context.assign(mut c: Context, op: runes.js.Op, left: u32, right: u32) -> u32 { c.make_with(.Assign, op, left, right) }
+
+pub fn Context.conditional(mut c: Context, test_: u32, yes: u32, no: u32) -> u32 {
+  c.add(runes.js.Node { kind: .Conditional, span: runes.js.Span.nowhere(), a: test_, b: yes, c: no })
+}
+
+pub fn Context.await_(mut c: Context, argument: u32) -> u32 { c.make(.Await, argument, NONE) }
+
+pub fn Context.spread(mut c: Context, argument: u32) -> u32 { c.make(.Spread, argument, NONE) }
+
+pub fn Context.rest(mut c: Context, argument: u32) -> u32 { c.make(.Rest, argument, NONE) }
+
+pub fn Context.array(mut c: Context, items: [u32]) -> u32 { c.make_list(.Array, items) }
+
+pub fn Context.object(mut c: Context, properties: [u32]) -> u32 { c.make_list(.Object, properties) }
+
+pub fn Context.sequence(mut c: Context, expressions: [u32]) -> u32 { c.make_list(.Sequence, expressions) }
+
+pub fn Context.block(mut c: Context, statements: [u32]) -> u32 { c.make_list(.Block, statements) }
+
+/// A call. Missing arguments become `void 0`, except at the end, where they are left out.
+pub fn Context.call(mut c: Context, name: [u8], arguments: [u32]) -> u32 { c.call_of(c.id(name), arguments) }
+
+pub fn Context.call_of(mut c: Context, callee: u32, arguments: [u32]) -> u32 {
+  let count = arguments.len()
+  while count > 0 && arguments[count - 1] == NONE { count -= 1 }
+  let given: Vec<u32> = []
+  for i in 0..count { given.push(if arguments[i] == NONE { c.void0() } else { arguments[i] }) }
+  let list = c.list(given)
+  c.make(.Call, callee, list)
+}
+
+/// `callee?.(…)`
+pub fn Context.maybe_call(mut c: Context, callee: u32, arguments: [u32]) -> u32 {
+  let call = c.call_of(callee, arguments)
+  c.a.component.js.nodes[call.to_u64()].flags = runes.js.FLAG_OPTIONAL
+  c.make(.Chain, call, NONE)
+}
+
+pub fn Context.new_(mut c: Context, name: [u8], arguments: [u32]) -> u32 {
+  let callee = c.id(name)
+  let list = c.list(arguments)
+  c.make(.New, callee, list)
+}
+
+/// `object.name`
+pub fn Context.member(mut c: Context, object: u32, name: [u8]) -> u32 {
+  let property = c.id(name)
+  c.make(.Member, object, property)
+}
+
+/// `object.property`, where `property` is an identifier or a private name.
+pub fn Context.member_of(mut c: Context, object: u32, property: u32) -> u32 { c.make(.Member, object, property) }
+
+/// `object[property]`
+pub fn Context.index(mut c: Context, object: u32, property: u32) -> u32 { c.make(.Index, object, property) }
+
+/// An arrow function. `async () => await x()` becomes `() => x()`, but not if `x` waits itself.
+pub fn Context.arrow(mut c: Context, parameters: [u32], body: u32, is_async: bool) -> u32 {
+  let node = c.js(body)
+  if is_async && node.kind == .Await && !c.has_await(node.a) { return c.arrow(parameters, node.a, false) }
+  let flags: u16 = if is_async { runes.js.FLAG_ASYNC } else { 0 }
+  if node.kind != .Block { flags |= runes.js.FLAG_EXPRESSION }
+  let b = c.list(parameters)
+  c.add(runes.js.Node { kind: .Arrow, flags, span: runes.js.Span.nowhere(), b, c: body })
+}
+
+/// `() => expression`, or `f` for `() => f()`.
+pub fn Context.thunk(mut c: Context, expression: u32) -> u32 { c.unthunk(c.arrow([], expression, false)) }
+
+pub fn Context.async_thunk(mut c: Context, expression: u32) -> u32 { c.unthunk(c.arrow([], expression, true)) }
+
+/// `f` for `(a) => f(a)`
+pub fn Context.unthunk(c: Context, arrow: u32) -> u32 {
+  let node = c.js(arrow)
+  if node.has(runes.js.FLAG_ASYNC) || c.kind(node.c) != .Call { return arrow }
+  let call = c.js(node.c)
+  if c.kind(call.a) != .Identifier { return arrow }
+  let parameters = c.a.component.js.list(node.b)
+  let arguments = c.a.component.js.list(call.b)
+  if parameters.len() != arguments.len() { return arrow }
+  for i in 0..parameters.len() {
+    let x = c.js(parameters[i])
+    let y = c.js(arguments[i])
+    if x.kind != .Identifier || y.kind != .Identifier || x.a != y.a { return arrow }
+  }
+  call.a
+}
+
+pub fn Context.function(mut c: Context, name: u32, parameters: [u32], body: u32) -> u32 {
+  let b = c.list(parameters)
+  c.add(runes.js.Node { kind: .FunctionExpression, span: runes.js.Span.nowhere(), a: name, b, c: body })
+}
+
+pub fn Context.function_declaration(mut c: Context, name: u32, parameters: [u32], body: u32) -> u32 {
+  let b = c.list(parameters)
+  c.add(runes.js.Node { kind: .FunctionDeclaration, span: runes.js.Span.nowhere(), a: name, b, c: body })
+}
+
+pub fn Context.stmt(mut c: Context, expression: u32) -> u32 { c.make(.ExpressionStatement, expression, NONE) }
+
+pub fn Context.return_(mut c: Context, expression: u32) -> u32 { c.make(.Return, expression, NONE) }
+
+pub fn Context.if_(mut c: Context, condition: u32, yes: u32, no: u32) -> u32 {
+  c.add(runes.js.Node { kind: .If, span: runes.js.Span.nowhere(), a: condition, b: yes, c: no })
+}
+
+pub fn Context.declarator(mut c: Context, pattern: u32, init: u32) -> u32 { c.make(.Declarator, pattern, init) }
+
+pub fn Context.declaration(mut c: Context, kind: runes.js.Op, declarators: [u32]) -> u32 {
+  let a = c.list(declarators)
+  c.make_with(.VariableDeclaration, kind, a, NONE)
+}
+
+pub fn Context.let_(mut c: Context, pattern: u32, init: u32) -> u32 { c.declaration(.Let, [c.declarator(pattern, init)]) }
+
+pub fn Context.const_(mut c: Context, pattern: u32, init: u32) -> u32 { c.declaration(.Const, [c.declarator(pattern, init)]) }
+
+pub fn Context.var_(mut c: Context, pattern: u32, init: u32) -> u32 { c.declaration(.Var, [c.declarator(pattern, init)]) }
+
+/// A name if it can be one, and a string otherwise.
+pub fn Context.key(mut c: Context, atom: u32) -> u32 { if is_identifier(c.text(atom)) { c.name(atom) } else { c.string_of(atom) } }
+
+/// `name: value`
+pub fn Context.init(mut c: Context, name: [u8], value: u32) -> u32 {
+  let atom = c.a.intern(name)
+  c.init_of(atom, value)
+}
+
+pub fn Context.init_of(mut c: Context, name: u32, value: u32) -> u32 { c.property(.Init, c.key(name), value, false) }
+
+pub fn Context.property(mut c: Context, op: runes.js.Op, key: u32, value: u32, computed: bool) -> u32 {
+  let flags: u16 = if computed { runes.js.FLAG_COMPUTED } else { 0 }
+  c.add(runes.js.Node { kind: .Property, op, flags, span: runes.js.Span.nowhere(), a: key, b: value })
+}
+
+/// `get name() { … }`
+pub fn Context.get(mut c: Context, name: u32, body: [u32]) -> u32 {
+  let block = c.block(body)
+  c.property(.Get, c.key(name), c.function(NONE, [], block), false)
+}
+
+/// `set name($$value) { … }`
+pub fn Context.set(mut c: Context, name: u32, body: [u32]) -> u32 {
+  let block = c.block(body)
+  c.property(.Set, c.key(name), c.function(NONE, [c.id("$$$$value")], block), false)
+}
+
+pub fn Context.method(mut c: Context, op: runes.js.Op, key: u32, parameters: [u32], body: [u32], computed: bool) -> u32 {
+  let block = c.block(body)
+  let value = c.function(NONE, parameters, block)
+  let flags: u16 = if computed { runes.js.FLAG_COMPUTED } else { 0 }
+  c.add(runes.js.Node { kind: .Method, op, flags, span: runes.js.Span.nowhere(), a: key, b: value })
+}
+
+pub fn Context.field(mut c: Context, key: u32, value: u32) -> u32 { c.make(.Field, key, value) }
+
+/// Part of a template literal.
+pub fn Context.quasi(mut c: Context, cooked: [u8]) -> u32 {
+  let raw = c.a.intern(escape_template(cooked))
+  let text = c.a.intern(cooked)
+  c.make(.TemplateElement, text, raw)
+}
+
+pub fn Context.template(mut c: Context, quasis: [u32], expressions: [u32]) -> u32 {
+  let a = c.list(quasis)
+  let b = c.list(expressions)
+  c.make(.Template, a, b)
+}
+
+/// `import * as name from 'source'`
+pub fn Context.import_all(mut c: Context, name: [u8], source: [u8]) -> u32 {
+  let a = c.list([c.make(.ImportNamespace, c.id(name), NONE)])
+  c.make(.Import, a, c.string(source))
+}
+
+/// `import 'source'`
+pub fn Context.import_(mut c: Context, source: [u8]) -> u32 { c.make(.Import, NONE, c.string(source)) }
+
+/// The text of a template literal, without its backticks.
+pub fn escape_template(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for i in 0..text.len() {
+    let c = text[i]
+    if c == '`' || c == '\\' || c == '$' && i + 1 < text.len() && text[i + 1] == '{' { out.push('\\') }
+    out.push(c)
+  }
+  out
+}
+
+/// `/^[a-zA-Z_$][a-zA-Z_$0-9]*$/`
+pub fn is_identifier(name: [u8]) -> bool {
+  if name.is_empty() || std.text.is_ascii_digit(name[0]) { return false }
+  for i in 0..name.len() { if !is_name_byte(name[i]) { return false } }
+  true
+}
+
+priv fn is_name_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '$' }
+
+/// A copy of a node, to change without changing the original.
+pub fn Context.duplicate(mut c: Context, id: u32) -> u32 {
+  let node = c.js(id)
+  c.add(node)
+}
+
+pub fn Context.with_a(mut c: Context, id: u32, a: u32) -> u32 {
+  let node = c.js(id)
+  node.a = a
+  c.add(node)
+}
+
+pub fn Context.with_b(mut c: Context, id: u32, b: u32) -> u32 {
+  let node = c.js(id)
+  node.b = b
+  c.add(node)
+}

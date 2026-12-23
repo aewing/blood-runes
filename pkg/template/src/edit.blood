@@ -67,3 +67,23 @@ pub fn Component.add_empty_attribute(mut c: Component, element: u32, name: str) 
   let attribute = c.add_attribute(element, name, .Parts(text))
   c.nodes[text.to_u64()].parent = attribute
 }
+
+/// Changes the text of a `Text` node.
+pub fn Component.set_text(mut c: Component, id: u32, raw: [u8], data: [u8]) {
+  let raw_span = c.keep_text(raw)
+  let decoded = c.keep_text(data)
+  c.nodes[id.to_u64()].data = .Text(Text { decoded: .Some(decoded), raw: .Some(raw_span) })
+}
+
+/// Adds to `text` and returns where.
+pub fn Component.keep_text(mut c: Component, text: [u8]) -> runes.js.Span {
+  let start = c.text.len().to_u32()
+  c.text.push_bytes(text)
+  runes.js.Span { start, end: c.text.len().to_u32() }
+}
+
+/// Adds a comment without text, as a place for something to go.
+pub fn Component.add_comment(mut c: Component) -> u32 {
+  c.nodes.push(Node { start: runes.js.NOWHERE, end: runes.js.NOWHERE, data: .Comment(runes.js.Span { start: 0, end: 0 }) })
+  (c.nodes.len() - 1).to_u32()
+}

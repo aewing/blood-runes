@@ -1,0 +1,681 @@
+namespace runes.transform
+
+// JavaScript in the scripts and in the template, for the browser.
+
+pub fn Context.visit_on_client(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  match node.kind {
+    .Identifier => c.client_identifier(id, s)
+    .Member => c.client_member(id, s)
+    .Assign => c.client_assignment(id, s)
+    .Update => c.client_update(id, s)
+    .VariableDeclaration => c.client_declaration(id, s)
+    .ClassBody => c.client_class(id, s)
+    .Call => c.client_call(id, s)
+    .Block => c.client_block(id, s)
+    .StaticBlock => {
+      c.add_state_transforms(s)
+      c.visit_children(id, s)
+    }
+    .ExpressionStatement => if c.a.rune(s.scope, node.a) == .InspectTrace { c.empty() } else { c.visit_children(id, s) }
+    .ExportNamed if s.is_instance => if node.a == NONE { c.empty() } else { c.visit(node.a, s) }
+    .FunctionDeclaration | .FunctionExpression | .Arrow => {
+      let inner = s
+      let parent = c.ancestor_js(1)
+      inner.in_constructor = node.kind == .FunctionExpression && parent.kind == .Method && parent.op == .Constructor
+      inner.in_async = node.has(runes.js.FLAG_ASYNC)
+      c.visit_children(id, inner)
+    }
+    .Binary if c.dev() => c.client_comparison(id, s)
+    .Await => c.client_await(id, s)
+    .ForOf => c.client_for_of(id, s)
+    _ => c.visit_children(id, s)
+  }
+}
+
+/// Sets how the variables of a script are read, and visits it. For the instance script it returns
+/// the statements, and for a module the program.
+pub fn Context.client_program(mut c: Context, program: u32, s: State) -> Vec<u32> {
+  for (name, binding) in c.a.scopes.scopes[s.scope.to_u64()].declarations.entries() {
+    let i = binding.to_u64()
+    match c.a.scopes.bindings[i].kind {
+      .StoreSub => c.set_transform(s.transform, name, .Store { binding })
+      .Prop | .BindableProp => {
+        let alias = c.a.scopes.bindings[i].alias
+        c.set_transform(s.transform, name, if c.is_prop_source(binding) { .PropSource } else { .PropMember { name: alias } })
+      }
+      _ => {}
+    }
+  }
+  c.add_state_transforms(s)
+  if s.is_instance { return c.instance_body(s) }
+  if program == NONE { return [] }
+  let list = c.js(program).a
+  c.path.push(.Js(program))
+  let out = c.visit_list(list, s)
+  let _ = c.path.try_pop()
+  c.items(out)
+}
+
+pub fn Context.client_identifier(mut c: Context, id: u32, s: State) -> u32 {
+  let parent = c.parent_js()
+  if !c.a.component.js.is_reference(id, parent) { return id }
+  if c.text(c.js(id).a).eq("$$$$props") { return c.id("$$$$sanitized_props") }
+  // Members of a rest prop come straight from the props.
+  let binding = c.binding(s.scope, c.js(id).a)
+  if binding != NONE && c.binding_kind(binding) == .RestProp && c.a.scopes.bindings[binding.to_u64()].node != id {
+    let outer = c.js(parent)
+    if outer.kind == .Member && !(c.ancestor_js(2).kind is .Assign | .Update) {
+      let name = c.js(outer.b).a
+      let excluded = c.a.scopes.bindings[binding.to_u64()].excluded.clone() ?? []
+      if !excluded.contains(name) { return c.id("$$$$props") }
+    }
+  }
+  c.getter(id, s)
+}
+
+pub fn Context.client_member(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if s.class != NONE && c.kind(node.b) == .PrivateName && c.a.classes[s.class.to_u64()].private.lookup(c.js(node.b).a) is .Some(field) {
+    let member = c.visit_receiver(id, s)
+    // The value can be read without a function while the object is being made.
+    if s.in_constructor && field.rune.is_state() { return c.member(member, "v") }
+    if field.getter is .Some(getter) && c.is_optional_chain(member) { return c.with_b(member, c.name(getter)) }
+    return c.get_value(member)
+  }
+  c.visit_children(id, s)
+}
+
+pub fn Context.client_comparison(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if !(node.op is .StrictEqual | .StrictNotEqual | .Equal | .NotEqual) { return c.visit_children(id, s) }
+  let a = c.visit(node.a, s)
+  let b = c.visit(node.b, s)
+  let name = if node.op is .StrictEqual | .StrictNotEqual { "$$.strict_equals" } else { "$$.equals" }
+  c.call(name, [a, b, if node.op is .StrictNotEqual | .NotEqual { c.boolean(false) } else { NONE }])
+}
+
+pub fn Context.client_await(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let argument = c.visit(node.a, s)
+  // Expressions of the template and `$derived` keep track by themselves.
+  if c.dev() && s.in_async && !c.is_ignored(.Js(id), "await_reactivity_loss") {
+    return c.call_of(c.with_a(id, c.call("$$.track_reactivity_loss", [argument])), [])
+  }
+  if argument == node.a { id } else { c.with_a(id, argument) }
+}
+
+pub fn Context.client_for_of(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let tracks = c.dev() && node.has(runes.js.FLAG_AWAIT) && s.in_async && c.a.options.experimental_async
+  if !tracks || c.is_ignored(.Js(id), "await_reactivity_loss") { return c.visit_for_of(id, s) }
+  let left = c.visit(node.a, s)
+  let right = c.visit(node.b, s)
+  let body = c.visit(node.c, s)
+  c.for_await(left, c.call("$$.for_await_track_reactivity_loss", [right]), body)
+}
+
+pub fn Context.client_block(mut c: Context, id: u32, s: State) -> u32 {
+  c.add_state_transforms(s)
+  let traced = c.a.traced.lookup(s.scope) ?? return c.visit_children(id, s)
+  let function = c.ancestor_js(1)
+  let label = if traced != NONE { traced } else {
+    let text = c.function_label()
+    text.push_bytes(" (")
+    text.push_bytes(c.place(function.span.start))
+    text.push(')')
+    c.string(text)
+  }
+  let what = c.thunk(label)
+  let statements: Vec<u32> = []
+  for statement in c.items(c.js(id).a) { statements.push(c.visit(statement, s)) }
+  let is_async = function.has(runes.js.FLAG_ASYNC)
+  let body = c.block(statements)
+  let call = c.call("$$.trace", [what, if is_async { c.async_thunk(body) } else { c.thunk(body) }])
+  c.block([c.return_(if is_async { c.await_(call) } else { call })])
+}
+
+/// What `$inspect.trace` calls the function around the current block.
+pub fn Context.function_label(c: Context) -> Vec<u8> {
+  let function = c.ancestor_js(1)
+  if function.kind != .Arrow && function.a != NONE { return c.text(c.name_of(function.a)).to_vec() }
+  let parent = c.ancestor_js(2)
+  match parent.kind {
+    .Call => {
+      let out = c.a.component.js.slice(c.js(parent.a).span).to_vec()
+      out.push_bytes("(...)")
+      return out
+    }
+    .Property if !parent.has(runes.js.FLAG_COMPUTED) && c.kind(parent.a) == .Identifier => return c.text(c.name_of(parent.a)).to_vec()
+    .Declarator if c.kind(parent.a) == .Identifier => return c.text(c.name_of(parent.a)).to_vec()
+    _ => {}
+  }
+  b"trace".to_vec()
+}
+
+// Assignments
+
+pub fn Context.client_assignment(mut c: Context, id: u32, s: State) -> u32 {
+  let out = c.visit_assignment(id, s)
+  if out == NONE { out = c.visit_children(id, s) }
+  c.validate_mutation(id, out, s)
+}
+
+/// Whether an operator can store its right side as it is, and not just a number or string made of it.
+priv fn keeps_value(op: runes.js.Op) -> bool { op == .None || is_logical(op) }
+
+pub fn Context.build_assignment(mut c: Context, op: runes.js.Op, left: u32, right: u32, s: State) -> u32 {
+  if c.a.options.server { return c.server_build_assignment(op, left, right, s) }
+  let target = c.js(left)
+  if target.kind is .Member | .Index && c.state_field(s.class, left) is .Some(field) {
+    // The declaration of state in the constructor.
+    if c.kind(field.node) == .Assign && c.js(field.node).a == left {
+      let label = b".".to_vec()
+      label.push_bytes(c.key_name(target.b))
+      let value = c.class_field(label, field, s)
+      return c.assign_state_field(left, field, value, s)
+    }
+    if c.kind(target.b) == .PrivateName { return c.assign_private(op, left, right, s, field.proxy) }
+  }
+  let object = c.a.component.js.object(left)
+  if object == NONE { return NONE }
+  let name = c.name_of(object)
+  let binding = c.binding(s.scope, name)
+  if binding == NONE { return NONE }
+  if c.transform_of(s.transform, name) is .Some(entry) {
+    if object == left && entry.transform is .State { .. } | .Store { .. } | .PropSource {
+      return c.reassign(entry.transform, binding, op, left, right, s)
+    }
+    if c.can_change(entry.transform) {
+      let a = c.visit(left, s)
+      let mutation = c.assign(op, a, c.visit(right, s))
+      return c.change_variable(entry.transform, object, mutation, s) ?? NONE
+    }
+  }
+  c.track_assignment(op, left, right, s)
+}
+
+pub fn Context.can_change(c: Context, transform: Transform) -> bool {
+  transform is .State { .. } | .Store { .. } | .PropSource | .EachItem { .. } | .EachPath { .. }
+}
+
+/// `x = value`, where setting `x` is a call.
+pub fn Context.reassign(mut c: Context, transform: Transform, binding: u32, op: runes.js.Op, left: u32, right: u32, s: State) -> u32 {
+  let value = c.visit(c.assigned_value(op, left, right), s)
+  let proxy = false
+  let deep = match c.binding_kind(binding) {
+    .Prop | .BindableProp | .RawState | .StoreSub => false
+    .Derived => c.a.scopes.bindings[binding.to_u64()].deep
+    _ => true
+  }
+  if deep && c.a.should_proxy(s.scope, right) && keeps_value(op) {
+    let element = c.element_at(2)
+    if c.directive_at(1) is .Some(directive) && directive.kind == .Bind && element is .Some(e) && e.kind == .Regular {
+      // Only groups of checkboxes and selects with several options make new arrays. The element says
+      // what it is, because that can come from spread attributes.
+      let several = if c.slice(directive.name).eq("group") {
+        c.binary(.StrictEqual, c.member(s.node, "type"), c.string("checkbox"))
+      } else if c.slice(directive.name).eq("value") && c.slice(e.name).eq("select") {
+        c.member(s.node, "multiple")
+      } else {
+        NONE
+      }
+      if several != NONE {
+        let entry = Entry { transform, plain: false }
+        value = c.conditional(several, c.call("$$.proxy_selection", [c.read(entry, left), value]), value)
+      }
+    } else {
+      proxy = true
+    }
+  }
+  c.set_variable(transform, left, value, proxy) ?? NONE
+}
+
+pub fn Context.element_at(c: Context, steps: u64) -> Option<runes.template.Element> {
+  if c.ancestor(steps) is .Template(id) && c.data(id) is .Element(element) { .Some(element) } else { .None }
+}
+
+pub fn Context.directive_at(c: Context, steps: u64) -> Option<runes.template.Directive> {
+  if c.ancestor(steps) is .Template(id) && c.data(id) is .Directive(directive) { .Some(directive) } else { .None }
+}
+
+/// In development, `(object.items ??= []).push(value)` can lose the value when the array becomes a
+/// proxy. `$.assign` warns about that.
+pub fn Context.track_assignment(mut c: Context, op: runes.js.Op, left: u32, right: u32, s: State) -> u32 {
+  let target = c.js(left)
+  if !c.dev() || !(target.kind is .Member | .Index) || !keeps_value(op) { return NONE }
+  let parent = c.ancestor_js(1).kind
+  if parent == .ExpressionStatement || c.a.evaluate(s.scope, right).is_primitive { return NONE }
+  if c.is_tracked_elsewhere(parent) { return NONE }
+  let property = if target.kind == .Index { target.b } else { c.string_of(c.name_of(target.b)) }
+  let is_lazy = op != .None
+  let waits = is_lazy && c.is_async(right)
+  let place = c.place(target.span.start)
+  let call = c.call(if waits { "$$.assign_async" } else { "$$.assign" }, [
+    target.a, property, c.string(assignment_text(op)), if is_lazy { c.arrow([], right, waits) } else { right }, c.string(place),
+  ])
+  c.visit(if waits { c.await_(call) } else { call }, s)
+}
+
+priv fn assignment_text(op: runes.js.Op) -> str {
+  match op {
+    .And => "&&="
+    .Or => "||="
+    .Coalesce => "??="
+    _ => "="
+  }
+}
+
+/// Whether an assignment is the result of an event handler or of a binding, where it does not matter.
+pub fn Context.is_tracked_elsewhere(c: Context, parent: runes.js.NodeKind) -> bool {
+  let is_arrow = parent == .Arrow
+  if is_arrow && c.element_at(2) is .Some(element) && element.kind is .Regular | .SvelteElement {
+    let function = c.parent_js()
+    for id in c.a.component.siblings(element.attributes) {
+      let .Attribute(attribute) = c.data(id) else { continue }
+      if c.is_event(attribute) && c.attribute_expression(attribute) == function { return true }
+    }
+  }
+  if c.is_binding(1) || c.is_component(1) { return true }
+  if !is_arrow { return false }
+  if c.is_binding(2) { return true }
+  if c.element_at(2) is .Some(element) && element.kind == .Component && c.ancestor(3) is .Template(id) && c.data(id) is .Fragment(_) { return true }
+  c.ancestor_js(2).kind == .Sequence && (c.is_binding(3) || c.is_component(3))
+}
+
+pub fn Context.is_binding(c: Context, steps: u64) -> bool { c.directive_at(steps) is .Some(directive) && directive.kind == .Bind }
+
+pub fn Context.is_component(c: Context, steps: u64) -> bool {
+  c.element_at(steps) is .Some(element) && element.kind is .Component | .SvelteComponent
+}
+
+pub fn Context.client_update(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let argument = c.js(node.a)
+  if s.class != NONE && argument.kind == .Member && c.kind(argument.b) == .PrivateName
+    && c.a.classes[s.class.to_u64()].private.contains(c.js(argument.b).a) {
+    let field = c.visit_receiver(node.a, s)
+    let step = if node.op == .Decrement { c.minus_one() } else { NONE }
+    return c.call(if node.has(runes.js.FLAG_PREFIX) { "$$.update_pre" } else { "$$.update" }, [field, step])
+  }
+  let left = c.a.component.js.object(node.a)
+  let entry: Option<Entry> = if left == NONE { .None } else { c.transform_of(s.transform, c.name_of(left)) }
+  if entry is .Some(found) && left == node.a && c.update_variable(found.transform, id, s) is .Some(out) { return out }
+  let out = c.visit_children(id, s)
+  if entry is .Some(found) && c.change_variable(found.transform, left, out, s) is .Some(changed) { out = changed }
+  c.validate_mutation(id, out, s)
+}
+
+/// In development, checks that a component may change what it was given.
+pub fn Context.validate_mutation(mut c: Context, id: u32, expression: u32, s: State) -> u32 {
+  let left = c.js(id).a
+  if !c.dev() || !(c.kind(left) is .Member | .Index) || c.is_ignored(.Js(id), "ownership_invalid_mutation") { return expression }
+  let object = c.a.component.js.object(left)
+  if object == NONE { return expression }
+  let name = c.name_of(object)
+  let binding = c.binding(s.scope, name)
+  if binding == NONE || !(c.binding_kind(binding) is .Prop | .BindableProp) { return expression }
+  c.validates_mutations = true
+  let path: Vec<u32> = []
+  while c.kind(left) is .Member | .Index {
+    let node = c.js(left)
+    let property = c.js(node.b)
+    if is_literal(property.kind) { path.push(node.b) } else if property.kind != .Identifier { return expression } else if node.kind == .Member {
+      path.push(c.string_of(property.a))
+    } else {
+      path.push(if c.transform_of(s.transform, property.a) is .Some(entry) { c.read(entry, node.b) } else { node.b })
+    }
+    left = node.a
+  }
+  // The name that the prop has outside.
+  path.push(c.string_of(c.a.scopes.bindings[binding.to_u64()].alias ?? name))
+  path.reverse()
+  let (line, column) = c.locate(c.js(left).span.start)
+  c.call("$$$$ownership_validator.mutation", [c.array(path), expression, c.number(line), c.number(column)])
+}
+
+// Declarations
+
+pub fn Context.client_declaration(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let out: Vec<u32> = []
+  for declarator in c.items(node.a) {
+    let d = c.js(declarator)
+    let rune = c.a.rune(s.scope, d.b)
+    if rune == .PropsId { continue }
+    if rune == .Props { c.client_props(d.a, mut out, s) } else if rune.is_state() { c.client_state(rune, d, mut out, s) } else if rune.is_derived() {
+      c.client_derived(rune, d, mut out, s)
+    } else {
+      out.push(c.visit(declarator, s))
+    }
+  }
+  if out.is_empty() { return c.empty() }
+  c.with_a(id, c.list(out))
+}
+
+/// `let { a, b = 1, ...rest } = $props()`
+pub fn Context.client_props(mut c: Context, pattern: u32, mut out: Vec<u32>, s: State) {
+  let seen: Vec<u32> = [c.string("$$$$slots"), c.string("$$$$events"), c.string("$$$$legacy")]
+  if c.a.custom_element { seen.push(c.string("$$$$host")) }
+  let node = c.js(pattern)
+  if node.kind == .Identifier { return out.push(c.rest_props(pattern, seen)) }
+  for id in c.items(node.a) {
+    let property = c.js(id)
+    if property.kind != .Property {
+      out.push(c.rest_props(property.a, seen))
+      continue
+    }
+    let key = c.js(property.a)
+    let name = if key.kind == .Number { c.float(c.a.component.js.numbers[key.a.to_u64()]) } else { c.string(c.key_name(property.a)) }
+    seen.push(name)
+    let target = if c.kind(property.b) == .AssignPattern { c.js(property.b).a } else { property.b }
+    let binding = c.binding(s.scope, c.name_of(target))
+    let initial = NONE
+    if c.a.scopes.bindings[binding.to_u64()].initial is .Js(value) { initial = c.visit(value, s) }
+    // Only a component that uses proxies has to pay for them, so they are not made at run time.
+    if initial != NONE && c.binding_kind(binding) == .BindableProp && c.a.should_proxy(s.scope, initial) {
+      initial = c.call("$$.proxy", [initial])
+      if c.dev() { initial = c.call("$$.tag_proxy", [initial, c.string_of(c.name_of(target))]) }
+    }
+    if c.is_prop_source(binding) { out.push(c.declarator(target, c.prop_source(binding, name, initial))) }
+  }
+}
+
+pub fn Context.rest_props(mut c: Context, name: u32, seen: [u32]) -> u32 {
+  let excluded = c.name(c.a.unique("rest_excludes"))
+  c.hoisted.push(c.var_(excluded, c.new_("Set", [c.array(seen)])))
+  let label = if c.dev() { c.string_of(c.name_of(name)) } else { NONE }
+  c.declarator(name, c.call("$$.rest_props", [c.id("$$$$props"), excluded, label]))
+}
+
+priv const PROP_IS_IMMUTABLE: u32 = 1
+priv const PROP_IS_RUNES: u32 = 2
+priv const PROP_IS_UPDATED: u32 = 4
+priv const PROP_IS_BINDABLE: u32 = 8
+priv const PROP_IS_LAZY: u32 = 16
+
+/// `$.prop($$props, 'name', flags, fallback)`
+pub fn Context.prop_source(mut c: Context, binding: u32, name: u32, initial: u32) -> u32 {
+  let flags = PROP_IS_IMMUTABLE | PROP_IS_RUNES
+  if c.binding_kind(binding) == .BindableProp { flags |= PROP_IS_BINDABLE }
+  if c.accessors() || c.a.scopes.bindings[binding.to_u64()].updated() { flags |= PROP_IS_UPDATED }
+  let argument = initial
+  if initial != NONE && !c.is_simple(initial) {
+    let node = c.js(initial)
+    argument = if node.kind == .Call && c.kind(node.a) == .Identifier && c.items(node.b).is_empty() { node.a } else { c.thunk(initial) }
+    flags |= PROP_IS_LAZY
+  }
+  c.call("$$.prop", [c.id("$$$$props"), name, c.number(flags), argument])
+}
+
+/// The first argument of a call, or `NONE`.
+pub fn Context.first_argument(c: Context, call: u32) -> u32 {
+  let arguments = c.items(c.js(call).b)
+  if arguments.is_empty() { NONE } else { arguments[0] }
+}
+
+/// `$.get` and the like with the position of the call that they come from.
+pub fn Context.id_from(mut c: Context, name: [u8], source: u32) -> u32 {
+  let id = c.id(name)
+  c.a.component.js.nodes[id.to_u64()].span = c.js(source).span
+  id
+}
+
+pub fn Context.client_state(mut c: Context, rune: runes.analyze.Rune, d: runes.js.Node, mut out: Vec<u32>, s: State) {
+  let value = c.first_argument(d.b)
+  if value == NONE { value = c.void0() }
+  let callee = c.js(d.b).a
+  if c.kind(d.a) == .Identifier {
+    let expression = c.visit(value, s)
+    return out.push(c.declarator(d.a, c.make_state(rune, callee, d.a, expression, s)))
+  }
+  let temporary = c.name(c.a.generate(s.scope, "tmp"))
+  let paths = c.extract_paths_in_order(d.a, temporary, s.scope)
+  out.push(c.declarator(temporary, c.visit(value, s)))
+  for path in paths {
+    let part = c.visit(path.expression, s)
+    let binding = c.binding(s.scope, c.name_of(path.node))
+    if binding != NONE && c.binding_kind(binding) is .State | .RawState {
+      let declared = c.a.scopes.bindings[binding.to_u64()].node
+      part = c.make_state(rune, callee, declared, part, s)
+    }
+    out.push(c.declarator(path.node, part))
+  }
+}
+
+pub fn Context.make_state(mut c: Context, rune: runes.analyze.Rune, callee: u32, name: u32, value: u32, s: State) -> u32 {
+  let binding = c.binding(s.scope, c.name_of(name))
+  let is_source = c.is_state_source(binding)
+  let out = value
+  if rune != .StateRaw && c.a.should_proxy(s.scope, value) {
+    out = c.call("$$.proxy", [out])
+    if c.dev() && !is_source { out = c.call("$$.tag_proxy", [out, c.string_of(c.name_of(name))]) }
+  }
+  if is_source {
+    out = c.call_of(c.id_from("$$.state", callee), [out])
+    if c.dev() { out = c.call("$$.tag", [out, c.string_of(c.name_of(name))]) }
+  }
+  out
+}
+
+/// `$.async_derived(…)`, with what development needs to warn about waterfalls.
+pub fn Context.async_derived(mut c: Context, rune: u32, expression: u32, label: u32) -> u32 {
+  let place = NONE
+  if c.dev() && !c.is_ignored(.Js(rune), "await_waterfall") { place = c.string(c.place(c.js(rune).span.start)) }
+  c.await_(c.call("$$.async_derived", [c.async_arrow(expression, []), if c.dev() { label } else { NONE }, place]))
+}
+
+/// In development, gives a signal a name for messages.
+pub fn Context.tagged(mut c: Context, signal: u32, label: u32) -> u32 { if c.dev() { c.call("$$.tag", [signal, label]) } else { signal } }
+
+pub fn Context.client_derived(mut c: Context, rune: runes.analyze.Rune, d: runes.js.Node, mut out: Vec<u32>, s: State) {
+  let value = c.first_argument(d.b)
+  let is_async = c.a.async_deriveds.contains(d.b)
+  let inner = s
+  if rune != .DerivedBy { inner.in_async = false }
+  if c.kind(d.a) == .Identifier {
+    let label = c.string_of(c.name_of(d.a))
+    let expression = c.visit(value, inner)
+    if rune == .DerivedDeep && c.a.should_proxy(s.scope, value) { expression = c.call("$$.proxy", [expression]) }
+    if is_async { return out.push(c.declarator(d.a, c.async_derived(d.b, expression, label))) }
+    // `() => get()` stays, because `get` might not be there yet.
+    if rune != .DerivedBy { expression = c.arrow([], expression, false) }
+    return out.push(c.declarator(d.a, c.tagged(c.call("$$.derived", [expression]), label)))
+  }
+  let label = c.string(if c.kind(d.a) == .ArrayPattern { "[$$derived iterable]" } else { "[$$derived object]" })
+  let source = value
+  if rune == .DerivedBy || c.kind(value) != .Identifier {
+    let expression = c.visit(value, inner)
+    let id = c.name(c.a.generate(s.scope, "$$$$d"))
+    source = c.get_value(id)
+    out.push(c.declarator(id, if is_async { c.async_derived(d.b, expression, label) } else {
+      c.call("$$.derived", [if rune == .DerivedBy { expression } else { c.arrow([], expression, false) }])
+    }))
+  }
+  let parts = c.extract_paths(d.a, source)
+  for (id, array) in parts.inserts {
+    let name = c.a.generate(s.scope, "$$$$array")
+    c.a.component.js.nodes[id.to_u64()].a = name
+    c.set_transform(s.transform, name, .Get)
+    let expression = c.visit(c.thunk(array), s)
+    out.push(c.declarator(id, c.tagged(c.call("$$.derived", [expression]), label)))
+  }
+  for path in parts.paths {
+    let expression = c.visit(path.expression, s)
+    if rune == .DerivedDeep { expression = c.call("$$.proxy", [expression]) }
+    let call = c.call("$$.derived", [c.thunk(expression)])
+    out.push(c.declarator(path.node, c.tagged(call, c.string_of(c.name_of(path.node)))))
+  }
+}
+
+// Classes
+
+pub fn Context.accessor_pair(mut c: Context, get: u32, set: u32, field: runes.analyze.StateField, computed: bool, mut out: Vec<u32>) {
+  let member = c.member_of(c.this(), c.private_name(field.key))
+  out.push(c.method(.Get, get, [], [c.return_(c.get_value(member))], computed))
+  let value = c.id("value")
+  let write = c.call("$$.set", [member, c.id("value"), c.true_if(field.proxy)])
+  out.push(c.method(.Set, set, [value], [c.stmt(write)], computed))
+}
+
+pub fn Context.client_class(mut c: Context, id: u32, s: State) -> u32 {
+  let class = c.a.class_of.lookup(id) ?? return c.visit_children(id, s)
+  let i = class.to_u64()
+  let inner = s
+  inner.class = class
+  let body: Vec<u32> = []
+  for (_, field) in c.a.classes[i].private.entries() {
+    if field.getter is .Some(getter) {
+      let member = c.member_of(c.this(), c.private_name(field.key))
+      body.push(c.method(.Get, c.name(getter), [], [c.return_(c.get_value(member))], false))
+    }
+  }
+  for (name, field) in c.a.classes[i].public.entries() {
+    // Fields that the constructor declares need a private one.
+    if name is .Name(atom) && c.kind(field.node) == .Assign {
+      body.push(c.field(c.private_name(field.key), NONE))
+      let key = c.key(atom)
+      c.accessor_pair(key, key, field, false, mut body)
+    }
+  }
+  for member in c.items(c.js(id).a) {
+    let definition = c.js(member)
+    let field: Option<runes.analyze.StateField> = if definition.kind == .Field { c.state_field(class, member) } else { .None }
+    let .Some(found) = field else {
+      body.push(c.visit(member, inner))
+      continue
+    }
+    let is_private = c.kind(definition.a) == .PrivateName
+    if found.node != member {
+      if is_private { body.push(c.field(definition.a, NONE)) }
+      continue
+    }
+    let is_computed = definition.has(runes.js.FLAG_COMPUTED)
+    let label = b"[computed]".to_vec()
+    if !is_computed {
+      label = b".".to_vec()
+      label.push_bytes(c.key_name(definition.a))
+    }
+    let value = c.class_field(label, found, inner)
+    if is_private {
+      body.push(c.field(definition.a, value))
+      continue
+    }
+    let (get, set) = c.class_keys(definition, s)
+    body.push(c.field(c.private_name(found.key), value))
+    c.accessor_pair(get, set, found, is_computed, mut body)
+  }
+  c.with_a(id, c.list(body))
+}
+
+/// The keys of a getter and its setter. A computed key is evaluated once, and since the two come one
+/// after the other, all classes can share a variable for it.
+pub fn Context.class_keys(mut c: Context, field: runes.js.Node, s: State) -> (u32, u32) {
+  if !field.has(runes.js.FLAG_COMPUTED) || is_literal(c.kind(field.a)) && c.is_primitive(field.a) { return (field.a, field.a) }
+  if c.class_key == NONE {
+    c.class_key = c.name(c.a.unique("key"))
+    c.hoisted.push(c.var_(c.class_key, NONE))
+  }
+  let expression = c.visit(field.a, s)
+  let value = if c.is_primitive(expression) { expression } else { c.call("$$.to_property_key", [expression]) }
+  (c.assign(.None, c.class_key, value), c.class_key)
+}
+
+/// The value of a field with state.
+pub fn Context.class_field(mut c: Context, label: [u8], field: runes.analyze.StateField, s: State) -> u32 {
+  let argument = c.first_argument(field.value)
+  let is_state = field.rune.is_state()
+  let inner = s
+  if c.kind(field.node) == .Assign { inner.in_constructor = is_state }
+  if !is_state && field.rune != .DerivedBy { inner.in_async = false }
+  let value = NONE
+  if argument != NONE {
+    value = c.visit(argument, inner)
+    if field.proxy && c.a.should_proxy(inner.scope, argument) { value = c.call("$$.proxy", [value]) }
+  }
+  let call = if is_state { c.call_of(c.id_from("$$.state", c.js(field.value).a), [value]) } else {
+    c.call("$$.derived", [if field.rune == .DerivedBy { value } else { c.arrow([], value, false) }])
+  }
+  if !c.dev() { return call }
+  let text = b"[class]".to_vec()
+  for i in 0..c.path.len() {
+    let node = c.ancestor_js(i)
+    if node.kind is .ClassDeclaration | .ClassExpression {
+      if node.a != NONE { text = c.text(c.name_of(node.a)).to_vec() }
+      break
+    }
+  }
+  text.push_bytes(label)
+  c.call("$$.tag", [call, c.string(text)])
+}
+
+// Calls
+
+pub fn Context.visit_arguments(mut c: Context, call: u32, s: State) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for argument in c.items(c.js(call).b) { out.push(c.visit(argument, s)) }
+  out
+}
+
+pub fn Context.client_call(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let argument = c.first_argument(id)
+  let rune = c.a.rune(s.scope, id)
+  match rune {
+    .Host => return c.id("$$$$props.$$$$host")
+    .EffectTracking => return c.call("$$.effect_tracking", [])
+    .StateDeep => {
+      if argument == NONE { return c.void0() }
+      let value = c.visit(argument, s)
+      return if c.a.should_proxy(s.scope, value) { c.call("$$.proxy", [value]) } else { c.unwrap_call(id, value) }
+    }
+    .StateEager => return c.call("$$.eager", [c.thunk(c.visit(argument, s))])
+    .StateSnapshot => {
+      let value = c.visit(argument, s)
+      return c.call("$$.snapshot", [value, c.true_if(c.is_ignored(.Js(id), "state_snapshot_uncloneable"))])
+    }
+    .Effect | .EffectPre => {
+      let function = c.visit(argument, s)
+      return c.call_of(c.id_from(if rune == .Effect { "$$.user_effect" } else { "$$.user_pre_effect" }, node.a), [function])
+    }
+    .EffectRoot => return c.call("$$.effect_root", c.visit_arguments(id, s))
+    .EffectPending => return c.call("$$.eager", [c.thunk(c.call("$$.pending", []))])
+    .Inspect | .InspectWith => return c.client_inspect(rune, id, s)
+    _ => {}
+  }
+  if c.dev() && c.logs_state(node, s) {
+    let arguments: Vec<u32> = [c.string_of(c.name_of(c.js(node.a).b))]
+    arguments.append_copy(c.visit_arguments(id, s))
+    return c.call_of(node.a, [c.spread(c.call("$$.log_if_contains_state", arguments))])
+  }
+  c.visit_children(id, s)
+}
+
+/// Whether a call is `console.log` or the like with something that can have state in it.
+pub fn Context.logs_state(c: Context, node: runes.js.Node, s: State) -> bool {
+  let callee = c.js(node.a)
+  if callee.kind != .Member || !c.is_named(callee.a, "console") || c.binding(s.scope, c.name_of(callee.a)) != NONE { return false }
+  if c.kind(callee.b) != .Identifier { return false }
+  let name = std.text.from_utf8_lossy(c.text(c.name_of(callee.b)))
+  if !(name is "debug" | "dir" | "error" | "group" | "groupCollapsed" | "info" | "log" | "trace" | "warn") { return false }
+  c.items(node.b).any({ argument => c.kind(argument) == .Spread || c.a.evaluate(s.scope, argument).has_unknown })
+}
+
+/// The value of a call that goes away. It must stay a value, because `delete $state.deep(a.b)` does
+/// not delete `a.b`.
+pub fn Context.unwrap_call(mut c: Context, call: u32, value: u32) -> u32 {
+  let parent = c.ancestor_js(1)
+  let matters = parent.kind is .Call | .TaggedTemplate && parent.a == call || parent.kind == .Unary && parent.op == .Delete
+  if matters { c.sequence([c.number(0), value]) } else { value }
+}
+
+pub fn Context.client_inspect(mut c: Context, rune: runes.analyze.Rune, id: u32, s: State) -> u32 {
+  if !c.dev() { return c.empty() }
+  let call = if rune == .Inspect { id } else { c.js(c.js(id).a).a }
+  let arguments = c.visit_arguments(call, s)
+  let inspector = if rune == .Inspect { c.id("console.log") } else { c.visit(c.first_argument(id), s) }
+  // With a function here, the message seems to come from `$inspect` and not from Svelte.
+  let name = c.id("$$$$args")
+  let function = c.arrow([c.rest(name)], c.call_of(inspector, [c.spread(name)]), false)
+  c.call("$$.inspect", [c.thunk(c.array(arguments)), function, c.true_if(rune == .Inspect)])
+}

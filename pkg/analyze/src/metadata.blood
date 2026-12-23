@@ -19,6 +19,7 @@ pub struct Expression {
 }
 
 /// A field of a class that is made with a rune.
+@derive(Copy)
 pub struct StateField {
   /// The field, or the assignment in the constructor.
   pub node: u32

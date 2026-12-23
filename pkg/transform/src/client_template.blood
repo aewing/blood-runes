@@ -1,0 +1,317 @@
+namespace runes.transform
+
+// Fragments and their children, for the browser.
+
+/// Visits a node of the template. Most add statements to the lists in the state and return `NONE`.
+/// Fragments return a block and `on:` directives the call that listens.
+pub fn Context.visit_template(mut c: Context, id: u32, s: State) -> u32 {
+  c.path.push(.Template(id))
+  let inner = c.enter(.Template(id), s)
+  let out = NONE
+  match c.data(id) {
+    .Fragment(fragment) => out = c.client_fragment(id, c.a.component.siblings(fragment.first), inner)
+    .Comment(span) => c.push_comment(inner.template, c.slice(span).to_vec())
+    .ExpressionTag { expression } => c.client_inspection(id, expression, inner)
+    .HtmlTag { expression } => c.client_html(id, expression, inner)
+    .RenderTag { expression } => c.client_render(id, expression, inner)
+    .ConstTag { declaration } => c.client_constant(id, declaration, inner)
+    .DeclarationTag { declaration } => c.client_declaration_tag(id, declaration, inner)
+    .DebugTag { names } => c.client_debug(names, inner)
+    .IfBlock(block) => c.client_if(id, block, inner)
+    .EachBlock(block) => c.client_each(id, block, inner)
+    .AwaitBlock(block) => c.client_await_block(id, block, inner)
+    .KeyBlock { expression, fragment } => c.client_key(id, expression, fragment, inner)
+    .SnippetBlock(block) => c.client_snippet(id, block, inner)
+    .Element(element) => c.client_any_element(id, element, inner)
+    .Attribute(attribute) => if c.is_event(attribute) { c.client_event_attribute(id, attribute, inner) }
+    .SpreadAttribute { expression } => out = c.visit(expression, inner)
+    .AttachTag { expression } => c.client_attachment(id, expression, inner)
+    .Directive(directive) => out = c.client_directive(id, directive, inner)
+    _ => {}
+  }
+  let _ = c.path.try_pop()
+  out
+}
+
+pub fn Context.client_any_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  match element.kind {
+    .Regular => c.client_element(id, element, s)
+    .Component | .SvelteComponent | .SvelteSelf => c.collect(s.init, c.client_component_tag(id, element, s))
+    .SvelteElement => c.client_dynamic_element(id, element, s)
+    .SvelteBoundary => c.client_boundary(id, element, s)
+    .SvelteHead => {
+      let name = c.id_at("$$.head", element.name)
+      let file = c.string(runes.css.hash(std.bytes.of_str(c.file)))
+      let body = c.visit_template(element.fragment, s)
+      c.collect(s.init, c.stmt(c.call_of(name, [file, c.arrow([c.anchor()], body, false)])))
+    }
+    .SvelteWindow => c.client_special(element, "$$.window", s)
+    .SvelteDocument => c.client_special(element, "$$.document", s)
+    .SvelteBody => c.client_special(element, "$$.document.body", s)
+    .SvelteFragment => {
+      for item in c.a.component.siblings(element.attributes) {
+        if c.data(item) is .Directive(directive) && directive.kind == .Let { let _ = c.visit_template(item, s) }
+      }
+      let block = c.visit_template(element.fragment, s)
+      c.collect_all(s.init, c.items(c.js(block).a))
+    }
+    .Slot => c.client_slot(id, element, s)
+    .Title => c.client_title(element, s)
+    .SvelteOptions => {}
+  }
+}
+
+pub fn Context.collect_all(mut c: Context, list: u32, nodes: [u32]) { for node in nodes { c.collect(list, node) } }
+
+/// `$$anchor`
+pub fn Context.anchor(mut c: Context) -> u32 { c.id("$$$$anchor") }
+
+/// An identifier that stands for something in the source.
+pub fn Context.id_at(mut c: Context, name: [u8], span: runes.js.Span) -> u32 {
+  let id = c.id(name)
+  c.a.component.js.nodes[id.to_u64()].span = span
+  id
+}
+
+/// Visits some of the nodes of a fragment as if they were all it has.
+pub fn Context.visit_part(mut c: Context, fragment: u32, nodes: [u32], s: State) -> u32 {
+  c.path.push(.Template(fragment))
+  let out = c.client_fragment(fragment, nodes, s)
+  let _ = c.path.try_pop()
+  out
+}
+
+/// The block for a fragment, which looks like this:
+///
+/// ```js
+/// // at the top of the module
+/// const root = $.from_html(`...`);
+///
+/// const id = root();
+/// // statements that set it up, and an effect that updates it
+/// $.append($$anchor, id);
+/// ```
+pub fn Context.client_fragment(mut c: Context, fragment: u32, nodes: [u32], s: State) -> u32 {
+  let parent = match c.ancestor(1) {
+    .Template(id) => id
+    _ => fragment
+  }
+  let space = c.infer_space(s.space, parent, nodes)
+  let cleaned = c.clean_nodes(parent, fragment, nodes, space, s.preserve_whitespace, s)
+  if cleaned.hoisted.is_empty() && cleaned.trimmed.is_empty() { return c.block([]) }
+  let inner = c.fragment_state(s)
+  inner.space = space
+  inner.is_standalone = cleaned.is_standalone
+  // What is before a declaration can still use what it declares.
+  if cleaned.hoisted.any({ id => c.data(id) is .DeclarationTag { .. } }) { c.add_state_transforms(inner) }
+  for id in cleaned.hoisted { let _ = c.visit_template(id, inner) }
+  let trimmed = cleaned.trimmed
+  let close = NONE
+  let locations = NONE
+  // The variable for the nodes, which goes before everything in `init`.
+  let start = NONE
+  if trimmed.len() == 1 && c.is_plain_element(trimmed[0]) {
+    let name = c.element_name(trimmed[0])
+    let id = c.id_at(c.a.text(c.a.generate(s.scope, c.slice(name).to_vec())).to_vec(), name)
+    let child = inner
+    child.node = id
+    let _ = c.visit_template(trimmed[0], child)
+    let function = c.declare_template(inner.template, space, "root", 0)
+    locations = c.hydration_locations(inner.template, function, id)
+    start = c.var_(id, c.call_of(function, []))
+    close = id
+  } else if trimmed.len() == 1 && c.needs_no_template(trimmed[0], parent) {
+    let _ = c.visit_template(trimmed[0], inner)
+  } else if trimmed.len() == 1 && c.is_text(trimmed[0]) {
+    let id = c.name(c.a.generate(s.scope, "text"))
+    start = c.var_(id, c.call("$$.text", [c.string(c.a.component.data(trimmed[0]).to_vec())]))
+    close = id
+  } else if !trimmed.is_empty() {
+    let id = c.name(c.a.generate(s.scope, "fragment"))
+    let is_text = trimmed.any({ node => c.is_expression(node) }) && !trimmed.any({ node => !c.is_expression(node) && !c.is_text(node) })
+    if is_text {
+      // `$.text` makes the text, so it needs no template.
+      let text = c.name(c.a.generate(s.scope, "text"))
+      c.process_children(trimmed, .Node(text), false, inner)
+      start = c.var_(text, c.call("$$.text", []))
+      close = text
+    } else if cleaned.is_standalone {
+      c.process_children(trimmed, .Node(c.anchor()), false, inner)
+    } else {
+      c.process_children(trimmed, .FirstChild(id), false, inner)
+      let function = c.declare_template(inner.template, space, "root", TEMPLATE_FRAGMENT)
+      locations = c.hydration_locations(inner.template, function, id)
+      start = c.var_(id, c.call_of(function, []))
+      close = id
+    }
+  }
+  let body: Vec<u32> = []
+  body.append_copy(c.lists[inner.snippets.to_u64()])
+  body.append_copy(c.lists[inner.let_directives.to_u64()])
+  body.append_copy(c.lists[inner.constants.to_u64()])
+  let run = c.run_constants(inner)
+  if run != NONE { body.push(run) }
+  // This skips the comment before the text.
+  if cleaned.is_text_first { body.push(c.stmt(c.call("$$.next", []))) }
+  if start != NONE { body.push(start) }
+  body.append_copy(c.lists[inner.init.to_u64()])
+  if !c.lists[inner.update.to_u64()].is_empty() { body.push(c.render_statement(inner)) }
+  body.append_copy(c.lists[inner.after_update.to_u64()])
+  if locations != NONE { body.push(locations) }
+  // It has to be last, because the statements before it can still add to the nodes.
+  if close != NONE { body.push(c.stmt(c.call("$$.append", [c.anchor(), close]))) }
+  c.block(body)
+}
+
+/// A state with lists of its own for all statements.
+pub fn Context.fragment_state(mut c: Context, s: State) -> State {
+  let inner = s
+  inner.init = c.new_list()
+  inner.snippets = c.new_list()
+  inner.constants = c.new_list()
+  inner.let_directives = c.new_list()
+  inner.update = c.new_list()
+  inner.after_update = c.new_list()
+  inner.memoizer = c.new_memoizer()
+  inner.template = c.new_template()
+  inner.transform = c.fork(s.transform)
+  inner.async_constants = c.new_async_constants()
+  inner
+}
+
+pub fn Context.new_async_constants(mut c: Context) -> u32 {
+  c.async_constants.push(AsyncConstants { name: NONE, thunks: [] })
+  (c.async_constants.len() - 1).to_u32()
+}
+
+/// `var promises = $.run([…])`, or `NONE` if no declaration waits.
+pub fn Context.run_constants(mut c: Context, s: State) -> u32 {
+  let i = s.async_constants.to_u64()
+  let thunks = c.async_constants[i].thunks.clone()
+  if thunks.is_empty() { return NONE }
+  c.var_(c.name(c.async_constants[i].name), c.call("$$.run", [c.array(thunks)]))
+}
+
+pub fn Context.is_plain_element(c: Context, id: u32) -> bool { c.element(id) is .Some(element) && element.kind == .Regular }
+
+pub fn Context.element_name(c: Context, id: u32) -> runes.js.Span {
+  let element = c.element(id) ?? return runes.js.Span.nowhere()
+  element.name
+}
+
+/// Whether a node that is alone in its fragment puts its content there without an anchor.
+pub fn Context.needs_no_template(c: Context, id: u32, parent: u32) -> bool {
+  match c.data(id) {
+    .Element(element) => element.kind is .SvelteFragment | .Title
+    .IfBlock(block) if block.elseif => {
+      let flattened = c.a.flattened.get_view(parent) ?? return false
+      flattened.contains(id)
+    }
+    _ => false
+  }
+}
+
+/// How to get to the first child.
+@derive(Copy)
+pub enum Start {
+  Node(u32)
+  /// `$.first_child(node)`
+  FirstChild(u32)
+  /// `$.child(node)`
+  Child(u32)
+}
+
+pub struct Walker {
+  previous: Start
+  skipped: u32 = 0
+}
+
+pub fn Context.walk_to(mut c: Context, w: Walker, is_text: bool) -> u32 {
+  let of_text = is_text && w.skipped == 0
+  let previous = match w.previous {
+    .Node(id) => id
+    .FirstChild(id) => c.call("$$.first_child", [id, c.true_if(of_text)])
+    .Child(id) => c.call("$$.child", [id, c.true_if(of_text)])
+  }
+  if w.skipped == 0 { return previous }
+  c.call("$$.sibling", [previous, if is_text || w.skipped != 1 { c.number(w.skipped) } else { NONE }, c.true_if(is_text)])
+}
+
+/// Makes a variable for the next node, unless there is one.
+pub fn Context.next_node(mut c: Context, mut w: Walker, is_text: bool, name: [u8], span: runes.js.Span, s: State) -> u32 {
+  let expression = c.walk_to(w, is_text)
+  let id = expression
+  if c.kind(id) != .Identifier {
+    id = c.id_at(c.a.text(c.a.generate(s.scope, name)).to_vec(), span)
+    c.collect(s.init, c.var_(id, expression))
+  }
+  w.previous = .Node(id)
+  w.skipped = 1
+  id
+}
+
+/// Adds the children of an element or fragment to the template, with statements that walk to the
+/// ones that need work. Texts and expressions next to each other are one text.
+pub fn Context.process_children(mut c: Context, nodes: [u32], start: Start, is_element: bool, s: State) {
+  let w = Walker { previous: start }
+  let sequence: Vec<u32> = []
+  for id in nodes {
+    if c.is_text(id) || c.is_expression(id) {
+      sequence.push(id)
+      continue
+    }
+    if !sequence.is_empty() {
+      c.process_text(sequence, mut w, s)
+      sequence = []
+    }
+    let child = s
+    if c.is_static(id) { w.skipped += 1 } else if is_element && nodes.len() == 1 && c.can_be_controlled(id) { let _ = c.controlled.insert(id) } else {
+      let is_plain = c.is_plain_element(id)
+      let name = c.element_name(id)
+      child.node = if is_plain { c.next_node(mut w, false, c.slice(name).to_vec(), name, s) } else { c.next_node(mut w, false, "node", runes.js.Span.nowhere(), s) }
+    }
+    let _ = c.visit_template(id, child)
+  }
+  if !sequence.is_empty() { c.process_text(sequence, mut w, s) }
+  // Hydration has to end up at the last node.
+  if w.skipped > 1 { c.collect(s.init, c.stmt(c.call("$$.next", [if w.skipped == 2 { NONE } else { c.number(w.skipped - 1) }]))) }
+}
+
+/// An `{#each}` block or `{@html}` tag that is all an element has can do without an anchor.
+pub fn Context.can_be_controlled(mut c: Context, id: u32) -> bool { c.data(id) is .EachBlock(_) | .HtmlTag { .. } && !c.waits(c.meta(id)) }
+
+pub fn Context.process_text(mut c: Context, sequence: [u32], mut w: Walker, s: State) {
+  if !std.slice.any(sequence, { id => c.is_expression(id) }) {
+    let data: Vec<u8> = []
+    let raw: Vec<u8> = []
+    for id in sequence {
+      data.push_bytes(c.a.component.data(id))
+      raw.push_bytes(c.a.component.raw(id))
+    }
+    w.skipped += 1
+    return c.push_text(s.template, data, raw)
+  }
+  c.push_text(s.template, " ", " ")
+  // The text of a bound `contenteditable` is set only once, so there is no effect to move things from.
+  let (value, has_state) = c.template_chunk(sequence, if s.bound_contenteditable { .Keep } else { .Add(s.memoizer) }, s)
+  // For a lone `{expression}` that was empty on the server there is no text.
+  let id = c.next_node(mut w, sequence.len() == 1, "text", runes.js.Span.nowhere(), s)
+  if has_state && !s.bound_contenteditable { return c.collect(s.update, c.stmt(c.call("$$.set_text", [id, value]))) }
+  let statement = if c.has_renderer() { c.call("$$.set_text", [id, value]) } else { c.assign(.None, c.member(id, "nodeValue"), value) }
+  c.collect(s.init, c.stmt(statement))
+}
+
+/// Whether an element is all in the template, with nothing left to do.
+pub fn Context.is_static(c: Context, id: u32) -> bool {
+  let element = c.element(id) ?? return false
+  if element.kind != .Regular || c.a.dynamic.contains(element.fragment) || c.a.is_custom_element(id) { return false }
+  for item in c.a.component.siblings(element.attributes) {
+    let .Attribute(attribute) = c.data(item) else { return false }
+    if c.is_event(attribute) { return false }
+    let name = std.text.from_utf8_lossy(c.slice(attribute.name))
+    if name == "dir" || is_one_of(runes.analyze.NON_STATIC_PROPERTIES, name) { return false }
+    if name is "value" | "checked" && c.is_tag(id, "input textarea select") || name == "value" && c.is_tag(id, "option") { return false }
+    if !(attribute.value is .True) && runes.analyze.text_value(c.a, attribute.value) is .None { return false }
+  }
+  true
+}

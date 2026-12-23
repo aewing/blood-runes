@@ -86,9 +86,9 @@ source bytes
   -> printer     JavaScript, CSS, source maps
 ```
 
-- **Source trees never change.** Each tree is a `Vec` of small fixed-size nodes plus a `Vec<u32>` for child lists. A node is a `u32` id.
+- **Trees are flat.** Each tree is a `Vec` of small fixed-size nodes plus a `Vec<u32>` for child lists. A node is a `u32` id.
 - **Analysis writes tables, not trees.** Facts such as "this binding is `$state` and is reassigned" live in arrays keyed by node or binding id.
-- **The transform builds a second tree.** An output node is either new or a reference to an unchanged source node. This follows Svelte's own structure, which makes differences easy to trace.
+- **The transform adds to the same tree.** An output node is either new or a source node that stays as it is. A node that has to change is copied. This follows Svelte's own structure, which makes differences easy to trace.
 - **The printer copies the layout of `esrap`**, the printer Svelte uses. Byte-identical output makes every mismatch a plain text diff.
 - **Offsets are UTF-8 bytes inside, UTF-16 at the edge.** Svelte reports UTF-16 positions, so they are converted once on output, and only for files with non-ASCII text.
 
@@ -120,7 +120,7 @@ pub struct Tree {
 | `runes.css` | CSS parser, selector matching, scoping |
 | `runes.template` | Svelte template parser |
 | `runes.analyze` | Bindings, runes, validation, accessibility, warnings and errors |
-| `runes.emit` | Client and server transforms |
+| `runes.transform` | Client and server transforms |
 | `runes.print` | `esrap`-compatible printer, source maps |
 | `runes.wasm` | WebAssembly exports |
 | `runes.cli` | Native command line for whole projects, one file per worker |

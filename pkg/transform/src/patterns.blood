@@ -1,0 +1,211 @@
+namespace runes.transform
+
+// Questions about expressions, and taking patterns apart, as in Svelte's `utils/ast.js`.
+
+priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
+
+/// Whether anything outside of nested functions waits.
+pub fn Context.has_await(c: Context, id: u32) -> bool {
+  if id == NONE { return false }
+  let node = c.js(id)
+  if node.kind == .Await || node.kind == .ForOf && node.has(runes.js.FLAG_AWAIT) { return true }
+  if node.kind.is_function() { return false }
+  let children: Vec<u32> = []
+  c.a.component.js.children(id, mut children)
+  for child in children { if c.has_await(child) { return true } }
+  false
+}
+
+/// Whether an expression can be evaluated early, because it does nothing.
+pub fn Context.is_simple(c: Context, id: u32) -> bool {
+  let node = c.js(id)
+  if is_literal(node.kind) { return true }
+  match node.kind {
+    .Identifier | .Arrow | .FunctionExpression => true
+    .Conditional => c.is_simple(node.a) && c.is_simple(node.b) && c.is_simple(node.c)
+    .Binary | .Logical => c.kind(node.a) != .PrivateName && c.is_simple(node.a) && c.is_simple(node.b)
+    _ => false
+  }
+}
+
+/// Whether evaluating an expression or pattern waits. Unlike `has_await` it only looks in expressions.
+pub fn Context.is_async(c: Context, id: u32) -> bool {
+  if id == NONE { return false }
+  let node = c.js(id)
+  match node.kind {
+    .Await => true
+    .ArrayPattern | .Array | .Sequence => c.any_async(node.a)
+    .Object | .ObjectPattern => c.any_async(node.a)
+    .Template => c.any_async(node.b)
+    .AssignPattern | .Assign | .Binary | .Logical | .Property | .Member | .Index | .TaggedTemplate => c.is_async(node.a) || c.is_async(node.b)
+    .Call | .New => c.is_async(node.a) || c.any_async(node.b)
+    .Conditional => c.is_async(node.a) || c.is_async(node.b) || c.is_async(node.c)
+    .Chain | .ImportCall | .Rest | .Spread | .Unary | .Update | .Yield => c.is_async(node.a)
+    _ => false
+  }
+}
+
+pub fn Context.any_async(c: Context, list: u32) -> bool {
+  for id in c.items(list) { if c.is_async(id) { return true } }
+  false
+}
+
+/// Whether an expression always gives a primitive value.
+pub fn Context.is_primitive(c: Context, id: u32) -> bool {
+  let node = c.js(id)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Unary | .Binary | .Template | .Update => true
+    .Await => c.is_primitive(node.a)
+    .Conditional => c.is_primitive(node.b) && c.is_primitive(node.c)
+    .Logical => c.is_primitive(node.a) && c.is_primitive(node.b)
+    .Sequence => {
+      let items = c.items(node.a)
+      items.len() > 0 && c.is_primitive(items[items.len() - 1])
+    }
+    _ => false
+  }
+}
+
+/// Whether any part of `a.b().c` has a `?.`
+pub fn Context.is_optional_chain(c: Context, id: u32) -> bool {
+  let node = c.js(id)
+  while node.kind is .Member | .Index | .Call {
+    if node.has(runes.js.FLAG_OPTIONAL) { return true }
+    node = c.js(node.a)
+  }
+  false
+}
+
+/// `$.fallback(expression, fallback)`, where a fallback that does something is only evaluated on demand.
+pub fn Context.fallback(mut c: Context, expression: u32, fallback: u32) -> u32 {
+  if c.is_simple(fallback) { return c.call("$$.fallback", [expression, fallback]) }
+  let node = c.js(fallback)
+  if node.kind == .Await && c.is_simple(node.a) { return c.await_(c.call("$$.fallback", [expression, node.a])) }
+  if c.is_async(fallback) { return c.await_(c.call("$$.fallback", [expression, c.async_thunk(fallback), c.boolean(true)])) }
+  c.call("$$.fallback", [expression, c.thunk(fallback), c.boolean(true)])
+}
+
+/// `x + 1` for `x += 1`
+pub fn Context.assigned_value(mut c: Context, op: runes.js.Op, left: u32, right: u32) -> u32 {
+  if op == .None { right } else if is_logical(op) { c.logical(op, left, right) } else { c.binary(op, left, right) }
+}
+
+priv fn is_logical(op: runes.js.Op) -> bool { op is .And | .Or | .Coalesce }
+
+/// One variable or member that a pattern gives a value, or a value that several of them share.
+@derive(Copy)
+pub struct PatternPath {
+  node: u32
+  is_intermediate: bool = false
+  has_default: bool = false
+  expression: u32
+  /// What to assign to for a change of the variable to end up in the object it comes from.
+  update: u32
+}
+
+pub struct Paths {
+  paths: Vec<PatternPath> = []
+  /// Identifiers without a name yet, and their values. They come before everything else.
+  inserts: Vec<(u32, u32)> = []
+  /// The scope to name shared values in. They are then part of `paths`.
+  scope: Option<u32>
+}
+
+/// Takes a pattern apart. Shared values come first.
+pub fn Context.extract_paths(mut c: Context, pattern: u32, initial: u32) -> Paths {
+  let out = Paths { scope: .None }
+  c.add_paths(mut out, pattern, initial, initial, false)
+  out
+}
+
+/// Takes a pattern apart. Shared values come right before the first use.
+pub fn Context.extract_paths_in_order(mut c: Context, pattern: u32, initial: u32, scope: u32) -> Vec<PatternPath> {
+  let out = Paths { scope: .Some(scope) }
+  c.add_paths(mut out, pattern, initial, initial, false)
+  out.paths
+}
+
+pub fn Context.insert_path(mut c: Context, mut out: Paths, is_array: bool, value: u32) -> u32 {
+  if out.scope is .Some(scope) {
+    let name = c.a.generate(scope, if is_array { "$$$$array" } else { "$$$$object" })
+    let node = c.name(name)
+    out.paths.push(PatternPath { node, is_intermediate: true, expression: value, update: value })
+    return node
+  }
+  // These come before all the bindings, so a default that might use an earlier one can't move here.
+  if !is_array { return value }
+  let node = c.id("#")
+  out.inserts.push((node, value))
+  node
+}
+
+pub fn Context.add_paths(mut c: Context, mut out: Paths, pattern: u32, expression: u32, update: u32, has_default: bool) {
+  let node = c.js(pattern)
+  match node.kind {
+    .Identifier | .Member | .Index => out.paths.push(PatternPath { node: pattern, has_default, expression, update })
+    .ObjectPattern => {
+      let properties = c.items(node.a)
+      for id in properties {
+        let property = c.js(id)
+        if property.kind == .Rest {
+          let names: Vec<u32> = []
+          for other in properties {
+            let p = c.js(other)
+            if p.kind != .Property { continue }
+            let key = c.js(p.a)
+            names.push(if key.kind == .Identifier && !p.has(runes.js.FLAG_COMPUTED) {
+              c.string_of(key.a)
+            } else if is_literal(key.kind) {
+              c.string(c.a.literal(p.a).to_text())
+            } else {
+              c.call("String", [p.a])
+            })
+          }
+          let rest = c.call("$$.exclude_from_object", [expression, c.array(names)])
+          c.add_paths(mut out, property.a, rest, rest, has_default)
+        } else {
+          let is_index = property.has(runes.js.FLAG_COMPUTED) || c.kind(property.a) != .Identifier
+          let value = if is_index { c.index(expression, property.a) } else { c.member_of(expression, property.a) }
+          c.add_paths(mut out, property.b, value, value, has_default)
+        }
+      }
+    }
+    .ArrayPattern => {
+      let elements = c.items(node.a)
+      let has_rest = elements.len() > 0 && c.kind(elements[elements.len() - 1]) == .Rest
+      let count = if has_rest { NONE } else { c.number(elements.len().to_u32()) }
+      let value = c.call("$$.to_array", [expression, count])
+      let array = c.insert_path(mut out, true, value)
+      for i in 0..elements.len() {
+        if elements[i] == NONE { continue }
+        let element = c.js(elements[i])
+        if element.kind == .Rest {
+          let rest = c.call_of(c.member(array, "slice"), [c.number(i.to_u32())])
+          c.add_paths(mut out, element.a, rest, rest, has_default)
+        } else {
+          let item = c.index(array, c.number(i.to_u32()))
+          c.add_paths(mut out, elements[i], item, item, has_default)
+        }
+      }
+    }
+    .AssignPattern => {
+      let value = c.fallback(expression, node.b)
+      match c.kind(node.a) {
+        .Identifier => out.paths.push(PatternPath { node: node.a, has_default: true, expression: value, update })
+        .ObjectPattern => {
+          // All properties share a single evaluation of the fallback.
+          let shared = c.insert_path(mut out, false, value)
+          c.add_paths(mut out, node.a, shared, update, true)
+        }
+        _ => c.add_paths(mut out, node.a, value, update, true)
+      }
+    }
+    _ => {}
+  }
+}
+
+/// The name of a declared variable.
+pub fn Context.name_of(c: Context, identifier: u32) -> u32 { c.js(identifier).a }
+
+/// A copy of an identifier that reads as one that nothing declared.
+pub fn Context.fresh(mut c: Context, identifier: u32) -> u32 { c.duplicate(identifier) }

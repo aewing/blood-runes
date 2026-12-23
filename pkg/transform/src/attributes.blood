@@ -1,0 +1,16 @@
+namespace runes.transform
+
+/// Whether an attribute is an event handler, such as `onclick={…}`.
+pub fn Context.is_event(c: Context, attribute: runes.template.Attribute) -> bool {
+  c.slice(attribute.name).starts_with(b"on") && c.attribute_expression(attribute) != NONE
+}
+
+/// The expression of an attribute that has one and nothing else, or `NONE`.
+pub fn Context.attribute_expression(c: Context, attribute: runes.template.Attribute) -> u32 {
+  let tag = match attribute.value {
+    .True => return NONE
+    .Expression(id) => id
+    .Parts(first) => if first == NONE || c.a.component.node(first).next != NONE { return NONE } else { first }
+  }
+  if c.data(tag) is .ExpressionTag { expression } { expression } else { NONE }
+}

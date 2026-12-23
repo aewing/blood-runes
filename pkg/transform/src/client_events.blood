@@ -1,0 +1,312 @@
+namespace runes.transform
+
+// Event handlers and directives, for the browser.
+
+/// An attribute such as `onclick={…}`.
+pub fn Context.client_event_attribute(mut c: Context, id: u32, attribute: runes.template.Attribute, s: State) {
+  let name = c.slice(attribute.name)[2..].to_vec()
+  let is_capture = name[..].ends_with(b"capture") && !name[..].eq("gotpointercapture") && !name[..].eq("lostpointercapture")
+  if is_capture { name.truncate(name.len() - 7) }
+  let tag = c.value_parts(attribute.value)[0]
+  let handler = c.event_handler(c.attribute_expression(attribute), c.meta(tag), s)
+  let is_delegated = c.a.delegated.contains(id)
+  if is_delegated {
+    let event = c.a.intern(name)
+    if !c.events.contains(event) { c.events.push(event) }
+  }
+  let passive = if name[..].eq("touchstart") || name[..].eq("touchmove") { c.boolean(true) } else { NONE }
+  let statement = c.stmt(c.listen(name, handler, is_capture, passive, is_delegated, s))
+  // These elements are outside of the component, and what is outside hears of events first.
+  let is_outside = c.element_at(1) is .Some(element) && element.kind is .SvelteDocument | .SvelteWindow | .SvelteBody
+  c.collect(if is_outside { s.init } else { s.after_update }, statement)
+}
+
+/// `$.event('name', node, handler, capture, passive)`
+pub fn Context.listen(mut c: Context, name: [u8], handler: u32, is_capture: bool, passive: u32, is_delegated: bool, s: State) -> u32 {
+  let function = handler
+  let node = c.js(handler)
+  if c.dev() && node.kind == .Arrow {
+    // A function with a name is easier to find in a stack trace.
+    let id = c.name(c.a.generate(s.scope, name))
+    let body = if c.kind(node.c) == .Block { node.c } else { c.block([c.return_(node.c)]) }
+    function = c.function(id, c.items(node.b), body)
+    c.a.component.js.nodes[function.to_u64()].flags = node.flags & runes.js.FLAG_ASYNC
+  }
+  c.call(if is_delegated { "$$.delegated" } else { "$$.event" }, [c.string(name), s.node, function, c.true_if(is_capture), passive])
+}
+
+pub fn Context.is_function_binding(c: Context, binding: u32) -> bool {
+  let found = c.a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  if found.updated() { return false }
+  let .Js(initial) = found.initial else { return false }
+  c.kind(initial).is_function()
+}
+
+pub fn Context.event_handler(mut c: Context, expression: u32, meta: u32, s: State) -> u32 {
+  if expression == NONE {
+    // Without a handler, the event goes on to the component around this one.
+    let event = c.id("$$$$arg")
+    return c.function(NONE, [event], c.block([c.stmt(c.call("$$.bubble_event.call", [c.this(), c.id("$$$$props"), event]))]))
+  }
+  let handler = c.visit(expression, s)
+  if c.kind(handler) is .Arrow | .FunctionExpression { return handler }
+  if c.kind(handler) == .Identifier {
+    let binding = c.binding(s.scope, c.name_of(handler))
+    if binding != NONE && c.is_function_binding(binding) { return handler }
+    // Development goes through `$.apply` for its warnings.
+    let can_change = binding != NONE && {
+      let i = binding.to_u64()
+      c.a.scopes.bindings[i].declaration == .Import || c.a.scopes.bindings[i].blocker != NONE
+    }
+    if !c.dev() && !can_change { return handler }
+  }
+  if c.has_call(meta) {
+    let id = c.name(c.a.generate(s.scope, "event_handler"))
+    c.collect(s.init, c.var_(id, c.call("$$.derived", [c.thunk(handler)])))
+    handler = c.get_value(id)
+  }
+  // This evaluates the expression again for each event.
+  let arguments = c.id("$$$$args")
+  let call = NONE
+  if c.dev() {
+    let node = c.js(expression)
+    let (line, column) = c.locate(node.span.start)
+    let has_no_arguments = node.kind == .Call && c.items(node.b).is_empty() && c.kind(node.a) == .Identifier
+    call = c.call("$$.apply", [
+      c.thunk(handler), c.this(), arguments, c.component_name(), c.array([c.number(line), c.number(column)]), c.true_if(c.has_side_effects(expression)),
+      c.true_if(has_no_arguments),
+    ])
+  } else {
+    let apply = c.member(handler, "apply")
+    c.a.component.js.nodes[apply.to_u64()].flags = runes.js.FLAG_OPTIONAL
+    call = c.call_of(apply, [c.this(), arguments])
+  }
+  c.function(NONE, [c.rest(arguments)], c.block([c.stmt(call)]))
+}
+
+pub fn Context.has_side_effects(c: Context, id: u32) -> bool {
+  let node = c.js(id)
+  if node.kind is .Call | .New | .Assign | .Update { return true }
+  node.kind == .Sequence && c.items(node.a).any({ item => c.has_side_effects(item) })
+}
+
+/// Names of directives can look like `use:a.b-c`, which is `a["b-c"]`.
+pub fn Context.directive_name(mut c: Context, name: [u8]) -> u32 {
+  let out = NONE
+  let start = 0u64
+  let is_optional = false
+  for i in 0..name.len() + 1 {
+    if i < name.len() && name[i] != '.' { continue }
+    let ends_optional = i < name.len() && i > start && name[i - 1] == '?'
+    let part = name[start..if ends_optional { i - 1 } else { i }].to_vec()
+    if out == NONE { out = c.id(part) } else if part.is_empty() { return out } else {
+      out = if is_identifier(part) { c.member(out, part) } else { c.index(out, c.string(part)) }
+      if is_optional { c.a.component.js.nodes[out.to_u64()].flags = runes.js.FLAG_OPTIONAL }
+    }
+    is_optional = ends_optional
+    start = i + 1
+  }
+  out
+}
+
+/// Visits a directive. `on:` returns the call that listens, and the others `NONE`.
+pub fn Context.client_directive(mut c: Context, id: u32, directive: runes.template.Directive, s: State) -> u32 {
+  match directive.kind {
+    .On => return c.client_on(id, directive, s)
+    .Bind => c.client_bind(id, directive, s)
+    .Let => c.client_let(id, directive, s)
+    .Use => c.client_use(id, directive, s)
+    .In | .Out | .Transition => c.client_transition(id, directive, s)
+    .Animate => {
+      let expression = if directive.expression == NONE { c.null() } else { c.thunk(c.visit(directive.expression, s)) }
+      let function = c.thunk(c.visit(c.directive_name(c.slice(directive.name).to_vec()), s))
+      let statement = c.stmt(c.call("$$.animation", [s.node, function, expression]))
+      // This is always after `bind:this`.
+      c.collect(s.after_update, c.after_blockers(c.meta(id), statement))
+    }
+    .Class => {}
+  }
+  NONE
+}
+
+pub fn Context.client_on(mut c: Context, id: u32, directive: runes.template.Directive, s: State) -> u32 {
+  if directive.expression == NONE { c.a.needs_props = true }
+  let handler = c.event_handler(directive.expression, c.meta(id), s)
+  for modifier in ["stopPropagation", "stopImmediatePropagation", "preventDefault", "self", "trusted", "once"] {
+    if c.has_modifier(directive.modifiers, modifier) { handler = c.call("$$.$modifier", [handler]) }
+  }
+  let passive = if c.has_modifier(directive.modifiers, "passive") { c.boolean(true) } else if c.has_modifier(directive.modifiers, "nonpassive") {
+    c.boolean(false)
+  } else {
+    NONE
+  }
+  c.listen(c.slice(directive.name).to_vec(), handler, c.has_modifier(directive.modifiers, "capture"), passive, false, s)
+}
+
+/// `let:x` becomes `const x = $.derived(() => $$slotProps.x)`.
+pub fn Context.client_let(mut c: Context, id: u32, directive: runes.template.Directive, s: State) {
+  let name = c.slice(directive.name).to_vec()
+  let value = c.member_or_index(c.id("$$$$slotProps"), c.a.intern(name))
+  if directive.expression == NONE || c.kind(directive.expression) == .Identifier {
+    let own = if directive.expression == NONE { c.a.intern(name) } else { c.name_of(directive.expression) }
+    c.set_transform(s.transform, own, .Get)
+    return c.collect(s.let_directives, c.const_(c.name(own), c.derived(value, "")))
+  }
+  let object = c.a.generate(s.scope, name)
+  let properties: Vec<u32> = []
+  for binding in c.a.scopes.declarators.lookup(.Template(id)) ?? [] {
+    let own = c.a.scopes.bindings[binding.to_u64()].name
+    c.set_transform(s.transform, own, .MemberOf { object })
+    properties.push(c.init_of(own, c.a.scopes.bindings[binding.to_u64()].node))
+  }
+  // It was parsed as an expression.
+  let pattern = c.js(directive.expression)
+  pattern.kind = if pattern.kind == .Object { .ObjectPattern } else { .ArrayPattern }
+  let body = c.block([c.let_(c.add(pattern), value), c.return_(c.object(properties))])
+  c.collect(s.let_directives, c.const_(c.name(object), c.call("$$.derived", [c.thunk(body)])))
+}
+
+pub fn Context.client_use(mut c: Context, id: u32, directive: runes.template.Directive, s: State) {
+  let parameters: Vec<u32> = [c.id("$$$$node")]
+  if directive.expression != NONE { parameters.push(c.id("$$$$action_arg")) }
+  let action = c.visit(c.directive_name(c.slice(directive.name).to_vec()), s)
+  let function = c.arrow(parameters, c.maybe_call(action, parameters), false)
+  let argument = if directive.expression == NONE { NONE } else { c.thunk(c.visit(directive.expression, s)) }
+  let statement = c.stmt(c.call("$$.action", [s.node, function, argument]))
+  // Actions run after the attributes are set, in order with bindings and events.
+  c.collect(s.init, c.after_blockers(c.meta(id), statement))
+  // Svelte visits it once more, which uses up names.
+  let _ = c.visit(directive.expression, s)
+}
+
+priv const TRANSITION_IN: u32 = 1
+priv const TRANSITION_OUT: u32 = 2
+priv const TRANSITION_GLOBAL: u32 = 4
+
+pub fn Context.client_transition(mut c: Context, id: u32, directive: runes.template.Directive, s: State) {
+  let flags: u32 = if c.has_modifier(directive.modifiers, "global") { TRANSITION_GLOBAL } else { 0 }
+  if directive.kind is .In | .Transition { flags |= TRANSITION_IN }
+  if directive.kind is .Out | .Transition { flags |= TRANSITION_OUT }
+  let function = c.thunk(c.visit(c.directive_name(c.slice(directive.name).to_vec()), s))
+  let argument = if directive.expression == NONE { NONE } else { c.thunk(c.visit(directive.expression, s)) }
+  let statement = c.stmt(c.call("$$.transition", [c.number(flags), s.node, function, argument]))
+  c.collect(s.after_update, c.after_blockers(c.meta(id), statement))
+}
+
+pub fn Context.client_attachment(mut c: Context, id: u32, expression: u32, s: State) {
+  let statement = c.stmt(c.call("$$.attach", [s.node, c.thunk(c.visit(expression, s))]))
+  c.collect(s.init, c.after_blockers(c.meta(id), statement))
+  // Svelte visits it once more, which uses up names.
+  let _ = c.visit(expression, s)
+}
+
+// `bind:`
+
+pub fn Context.client_bind(mut c: Context, id: u32, directive: runes.template.Directive, s: State) {
+  let name = std.text.from_utf8_lossy(c.slice(directive.name))
+  let expression = c.visit(directive.expression, s)
+  let get = NONE
+  let set = NONE
+  if c.kind(expression) == .Sequence {
+    let pair = c.items(c.js(expression).a)
+    get = pair[0]
+    set = pair[1]
+  } else {
+    if c.dev() && c.kind(expression) is .Member | .Index && (name != "this" || c.is_in_block()) && !c.is_ignored(.Template(id), "binding_property_non_reactive") {
+      c.validate_binding(id, directive, expression, s)
+    }
+    let raw = c.assign(.None, directive.expression, c.id("$$$$value"))
+    c.a.copy_ignores(.Template(id), .Js(raw))
+    let assignment = c.visit(raw, s)
+    if c.dev() {
+      // With names, the stack traces of `$inspect` make sense.
+      get = c.function(c.id_at("get", directive.name), [], c.block([c.return_(expression)]))
+      set = c.function(c.id_at("set", directive.name), [c.id("$$$$value")], c.block([c.stmt(assignment)]))
+    } else {
+      get = c.thunk(expression)
+      set = c.unthunk(c.arrow([c.id("$$$$value")], assignment, false))
+      if get == set { set = NONE }
+    }
+  }
+  let call = c.bind_call(id, directive, name, expression, get, set, s)
+  let is_this = name == "this"
+  let parent = c.element_at(1)
+  // An action can change what the binding sees, so the binding comes after it.
+  let is_deferred = !is_this && parent is .Some(element) && element.kind == .Regular
+    && c.a.component.siblings(element.attributes).any({ item => c.data(item) is .Directive(other) && other.kind == .Use })
+  let statement = c.stmt(if is_deferred { c.call("$$.effect", [c.thunk(call)]) } else { call })
+  // Bindings come after the attributes are updated, but `bind:this` can have a part in that.
+  c.collect(if is_this || is_deferred { s.init } else { s.after_update }, c.after_blockers(c.meta(id), statement))
+}
+
+pub fn Context.is_in_block(c: Context) -> bool {
+  c.path.any({ step => step is .Template(id) && c.data(id) is .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } })
+}
+
+pub fn Context.bind_call(mut c: Context, id: u32, directive: runes.template.Directive, name: str, expression: u32, get: u32, set: u32, s: State) -> u32 {
+  let node = s.node
+  let only = if set == NONE { get } else { set }
+  for property in runes.analyze.BINDABLE {
+    if property.name == name && !property.event.is_empty() {
+      return c.call("$$.bind_property", [c.string(name), c.string(property.event), node, only, if property.bidirectional { get } else { NONE }])
+    }
+  }
+  match name {
+    "online" => c.call("$$.bind_online", [only])
+    "scrollX" | "scrollY" => c.call("$$.bind_window_scroll", [c.string(if name == "scrollX" { "x" } else { "y" }), get, set])
+    "innerWidth" | "innerHeight" | "outerWidth" | "outerHeight" => c.call("$$.bind_window_size", [c.string(name), only])
+    "activeElement" => c.call("$$.bind_active_element", [only])
+    "muted" => c.call("$$.bind_muted", [node, get, set])
+    "paused" => c.call("$$.bind_paused", [node, get, set])
+    "volume" => c.call("$$.bind_volume", [node, get, set])
+    "playbackRate" => c.call("$$.bind_playback_rate", [node, get, set])
+    "currentTime" => c.call("$$.bind_current_time", [node, get, set])
+    "buffered" => c.call("$$.bind_buffered", [node, only])
+    "played" => c.call("$$.bind_played", [node, only])
+    "seekable" => c.call("$$.bind_seekable", [node, only])
+    "seeking" => c.call("$$.bind_seeking", [node, only])
+    "ended" => c.call("$$.bind_ended", [node, only])
+    "readyState" => c.call("$$.bind_ready_state", [node, only])
+    "contentRect" | "contentBoxSize" | "borderBoxSize" | "devicePixelContentBoxSize" => c.call("$$.bind_resize_observer", [node, c.string(name), only])
+    "clientWidth" | "clientHeight" | "offsetWidth" | "offsetHeight" => c.call("$$.bind_element_size", [node, c.string(name), only])
+    "value" => {
+      let is_select = c.ancestor(1) is .Template(parent) && c.is_tag(parent, "select")
+      c.call(if is_select { "$$.bind_select_value" } else { "$$.bind_value" }, [node, get, set])
+    }
+    "files" => c.call("$$.bind_files", [node, get, set])
+    "this" => c.bind_this(directive.expression, node, s)
+    "textContent" | "innerHTML" | "innerText" => c.call("$$.bind_content_editable", [c.string(name), node, get, set])
+    "checked" => c.call("$$.bind_checked", [node, get, set])
+    "focused" => match (c.element_at(1) ?? return NONE).kind {
+      .SvelteWindow => c.call("$$.bind_window_focused", [only])
+      .SvelteDocument => c.call("$$.bind_document_focused", [only])
+      .SvelteBody => c.call("$$.bind_body_focused", [only])
+      _ => c.call("$$.bind_focused", [node, only])
+    }
+    "group" => c.bind_group(id, expression, get, only, s)
+    _ => NONE
+  }
+}
+
+pub fn Context.bind_group(mut c: Context, id: u32, expression: u32, get: u32, only: u32, s: State) -> u32 {
+  let use_ = c.a.group_of.get_view(id) ?? return NONE
+  let name = use_.name
+  let indexes: Vec<u32> = []
+  for each in use_.blocks.clone() {
+    let index = c.name(c.a.scopes.each_index.lookup(each) ?? 0)
+    let is_signal = c.data(each) is .EachBlock(block) && runes.analyze.is_keyed(c.a, block) && block.index is .Some(_)
+    indexes.push(if is_signal { c.get_value(index) } else { index })
+  }
+  let getter = get
+  // The group also depends on the value of the input.
+  if c.element_at(1) is .Some(element) && element.kind == .Regular {
+    for item in c.a.component.siblings(element.attributes) {
+      let attribute = c.attribute(item) ?? continue
+      if !c.slice(attribute.name).eq("value") || attribute.value is .True || c.is_text_attribute(attribute) { continue }
+      let (value, _) = c.attribute_value(attribute.value, .Keep, s)
+      getter = c.thunk(c.block([c.stmt(value), c.return_(expression)]))
+      break
+    }
+  }
+  c.call("$$.bind_group", [c.name(name), c.array(indexes), s.node, getter, only])
+}

@@ -507,7 +507,7 @@ priv fn move_text_into_value(mut a: Analysis, id: u32, element: runes.template.E
 }
 
 /// Whether a `<select>`, `<optgroup>` or `<option>` has more in it than browsers used to allow.
-priv fn has_rich_content(a: Analysis, fragment: u32, name: [u8]) -> bool {
+pub fn has_rich_content(a: Analysis, fragment: u32, name: [u8]) -> bool {
   let is_select = name.eq("select")
   let is_group = name.eq("optgroup")
   if !is_select && !is_group && !name.eq("option") { return false }

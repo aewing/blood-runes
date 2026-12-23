@@ -70,6 +70,12 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
+      "client" | "client-dev" | "client-sync" | "client-element" | "client-renderer" | "client-options" | "client-module" => {
+        let result = try { client(source, path, phase)? } catch {
+          runes.diagnostics.Diagnostic { code, message, start, end } => std.bytes.of_str("error $code $start $end $message\n")
+        }
+        std.sys.Fs.write("$out/$index", result)?
+      }
       "module" => {
         let options = runes.analyze.Options { filename: .Some(path.clone()), experimental_async: true }
         let result = try { "${index}\n${analysis(source, move options, true)?}" } catch {
@@ -220,4 +226,32 @@ priv fn nodes_at(tree: runes.css.Tree, kind: runes.css.Kind, positions: str) -> 
     if tree.nodes[id].kind == kind && starts.get(tree.nodes[id].start.to_u64()) { nodes.set(id) }
   }
   nodes
+}
+
+/// The JavaScript of a component or a module for the browser. The phases differ in their options, and
+/// `client-options` has all of those together that only change the output.
+priv fn client(source: [u8], path: str, phase: str) -> Vec<u8> fails { runes.diagnostics.Diagnostic } {
+  let several = phase == "client-options"
+  let options = runes.analyze.Options {
+    filename: .Some(path.clone()),
+    dev: phase == "client-dev",
+    custom_element: phase == "client-element",
+    custom_renderer: if phase == "client-renderer" { .Module("renderer") } else { .Default },
+    experimental_async: phase != "client-sync",
+    inject_css: several,
+  }
+  let output = runes.transform.Options {
+    source: source.to_vec(),
+    legacy_api: several,
+    preserve_comments: several,
+    preserve_whitespace: several,
+    tree_fragments: several,
+    hmr: several,
+    disclose_version: !several,
+  }
+  if phase == "client-module" {
+    return runes.transform.transform_module(runes.analyze.analyze_module(source, move options)?, move output).print(true)
+  }
+  let component = runes.template.parse(source, runes.template.ParseOptions {})?
+  runes.transform.transform_component(runes.analyze.analyze(move component, move options)?, move output)?.print(false)
 }

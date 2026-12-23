@@ -190,3 +190,13 @@ pub fn Analysis.is_ignored(a: Analysis, node: Ref, code: str) -> bool {
 pub fn Analysis.warn(mut a: Analysis, node: Ref, move warning: runes.diagnostics.Diagnostic) {
   if !a.is_ignored(node, warning.code) { a.warnings.push(warning) }
 }
+
+/// Makes a new node ignore the same warnings as another.
+pub fn Analysis.copy_ignores(mut a: Analysis, from: Ref, to: Ref) {
+  let set = ignores_at(a, from)
+  match to {
+    .None => {}
+    .Js(id) => remember(mut a.ignores.js, id, set)
+    .Template(id) => remember(mut a.ignores.template, id, set)
+  }
+}

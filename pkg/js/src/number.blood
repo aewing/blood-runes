@@ -1,0 +1,59 @@
+namespace runes.js
+
+/// How JavaScript writes a number: `0.1`, `1e+21`, `1.5e-7`.
+pub fn number_text(x: f64) -> Vec<u8> {
+  if x.is_nan() { return b"NaN".to_vec() }
+  if x == 0.0 { return b"0".to_vec() }
+  let out: Vec<u8> = []
+  if x < 0.0 { out.push('-') }
+  if x.is_infinite() {
+    out.push_bytes("Infinity")
+    return out
+  }
+  let shortest = ""
+  std.text.push_f64_shortest(mut shortest, x.abs())
+  // The digits without zeros around them, and where the point is, counted from the first one.
+  let digits: Vec<u8> = []
+  let point: i64 = 0
+  let after_point = false
+  let i = 0u64
+  while i < shortest.len() {
+    let byte = shortest.byte(i)
+    i += 1
+    if byte == 'e' {
+      point += std.num.parse_i64(shortest[i..]) ?? 0
+      break
+    }
+    if byte == '.' {
+      after_point = true
+    } else if byte == '0' && digits.is_empty() {
+      if after_point { point -= 1 }
+    } else {
+      digits.push(byte)
+      if !after_point { point += 1 }
+    }
+  }
+  while digits.len() > 1 && digits[digits.len() - 1] == '0' { let _ = digits.try_pop() }
+
+  let n = digits.len().to_i64()
+  if point > 21 || point < -5 {
+    out.push(digits[0])
+    if n > 1 {
+      out.push('.')
+      out.push_bytes(digits[1..])
+    }
+    out.push('e')
+    out.push(if point > 0 { '+' } else { '-' })
+    out.push_bytes("${(point - 1).abs()}")
+  } else if point <= 0 {
+    out.push_bytes("0.")
+    for _ in 0..-point { out.push('0') }
+    out.push_bytes(digits)
+  } else {
+    for k in 0..std.num.max(n, point) {
+      if k == point { out.push('.') }
+      out.push(if k < n { digits[k.to_u64()] } else { '0' })
+    }
+  }
+  out
+}
