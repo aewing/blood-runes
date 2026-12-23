@@ -1,0 +1,100 @@
+namespace runes.css
+
+priv fn parse(css: str) -> Tree fails { runes.diagnostics.Diagnostic } {
+  parse_style("<style>$css</style>", 0, 7, false)?
+}
+
+/// The code of the error that a stylesheet gives.
+priv fn error_in(css: str) -> str {
+  let source = "<style>$css</style>"
+  try {
+    let _ = analyze(parse(css)?, source)?
+    ""
+  } catch { runes.diagnostics.Diagnostic { code, .. } => code }
+}
+
+/// The CSS when every selector is used and scoped, except for the parts that begin with `.no`.
+priv fn output(css: str, inject: bool) -> str fails { runes.diagnostics.Diagnostic } {
+  let source = "<style>$css</style>"
+  let tree = parse(css)?
+  let a = analyze(tree, source)?
+  for id in 1..tree.nodes.len() {
+    let node = tree.nodes[id]
+    let is_used = !source[node.start.to_u64()..].starts_with(".no")
+    if node.kind == .ComplexSelector && is_used { a.used.set(id) }
+    if node.kind == .RelativeSelector && is_used { a.scoped.set(id) }
+  }
+  let result = render(tree, source, a, RenderOptions { hash: "s-1", inject })?
+  std.text.from_utf8_lossy(result.code)
+}
+
+test "scopes selectors" {
+  assert output("a b { color: red }", false)? == "a.s-1 b:where(.s-1) { color: red }"
+  assert output("*, a:hover { }", true)? == ""
+  assert output("*, a:hover { x: y }", false)? == ".s-1, a.s-1:hover { x: y }"
+  assert output(":global(a) b { x: y }", false)? == "a b.s-1 { x: y }"
+  assert output("a { &:hover { x: y } }", true)? == "a.s-1 {&:hover {x:y}}"
+}
+
+test "comments out unused selectors" {
+  assert output("a, .no, b { x: y }", false)? == "a.s-1 /* (unused) .no*/, b.s-1 { x: y }"
+  assert output("a, .no, b { x: y }", true)? == "a.s-1, b.s-1 {x:y}"
+  assert output(".no { /* c */ x: y }", false)? == "/* (unused) .no { /* c *\\/ x: y }*/"
+  assert output("a { }", false)? == "/* (empty) a { }*/"
+}
+
+test "renames keyframes" {
+  let css = "@keyframes a { } @keyframes -global-b { } c { animation: 1s a, b }"
+  assert output(css, false)? == "@keyframes s-1-a { } @keyframes b { } c.s-1 { animation: 1s s-1-a, b }"
+}
+
+test "maps the output to the source" {
+  let source = "<style>\na { }\n</style>"
+  let tree = parse_style(source, 0, 7, false)?
+  let a = analyze(tree, source)?
+  let result = render(tree, source, a, RenderOptions { hash: "s-1", dev: true })?
+  let map = result.source_map(source, "src/A.svelte", "out/A.css")
+  assert map.contains("\"file\":\"A.css\",\"sources\":[\"../src/A.svelte\"]")
+  assert map.contains("\"mappings\":\";YACA;\"")
+}
+
+test "reports what svelte reports" {
+  assert error_in("a") == "css_expected_identifier"
+  assert error_in("a { color }") == "css_empty_declaration"
+  assert error_in("> a { x: y }") == "css_selector_invalid"
+  assert error_in("& { x: y }") == "css_nesting_selector_invalid_placement"
+  assert error_in("a :global(b) c { x: y }") == "css_global_invalid_placement"
+  assert error_in(":global { x: y }") == "css_global_block_invalid_declaration"
+  assert error_in(".a::global(b) { x: y }") == ""
+}
+
+test "warns about unused selectors" {
+  let source = "<style>a:is(b, c), d { x: y }</style>"
+  let tree = parse_style(source, 0, 7, false)?
+  let a = analyze(tree, source)?
+  let warnings = warn_unused(tree, source, a)
+  assert warnings.len() == 2
+  assert warnings[0].message.contains("a:is(b, c)")
+  a.used.set(tree.children(tree.node(tree.children(tree.root)[0]).a)[0].to_u64())
+  assert warn_unused(tree, source, a).len() == 3
+}
+
+test "nests as deep as the limit" {
+  let css = "${"a { ".repeat(900)}x: y${" }".repeat(900)}"
+  assert output(css, false)?.contains("x: y")
+  assert error_in("${"a { ".repeat(5000)}x: y${" }".repeat(5000)}") == "css_unsupported"
+  assert error_in("a${":is(a".repeat(5000)}${")".repeat(5000)} { x: y }") == "css_unsupported"
+}
+
+test "hashes like svelte" {
+  assert class_name("a { color: red; }", "(unknown)") == class_name("a { color: \rred; }", "(unknown)")
+  assert hash("") == "45h"
+  assert hash("a") == "3ksa"
+  assert hash("a😀") == "2fpzzd"
+}
+
+test "lower case like javascript" {
+  assert lower("ÄB\u{212a}")[..].eq("äbk")
+  assert lower("İ")[..].eq("i\u{307}")
+  assert lower("ΟΔΟΣ ΣΑ")[..].eq("οδος σα")
+}

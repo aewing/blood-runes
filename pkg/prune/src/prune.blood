@@ -1,0 +1,501 @@
+// Port of `2-analyze/css/css-prune.js`: which selectors match an element, and which elements need
+// the component's class.
+namespace runes.prune
+
+priv const NONE: u32 = 0
+
+/// A render tag or component, and the snippets that it can render. `.None` means any snippet in the
+/// component, for when that can't be told from its expressions.
+pub struct Renderer {
+  pub node: u32
+  pub snippets: Option<Vec<u32>>
+}
+
+@derive(Copy, Eq)
+priv enum PartKind {
+  Own
+  /// An `&` that is not in the source.
+  Nesting
+  /// A `*` that is not in the source.
+  Any
+}
+
+/// A relative selector as it is matched, which can differ from the one in the source.
+@derive(Copy)
+priv struct Part {
+  kind: PartKind = PartKind.Own
+  /// The relative selector in the stylesheet.
+  id: u32 = 0
+  /// `None` without one.
+  combinator: runes.css.Op = runes.css.Op.None
+  /// Only the `:has(...)` in it count, as in `:root.y:has(...)`.
+  only_has: bool = false
+}
+
+@derive(Copy)
+priv struct Range {
+  start: u64 = 0
+  end: u64 = 0
+}
+
+/// Why a list of selectors is matched. It decides what is added to them or left out.
+@derive(Copy, Eq)
+priv enum Role { Rule, Global, Has, Other }
+
+priv struct Context {
+  c: view runes.template.Component
+  css: view runes.css.Tree
+  a: view runes.css.Analysis
+  source: view [u8]
+  prepared: Prepared
+  links: Links
+}
+
+priv struct Prepared {
+  parts: Vec<Part> = []
+  /// The parts of each complex selector. In `:has(...)` there is a second version after the first.
+  ranges: Vec<Range>
+}
+
+priv struct State {
+  used: std.BitSet
+  scoped: std.BitSet
+  elements: std.BitSet
+  /// Why this stylesheet can't be pruned.
+  problem: Option<runes.diagnostics.Diagnostic> = .None
+}
+
+/// Adds the selectors that match to `used` and `scoped` in the analysis. Returns the elements that
+/// get the component's class. `renderers` has every render tag and component.
+pub fn prune(
+  c: runes.template.Component,
+  css: runes.css.Tree,
+  mut a: runes.css.Analysis,
+  renderers: [Renderer],
+) -> std.BitSet fails { runes.diagnostics.Diagnostic } {
+  let s = State {
+    used: std.BitSet.with_capacity(css.nodes.len()),
+    scoped: std.BitSet.with_capacity(css.nodes.len()),
+    elements: std.BitSet.with_capacity(c.nodes.len()),
+  }
+  let source = c.js.source[..]
+  let prepared = Prepared { ranges: Vec.filled(css.nodes.len(), Range {}) }
+  for node in css.nodes {
+    if node.kind == .Rule { prepare(css, source, a, mut prepared, node.a, .Rule) }
+  }
+  let x = Context { c, css, a, source, prepared, links: link(c, renderers) }
+  prune_items(x, mut s, css.children(css.root), scopable_elements(c))
+  let State { used, scoped, elements, problem } = move s
+  if problem is .Some(diagnostic) { fail diagnostic }
+  a.used.union_with(used)
+  a.scoped.union_with(scoped)
+  elements
+}
+
+/// Remembers that the result is not reliable, and why.
+priv fn give_up(x: Context, mut s: State, id: u32, message: str) {
+  if s.problem is .None { s.problem = .Some(runes.css.unsupported(message, x.css.node(id).start)) }
+}
+
+/// The elements that aren't in `<svelte:head>`.
+priv fn scopable_elements(c: runes.template.Component) -> Vec<u32> {
+  let elements: Vec<u32> = []
+  for i in 1..c.nodes.len() {
+    let id = i.to_u32()
+    if is_element(c, id) && !is_inside_head(c, id) { elements.push(id) }
+  }
+  elements
+}
+
+priv fn prune_items(x: Context, mut s: State, items: [u32], elements: [u32]) {
+  for id in items {
+    let node = x.css.node(id)
+    if node.kind == .Rule {
+      for selector in x.css.children(node.a) { prune_selector(x, mut s, selector, id, elements) }
+      if !x.a.global_blocks.get(id.to_u64()) { prune_items(x, mut s, x.css.children(node.b), elements) }
+    } else if node.kind == .Atrule && node.c != NONE {
+      prune_items(x, mut s, x.css.children(node.c), elements)
+    }
+  }
+}
+
+priv fn prune_selector(x: Context, mut s: State, selector: u32, rule: u32, elements: [u32]) {
+  let parts = parts_of(x, selector)
+  if every_is_global(x, mut s, parts, rule) { s.used.set(selector.to_u64()) }
+  for element in elements {
+    if apply_selector(x, mut s, parts, rule, element, false) { s.used.set(selector.to_u64()) }
+  }
+}
+
+priv fn parts_of(x: Context, selector: u32) -> [Part] {
+  let range = x.prepared.ranges[selector.to_u64()]
+  x.prepared.parts[range.start..range.end]
+}
+
+/// Works out the parts of the selectors in a list and in the pseudo-classes inside it.
+priv fn prepare(css: runes.css.Tree, source: [u8], a: runes.css.Analysis, mut to: Prepared, list: u32, role: Role) {
+  for id in css.children(list) {
+    let parts: Vec<Part> = []
+    let children = css.children(id)
+    let length = if role == .Global { children.len() } else { scoped_length(css, a, children) }
+    for child in children[..length] {
+      let combinator = css.node(child).b
+      parts.push(Part {
+        id: child,
+        combinator: if combinator == NONE { .None } else { css.node(combinator).op },
+        // in `:root.y:has(...)`, `y` is unscoped, but what is in `:has(...)` is not
+        only_has: role != .Global && !a.global_like.get(child.to_u64()) && has_root(css, child),
+      })
+    }
+    let start = to.parts.len()
+    if role == .Rule && a.parent_rule(a.rules[id.to_u64()]) != NONE && length > 0 && !has_nesting(css, parts) {
+      // so that the rule around it has to match too
+      to.parts.push(Part { kind: .Nesting })
+      if parts[0].combinator == .None { parts[0].combinator = .Descendant }
+    }
+    if role == .Has && length > 0 {
+      to.parts.push(Part { kind: .Any })
+      let first = parts[0].combinator
+      if first == .None { parts[0].combinator = .Descendant }
+      to.parts.append_copy(parts)
+      to.ranges[id.to_u64()] = Range { start, end: to.parts.len() }
+      parts[0].combinator = .None
+      to.parts.append_copy(parts)
+    } else {
+      to.parts.append_copy(parts)
+      to.ranges[id.to_u64()] = Range { start, end: to.parts.len() }
+    }
+
+    for child in children {
+      for simple in css.children(child) {
+        let node = css.node(simple)
+        if node.kind != .PseudoClassSelector || node.b == NONE { continue }
+        let inner: Role = match meaning(css, source, node) {
+          .Global => .Global
+          .Has => .Has
+          _ => .Other
+        }
+        prepare(css, source, a, mut to, node.b, inner)
+      }
+    }
+  }
+}
+
+/// How many selectors are left without the global ones at the end, which don't matter for scoping.
+priv fn scoped_length(css: runes.css.Tree, a: runes.css.Analysis, children: [u32]) -> u64 {
+  let length = children.len()
+  while length > 0 {
+    let id = children[length - 1]
+    let first = css.node(css.children(id)[0])
+    let is_block = first.kind == .PseudoClassSelector && first.op == .Global && first.b == NONE
+    if !is_block && !a.global_like.get(id.to_u64()) && !a.global.get(id.to_u64()) { break }
+    length -= 1
+  }
+  length
+}
+
+priv fn has_root(css: runes.css.Tree, relative_selector: u32) -> bool {
+  std.slice.any(css.children(relative_selector)) { id => css.node(id).op == .Root }
+}
+
+priv fn has_nesting(css: runes.css.Tree, parts: [Part]) -> bool {
+  for part in parts {
+    for id in css.children(part.id) {
+      if (!part.only_has || css.node(id).op == .Has) && contains_nesting(css, id) { return true }
+    }
+  }
+  false
+}
+
+priv fn contains_nesting(css: runes.css.Tree, id: u32) -> bool {
+  let node = css.node(id)
+  match node.kind {
+    .NestingSelector => true
+    .SelectorList | .ComplexSelector | .RelativeSelector => {
+      for child in css.list(node.a) {
+        if contains_nesting(css, child) { return true }
+      }
+      false
+    }
+    .PseudoClassSelector | .PseudoElementSelector => node.b != NONE && contains_nesting(css, node.b)
+    _ => false
+  }
+}
+
+/// The name of a simple selector. Svelte takes a backslash out of it once more.
+priv fn name_of(css: runes.css.Tree, source: [u8], node: runes.css.Node) -> Vec<u8> {
+  let text = css.text(source, node.a)
+  let name = Vec.with_capacity<u8>(text.len())
+  let at = 0u64
+  while at < text.len() {
+    if text[at] == '\\' && at + 1 < text.len() && !runes.js.is_line_terminator(runes.js.decode(text, at + 1).value) { at += 1 }
+    name.push(text[at])
+    at += 1
+  }
+  name
+}
+
+/// What a pseudo-class means for matching. It only differs from `op` if its name has a backslash.
+priv fn meaning(css: runes.css.Tree, source: [u8], node: runes.css.Node) -> runes.css.Op {
+  if node.op != .None || !has_byte(css.text(source, node.a), '\\') { return node.op }
+  let op = runes.css.pseudo_class_op(name_of(css, source, node))
+  if op == .Has { .None } else { op }
+}
+
+/// Matches `element` with the last part, or with the first if `forward`, and what is around the
+/// element with the others.
+priv fn apply_selector(x: Context, mut s: State, parts: [Part], rule: u32, element: u32, forward: bool) -> bool {
+  if parts.is_empty() { return false }
+  let last = parts.len() - 1
+  let part = if forward { parts[0] } else { parts[last] }
+  let rest = if forward { parts[1..] } else { parts[..last] }
+  if !might_apply(x, mut s, part, rule, element, forward) { return false }
+  if !apply_combinator(x, mut s, part, rest, rule, element, forward) { return false }
+  if part.kind == .Own && (part.only_has || !runes.css.is_outer_global(x.css, part.id)) { s.scoped.set(part.id.to_u64()) }
+  s.elements.set(element.to_u64())
+  true
+}
+
+priv fn apply_combinator(x: Context, mut s: State, part: Part, rest: [Part], rule: u32, element: u32, forward: bool) -> bool {
+  let combinator: runes.css.Op = if !forward { part.combinator } else if rest.is_empty() { .None } else { rest[0].combinator }
+  let matched = false
+  match combinator {
+    .Descendant | .Child => {
+      let is_adjacent = combinator == .Child
+      let relatives = if forward { descendants(x, element, is_adjacent) } else { ancestors(x, element, is_adjacent) }
+      for relative in relatives {
+        if apply_selector(x, mut s, rest, rule, relative, forward) { matched = true }
+      }
+      matched || !forward && (!is_adjacent || relatives.is_empty()) && every_is_global(x, mut s, rest, rule)
+    }
+    .NextSibling | .LaterSibling => {
+      for sibling in siblings(x, element, forward, combinator == .NextSibling) {
+        if is_element(x.c, sibling) {
+          if apply_selector(x, mut s, rest, rule, sibling, forward) { matched = true }
+        } else if rest.len() == 1 && rest[0].kind == .Own && x.a.global.get(rest[0].id.to_u64()) {
+          // `{@render foo()}<p>foo</p>` with `:global(.x) + p` is a match
+          matched = true
+        }
+      }
+      matched || !forward && element_parent(x.c, element) == NONE && every_is_global(x, mut s, rest, rule)
+    }
+    // Svelte doesn't look at other combinators either
+    _ => true
+  }
+}
+
+priv fn every_is_global(x: Context, mut s: State, parts: [Part], rule: u32) -> bool {
+  for part in parts {
+    if !is_global(x, mut s, part, rule) { return false }
+  }
+  true
+}
+
+/// Whether a relative selector is a `:global(...)` or can't be scoped, or is an `:is(...)`,
+/// `:where(...)` or `&` that stands for a global selector.
+priv fn is_global(x: Context, mut s: State, part: Part, rule: u32) -> bool {
+  match part.kind {
+    .Any => return false
+    .Nesting => return is_parent_global(x, mut s, NONE, rule)
+    .Own => {}
+  }
+  if x.a.global.get(part.id.to_u64()) || x.a.global_like.get(part.id.to_u64()) { return true }
+  let explicitly_global = false
+  for id in x.css.children(part.id) {
+    let node = x.css.node(id)
+    if part.only_has && node.op != .Has { continue }
+    let has_global = if node.kind == .NestingSelector {
+      is_parent_global(x, mut s, id, rule)
+    } else if node.op is .Is | .Where && node.b != NONE {
+      has_global_selector(x, mut s, node.b, rule)
+    } else {
+      if !runes.css.is_unscoped_pseudo_class(x.css, id) { return false }
+      continue
+    }
+    if !has_global { return false }
+    explicitly_global = true
+  }
+  explicitly_global
+}
+
+priv fn is_parent_global(x: Context, mut s: State, id: u32, rule: u32) -> bool {
+  let parent = x.a.parent_rule(rule)
+  if parent == NONE {
+    // Svelte stops with a `TypeError` here
+    give_up(x, mut s, id, "`&` has no meaning here")
+    return false
+  }
+  has_global_selector(x, mut s, x.css.node(parent).a, parent)
+}
+
+priv fn has_global_selector(x: Context, mut s: State, list: u32, rule: u32) -> bool {
+  for selector in x.css.children(list) {
+    if is_all_global(x, mut s, selector, rule) { return true }
+  }
+  false
+}
+
+/// Whether a complex selector is global, as it is in the source.
+priv fn is_all_global(x: Context, mut s: State, selector: u32, rule: u32) -> bool {
+  for id in x.css.children(selector) {
+    if !is_global(x, mut s, Part { id }, rule) { return false }
+  }
+  true
+}
+
+/// Whether `element` satisfies every simple selector in a part.
+priv fn might_apply(x: Context, mut s: State, part: Part, rule: u32, element: u32, forward: bool) -> bool {
+  match part.kind {
+    .Any => return true
+    .Nesting => return apply_parent(x, mut s, NONE, rule, element, forward)
+    .Own => {}
+  }
+  let selectors = x.css.children(part.id)
+  // for `:has(...)`, once it is known
+  let include_self: Option<bool> = .None
+  for id in selectors {
+    let node = x.css.node(id)
+    if part.only_has && node.op != .Has { continue }
+    match node.kind {
+      .PseudoClassSelector => {
+        if node.op == .Has && node.b != NONE {
+          let includes = include_self ?? includes_self(x, mut s, rule)
+          include_self = .Some(includes)
+          if !apply_has(x, mut s, node.b, rule, element, includes) { return false }
+          continue
+        }
+        match meaning(x.css, x.source, node) {
+          .Host | .Root => return false
+          .Global => {
+            // everything after a `:global` is global, and can match
+            if node.b == NONE { return true }
+            if selectors.len() == 1 { return apply_selector(x, mut s, parts_of(x, x.css.children(node.b)[0]), rule, element, false) }
+          }
+          .Not => {
+            if node.b != NONE { apply_not(x, mut s, node.b, element) }
+          }
+          .Is | .Where => {
+            if node.b != NONE && !apply_is(x, mut s, node.b, rule, element) { return false }
+          }
+          _ => {}
+        }
+      }
+      .AttributeSelector => {
+        if !matches_attribute_selector(x, mut s, id, element) { return false }
+      }
+      .ClassSelector => {
+        if !attribute_matches(x, mut s, element, "class", Wanted { id, op: .Includes, value: name_of(x.css, x.source, node) }) { return false }
+      }
+      .IdSelector => {
+        if !attribute_matches(x, mut s, element, "id", Wanted { id, op: .Equals, value: name_of(x.css, x.source, node) }) { return false }
+      }
+      .TypeSelector => {
+        let name = name_of(x.css, x.source, node)
+        if !name[..].eq("*") && !(element_kind(x.c, element) is .Some(.SvelteElement)) && runes.css.lower(element_name(x.c, element)) != runes.css.lower(name) {
+          return false
+        }
+      }
+      .NestingSelector => {
+        if !apply_parent(x, mut s, id, rule, element, forward) { return false }
+      }
+      _ => {}
+    }
+  }
+  true
+}
+
+/// Whether `:has(...)` also looks at the element itself. A global selector before it can stand for
+/// an element outside the component, as in `:root:has(.scoped)`.
+priv fn includes_self(x: Context, mut s: State, rule: u32) -> bool {
+  let outermost = rule
+  let id = rule
+  while id != NONE {
+    for selector in x.css.children(x.css.node(id).a) {
+      for child in x.css.children(selector) {
+        if is_global(x, mut s, Part { id: child }, id) { return true }
+      }
+    }
+    outermost = id
+    id = x.a.parent_rule(id)
+  }
+  for selector in x.css.children(x.css.node(outermost).a) {
+    for child in x.css.children(selector) {
+      for simple in x.css.children(child) {
+        let node = x.css.node(simple)
+        if node.op == .Root || node.op == .Global && node.b != NONE { return true }
+      }
+    }
+  }
+  false
+}
+
+/// `:has(...)` looks down from the element, where everything else looks up.
+priv fn apply_has(x: Context, mut s: State, list: u32, rule: u32, element: u32, include_self: bool) -> bool {
+  let matched = false
+  for selector in x.css.children(list) {
+    let below = parts_of(x, selector)
+    let selector_matched = below.is_empty()
+    if !selector_matched {
+      if include_self {
+        let end = x.prepared.ranges[selector.to_u64()].end
+        if apply_selector(x, mut s, x.prepared.parts[end..end + below.len() - 1], rule, element, true) { selector_matched = true }
+      }
+      if apply_selector(x, mut s, below, rule, element, true) { selector_matched = true }
+    }
+    if selector_matched {
+      s.used.set(selector.to_u64())
+      matched = true
+    }
+  }
+  matched
+}
+
+/// What is in `:not(...)` stays unscoped, because scoping it would make it match more. The
+/// exception is a selector with several parts, such as `foo:not(bar foo)`. Whether it matches can't
+/// be fully told, so it is taken to match.
+priv fn apply_not(x: Context, mut s: State, list: u32, element: u32) {
+  for selector in x.css.children(list) {
+    runes.css.mark_all_used(x.css, mut s.used, selector)
+    if x.css.children(selector).len() < 2 { continue }
+    for part in parts_of(x, selector) { s.scoped.set(part.id.to_u64()) }
+    let id = element
+    while id != NONE {
+      s.elements.set(id.to_u64())
+      id = element_parent(x.c, id)
+    }
+  }
+}
+
+priv fn apply_is(x: Context, mut s: State, list: u32, rule: u32, element: u32) -> bool {
+  let matched = false
+  for selector in x.css.children(list) {
+    let parts = parts_of(x, selector)
+    if !parts.is_empty() && !apply_selector(x, mut s, parts, rule, element, false) {
+      // In `foo :is(bar baz)`, `bar` can also be around `foo`. Whether it matches can't be fully
+      // told, so it is taken to match.
+      if x.css.children(selector).len() < 2 { continue }
+      for part in parts { s.scoped.set(part.id.to_u64()) }
+    }
+    s.used.set(selector.to_u64())
+    matched = true
+  }
+  matched
+}
+
+/// Whether the element matches a selector of the rule around `rule`, which is what `&` means.
+priv fn apply_parent(x: Context, mut s: State, id: u32, rule: u32, element: u32, forward: bool) -> bool {
+  let parent = x.a.parent_rule(rule)
+  if parent == NONE {
+    // Svelte stops with a `TypeError` here
+    give_up(x, mut s, id, "`&` has no meaning here")
+    return false
+  }
+  let matched = false
+  for selector in x.css.children(x.css.node(parent).a) {
+    if apply_selector(x, mut s, parts_of(x, selector), parent, element, forward) || is_all_global(x, mut s, selector, parent) {
+      s.used.set(selector.to_u64())
+      matched = true
+    }
+  }
+  matched
+}

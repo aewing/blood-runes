@@ -92,7 +92,7 @@ priv fn unexpected_eof(p: Parser) -> runes.diagnostics.Diagnostic {
 }
 
 /// An error for input that Svelte has no message for.
-priv fn unsupported(message: str, at: u32) -> runes.diagnostics.Diagnostic {
+pub fn unsupported(message: str, at: u32) -> runes.diagnostics.Diagnostic {
   runes.diagnostics.Diagnostic { code: "css_unsupported", message: message.clone(), start: at, end: at }
 }
 
@@ -331,15 +331,7 @@ priv fn pseudo_class(p: Parser, name: u32) -> Op {
   let text = p.texts[name.to_u64()]
   let start = text.start.to_u64()
   let end = text.end.to_u64()
-  let name = if text.extra { p.extra.view_of()[start..end] } else { p.source[start..end] }
-  if name.eq("global") { .Global }
-  else if name.eq("is") { .Is }
-  else if name.eq("where") { .Where }
-  else if name.eq("has") { .Has }
-  else if name.eq("not") { .Not }
-  else if name.eq("root") { .Root }
-  else if name.eq("host") { .Host }
-  else { .None }
+  pseudo_class_op(if text.extra { p.extra.view_of()[start..end] } else { p.source[start..end] })
 }
 
 priv fn read_matcher(mut p: Parser) -> Op {

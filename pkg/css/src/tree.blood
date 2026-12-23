@@ -68,6 +68,18 @@ pub fn Op.text(op: Op) -> str {
   }
 }
 
+/// What a pseudo-class with this name means.
+pub fn pseudo_class_op(name: [u8]) -> Op {
+  if name.eq("global") { .Global }
+  else if name.eq("is") { .Is }
+  else if name.eq("where") { .Where }
+  else if name.eq("has") { .Has }
+  else if name.eq("not") { .Not }
+  else if name.eq("root") { .Root }
+  else if name.eq("host") { .Host }
+  else { .None }
+}
+
 pub const NONE: u32 = 0
 
 /// `a`, `b` and `c` hold ids of nodes, lists or texts:

@@ -1,0 +1,53 @@
+namespace runes.prune
+
+/// The used selectors and the elements with a class, as they are in the source.
+priv fn found(source: str, renderers: Vec<Renderer>) -> Vec<str> fails { runes.diagnostics.Diagnostic } {
+  let c = runes.template.parse(source, runes.template.ParseOptions {})?
+  let .Some(css) = c.css else { return [] }
+  let a = runes.css.analyze(css, source)?
+  let elements = prune(c, css, mut a, renderers)?
+  let names: Vec<str> = []
+  for id in a.used.to_vec() {
+    let node = css.nodes[id]
+    names.push("${source[node.start.to_u64()..node.end.to_u64()]}")
+  }
+  for id in elements.to_vec() { names.push("<${std.text.from_utf8_lossy(element_name(c, id.to_u32()))}>") }
+  names
+}
+
+priv fn matches(source: str, expected: Vec<str>) -> bool fails { runes.diagnostics.Diagnostic } { found(source, [])? == expected }
+
+test "combinators" {
+  assert matches("<a><b/></a><style>a b {x:y} a > b {x:y} b a {x:y}</style>", ["a b", "a > b", "<a>", "<b>"])?
+  assert matches("{#if x}<a/>{/if}<b/><i/><style>a + b {x:y} a + i {x:y} a ~ i {x:y}</style>", ["a + b", "a ~ i", "<a>", "<b>", "<i>"])?
+  assert matches("{#each x as y}<a/><b/>{/each}<style>b + a {x:y}</style>", ["b + a", "<a>", "<b>"])?
+  assert matches("<a><b/></a><style>a:has(> b) {x:y} b:has(a) {x:y}</style>", ["> b", "a:has(> b)", "<a>", "<b>"])?
+}
+
+test "attributes" {
+  assert matches("<a class=\"x{y ? 'z' : ' w'}\"/><style>.xz {x:y} .w {x:y} .z {x:y}</style>", [".xz", ".w", "<a>"])?
+  assert matches("<a class={{ x: y }} class:z={y}/><style>.x {x:y} .z {x:y} .y {x:y}</style>", [".x", ".z", "<a>"])?
+  assert matches("<a {...x}/><style>[href='B'] {x:y}</style>", ["[href='B']", "<a>"])?
+  assert matches("<input type=\"TEXT\"/><style>[type=text] {x:y} [type=text s] {x:y}</style>", ["[type=text]", "<input>"])?
+}
+
+test "snippets" {
+  let source = "{#snippet s()}<b/>{/snippet}<a>{@render s()}</a><style>a b {x:y}</style>"
+  let c = runes.template.parse(source, runes.template.ParseOptions {})?
+  let snippet = NONE
+  let tag = NONE
+  for id in 1..c.nodes.len() {
+    if c.nodes[id].data is .SnippetBlock(_) { snippet = id.to_u32() }
+    if c.nodes[id].data is .RenderTag { .. } { tag = id.to_u32() }
+  }
+  assert found(source, [Renderer { node: tag, snippets: .Some([snippet]) }])? == ["a b", "<b>", "<a>"]
+  assert found(source, [Renderer { node: tag, snippets: .None }])? == ["a b", "<b>", "<a>"]
+  assert found(source, [Renderer { node: tag, snippets: .Some([]) }])? == []
+}
+
+test "refuses what svelte can't match" {
+  let code = try { found("<a><b/></a><style>:global(&) b {x:y}</style>", [])?[0].clone() } catch {
+    runes.diagnostics.Diagnostic { code, .. } => code
+  }
+  assert code == "css_unsupported"
+}

@@ -53,7 +53,7 @@ pub fn Output.source_map(output: Output, source: [u8], filename: str, output_fil
     if !file.is_empty() { w.field_str("file", last_part(file)) }
     w.field_array("sources") { mut w => w.str(if filename.is_empty() { file.clone() } else { relative_path(file, filename) }) }
     w.field_array("sourcesContent") { mut w => w.str(std.text.from_utf8_lossy(source)) }
-    w.field_array("names") { mut w => () }
+    w.field_array("names") { _ => () }
     w.field_str("mappings", std.text.from_utf8_lossy(output.mappings))
   }
   w.finish()
@@ -76,12 +76,12 @@ priv fn last_part(path: str) -> str {
 
 /// The path from the folder of `from`. Unlike `std.path.relative` it only compares the text.
 priv fn relative_path(from: str, to: str) -> str {
-  let from = path_parts(from)
-  let to = path_parts(to)
-  let folders = from.len() - 1
+  let start = path_parts(from)
+  let target = path_parts(to)
+  let folders = start.len() - 1
   let common = 0u64
-  while common < folders && common < to.len() && from[common] == to[common] { common += 1 }
+  while common < folders && common < target.len() && start[common] == target[common] { common += 1 }
   let parts: Vec<str> = [".." for _ in common..folders]
-  for part in to.view_of()[common..] { parts.push(part.clone()) }
+  for part in target.view_of()[common..] { parts.push(part.clone()) }
   std.text.join(parts, "/")
 }

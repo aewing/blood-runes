@@ -1,6 +1,7 @@
 // The public syntax tree, with the keys in the order that Svelte has them.
 namespace runes.css
 
+@derive(Copy)
 priv struct Input {
   tree: view Tree
   source: view [u8]
@@ -94,6 +95,9 @@ priv fn write_child(input: Input, mut w: std.json.Writer, key: str, id: u32) {
   if id == NONE { w.null() } else { write_node(input, mut w, id) }
 }
 
+// These two call each other, which Blood doesn't allow from inside a closure, so they can't use the
+// writer's functions that take one.
+
 priv fn write_children(input: Input, mut w: std.json.Writer, key: str, list: u32) {
   w.key(key)
   w.begin_array()
@@ -102,20 +106,19 @@ priv fn write_children(input: Input, mut w: std.json.Writer, key: str, list: u32
 }
 
 priv fn write_comments(input: Input, mut w: std.json.Writer) {
-  w.key("comments")
-  w.begin_array()
-  for comment in input.tree.comments {
-    w.begin_object()
-    w.field_str("type", "CSSComment")
-    write_text(mut w, "value", input.source[comment.start.to_u64() + 2..comment.end.to_u64() - 2])
-    write_span(input, mut w, comment.start, comment.end)
-    if comment.value != NONE {
-      let value = input.tree.texts[comment.value.to_u64()]
-      w.field_u64("position", utf16_length(input.tree.extra[value.start.to_u64()..comment.at.to_u64()]))
+  w.field_array("comments") { mut w =>
+    for comment in input.tree.comments {
+      w.object { mut w =>
+        w.field_str("type", "CSSComment")
+        write_text(mut w, "value", input.source[comment.start.to_u64() + 2..comment.end.to_u64() - 2])
+        write_span(input, mut w, comment.start, comment.end)
+        if comment.value != NONE {
+          let value = input.tree.texts[comment.value.to_u64()]
+          w.field_u64("position", utf16_length(input.tree.extra[value.start.to_u64()..comment.at.to_u64()]))
+        }
+      }
     }
-    w.end_object()
   }
-  w.end_array()
 }
 
 priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
@@ -128,13 +131,12 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
       write_child(input, mut w, "block", node.b)
       write_span(input, mut w, node.start, node.end)
       if input.metadata {
-        w.key("metadata")
-        w.begin_object()
-        w.field_null("parent_rule")
-        w.field_bool("has_local_selectors", false)
-        w.field_bool("has_global_selectors", false)
-        w.field_bool("is_global_block", false)
-        w.end_object()
+        w.field_object("metadata") { mut w =>
+          w.field_null("parent_rule")
+          w.field_bool("has_local_selectors", false)
+          w.field_bool("has_global_selectors", false)
+          w.field_bool("is_global_block", false)
+        }
       }
     }
     .Atrule => {
@@ -156,12 +158,11 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
       write_span(input, mut w, node.start, node.end)
       write_children(input, mut w, "children", node.a)
       if input.metadata {
-        w.key("metadata")
-        w.begin_object()
-        w.field_null("rule")
-        w.field_bool("is_global", false)
-        w.field_bool("used", false)
-        w.end_object()
+        w.field_object("metadata") { mut w =>
+          w.field_null("rule")
+          w.field_bool("is_global", false)
+          w.field_bool("used", false)
+        }
       }
     }
     .RelativeSelector => {
@@ -169,12 +170,11 @@ priv fn write_node(input: Input, mut w: std.json.Writer, id: u32) {
       write_children(input, mut w, "selectors", node.a)
       write_span(input, mut w, node.start, node.end)
       if input.metadata {
-        w.key("metadata")
-        w.begin_object()
-        w.field_bool("is_global", false)
-        w.field_bool("is_global_like", false)
-        w.field_bool("scoped", false)
-        w.end_object()
+        w.field_object("metadata") { mut w =>
+          w.field_bool("is_global", false)
+          w.field_bool("is_global_like", false)
+          w.field_bool("scoped", false)
+        }
       }
     }
     .Combinator => {

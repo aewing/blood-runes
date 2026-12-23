@@ -1,0 +1,12 @@
+/// Matches the selectors of a component's stylesheet with the elements of its template.
+Package {
+    name: "runes.prune"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.css", source: .Path { path: "../css" } }
+        Dep { name: "runes.diagnostics", source: .Path { path: "../diagnostics" } }
+        Dep { name: "runes.js", source: .Path { path: "../js" } }
+        Dep { name: "runes.template", source: .Path { path: "../template" } }
+    ]
+}

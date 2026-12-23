@@ -25,6 +25,7 @@ pub struct Analysis {
   pub has_global: bool
 }
 
+@derive(Copy)
 priv struct Sheet {
   tree: view Tree
   source: view [u8]
@@ -121,18 +122,21 @@ pub fn is_unscoped_pseudo_class(tree: Tree, id: u32) -> bool {
 }
 
 /// Marks the complex selectors inside a simple selector as used, and with `deep` those inside them.
-priv fn mark_used(tree: Tree, mut a: Analysis, id: u32, deep: bool) {
+priv fn mark_used(tree: Tree, mut used: std.BitSet, id: u32, deep: bool) {
   let node = tree.node(id)
   if node.kind == .ComplexSelector {
-    a.used.set(id.to_u64())
+    used.set(id.to_u64())
     if !deep { return }
   }
   if node.kind is .SelectorList | .ComplexSelector | .RelativeSelector {
-    for child in tree.list(node.a) { mark_used(tree, mut a, child, deep) }
+    for child in tree.list(node.a) { mark_used(tree, mut used, child, deep) }
   } else if arguments(tree, node) != NONE {
-    mark_used(tree, mut a, node.b, deep)
+    mark_used(tree, mut used, node.b, deep)
   }
 }
+
+/// Marks a complex selector and all those inside it as used.
+pub fn mark_all_used(tree: Tree, mut used: std.BitSet, selector: u32) { mark_used(tree, mut used, selector, true) }
 
 // `rule` is the rule around the node that is visited, or `NONE`.
 
@@ -210,7 +214,7 @@ priv fn find_global_block(tree: Tree, mut a: Analysis, rule: u32) fails { runes.
       }
       a.global_blocks.set(rule.to_u64())
       is_global_block = true
-      for selector in selectors[1..] { mark_used(tree, mut a, selector, false) }
+      for selector in selectors[1..] { mark_used(tree, mut a.used, selector, false) }
 
       if child.b != NONE && tree.node(child.b).op != .Descendant {
         fail runes.diagnostics.errors.css_global_block_invalid_combinator(child.start, child.end, tree.node(child.b).op.text())
@@ -259,8 +263,8 @@ priv fn is_global_through_parent(tree: Tree, a: Analysis, children: [u32], rule:
     return false
   }
   std.slice.any(tree.children(tree.node(parent).a)) { selector =>
-    let children = tree.children(selector)
-    children.len() == 1 && a.global.get(children[0].to_u64())
+    let parts = tree.children(selector)
+    parts.len() == 1 && a.global.get(parts[0].to_u64())
   }
 }
 
@@ -315,12 +319,12 @@ priv fn analyze_relative_selector(s: Sheet, mut a: Analysis, id: u32, rule: u32,
   if is_global_like(s, selectors) { a.global_like.set(id.to_u64()) }
   if a.global.get(id.to_u64()) || a.global_like.get(id.to_u64()) {
     // so that nested selectors like `:root:not(.x)` don't count as unused
-    for selector in selectors { mark_used(s.tree, mut a, selector, true) }
+    for selector in selectors { mark_used(s.tree, mut a.used, selector, true) }
   }
-  for id in selectors {
-    let selector = s.tree.node(id)
+  for selector_id in selectors {
+    let selector = s.tree.node(selector_id)
     if selector.kind == .NestingSelector {
-      check_nesting_selector(s.tree, a, id, rule)?
+      check_nesting_selector(s.tree, a, selector_id, rule)?
     } else if selector.kind == .PseudoClassSelector && selector.b != NONE {
       analyze_selector_list(s, mut a, selector.b, rule, true)?
     }

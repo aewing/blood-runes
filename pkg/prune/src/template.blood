@@ -1,0 +1,337 @@
+// What is around an element. Snippets are looked up where they are rendered.
+namespace runes.prune
+
+/// Which snippets each render tag and component can render, and where each snippet can be rendered.
+priv struct Links {
+  snippets: std.Map<u32, Vec<u32>>
+  sites: std.Map<u32, Vec<u32>>
+}
+
+/// Elements and whether each is there for certain. `{#if}` and the like leave a doubt.
+priv struct Siblings { found: std.Map<u32, bool> = std.Map.new() }
+
+priv fn link(c: runes.template.Component, renderers: [Renderer]) -> Links {
+  let all: Vec<u32> = []
+  for i in 1..c.nodes.len() {
+    if c.nodes[i].data is .SnippetBlock(_) { all.push(i.to_u32()) }
+  }
+  let links = Links { snippets: std.Map.new(), sites: std.Map.new() }
+  for renderer in renderers {
+    let snippets = match renderer.snippets {
+      .Some(some) => some.clone()
+      .None => all.clone()
+    }
+    for snippet in snippets { links.sites.push_entry(snippet, renderer.node) }
+    links.snippets.insert(renderer.node, snippets)
+  }
+  links
+}
+
+priv fn linked(map: std.Map<u32, Vec<u32>>, id: u32) -> Vec<u32> { map.lookup(id) ?? [] }
+
+priv fn element_kind(c: runes.template.Component, id: u32) -> Option<runes.template.ElementKind> {
+  if c.node(id).data is .Element(element) { .Some(element.kind) } else { .None }
+}
+
+/// Whether this is a node that can match a selector.
+priv fn is_element(c: runes.template.Component, id: u32) -> bool { element_kind(c, id) is .Some(.Regular | .SvelteElement) }
+
+priv fn is_component(c: runes.template.Component, id: u32) -> bool {
+  element_kind(c, id) is .Some(.Component | .SvelteComponent | .SvelteSelf)
+}
+
+priv fn element_name(c: runes.template.Component, id: u32) -> [u8] {
+  if c.node(id).data is .Element(element) { c.slice(element.name) } else { [] }
+}
+
+priv fn is_named(c: runes.template.Component, id: u32, name: str) -> bool {
+  element_kind(c, id) is .Some(.Regular) && element_name(c, id).eq(name)
+}
+
+priv fn is_inside_head(c: runes.template.Component, id: u32) -> bool {
+  let parent = c.node(id).parent
+  while parent != NONE {
+    if element_kind(c, parent) is .Some(.SvelteHead) { return true }
+    parent = c.node(parent).parent
+  }
+  false
+}
+
+priv fn element_parent(c: runes.template.Component, id: u32) -> u32 {
+  let parent = c.node(id).parent
+  while parent != NONE && !is_element(c, parent) { parent = c.node(parent).parent }
+  parent
+}
+
+/// The nearest `<select>` around a node.
+priv fn outer_select(c: runes.template.Component, id: u32) -> u32 {
+  let parent = c.node(id).parent
+  while parent != NONE && !is_named(c, parent, "select") { parent = c.node(parent).parent }
+  parent
+}
+
+/// The fragments in a block or element. Some can be `NONE`.
+priv fn inner_fragments(c: runes.template.Component, id: u32) -> [u32; 3] {
+  match c.node(id).data {
+    .IfBlock(block) => [block.consequent, block.alternate, NONE]
+    .EachBlock(block) => [block.body, block.fallback, NONE]
+    .AwaitBlock(block) => [block.pending, block.fulfilled, block.rejected]
+    .KeyBlock { fragment, .. } => [fragment, NONE, NONE]
+    .SnippetBlock(block) => [block.body, NONE, NONE]
+    .Element(element) => [element.fragment, NONE, NONE]
+    _ => [NONE, NONE, NONE]
+  }
+}
+
+/// The elements around a node, or only the closest with `adjacent`.
+priv fn ancestors(x: Context, node: u32, adjacent: bool) -> Vec<u32> {
+  let found: Vec<u32> = []
+  let seen = std.IdSet.new()
+  add_ancestors(x, node, adjacent, mut seen, mut found)
+  found
+}
+
+priv fn add_ancestors(x: Context, node: u32, adjacent: bool, mut seen: std.IdSet, mut found: Vec<u32>) {
+  let count = found.len()
+  let id = x.c.node(node).parent
+  while id != NONE {
+    if x.c.node(id).data is .SnippetBlock(_) {
+      if seen.insert(id) {
+        for site in linked(x.links.sites, id) { add_ancestors(x, site, adjacent, mut seen, mut found) }
+      }
+      return
+    }
+    if is_element(x.c, id) {
+      let is_direct = found.len() == count
+      // `<selectedcontent>` has a copy of the option that is selected
+      if is_named(x.c, id, "option") && (!adjacent || is_direct) {
+        let copy = find_selected_content(x.c, outer_select(x.c, id))
+        if copy != NONE { found.push(copy) }
+      }
+      found.push(id)
+      if adjacent { return }
+    }
+    id = x.c.node(id).parent
+  }
+}
+
+/// The first `<selectedcontent>` in an element or block.
+priv fn find_selected_content(c: runes.template.Component, id: u32) -> u32 {
+  if id == NONE || is_named(c, id, "selectedcontent") { return id }
+  for fragment in inner_fragments(c, id) {
+    if fragment == NONE { continue }
+    for child in c.siblings(c.first(fragment)) {
+      let found = find_selected_content(c, child)
+      if found != NONE { return found }
+    }
+  }
+  NONE
+}
+
+/// The elements inside an element, or only the closest with `adjacent`.
+priv fn descendants(x: Context, element: u32, adjacent: bool) -> Vec<u32> {
+  let found: Vec<u32> = []
+  let seen = std.IdSet.new()
+  add_descendants(x, inner_fragments(x.c, element)[0], adjacent, mut seen, mut found)
+  if is_named(x.c, element, "selectedcontent") {
+    add_options(x, outer_select(x.c, element), adjacent, mut seen, mut found)
+  }
+  found
+}
+
+priv fn add_descendants(x: Context, fragment: u32, adjacent: bool, mut seen: std.IdSet, mut found: Vec<u32>) {
+  if fragment == NONE { return }
+  for child in x.c.siblings(x.c.first(fragment)) {
+    if x.c.node(child).data is .RenderTag { .. } {
+      for snippet in linked(x.links.snippets, child) {
+        if seen.insert(snippet) { add_descendants(x, inner_fragments(x.c, snippet)[0], adjacent, mut seen, mut found) }
+      }
+      continue
+    }
+    if is_element(x.c, child) {
+      found.push(child)
+      if adjacent { continue }
+    }
+    for inner in inner_fragments(x.c, child) { add_descendants(x, inner, adjacent, mut seen, mut found) }
+  }
+}
+
+/// Adds what is inside every `<option>`.
+priv fn add_options(x: Context, id: u32, adjacent: bool, mut seen: std.IdSet, mut found: Vec<u32>) {
+  if id == NONE { return }
+  for fragment in inner_fragments(x.c, id) {
+    if fragment == NONE { continue }
+    if is_named(x.c, id, "option") {
+      add_descendants(x, fragment, adjacent, mut seen, mut found)
+    } else {
+      for child in x.c.siblings(x.c.first(fragment)) { add_options(x, child, adjacent, mut seen, mut found) }
+    }
+  }
+}
+
+/// The elements that can come right before or after an element, or anywhere before or after it
+/// without `adjacent`. It also has render tags, slots and components, which stand for anything.
+priv fn siblings(x: Context, element: u32, forward: bool, adjacent: bool) -> Vec<u32> {
+  let seen = std.IdSet.new()
+  possible_siblings(x, element, forward, adjacent, mut seen).found.keys()
+}
+
+priv fn possible_siblings(x: Context, node: u32, forward: bool, adjacent: bool, mut seen: std.IdSet) -> Siblings {
+  let result = Siblings {}
+  let current = node
+  loop {
+    let fragment = x.c.node(current).parent
+    let owner = x.c.node(fragment).parent
+    for id in nodes_beside(x.c, current, fragment, forward) {
+      let is_slot = element_kind(x.c, id) is .Some(.Slot)
+      let is_plain_component = element_kind(x.c, id) is .Some(.Component)
+      if is_named_element(x.c, id) {
+        if !has_slot_attribute(x.c, id) {
+          result.found.insert(id, true)
+          if adjacent { return result }
+        }
+      } else if is_plain_component || is_block(x.c, id) {
+        if is_slot || is_plain_component { result.found.insert(id, false) }
+        let nested_seen = std.IdSet.new()
+        let nested = nested_siblings(x, id, forward, adjacent, mut nested_seen)
+        merge(mut result, nested)
+        if adjacent && !is_plain_component && has_definite(nested) { return result }
+      } else if element_kind(x.c, id) is .Some(.SvelteElement) {
+        result.found.insert(id, false)
+      } else if x.c.node(id).data is .RenderTag { .. } {
+        // it could render nothing, so the search goes on
+        result.found.insert(id, false)
+        for snippet in linked(x.links.snippets, id) {
+          let nested_seen = std.IdSet.new()
+          merge(mut result, nested_siblings(x, snippet, forward, adjacent, mut nested_seen))
+        }
+      }
+    }
+
+    current = owner
+    if current == NONE { break }
+    if is_component(x.c, current) { continue }
+    if x.c.node(current).data is .SnippetBlock(_) {
+      if !seen.insert(current) { break }
+      for site in linked(x.links.sites, current) { merge(mut result, possible_siblings(x, site, forward, adjacent, mut seen)) }
+    }
+    if !is_block(x.c, current) { break }
+    if x.c.node(current).data is .EachBlock(each) && each.body == fragment {
+      // in `{#each ...}<a /><b />{/each}`, `<b>` can come before `<a>`
+      let nested_seen = std.IdSet.new()
+      merge(mut result, nested_siblings(x, current, forward, adjacent, mut nested_seen))
+    }
+  }
+  result
+}
+
+/// The nodes before or after a node in a fragment, the closest first. Children of a component are
+/// only beside the ones in the same slot.
+priv fn nodes_beside(c: runes.template.Component, node: u32, fragment: u32, forward: bool) -> Vec<u32> {
+  let nodes = c.siblings(c.first(fragment))
+  if is_component(c, c.node(fragment).parent) {
+    let slot = slot_name(c, node)
+    nodes = [id for id in nodes if slot_name(c, id) == slot]
+  }
+  let at = std.slice.find_index(nodes) { id => id == node } ?? 0
+  if forward { return nodes[at + 1..].to_vec() }
+  let before = nodes[..at].to_vec()
+  before.reverse()
+  before
+}
+
+/// The slot of a component that a child goes to.
+priv fn slot_name(c: runes.template.Component, id: u32) -> Vec<u8> {
+  if c.node(id).data is .Element(element) && element.kind.is_element() {
+    for attribute in c.siblings(element.attributes) {
+      if c.node(attribute).data is .Attribute(data) && c.slice(data.name).eq("slot") {
+        let chunks = attribute_chunks(c, data.value)
+        if chunks.len() == 1 && c.node(chunks[0]).data is .Text(_) { return c.data(chunks[0]).to_vec() }
+      }
+    }
+  }
+  b"default".to_vec()
+}
+
+priv fn has_slot_attribute(c: runes.template.Component, id: u32) -> bool {
+  let .Element(element) = c.node(id).data else { return false }
+  std.slice.any(c.siblings(element.attributes)) { attribute =>
+    if c.node(attribute).data is .Attribute(data) { runes.css.lower(c.slice(data.name))[..].eq("slot") } else { false }
+  }
+}
+
+priv fn is_named_element(c: runes.template.Component, id: u32) -> bool { element_kind(c, id) is .Some(.Regular) }
+
+priv fn is_block(c: runes.template.Component, id: u32) -> bool {
+  match c.node(id).data {
+    .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } => true
+    .Element(element) => element.kind == .Slot
+    _ => false
+  }
+}
+
+/// The elements at the start or end of a block, snippet, slot or component.
+priv fn nested_siblings(x: Context, id: u32, forward: bool, adjacent: bool, mut seen: std.IdSet) -> Siblings {
+  let result = Siblings {}
+  let data = x.c.node(id).data
+  // whether one of the fragments is always there
+  let exhaustive = true
+  let fragments = inner_fragments(x.c, id)[..].to_vec()
+  match data {
+    .SnippetBlock(_) => {
+      if !seen.insert(id) { return result }
+      exhaustive = false
+    }
+    .IfBlock(block) => exhaustive = block.alternate != NONE
+    .EachBlock(block) => exhaustive = block.fallback != NONE
+    .AwaitBlock(block) => exhaustive = block.pending != NONE && block.fulfilled != NONE && block.rejected != NONE
+    .Element(element) => {
+      if element.kind == .Slot { exhaustive = false } else {
+        for snippet in linked(x.links.snippets, id) { fragments.push(inner_fragments(x.c, snippet)[0]) }
+      }
+    }
+    _ => {}
+  }
+  for fragment in fragments {
+    if fragment == NONE { continue }
+    let found = edge_elements(x, fragment, forward, adjacent, mut seen)
+    exhaustive = exhaustive && has_definite(found)
+    merge(mut result, found)
+  }
+  if !exhaustive {
+    result.found.for_each_mut { _, mut definite => definite = false }
+  }
+  result
+}
+
+/// The elements in a fragment, starting at one end, and with `adjacent` up to the first that is
+/// there for certain.
+priv fn edge_elements(x: Context, fragment: u32, forward: bool, adjacent: bool, mut seen: std.IdSet) -> Siblings {
+  let result = Siblings {}
+  let children = x.c.siblings(x.c.first(fragment))
+  if !forward { children.reverse() }
+  for id in children {
+    if is_named_element(x.c, id) {
+      result.found.insert(id, true)
+      if adjacent { break }
+    } else if element_kind(x.c, id) is .Some(.SvelteElement) {
+      result.found.insert(id, false)
+    } else if x.c.node(id).data is .RenderTag { .. } {
+      for snippet in linked(x.links.snippets, id) { merge(mut result, nested_siblings(x, snippet, forward, adjacent, mut seen)) }
+    } else if is_block(x.c, id) {
+      let nested = nested_siblings(x, id, forward, adjacent, mut seen)
+      merge(mut result, nested)
+      if adjacent && has_definite(nested) { break }
+    }
+  }
+  result
+}
+
+priv fn has_definite(s: Siblings) -> bool { std.slice.any(s.found.values_view()) { definite => definite } }
+
+priv fn merge(mut into: Siblings, from: Siblings) {
+  from.found.for_each { id, definite =>
+    let known = into.found.lookup(id) ?? false
+    into.found.insert(id, known || definite)
+  }
+}

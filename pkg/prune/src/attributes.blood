@@ -1,0 +1,323 @@
+// Whether the attributes of an element can match a selector.
+namespace runes.prune
+
+/// What a selector wants from an attribute.
+priv struct Wanted {
+  /// The selector.
+  id: u32
+  /// `None` accepts any value.
+  op: runes.css.Op
+  value: Vec<u8>
+  ignore_case: bool = false
+}
+
+/// Attributes whose values HTML compares without regard to case, and so CSS does too.
+priv const CASE_INSENSITIVE: [str; 36] = [
+  "accept-charset", "autocapitalize", "autocomplete", "behavior", "charset", "crossorigin", "decoding", "dir", "direction",
+  "draggable", "enctype", "enterkeyhint", "fetchpriority", "formenctype", "formmethod", "formtarget", "hidden", "http-equiv",
+  "inputmode", "kind", "loading", "method", "preload", "referrerpolicy", "rel", "rev", "role", "rules", "scope", "shape",
+  "spellcheck", "target", "translate", "type", "valign", "wrap",
+]
+
+priv fn matches_attribute_selector(x: Context, mut s: State, id: u32, element: u32) -> bool {
+  let node = x.css.node(id)
+  let name = x.css.text(x.source, node.a)
+  let name_lower = runes.css.lower(name)
+  let element_lower = runes.css.lower(element_name(x.c, element))
+  // the browser sets `open` itself
+  if name_lower[..].eq("open") && (element_lower[..].eq("details") || element_lower[..].eq("dialog")) { return true }
+
+  let wanted = Wanted { id, op: node.op, value: [] }
+  if node.b != NONE { wanted.value.push_bytes(unquote(x.css.text(x.source, node.b))) }
+  let flags: Vec<u8> = []
+  if node.c != NONE { flags.push_bytes(x.css.text(x.source, node.c)) }
+  wanted.ignore_case = has_byte(flags, 'i')
+    || !has_byte(flags, 's') && std.slice.any(CASE_INSENSITIVE, { known => name_lower[..].eq(known) })
+  attribute_matches(x, mut s, element, name, wanted)
+}
+
+priv fn has_byte(text: [u8], byte: u8) -> bool { std.slice.any(text) { other => other == byte } }
+
+priv fn unquote(text: [u8]) -> [u8] {
+  if text.is_empty() { return text }
+  let last = text.len() - 1
+  if text[0] == '"' || text[0] == '\'' && text[last] == '\'' { return if last == 0 { text[1..] } else { text[1..last] } }
+  text
+}
+
+priv fn attribute_matches(x: Context, mut s: State, element: u32, name: [u8], wanted: Wanted) -> bool {
+  let .Element(data) = x.c.node(element).data else { return false }
+  let name_lower = runes.css.lower(name)
+  let is_class = name_lower[..].eq("class")
+  let id = data.attributes
+  while id != NONE {
+    let node = x.c.node(id)
+    id = node.next
+    match node.data {
+      .SpreadAttribute { .. } => return true
+      .Directive(directive) => {
+        let own = x.c.slice(directive.name)
+        if directive.kind == .Bind && own.eq(name) { return true }
+        if directive.kind == .Class && is_class && (wanted.op != .Includes || own.eq(wanted.value)) { return true }
+      }
+      .StyleDirective(_) => {
+        if name_lower[..].eq("style") { return true }
+      }
+      .Attribute(attribute) => {
+        if runes.css.lower(x.c.slice(attribute.name)) != name_lower { continue }
+        if attribute.value is .True { return wanted.op == .None }
+        if wanted.op == .None { return true }
+        let chunks = attribute_chunks(x.c, attribute.value)
+        if chunks.len() == 1 && x.c.node(chunks[0]).data is .Text(_) {
+          let matches = test_attribute(x, mut s, wanted, x.c.data(chunks[0]))
+          // a directive can still match
+          if !matches && (is_class || name_lower[..].eq("style")) { continue }
+          return matches
+        }
+        let .Some(values) = combined_values(x, mut s, wanted, chunks, is_class) else { return true }
+        for value in values {
+          if test_attribute(x, mut s, wanted, value) { return true }
+        }
+      }
+      _ => {}
+    }
+  }
+  false
+}
+
+priv fn test_attribute(x: Context, mut s: State, wanted: Wanted, value: [u8]) -> bool {
+  if wanted.op is .Prefix | .Suffix | .Substring && has_half_pair(wanted.value) {
+    // It could match a part of a character, which can't be seen in UTF-8.
+    give_up(x, mut s, wanted.id, "Half of a surrogate pair in an attribute selector is not supported")
+  }
+  if wanted.ignore_case { return compare(wanted.op, runes.css.lower(value), runes.css.lower(wanted.value)) }
+  compare(wanted.op, value, wanted.value)
+}
+
+priv fn has_half_pair(text: [u8]) -> bool {
+  for i in 1..text.len() {
+    if text[i - 1] == 0xed && text[i] >= 0xa0 { return true }
+  }
+  false
+}
+
+priv fn compare(op: runes.css.Op, value: [u8], expected: [u8]) -> bool {
+  match op {
+    .Equals => value == expected
+    .Includes => {
+      let word = 0u64
+      let at = 0u64
+      while at < value.len() {
+        let space = runes.css.space_at(value, at)
+        if space == 0 {
+          at += 1
+          continue
+        }
+        if value[word..at] == expected { return true }
+        at += space
+        word = at
+      }
+      value[word..] == expected
+    }
+    .DashMatch => value.starts_with(expected) && (value.len() == expected.len() || value[expected.len()] == '-')
+    .Prefix => value.starts_with(expected)
+    .Suffix => std.bytes.ends_with(value, expected)
+    .Substring => expected.is_empty() || std.bytes.find(value, 0, value.len(), expected) < value.len()
+    _ => false
+  }
+}
+
+priv fn attribute_chunks(c: runes.template.Component, value: runes.template.Value) -> Vec<u32> {
+  match value {
+    .True => []
+    .Expression(id) => [id]
+    .Parts(first) => c.siblings(first)
+  }
+}
+
+/// Past this many combinations it is not worth to look further.
+priv const MAX_VALUES: u64 = 20
+
+/// Svelte has no limit in some cases, and would run out of memory at some point.
+priv const MAX_COMBINATIONS: u64 = 100_000
+
+/// The values that texts and expressions can give together, cut at white space. `None` if that
+/// can't be known.
+priv fn combined_values(x: Context, mut s: State, wanted: Wanted, chunks: [u32], is_class: bool) -> Option<Vec<Vec<u8>>> {
+  let possible: Vec<Vec<u8>> = []
+  // what the next chunk continues
+  let open: Vec<Vec<u8>> = []
+  for chunk in chunks {
+    let .Some(values) = possible_values(x, mut s, wanted.id, chunk, is_class) else { return .None }
+    let count = values.len()
+    if !open.is_empty() {
+      let spaced: Vec<Vec<u8>> = []
+      let rest: Vec<Vec<u8>> = []
+      for value in move values {
+        if runes.css.space_at(value, 0) > 0 { spaced.push(move value) } else { rest.push(move value) }
+      }
+      if !rest.is_empty() {
+        if !spaced.is_empty() { possible.append_cloned(open) }
+        if open.len() * rest.len() > MAX_COMBINATIONS {
+          give_up(x, mut s, wanted.id, "An attribute this selector tests has too many possible values")
+          return .None
+        }
+        let combined: Vec<Vec<u8>> = []
+        for before in open {
+          for value in rest {
+            let text = before.clone()
+            text.push_bytes(value)
+            combined.push(move text)
+          }
+        }
+        open = move combined
+        for value in move spaced {
+          if ends_with_space(value) { possible.push(move value) } else { open.push(move value) }
+        }
+        continue
+      }
+      possible.append_cloned(open)
+      open = []
+      values = move spaced
+    }
+    for value in move values {
+      if ends_with_space(value) { possible.push(move value) } else { open.push(move value) }
+    }
+    if open.len() < count { open.push([' ']) }
+    if open.len() > MAX_VALUES { return .None }
+  }
+  possible.append_cloned(open)
+  .Some(possible)
+}
+
+priv fn ends_with_space(text: [u8]) -> bool { runes.css.trim_end(text, 0, text.len()) < text.len() }
+
+/// A value that an expression can have, as text. `falsy` is for `false`, `NaN` and `0`, which are
+/// not the same as those texts.
+priv struct Value {
+  text: Vec<u8>
+  falsy: bool = false
+}
+
+priv fn add_value(mut values: Vec<Value>, move value: Value) {
+  for other in values {
+    if other.falsy == value.falsy && other.text == value.text { return }
+  }
+  values.push(move value)
+}
+
+/// The values of one text or expression in an attribute, or `None` if they can't be known.
+priv fn possible_values(x: Context, mut s: State, id: u32, chunk: u32, is_class: bool) -> Option<Vec<Vec<u8>>> {
+  let .ExpressionTag { expression } = x.c.node(chunk).data else { return .Some([x.c.data(chunk).to_vec()]) }
+  let values: Vec<Value> = []
+  if !gather_values(x, mut s, id, expression, is_class, false, mut values) { return .None }
+  let texts: Vec<Vec<u8>> = []
+  for value in move values {
+    let Value { text, .. } = move value
+    texts.push(move text)
+  }
+  .Some(texts)
+}
+
+/// Returns false if there can be other values. `is_nested` is for what is in an array or object,
+/// where `clsx` leaves out falsy values.
+priv fn gather_values(
+  x: Context,
+  mut s: State,
+  id: u32,
+  expression: u32,
+  is_class: bool,
+  is_nested: bool,
+  mut values: Vec<Value>,
+) -> bool {
+  let js = x.c.js
+  let node = js.node(expression)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => {
+      add_value(mut values, Value { text: literal_text(x, mut s, id, node) })
+      true
+    }
+    .Conditional => gather_values(x, mut s, id, node.b, is_class, is_nested, mut values)
+      && gather_values(x, mut s, id, node.c, is_class, is_nested, mut values)
+    .Logical => {
+      if node.op != .And {
+        if !gather_values(x, mut s, id, node.a, is_class, is_nested, mut values) { return false }
+      } else if !is_class || !is_nested {
+        // the left side only gives its value if that is falsy
+        let left: Vec<Value> = []
+        if gather_values(x, mut s, id, node.a, is_class, is_nested, mut left) {
+          for value in move left {
+            if value.falsy || value.text.is_empty() { add_value(mut values, move value) }
+          }
+        } else {
+          add_value(mut values, Value { text: [] })
+          for text in ["false", "NaN", "0"] { add_value(mut values, Value { text: std.bytes.of_str(text), falsy: true }) }
+        }
+      }
+      gather_values(x, mut s, id, node.b, is_class, is_nested, mut values)
+    }
+    .Array => {
+      if !is_class { return false }
+      for item in js.list(node.a) {
+        if item != NONE && !gather_values(x, mut s, id, item, is_class, true, mut values) { return false }
+      }
+      true
+    }
+    .Object => {
+      if !is_class { return false }
+      for item in js.list(node.a) {
+        let property = js.node(item)
+        if property.kind != .Property || property.has(runes.js.FLAG_COMPUTED) { return false }
+        let key = js.node(property.a)
+        let text = if key.kind == .Identifier { js.text(key.a).to_vec() } else { literal_text(x, mut s, id, key) }
+        add_value(mut values, Value { text })
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// What `String(value)` gives for a literal.
+priv fn literal_text(x: Context, mut s: State, id: u32, node: runes.js.Node) -> Vec<u8> {
+  let js = x.c.js
+  match node.kind {
+    .Null => b"null".to_vec()
+    .Boolean => std.bytes.of_str(if node.has(runes.js.FLAG_TRUE) { "true" } else { "false" })
+    .Number => {
+      let value = js.numbers[node.a.to_u64()]
+      if value.is_infinite() { return b"Infinity".to_vec() }
+      let text = ""
+      std.text.push_f64_shortest_compact(mut text, value)
+      if has_byte(text, 'e') {
+        give_up(x, mut s, id, "A number with an exponent in an attribute this selector tests is not supported")
+      }
+      std.bytes.of_str(text)
+    }
+    .BigInt => {
+      // the parser has checked the digits
+      let digits = std.text.from_utf8_lossy(js.text(node.a))
+      let is_decimal = digits.len() < 3 || digits.byte(0) != '0'
+      let radix: u32 = if is_decimal { 10 } else {
+        match std.text.ascii_lower(digits.byte(1)) {
+          'x' => 16
+          'o' => 8
+          _ => 2
+        }
+      }
+      let start = if is_decimal { 0u64 } else { 2u64 }
+      let value = std.bigint.BigInt.parse_radix(digits[start..], radix) ?? std.bigint.BigInt.from_u64(0)
+      std.bytes.of_str(value.to_str())
+    }
+    .Regex => {
+      let flags = js.text(node.b).to_vec()
+      std.slice.sort(mut flags)
+      let text = b"/".to_vec()
+      text.push_bytes(js.text(node.a))
+      text.push('/')
+      text.push_bytes(flags)
+      text
+    }
+    _ => js.text(node.a).to_vec()
+  }
+}

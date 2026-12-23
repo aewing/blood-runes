@@ -25,6 +25,8 @@ jobs:
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check runes.cli
       - run: blood test runes.js
+      - run: blood test runes.css
+      - run: blood test runes.prune
       - run: blood test runes.wasm
 
   compare:
@@ -45,6 +47,10 @@ jobs:
             run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
           - name: css
             run: node tests/css-parse.mjs "$SVELTE"
+          - name: css output
+            run: node tests/css-output.mjs "$SVELTE"
+          - name: css pruning
+            run: node tests/css-prune.mjs "$SVELTE"
     name: compare ${{ matrix.name }}
     env:
       RUNES_BUILT: 1

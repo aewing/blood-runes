@@ -57,7 +57,7 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
-      "css-parse" | "css-output" => std.sys.Fs.write("$out/$index", run_css(phase, source)?)?
+      "css-parse" | "css-output" | "css-prune" => std.sys.Fs.write("$out/$index", run_css(phase, source)?)?
       _ => std.sys.Stdio.eprintln("runes: unknown phase $phase")
     }
     index += 1
@@ -66,7 +66,7 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
 
 /// Runs a CSS phase over a bundle. Each part is a line with the length of the source and the words
 /// for the phase, and then the source. The result has a line of JSON for each part. The words are
-/// where the `<style>` is and where its content is, and `css-output` has more.
+/// where the `<style>` is and where its content is, and the other phases have more.
 priv fn run_css(phase: str, bundle: [u8]) -> Vec<u8> fails { std.Malformed, std.Overflow } {
   let w = std.json.Writer.new()
   let at: u64 = 0
@@ -79,9 +79,13 @@ priv fn run_css(phase: str, bundle: [u8]) -> Vec<u8> fails { std.Malformed, std.
     let content = std.num.parse_u32(words[2])?
     w.object { mut w =>
       try {
-        if phase == "css-parse" { parse_css(source, start, content, mut w)? } else {
-          let tree = runes.css.parse_style(source, start, content, false)?
-          render_css(tree, source, words[3..], mut w)?
+        match phase {
+          "css-parse" => parse_css(source, start, content, mut w)?
+          "css-prune" => prune_css(source, words[3], mut w)?
+          _ => {
+            let tree = runes.css.parse_style(source, start, content, false)?
+            render_css(tree, source, words[3..], mut w)?
+          }
         }
       } catch {
         runes.diagnostics.Diagnostic { code, message, start, end } => w.field_object("error") { mut w =>
@@ -108,7 +112,7 @@ priv fn parse_css(source: [u8], start: u32, content: u32, mut w: std.json.Writer
   }
   let tree = runes.css.parse_style(source, start, content, false)?
   w.key("tree")
-  tree.write_json(source, mut w, runes.js.utf16_offsets(source), { mut w => w.array { mut w => () } }) { mut w => w.null() }
+  tree.write_json(source, mut w, runes.js.utf16_offsets(source), { mut w => w.array { _ => () } }) { mut w => w.null() }
 }
 
 /// What the analysis finds, and then the CSS for given results of pruning. The words are "inject",
@@ -148,6 +152,33 @@ priv fn render_css(tree: runes.css.Tree, source: [u8], words: [str], mut w: std.
   w.field_str("code", std.text.from_utf8_lossy(output.code))
   w.field_str("map", map)
 }
+
+/// The results of pruning a component. `renderers` has an entry like `120:40,60` for each render tag
+/// and component: where it is, and where the snippets are that it can render, or `*` for any.
+priv fn prune_css(source: [u8], renderers: str, mut w: std.json.Writer) fails { runes.diagnostics.Diagnostic } {
+  let component = runes.template.parse(source, runes.template.ParseOptions {})?
+  let .Some(tree) = component.css else { return }
+  let ids = std.Map.new<u64, u32>()
+  for id in 1..component.nodes.len() {
+    let node = component.nodes[id]
+    if node.data is .Element(_) | .RenderTag { .. } | .SnippetBlock(_) { ids.insert(node.start.to_u64(), id.to_u32()) }
+  }
+  let list: Vec<runes.prune.Renderer> = []
+  for entry in renderers.split(";") {
+    let parts = entry.split(":")
+    if parts.len() != 2 { continue }
+    let snippets: Option<Vec<u32>> = if parts[1] == "*" { .None } else { .Some([id_at(ids, position) for position in parts[1].split(",") if position.len() > 0]) }
+    list.push(runes.prune.Renderer { node: id_at(ids, parts[0]), snippets })
+  }
+
+  let a = runes.css.analyze(tree, source)?
+  let elements = runes.prune.prune(component, tree, mut a, list)?
+  write_positions(tree, mut w, "used", .ComplexSelector) { id => a.used.get(id) }
+  write_positions(tree, mut w, "scoped", .RelativeSelector) { id => a.scoped.get(id) }
+  w.field_array("elements") { mut w => elements.for_each_set { id => w.u64(component.nodes[id].start.to_u64()) } }
+}
+
+priv fn id_at(ids: std.Map<u64, u32>, position: str) -> u32 { ids.lookup(std.num.parse_u64(position) ?? 0) ?? 0 }
 
 priv fn write_positions(tree: runes.css.Tree, mut w: std.json.Writer, key: str, kind: runes.css.Kind, has: |u64| -> bool) {
   w.field_array(key) { mut w =>

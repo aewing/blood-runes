@@ -8,15 +8,48 @@ import { runPhase } from './phase.mjs';
 export async function load(svelte) {
 	const compiler = path.join(fs.realpathSync(svelte), 'src/compiler');
 	const get = (file) => import(pathToFileURL(path.join(compiler, file)));
+	const { Parser, parse: parse_component } = await get('phases/1-parse/index.js');
+	const { analyze_component } = await get('phases/2-analyze/index.js');
+	const { remove_typescript_nodes } = await get('phases/1-parse/remove_typescript_nodes.js');
+	const { validate_component_options } = await get('validate-options.js');
+	const state = await get('state.js');
 	return {
 		get,
 		...(await get('index.js')),
-		Parser: (await get('phases/1-parse/index.js')).Parser,
-		// the tree with the metadata that the analysis needs
-		parse_component: (await get('phases/1-parse/index.js')).parse,
+		Parser,
 		read_style: (await get('phases/1-parse/read/style.js')).default,
-		state: await get('state.js')
+		state,
+		validate_component_options,
+		// Svelte's analysis of a whole component, with everything it finds out about the styles
+		analyze(source) {
+			state.reset({ warning: () => false, filename: 'Component.svelte' });
+			state.set_source(source);
+			const options = validate_component_options({ filename: 'Component.svelte', runes: undefined }, '');
+			const parsed = parse_component(source);
+			for (const key of ['fragment', 'instance', 'module']) parsed[key] &&= remove_typescript_nodes(parsed[key]);
+			const { customElement, customRenderer, runes, css, ...rest } = parsed.options ?? {};
+			return analyze_component(parsed, source, { ...options, ...rest, customElementOptions: customElement });
+		}
 	};
+}
+
+export function visit(node, fn) {
+	if (!node || typeof node !== 'object') return;
+	if (typeof node.type === 'string') fn(node);
+	for (const key in node) if (key !== 'metadata') visit(node[key], fn);
+}
+
+// The byte offset of each position.
+export function byte_offsets(source) {
+	const offsets = new Uint32Array(source.length + 1);
+	let at = 0;
+	for (let i = 0; i < source.length; i += 1) {
+		offsets[i] = at;
+		const unit = source.charCodeAt(i);
+		at += unit < 0x80 ? 1 : unit < 0x800 || (unit & 0xf800) === 0xd800 ? 2 : 3;
+	}
+	offsets[source.length] = at;
+	return (i) => offsets[i];
 }
 
 function* walk(dir) {

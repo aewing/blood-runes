@@ -131,9 +131,9 @@ priv fn render_atrule(c: Context, mut s: State, node: Node, rule: u32) fails { r
 }
 
 priv fn is_animation(property: [u8]) -> bool {
-  // not the ASCII functions, because the Kelvin sign becomes a `k` here
-  let name = std.text.lower(std.text.from_utf8_lossy(property))
-  let name = without_vendor_prefix(name)
+  // not just ASCII, because the Kelvin sign becomes a `k` here
+  let lowered = lower(property)
+  let name = without_vendor_prefix(lowered)
   name.eq("animation") || name.eq("animation-name")
 }
 

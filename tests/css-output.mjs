@@ -3,7 +3,7 @@
 // everything else random ones.
 // usage: node tests/css-output.mjs SVELTE_PACKAGE [DIR...] [--show N] [--mutations N] [--seed N]
 import path from 'node:path';
-import { attempt, bytes, collect, load, mutate, random, run, style } from './css-inputs.mjs';
+import { attempt, byte_offsets, bytes, collect, load, mutate, random, run, style, visit } from './css-inputs.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -14,13 +14,10 @@ const show = option('--show', 1);
 const mutations = option('--mutations', 6000);
 const pick = random(option('--seed', 1));
 const [svelte, ...dirs] = args;
-const { get, Parser, parse_component, read_style, state } = await load(svelte);
-const { analyze_component } = await get('phases/2-analyze/index.js');
+const { analyze, get, Parser, read_style, state, validate_component_options } = await load(svelte);
 const { analyze_css } = await get('phases/2-analyze/css/css-analyze.js');
 const { warn_unused } = await get('phases/2-analyze/css/css-warn.js');
 const { render_stylesheet } = await get('phases/3-transform/css/index.js');
-const { remove_typescript_nodes } = await get('phases/1-parse/remove_typescript_nodes.js');
-const { validate_component_options } = await get('validate-options.js');
 const { hash } = await get('../utils.js');
 
 const MODES = ['external', 'inject', 'external-dev', 'inject-dev'];
@@ -34,26 +31,16 @@ const FILES = [
 	['', '']
 ];
 
-function visit(node, fn) {
-	if (!node || typeof node !== 'object') return;
-	if (typeof node.type === 'string') fn(node);
-	for (const key in node) if (key !== 'metadata') visit(node[key], fn);
-}
-
 function reset({ source, filename, mode }) {
 	state.reset({ warning: () => true, filename });
 	state.set_source(source);
 	return validate_component_options({ filename, dev: mode.includes('dev'), runes: undefined }, '');
 }
 
-// What Svelte's analysis of the whole component finds out about the styles, if it gets that far.
+// Svelte's analysis of the whole component, if it gets that far
 function analyze_real(input) {
-	const options = reset({ ...input, filename: 'Component.svelte' });
-	const parsed = parse_component(input.source);
-	const css = parsed.css;
-	if (css?.content.start !== input.content) return;
-	for (const key of ['fragment', 'instance', 'module']) parsed[key] &&= remove_typescript_nodes(parsed[key]);
-	return analyze_component(parsed, input.source, { ...options, ...parsed.options, runes: options.runes, css: options.css }).css.ast;
+	const { ast } = analyze(input.source).css;
+	if (ast?.content.start === input.content) return ast;
 }
 
 const used = new Set();
@@ -86,18 +73,6 @@ function describe(css, analysis, at) {
 		}
 	});
 	return { ...found, keyframes: analysis.css.keyframes, has_global: analysis.css.has_global };
-}
-
-function byte_offsets(source) {
-	const offsets = new Uint32Array(source.length + 1);
-	let at = 0;
-	for (let i = 0; i < source.length; i += 1) {
-		offsets[i] = at;
-		const unit = source.charCodeAt(i);
-		at += unit < 0x80 ? 1 : unit < 0x800 || (unit & 0xf800) === 0xd800 ? 2 : 3;
-	}
-	offsets[source.length] = at;
-	return (i) => offsets[i];
 }
 
 function expected(input) {
