@@ -1,25 +1,34 @@
 <script>
-	import { onMount, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 
-	/** @type {{ value: string, label: string, problems?: any[], monaco?: any, onfocus?: () => void, oninput?: () => void }} */
-	let { value = $bindable(), label, problems = [], monaco = $bindable(), onfocus, oninput } = $props();
+	/** @type {{ value: string, label: string, coloured: string, problems?: any[], monaco?: any, onfocus?: () => void, oninput?: () => void }} */
+	let { value = $bindable(), label, coloured, problems = [], monaco = $bindable(), onfocus, oninput } = $props();
 
 	const dark = new MediaQuery('prefers-color-scheme: dark');
 	/** @type {HTMLTextAreaElement | undefined} */
 	let field = $state();
+	/** @type {HTMLElement | undefined} */
+	let behind = $state();
 	let view = $state.raw();
 	/** Tab leaves the editor until something is typed, so nobody is caught in it. */
 	let typing = false;
 
-	onMount(() => {
+	/** What the first text looks like, until it is changed or Monaco is there. */
+	// svelte-ignore state_referenced_locally
+	const first = value;
+
+	let asked = false;
+	/** Loads Monaco. It is most of a megabyte, so only for those who go to the editor. */
+	function prepare() {
 		// Monaco is not made for touch screens. A plain field works there, and wherever Monaco can't be loaded
-		if (matchMedia('(pointer: coarse)').matches) return;
+		if (asked || matchMedia('(pointer: coarse)').matches) return;
+		asked = true;
 		import('./monaco.js').then(
 			(module) => (monaco = module.monaco),
-			() => {}
+			() => (asked = false)
 		);
-	});
+	}
 
 	function changed() {
 		typing = true;
@@ -114,26 +123,81 @@
 {#if monaco}
 	<div class="monaco" {@attach attach}></div>
 {:else}
-	<textarea aria-label={label} spellcheck="false" autocapitalize="off" bind:this={field} bind:value {onfocus} oninput={changed} onblur={left} onkeydown={indent}></textarea>
+	<div class="plain" class:coloured={value === first}>
+		<div class="behind" aria-hidden="true" bind:this={behind}>{@html coloured}</div>
+		<textarea
+			aria-label={label}
+			spellcheck="false"
+			autocapitalize="off"
+			bind:this={field}
+			bind:value
+			onpointerenter={prepare}
+			onfocus={() => {
+				prepare();
+				onfocus?.();
+			}}
+			onscroll={() => behind?.scrollTo(field.scrollLeft, field.scrollTop)}
+			oninput={changed}
+			onblur={left}
+			onkeydown={indent}
+		></textarea>
+	</div>
 {/if}
 
 <style>
 	.monaco,
-	textarea {
+	.plain {
 		flex: 1;
 		min-height: 0;
 	}
 
-	/* its lines are where Monaco will put them */
-	textarea {
+	.plain {
+		position: relative;
+	}
+
+	/* the lines of both are where Monaco will put them */
+	textarea,
+	.behind {
+		position: absolute;
+		inset: 0;
+		box-sizing: border-box;
+		width: 100%;
+		height: 100%;
+		margin: 0;
 		border: 0;
-		padding: 16px 1rem 16px 58px;
-		resize: none;
-		color: inherit;
-		background: none;
+		padding: 16px 1rem 16px 52px;
 		font: 14.5px / 23px var(--code);
 		tab-size: 2;
 		white-space: pre;
+	}
+
+	textarea {
+		resize: none;
+		color: inherit;
+		background: none;
+	}
+
+	.behind {
+		visibility: hidden;
+		overflow: hidden;
+	}
+
+	.behind :global(:is(pre, code)) {
+		margin: 0;
+		border: 0;
+		padding: 0;
+		background: none !important;
+		font: inherit;
+		overflow: visible;
+	}
+
+	.coloured .behind {
+		visibility: visible;
+	}
+
+	.coloured textarea {
+		color: transparent;
+		caret-color: var(--ink);
 	}
 
 	textarea:focus-visible {
@@ -141,7 +205,8 @@
 	}
 
 	@media (pointer: coarse) {
-		textarea {
+		textarea,
+		.behind {
 			padding-left: 1rem;
 			/* below 16px, phones zoom in */
 			font-size: 1rem;
