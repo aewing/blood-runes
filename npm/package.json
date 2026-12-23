@@ -1,8 +1,18 @@
 {
 	"name": "blood-runes",
-	"version": "0.0.0",
-	"private": true,
-	"description": "The Svelte 5 compiler, written in Blood",
+	"version": "0.1.0",
+	"description": "The Svelte 5 compiler, written in Blood. The same output as svelte/compiler in runes mode, in about a quarter of the time",
+	"keywords": [
+		"svelte",
+		"svelte5",
+		"compiler",
+		"blood",
+		"wasm",
+		"vite",
+		"sveltekit"
+	],
+	"homepage": "https://aewing.github.io/blood-runes/",
+	"bugs": "https://github.com/aewing/blood-runes/issues",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
@@ -38,5 +48,13 @@
 	},
 	"dependencies": {
 		"@types/estree": "^1.0.6"
+	},
+	"peerDependencies": {
+		"svelte": "5.63.0"
+	},
+	"peerDependenciesMeta": {
+		"svelte": {
+			"optional": true
+		}
 	}
 }

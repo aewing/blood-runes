@@ -7,7 +7,7 @@
 
 A port of the [Svelte 5](https://svelte.dev) compiler to [Blood](https://github.com/anomalyco/blood). The goal is the same JavaScript and CSS as the official compiler, byte for byte, from one WebAssembly module that plugs into existing Vite and SvelteKit apps.
 
-**The compiler works, but there is no package on npm yet**, and it has not been tried in many real apps. On 1,213 components of published libraries it gives the same code as Svelte in [about a quarter of the time](docs/benchmarks.md).
+**The compiler works, but it is new**, and has not been tried in many real apps. Its documentation is at [aewing.github.io/blood-runes](https://aewing.github.io/blood-runes/). On 1,213 components of published libraries it gives the same code as Svelte in [about a quarter of the time](docs/benchmarks.md).
 
 | Part | State |
 |---|---|
@@ -28,7 +28,11 @@ The target is Svelte 5.63.0 in runes mode. Components in the older syntax get an
 
 ## Try it
 
-Build the package with `tools/build-wasm.sh`, install the `npm` folder in an app, and give it to the Vite plugin:
+```bash
+npm install -D blood-runes svelte@5.63.0
+```
+
+Then give it to the Vite plugin:
 
 ```js
 // vite.config.js

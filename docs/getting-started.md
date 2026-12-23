@@ -2,25 +2,13 @@
 
 Blood Runes takes the place of `svelte/compiler` in an app with Svelte 5 in runes mode. The app keeps the `svelte` package, in version 5.63.0, for the code that components need while they run.
 
-## Build it
-
-There is no package on npm yet, so you build it once. You need [Node](https://nodejs.org) 20 or newer, Clang 21 or newer, and a `wasm-ld` that is at least as new as Clang. The `lld` package has it, and so do Rust toolchains.
+## Install it
 
 ```bash
-git clone https://github.com/aewing/blood-runes
-cd blood-runes
-tools/setup.sh
-export PATH="$HOME/.blood/bin:$PATH"
-tools/build-wasm.sh
-cd npm && npm pack
+npm install -D blood-runes svelte@5.63.0
 ```
 
-`tools/setup.sh` installs Blood 0.0.19 into `~/.blood`, and a copy of Svelte for the tests into `~/.cache/blood-runes`. The last command makes `blood-runes-0.0.0.tgz`, which any app can install:
-
-```bash
-npm install -D ../blood-runes/npm/blood-runes-0.0.0.tgz
-npm install -D svelte@5.63.0
-```
+It needs [Node](https://nodejs.org) 20 or newer. To build it yourself, see [CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md).
 
 ## With Vite
 

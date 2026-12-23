@@ -107,3 +107,16 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 ## The site
 
 `site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`.
+
+## Releasing
+
+Change `version` in `npm/package.json`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the package, makes a GitHub release with it, and publishes it on npm. It does nothing when the version has a release already.
+
+npm accepts the workflow without a token, as a trusted publisher. That can only be set up for a package that exists, so the first version is published by hand:
+
+```bash
+curl -LO https://github.com/aewing/blood-runes/releases/download/v0.1.0/blood-runes-0.1.0.tgz
+npm login
+npm publish ./blood-runes-0.1.0.tgz
+npx npm@11 trust github blood-runes --file release.yml --repo aewing/blood-runes --allow-publish
+```

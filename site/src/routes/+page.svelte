@@ -55,7 +55,7 @@
 		</div>
 		<div>
 			<h2>Before you use it</h2>
-			<p>It is new, and not on npm yet. Components always have runes mode, so <code>export let</code> and <code>$:</code> are errors. <a href={resolve('/docs/differences/')}>See what differs</a></p>
+			<p>It is new, and has not been tried in many real apps. Components always have runes mode, so <code>export let</code> and <code>$:</code> are errors. <a href={resolve('/docs/differences/')}>See what differs</a></p>
 		</div>
 	</section>
 </main>

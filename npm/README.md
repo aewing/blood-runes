@@ -4,6 +4,10 @@ The [Svelte 5](https://svelte.dev) compiler, written in [Blood](https://github.c
 
 It is one WebAssembly file with a small wrapper. It does not use Svelte's compiler. Apps still need the `svelte` package, in the same version, for the code that components import.
 
+```bash
+npm install -D blood-runes svelte@5.63.0
+```
+
 ```js
 // vite.config.js
 import { svelte } from '@sveltejs/vite-plugin-svelte';
@@ -15,7 +19,7 @@ export default defineConfig({
 });
 ```
 
-With SvelteKit it is `sveltekit({ compiler })`.
+With SvelteKit it is `sveltekit({ compiler })`. The [documentation](https://aewing.github.io/blood-runes/) has the rest, and a playground.
 
 ```js
 import { compile } from 'blood-runes';
