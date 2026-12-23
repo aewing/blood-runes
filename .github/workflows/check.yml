@@ -23,6 +23,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node tools/svelte-version.mjs
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
@@ -119,6 +120,7 @@ jobs:
       - run: tools/build-wasm.sh
       - run: node --test npm/test/*.test.js
       - run: sh tests/types.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: node tests/runtime.mjs "$SVELTE"
       - run: for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
       - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --seed $seed; done

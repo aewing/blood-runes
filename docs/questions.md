@@ -35,7 +35,7 @@ The [`runes` command](command.md) is a native program and doesn't have that prot
 
 ## What happens when Svelte releases a new version?
 
-Blood Runes has to follow, because the generated code calls private functions of the `svelte` package that change between versions. Install the exact version that [getting started](getting-started.md) names. Svelte had 23 releases between late June and late December 2026, so there will be times when we are behind.
+Blood Runes has to follow, because the generated code calls private functions of the `svelte` package that change between versions. Install the exact version that [getting started](getting-started.md) names. Svelte had 23 releases between late June and late December 2026, so there will be times when we are behind. A daily check compares our output with each new version and opens [an issue](https://github.com/aewing/blood-runes/issues) with the result.
 
 If you need a newer Svelte before we have caught up, take the `compiler` option out of your Vite config. Nothing else in your app depends on Blood Runes.
 
