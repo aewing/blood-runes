@@ -38,7 +38,8 @@ node tests/command.mjs SVELTE DIR...            # the `runes` command. Build run
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
-node bench/run.mjs                      # the benchmark, see docs/benchmarks.md
+node bench/run.mjs                      # the benchmarks, see docs/benchmarks.md
+node bench/build.mjs                    # the same for a whole Vite build
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```
 
@@ -106,17 +107,16 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 ## The site
 
-`site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`.
+`site` is a SvelteKit app that shows the pages in `docs`, and our own compiler compiles it. Build `npm/dist/runes.wasm` first, then `npm ci`, `npm run dev`, `npm run build` and `npm test` in that folder. A new page needs a file in `docs` and a line in `site/src/lib/pages.js`. `npm run images` draws the picture for shared links again.
+
+The playground's editor is Monaco, with [`monaco-blood`](https://github.com/aewing/monaco-blood) for `<script lang="blood">`, which it colours but the compiler can't compile yet. The tokenizer for Svelte is in `site/src/lib/svelte-language.js`.
 
 ## Releasing
 
 Change `version` in `npm/package.json`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the package, makes a GitHub release with it, and publishes it on npm. It does nothing when the version has a release already.
 
-npm accepts the workflow without a token, as a trusted publisher. That can only be set up for a package that exists, so the first version is published by hand:
+npm accepts the workflow without a token, as a trusted publisher. This sets that up. Do it shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon:
 
 ```bash
-curl -LO https://github.com/aewing/blood-runes/releases/download/v0.1.0/blood-runes-0.1.0.tgz
-npm login
-npm publish ./blood-runes-0.1.0.tgz
 npx npm@11 trust github blood-runes --file release.yml --repo aewing/blood-runes --allow-publish
 ```

@@ -10,5 +10,10 @@
 		"layerchart": "2.17.1",
 		"svelte": "5.63.0",
 		"svelte-sonner": "1.2.3"
+	},
+	"devDependencies": {
+		"@internationalized/date": "3.12.4",
+		"@sveltejs/vite-plugin-svelte": "7.4.0",
+		"vite": "8.4.5"
 	}
 }

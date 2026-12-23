@@ -1,4 +1,5 @@
 <script>
+	import Meta from '#lib/Meta.svelte';
 	import { resolve } from '$app/paths';
 	import Results from '#lib/Results.svelte';
 	import { pages, repository } from '#lib/pages.js';
@@ -8,9 +9,7 @@
 	const next = $derived(pages[at + 1]);
 </script>
 
-<svelte:head>
-	<title>{data.page.title} · Blood Runes</title>
-</svelte:head>
+<Meta title={data.page.title} description={data.page.description} path="/docs/{data.page.slug}/" />
 
 <div class="docs">
 	<nav aria-label="Documentation">

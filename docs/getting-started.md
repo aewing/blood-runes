@@ -1,6 +1,13 @@
 # Getting started
 
-Blood Runes takes the place of `svelte/compiler` in an app with Svelte 5 in runes mode. The app keeps the `svelte` package, in version 5.63.0, for the code that components need while they run.
+A Svelte app has two parts from the `svelte` package. The **compiler** turns `.svelte` files into JavaScript when you build, and the **runtime** is the code those files import in the browser. Blood Runes replaces the compiler. The runtime stays, so your app still needs `svelte`.
+
+## Can your app use it?
+
+- **Your components use runes**, such as `$state`, `$derived` and `$props`. Components with `export let` or `$:` are in the older syntax and [need rewriting first](#components-in-the-older-syntax).
+- **So do your component libraries.** Vite compiles them too. [Here is how to check](questions.md#will-my-component-library-work).
+- **You can use Svelte 5.63.0**, exactly. The compiler and the runtime have to be the same version.
+- **You have [Node](https://nodejs.org) 20 or newer.**
 
 ## Install it
 
@@ -8,22 +15,7 @@ Blood Runes takes the place of `svelte/compiler` in an app with Svelte 5 in rune
 npm install -D blood-runes svelte@5.63.0
 ```
 
-It needs [Node](https://nodejs.org) 20 or newer. To build it yourself, see [CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md).
-
-## With Vite
-
-Give the compiler to the Svelte plugin:
-
-```js
-// vite.config.js
-import { svelte } from '@sveltejs/vite-plugin-svelte';
-import * as compiler from 'blood-runes';
-import { defineConfig } from 'vite';
-
-export default defineConfig({
-	plugins: [svelte({ compiler })]
-});
-```
+If npm stops with `ERESOLVE`, another version of `svelte` is installed or asked for.
 
 ## With SvelteKit
 
@@ -38,20 +30,44 @@ export default defineConfig({
 });
 ```
 
-This site is made that way: Blood Runes compiled every component of it, for the server and for your browser.
+## With Vite alone
 
-## Without a bundler
+```js
+// vite.config.js
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import * as compiler from 'blood-runes';
+import { defineConfig } from 'vite';
 
-[The `runes` command](command.md) compiles whole folders, and needs no Node.
+export default defineConfig({
+	plugins: [svelte({ compiler })]
+});
+```
+
+Then start your app as usual. Hot reload, error messages and source maps work as before.
+
+## Going back
+
+Take `compiler` out of the config, and the app uses Svelte's compiler again. Your components don't change.
 
 ## Components in the older syntax
 
-`export let` and `$:` need legacy mode, which Blood Runes does not have, so they are errors. To rewrite a component:
+`migrate` rewrites most of them. It is the same as Svelte's:
 
 ```js
+import { readFileSync, writeFileSync } from 'node:fs';
 import { migrate } from 'blood-runes';
 
-const { code } = migrate(source, { filename: 'Old.svelte' });
+const file = 'src/Old.svelte';
+const { code } = migrate(readFileSync(file, 'utf8'), { filename: file });
+writeFileSync(file, code);
 ```
 
-Libraries in your `node_modules` that still use the older syntax can't be compiled. [What differs](differences.md) has the rest.
+Where it isn't sure, it leaves a comment with `@migration-task` in the file.
+
+## If something goes wrong
+
+- **`legacy_export_invalid` or `legacy_reactive_statement_invalid`:** the file that the message names is in the older syntax. If it is in `node_modules`, look for a newer version of that library.
+- **`legacy_mode_unsupported`:** the component or your config has `runes: false`.
+- **`InternalError`:** that is a bug in Blood Runes. Please [report it](https://github.com/aewing/blood-runes/issues) with the component.
+
+[What differs](differences.md) has the other exceptions. Without a bundler, [the `runes` command](command.md) compiles whole folders.

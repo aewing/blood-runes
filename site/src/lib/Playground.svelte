@@ -1,8 +1,9 @@
 <script>
 	import { mount, tick, unmount } from 'svelte';
+	import Editor from './Editor.svelte';
 	import Example from './Example.svelte';
 
-	/** @type {{ example: string, first: Record<'js' | 'server' | 'css', string> }} */
+	/** @type {{ example: string, first: Record<'source' | 'js' | 'server' | 'css', string> }} */
 	let { example, first } = $props();
 
 	const tabs = { result: 'Result', js: 'Browser', server: 'Server', css: 'CSS' };
@@ -10,9 +11,11 @@
 	// svelte-ignore state_referenced_locally
 	let source = $state(example);
 	let tab = $state('result');
-	/** @type {undefined | { js?: string, server?: string, css?: string, warnings?: string[], error?: string, time?: number }} */
+	/** @type {undefined | { js?: string, server?: string, css?: string, warnings?: string[], error?: string, time?: number, problems: any[] }} */
 	let result = $state.raw();
 	let status = $state('');
+	/** The editor's module, when it is there. It colours the results as well. */
+	let monaco = $state.raw();
 	/** @type {HTMLElement | undefined} */
 	let stage = $state();
 
@@ -45,10 +48,10 @@
 			const { js, css, warnings } = compile(source, options);
 			const time = performance.now() - start;
 			const server = compile(source, { ...options, generate: 'server' }).js.code;
-			result = { js: js.code, css: css?.code ?? '', server, time, warnings: warnings.map((warning) => `${warning.message.split('\n')[0]} (line ${warning.start?.line ?? 1})`) };
+			result = { js: js.code, css: css?.code ?? '', server, time, problems: warnings, warnings: warnings.map((warning) => `${warning.message.split('\n')[0]} (line ${warning.start?.line ?? 1})`) };
 		} catch (error) {
 			const line = error.start ? ` (line ${error.start.line})` : '';
-			result = { error: `${error.message.split('\n')[0]}${line}` };
+			result = { error: `${error.message.split('\n')[0]}${line}`, problems: [{ start: error.start, end: error.end, message: error.message, code: error.code, error: true }] };
 		}
 		await tick();
 		if (run === running) await show(runtime);
@@ -90,11 +93,16 @@
 
 	$effect(() => () => stop?.());
 
-	function indent(event) {
-		if (event.key !== 'Tab' || event.shiftKey || !event.target.dataset.typing) return;
-		event.preventDefault();
-		event.target.setRangeText('\t', event.target.selectionStart, event.target.selectionEnd, 'end');
-		event.target.dispatchEvent(new Event('input', { bubbles: true }));
+	const languages = { js: 'javascript', server: 'javascript', css: 'css' };
+	/** Shows code, with colours once they are known. */
+	function code(node) {
+		const text = result[tab];
+		node.textContent = text;
+		let current = true;
+		monaco?.editor.colorize(text, languages[tab], { tabSize: 2 }).then((html) => {
+			if (current) node.innerHTML = html;
+		});
+		return () => (current = false);
 	}
 
 	function move(event) {
@@ -107,22 +115,10 @@
 </script>
 
 <div class="playground">
-	<label class="editor">
-		<span>App.svelte</span>
-		<!-- Tab leaves the field until something is typed, so nobody is caught in it -->
-		<textarea
-			spellcheck="false"
-			autocapitalize="off"
-			bind:value={source}
-			onfocus={() => load().catch(() => {})}
-			oninput={(event) => {
-				event.currentTarget.dataset.typing = 'yes';
-				update().catch(() => {});
-			}}
-			onblur={(event) => delete event.currentTarget.dataset.typing}
-			onkeydown={indent}
-		></textarea>
-	</label>
+	<div class="editor">
+		<span aria-hidden="true">App.svelte</span>
+		<Editor label="App.svelte" coloured={first.source} bind:value={source} bind:monaco problems={result?.problems} onfocus={() => load().catch(() => {})} oninput={() => update().catch(() => {})} />
+	</div>
 
 	<div class="output">
 		<div class="tabs" role="tablist" aria-label="What to show" tabindex="-1" onkeydown={move}>
@@ -134,8 +130,10 @@
 			{#if result?.error}
 				<p class="error">{result.error}</p>
 			{:else if tab !== 'result'}
-				{#if result}
-					<pre>{result[tab] || 'This component has no styles.'}</pre>
+				{#if result?.[tab]}
+					<pre {@attach code}></pre>
+				{:else if result}
+					<p class="none">This component has no styles.</p>
 				{:else}
 					{@html first[tab]}
 				{/if}
@@ -196,22 +194,6 @@
 		font-weight: 600;
 	}
 
-	textarea {
-		flex: 1;
-		border: 0;
-		padding: 1rem;
-		resize: none;
-		color: inherit;
-		background: none;
-		line-height: 1.55;
-		tab-size: 2;
-		white-space: pre;
-	}
-
-	textarea:focus-visible {
-		outline-offset: -3px;
-	}
-
 	.tabs button {
 		font: inherit;
 		color: var(--ink-soft);
@@ -249,8 +231,12 @@
 		tab-size: 2;
 	}
 
+	.none,
 	.error {
 		margin: 0;
+	}
+
+	.error {
 		color: var(--blood);
 	}
 
