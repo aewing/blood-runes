@@ -63,7 +63,7 @@ if (isMainThread) {
 	// Our messages are UTF-8, so half a character of the source is one `�` in them. Acorn joins such a half
 	// with whatever comes next.
 	const without_halves = (json) =>
-		json.replace(/^.*https:\/\/svelte\.dev\/e\/.*$/gm, (line) => line.replace(/\\ud[89a-f]\w\w|(?<=character ')(?:[^\0-\uffff]|\ufffd+)(?=')/gu, '\ufffd'));
+		json.replace(/^.*https:\/\/svelte\.dev\/e\/.*$/gm, (line) => line.replace(/(?<=(?<!\\)(?:\\\\)*)\\ud[89a-f]\w\w|(?<=character ')(?:[^\0-\uffff]|\ufffd+)(?=')/gu, '\ufffd'));
 	/** Everything in a result, as text. */
 	const describe_trees = (compiler, source, options) => {
 		const { modern, loose, ast, ...others } = options();
@@ -105,6 +105,11 @@ if (isMainThread) {
 	const tokens = (code) => Array.from(tokenizer(code, { sourceType: 'module', ecmaVersion: 'latest' }), ({ type, value }) => `${type.label} ${value?.pattern ?? value}`).join('\n');
 	/** Where we differ on purpose, because Svelte fails on something that it should refuse or accept. */
 	const known_difference = (expected, actual, source) => {
+		if (trees && /\bextend\b/.test(source)) {
+			// `compile` takes the types out of the options too, and Svelte leaves some of them there
+			const [a, b] = [expected, actual].map((json) => JSON.stringify(JSON.parse(json), (_, node) => (node?.name === 'customElement' && node.type === 'Attribute' ? null : node)));
+			if (a === b) return 'only Svelte leaves types in the options';
+		}
 		if (expected.startsWith('crash')) return actual.startsWith('crash') ? undefined : 'only Svelte crashes';
 		const [a, b] = [expected, actual].map((json) => (json.startsWith('{') ? JSON.parse(json) : {}));
 		// its parser ran into an error of its own code

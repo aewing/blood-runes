@@ -8,6 +8,8 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
+Use Node 24 for the comparisons. After some thousands of errors, V8 in Node 22 hides the `message` of those of Svelte when they are copied, and that shows up as a difference.
+
 Clang has to be version 21 or newer, and `wasm-ld` at least as new as Clang.
 
 ## Commands
@@ -35,6 +37,8 @@ node tests/preprocess.mjs SVELTE DIR... --random 1000 --seed 1   # `preprocess`,
 node tests/migrate.mjs SVELTE DIR...            # `migrate`, also with --damage
 node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, parts of them and changed ones
 node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
+node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
+node tests/app.mjs                      # a whole SvelteKit app with each compiler. `npm ci --prefix tests/app --ignore-scripts` first
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions
 node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. CHECKOUT is the root of its repository
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
