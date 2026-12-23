@@ -1,14 +1,28 @@
-/** The pages of the documentation, in their order. The descriptions are for search results and shared links. */
-export const pages = [
-	{ slug: 'getting-started', title: 'Getting started', description: 'Install Blood Runes and give it to Vite or SvelteKit in place of svelte/compiler.' },
-	{ slug: 'questions', title: 'Questions', description: 'Why Blood Runes exists, how code written by AI is checked, how it compares with the Rust ports, and which libraries work.' },
-	{ slug: 'api', title: 'API', description: 'The functions of the blood-runes package. They are those of svelte/compiler, with the same options, and they work in Node and in browsers.' },
-	{ slug: 'blood-components', title: 'Blood components', description: 'Write the script of a Svelte component in Blood, which becomes WebAssembly. With running examples, sizes and times, and what does not work.' },
-	{ slug: 'command', title: 'The runes command', description: 'Compile whole folders of Svelte components with one native program, on every thread and without Node.' },
-	{ slug: 'differences', title: 'What differs', description: "Where Blood Runes does something else than Svelte 5.63.0, and why. Everywhere else the output is the same, byte for byte." },
-	{ slug: 'checks', title: 'How it is checked', description: "How Blood Runes is compared with Svelte's own compiler: code, source maps, CSS, warnings, errors and Svelte's own tests." },
-	{ slug: 'benchmarks', title: 'Benchmarks', description: "Blood Runes and Svelte's compiler timed on 1,213 published components and on a whole Vite build, and how to run both yourself." }
+/**
+ * The pages of the documentation, in the order and the groups of the menu. The descriptions are for search
+ * results and shared links.
+ */
+export const groups = [
+	{
+		title: 'Using it',
+		pages: [
+			{ slug: 'getting-started', title: 'Getting started', description: 'Install Blood Runes and use it in Vite or SvelteKit instead of svelte/compiler. It takes one package and one option.' },
+			{ slug: 'blood-components', title: 'Blood components', description: 'Write the script of a Svelte component in Blood and compile it to WebAssembly. With live examples, sizes, speeds and limits.' },
+			{ slug: 'command', title: 'The runes command', description: 'Compile whole folders of Svelte components with one native program that uses every CPU thread and does not need Node.' },
+			{ slug: 'api', title: 'API', description: 'The functions of the blood-runes package. They match svelte/compiler, take the same options, and work in Node and in browsers.' }
+		]
+	},
+	{
+		title: 'Evaluating it',
+		pages: [
+			{ slug: 'questions', title: 'Questions', description: 'Will it make your build faster? Can you trust a compiler written by AI? How does it compare with the Rust ports? Answers here.' },
+			{ slug: 'benchmarks', title: 'Benchmarks', description: "Blood Runes and Svelte's compiler timed on 1,213 published components and on a whole Vite build, with steps to repeat it." },
+			{ slug: 'checks', title: 'How it is tested', description: "How we compare Blood Runes with Svelte's own compiler: code, source maps, CSS, warnings, errors and Svelte's own tests." },
+			{ slug: 'differences', title: 'Differences from Svelte', description: 'Blood Runes generates the same output as Svelte 5.63.0, byte for byte. This page lists the few exceptions and the reasons.' }
+		]
+	}
 ];
+export const pages = groups.flatMap((group) => group.pages);
 
 export const repository = 'https://github.com/aewing/blood-runes';
 

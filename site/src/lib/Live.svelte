@@ -67,6 +67,9 @@
 	}
 
 	.source :global(.shiki) {
+		background: var(--raised) !important;
+		padding: 1rem;
+		line-height: 1.55;
 		max-height: 28rem;
 		overflow: auto;
 		margin: 0;

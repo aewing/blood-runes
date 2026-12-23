@@ -87,6 +87,17 @@ Lines are counted in two ways. Svelte only counts `\n`, and acorn also counts a 
 - **Comments** say what the code can't. No names of people, no dates, no history.
 - Two-space indentation, `priv` for everything another package doesn't need, tests next to the code in `*_tests.blood`.
 
+## How the docs are written
+
+`docs/` is the documentation on GitHub and on the site. `site/src/lib/pages.js` has the menu and the descriptions for search results. For a look at a change, run `npm ci && npm run dev` in `site`, and `npm test` after `npm run build`.
+
+- **Say the most useful thing first**, on a page and in a paragraph. Then the reasons.
+- **Write as you would explain it to a colleague**, who knows Svelte but not compilers or Blood. Prefer "you" and active verbs, and join short sentences that belong together.
+- **Give numbers with their conditions**, and only those that a script in this repository can repeat.
+- **Say what doesn't work** as plainly as what does.
+- **Keep headings short and stable.** The site links to them, and so do error messages.
+- Name no version of Svelte except the current one. `tools/svelte-version.mjs` checks that.
+
 ## Blood, for people new to it
 
 - No imports. Write the full path, such as `runes.js.Tree`. A package that uses another lists it in `deps` in `package.blood`, by name and without a path: Blood refuses paths in a package that is installed from GitHub.

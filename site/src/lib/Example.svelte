@@ -1,7 +1,6 @@
 <script>
-	let runes = $state(['blood', 'chaos']);
+	let runes = $state(['blood', 'chaos', 'law']);
 	let name = $state('');
-	let total = $derived(runes.length);
 
 	function carve(event) {
 		event.preventDefault();
@@ -16,12 +15,20 @@
 </form>
 
 <ul>
-	{#each runes as rune}
-		<li>{rune}</li>
+	{#each runes as rune, i}
+		<li><button onclick={() => runes.splice(i, 1)}>{rune}</button></li>
 	{/each}
 </ul>
-<p>{total} {total === 1 ? 'rune' : 'runes'}</p>
+<p>{runes.length} {runes.length === 1 ? 'rune' : 'runes'}. Click one to break it.</p>
 
 <style>
-	li { color: crimson }
+	ul { display: flex; flex-wrap: wrap; gap: 0.75rem; padding: 0; list-style: none }
+	li button {
+		width: 5rem;
+		height: 5rem;
+		border: 0;
+		border-radius: 50%;
+		color: white;
+		background: radial-gradient(circle at 35% 25%, #d8472b, #a81a04 60%);
+	}
 </style>

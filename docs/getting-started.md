@@ -1,14 +1,16 @@
 # Getting started
 
-A Svelte app has two parts from the `svelte` package. The **compiler** turns `.svelte` files into JavaScript when you build, and the **runtime** is the code those files import in the browser. Blood Runes replaces the compiler. The runtime stays, so your app still needs `svelte`.
+The `svelte` package does two jobs. Its **compiler** turns `.svelte` files into JavaScript when you build your app, and its **runtime** is the code that JavaScript uses in the browser. Blood Runes replaces only the compiler, so your app still needs `svelte` for the runtime.
 
-## Can your app use it?
+## Before you start
 
-- **You can use Svelte 5.63.0**, exactly. The compiler and the runtime have to be the same version.
-- **You can use version 7.4.0 or newer of `@sveltejs/vite-plugin-svelte`**, which needs Vite 8. Older ones don't have the `compiler` option. They only print `invalid plugin option` and go on with Svelte's compiler.
-- **You have [Node](https://nodejs.org) 20 or newer.**
+You need:
 
-Your components and those of your libraries can use runes, or the older syntax with `export let` and `$:`.
+- **Svelte 5.63.0.** The version has to match exactly, because compiled components call private functions of the runtime.
+- **`@sveltejs/vite-plugin-svelte` 7.4.0 or newer**, which needs Vite 8. Older versions ignore the `compiler` option: they print `invalid plugin option` and carry on with Svelte's compiler.
+- **[Node](https://nodejs.org) 20 or newer.**
+
+Your components don't have to change. Runes work, and so does the Svelte 4 syntax with `export let` and `$:`, both in your own code and in the libraries you use.
 
 ## Install it
 
@@ -16,9 +18,11 @@ Your components and those of your libraries can use runes, or the older syntax w
 npm install -D blood-runes svelte@5.63.0
 ```
 
-If npm stops with `ERESOLVE`, your app asks for another version of `svelte`, or for an older `@sveltejs/vite-plugin-svelte`.
+If npm stops with `ERESOLVE`, something in your app asks for a different version of `svelte`, or for an older `@sveltejs/vite-plugin-svelte`. Update that package first.
 
-## With SvelteKit
+## Add it to SvelteKit
+
+Import the compiler and pass it to the `sveltekit` plugin:
 
 ```js
 // vite.config.js
@@ -31,9 +35,11 @@ export default defineConfig({
 });
 ```
 
-This works in SvelteKit 3 and in the latest versions of SvelteKit 2. If your SvelteKit 2 app has a `svelte.config.js`, you can also put `vitePlugin: { compiler }` there.
+This works in SvelteKit 3 and the latest releases of SvelteKit 2. If your SvelteKit 2 app has a `svelte.config.js`, you can set `vitePlugin: { compiler }` there instead.
 
-## With Vite alone
+## Add it to Vite
+
+Without SvelteKit, pass it to the `svelte` plugin:
 
 ```js
 // vite.config.js
@@ -46,26 +52,28 @@ export default defineConfig({
 });
 ```
 
-Then start your app as usual. Hot reload, error messages and source maps work as before.
+Now start your app as usual. Hot reload, error messages and source maps work as they did before.
 
-## Your other tools
+## What gets faster
 
-Only what goes through the Vite plugin uses Blood Runes: builds, the dev server, Vitest, and the components in Storybook. These have Svelte's compiler built into how they work. They run as before, and don't get faster:
+Anything that compiles components through the Vite plugin now uses Blood Runes: production builds, the dev server, Vitest, and the components you show in Storybook.
+
+Other tools bring their own copy of Svelte's compiler. They keep working, but they don't get faster:
 
 - `svelte-check`, `eslint-plugin-svelte`, `prettier-plugin-svelte` and the editor extensions
 - `svelte-package`
-- Storybook, for the `.stories.svelte` files themselves
-- SvelteKit and `@sveltejs/enhanced-img`, which read some CSS and markup with it
+- Storybook, when it reads the `.stories.svelte` files themselves
+- SvelteKit and `@sveltejs/enhanced-img`, for some CSS and markup that they parse on their own
 
-Both compilers give the same errors and warnings, so these tools agree with your build.
+Both compilers report the same errors and warnings, so your editor and your build will still agree.
 
-## Going back
+## Switch back
 
-Take `compiler` out of the config, and the app uses Svelte's compiler again. Your components don't change.
+Remove `compiler` from the config, and your app uses Svelte's compiler again. Nothing in your components depends on Blood Runes.
 
-## Components in the older syntax
+## Move old components to runes
 
-They work as they are. Svelte warns that this syntax is deprecated, and so do we. To move to runes, `migrate` rewrites most components. It is the same as Svelte's:
+You don't have to, but Svelte has deprecated the Svelte 4 syntax, and Blood Runes shows the same warnings. `migrate` does most of the rewriting, just as Svelte's own does:
 
 ```js
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -76,11 +84,11 @@ const { code } = migrate(readFileSync(file, 'utf8'), { filename: file });
 writeFileSync(file, code);
 ```
 
-Where it isn't sure, it leaves a comment with `@migration-task` in the file.
+Where it can't decide, it leaves a `@migration-task` comment for you to resolve.
 
 ## If something goes wrong
 
-- **`legacy_export_invalid` or `legacy_reactive_statement_invalid`:** the file that the message names is in the older syntax, but has runes too, or your config has `runes: true`.
-- **`InternalError`:** that is a bug in Blood Runes. Please [report it](https://github.com/aewing/blood-runes/issues) with the component.
+- **`legacy_export_invalid` or `legacy_reactive_statement_invalid`** means that a component uses the Svelte 4 syntax in runes mode. Either the file mixes the two, or your config sets `runes: true`. The message names the file.
+- **`InternalError`** is almost always a bug in Blood Runes. Please [report it](https://github.com/aewing/blood-runes/issues) and include the component.
 
-[What differs](differences.md) has the other exceptions. Without a bundler, [the `runes` command](command.md) compiles whole folders.
+The [differences from Svelte](differences.md) are listed on their own page. If you don't use a bundler, [the `runes` command](command.md) compiles whole folders.

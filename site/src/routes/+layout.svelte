@@ -29,7 +29,7 @@
 {@render children()}
 
 <footer>
-	<p>MIT licence. A port of <a href="https://svelte.dev">Svelte's</a> compiler to <a href="https://github.com/anomalyco/blood">Blood</a>, and not an official project of either.</p>
+	<p>Open source under the MIT licence, and maintained by <a href="https://vibes.dev">VIBES DEV LLC</a>. Not an official project of <a href="https://svelte.dev">Svelte</a> or <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 </footer>
 
 <style>
