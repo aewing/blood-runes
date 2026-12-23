@@ -57,7 +57,7 @@ Only what goes through the Vite plugin uses Blood Runes: builds, the dev server,
 - Storybook, for the `.stories.svelte` files themselves
 - SvelteKit and `@sveltejs/enhanced-img`, which read some CSS and markup with it
 
-Both compilers give the same errors and warnings in runes mode, so these tools agree with your build. Set `compilerOptions: { runes: true }`, and `svelte-check` reports the old syntax that Blood Runes doesn't take.
+Both compilers give the same errors and warnings, so these tools agree with your build.
 
 ## Going back
 

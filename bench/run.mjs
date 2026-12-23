@@ -19,7 +19,7 @@ const load = async (name) => {
 	const { default: common, ...named } = await import(compilers[name]);
 	return named.compile ?? common.compile;
 };
-const options = (filename, generate) => ({ filename, generate, runes: true, experimental: { async: true } });
+const options = (filename, generate) => ({ filename, generate, experimental: { async: true } });
 const read = (folder) => fs.readdirSync(folder).sort().map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')]);
 
 if (task === 'pass') {
@@ -69,7 +69,7 @@ if (task === 'pass') {
 				}
 			});
 			if (results[0] !== results[1]) throw new Error(`the compilers disagree about ${library}/${file}`);
-			// old syntax is an error in runes mode
+			// neither can compile it
 			if (/^[a-z_]+$/.test(results[0])) {
 				left_out++;
 				continue;

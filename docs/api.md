@@ -21,7 +21,7 @@ const { js, css, warnings } = compile('<h1>Hello</h1>', { filename: 'Hello.svelt
 | `migrate(source, options)` | A Svelte 4 component in the syntax of Svelte 5 |
 | `VERSION` | The version of Svelte whose results these are |
 
-For [a component with Blood](blood-components.md), the result of `compile` also has `blood.code`, the program that the Vite plugin builds. That is not in a release yet.
+For [a component with Blood](blood-components.md), the result of `compile` also has `blood.code`, the program that the Vite plugin builds.
 
 There is one more:
 
@@ -31,7 +31,7 @@ There is one more:
 
 ## In a browser
 
-The package also works in browsers. It loads one WebAssembly file of 3.7 MB, or 1.3 MB compressed, before its import is done. After that, all functions work as they do in Node.
+The package also works in browsers. It loads one WebAssembly file of 4.2 MB, or 1.5 MB with gzip, before its import is done. After that, all functions work as they do in Node.
 
 Vite has to leave the package as it is, so that the file is found during development and on the server:
 

@@ -198,7 +198,7 @@ The official compiler is the judge at every stage.
 | Maps | `sourcemaps` (29) | Same mappings |
 | Robustness | Blood property tests and fuzzing | No input traps, and printed code parses back to the same tree |
 
-Counts are sample folders in Svelte's `main` branch. Both compilers get the same options, with every way to set `runes`. Svelte's own suites run with our compiler alone. There is no list of known failures: any difference fails CI, except the few on purpose that `tests/api.mjs` knows by name.
+Counts are sample folders in Svelte's `main` branch. Both compilers get the same options, with every way to set `runes`. Svelte's own suites run with our compiler alone. Any difference fails CI, except [the kinds](docs/differences.md) that `tests/api.mjs` knows by name. Svelte's own suites leave out one test, which fails with Svelte's compiler too.
 
 ## Stage 2: Blood components
 

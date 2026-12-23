@@ -2,7 +2,7 @@
 
 A Svelte component can have its script in [Blood](https://github.com/anomalyco/blood) instead of JavaScript, a typed language that compiles to WebAssembly. Its template and styles are the same as in any other component, and it works next to components in JavaScript and TypeScript.
 
-**This is experimental, and no release of the npm package has it yet.** For now you need [a build of the repository](#set-it-up). Blood itself is pre-alpha.
+**This is experimental, and Blood itself is pre-alpha.** Both can change in ways that break your component.
 
 The three examples below are running. The site was built from the files that you see, by this compiler.
 
@@ -48,11 +48,9 @@ And this is the time in milliseconds from an event until the page has changed, b
 | Change every 10th of 1,000 rows | 0.2 | 0.5 |
 | Remove one of 1,000 rows | 1.9 | 0.4 |
 | 1,000,000 numbers, as in the example | 187 | 43 |
-| The same without sorting | 43 | 16 |
 
 - **Small updates are slower in Blood**, because each one crosses between JavaScript and WebAssembly.
 - **Lists are about even.** The JavaScript here uses `$state`, which wraps each row. With `$state.raw` and copied lists, it creates 1,000 rows in 5.4 ms and removes one in 0.2 ms.
-- **Sorting is most of the JavaScript time** in the example with numbers.
 
 These are medians of five runs in Chromium on Linux, on an Intel Xeon at 2.1 GHz. `node bench.js` in `tests/blood` measures them again.
 
@@ -71,16 +69,8 @@ If one of them is missing, the build stops and says so. Without Blood there is n
 
 ## Set it up
 
-Until a release has it, build the package from the repository. `tools/setup.sh` installs Blood for you, and needs Clang to be there:
-
 ```bash
-git clone https://github.com/aewing/blood-runes
-cd blood-runes
-tools/setup.sh
-export PATH="$HOME/.blood/bin:$PATH"
-tools/build-wasm.sh
-cd ../my-app
-npm install -D ../blood-runes/npm svelte@5.63.0
+npm install -D blood-runes svelte@5.63.0
 ```
 
 Then add the plugin `blood()`, which runs Blood for you. With SvelteKit:

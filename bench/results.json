@@ -10,120 +10,121 @@
 		"left_out": 0,
 		"rounds": 9,
 		"warm_rounds": 5,
-		"wasm": 3662172
+		"wasm": 4197834
 	},
 	"results": {
 		"start": {
 			"svelte": {
-				"median": 89.7,
-				"low": 71,
-				"high": 109.4
+				"median": 92.6,
+				"low": 75.9,
+				"high": 111
 			},
 			"runes": {
-				"median": 39.2,
-				"low": 31.3,
-				"high": 43.8
+				"median": 38.9,
+				"low": 33.3,
+				"high": 58.7
 			}
 		},
 		"client": {
 			"svelte": {
-				"median": 3245.1,
-				"low": 2810.8,
-				"high": 3701.2
+				"median": 3337.4,
+				"low": 3009.2,
+				"high": 4018.6
 			},
 			"runes": {
-				"median": 783.6,
-				"low": 671.9,
-				"high": 963.8
+				"median": 876.8,
+				"low": 728.1,
+				"high": 1004.8
 			}
 		},
 		"memory": {
 			"svelte": {
-				"median": 182.3,
-				"low": 176.8,
-				"high": 183.2
+				"median": 182.6,
+				"low": 180.1,
+				"high": 192
 			},
 			"runes": {
-				"median": 109.4,
-				"low": 106.2,
-				"high": 116.9
+				"median": 113.2,
+				"low": 106,
+				"high": 121.7
 			}
 		},
 		"server": {
 			"svelte": {
-				"median": 2796,
-				"low": 2382.7,
-				"high": 3053.3
+				"median": 2894.1,
+				"low": 2540.1,
+				"high": 3276.2
 			},
 			"runes": {
-				"median": 711.1,
-				"low": 637.1,
-				"high": 868
+				"median": 751.1,
+				"low": 644.2,
+				"high": 1131.4
 			}
 		},
 		"warm": {
 			"svelte": {
-				"median": 2192.6,
-				"low": 2178.7,
-				"high": 2398.1
+				"median": 2575.7,
+				"low": 2350.5,
+				"high": 2884.2
 			},
 			"runes": {
-				"median": 460,
-				"low": 396.6,
-				"high": 517.6
+				"median": 633.7,
+				"low": 456.4,
+				"high": 715
 			}
 		},
 		"folder": {
 			"svelte": {
-				"median": 3599.1,
-				"low": 3058.1,
-				"high": 3925.1
+				"median": 3594.3,
+				"low": 3280.8,
+				"high": 4213.4
 			},
 			"runes": {
-				"median": 122.9,
-				"low": 87.3,
-				"high": 144.3
+				"median": 140,
+				"low": 112.9,
+				"high": 158.8
 			}
 		},
 		"one_thread": {
 			"runes": {
-				"median": 388.5,
-				"low": 328.7,
-				"high": 473.6
+				"median": 392,
+				"low": 344,
+				"high": 478.9
 			},
 			"svelte": {
-				"median": 3599.1,
-				"low": 3058.1,
-				"high": 3925.1
+				"median": 3594.3,
+				"low": 3280.8,
+				"high": 4213.4
 			}
 		}
 	},
 	"build": {
 		"rounds": 5,
 		"files": 695,
-		"bytes": 2161885,
+		"modules": 153,
+		"bytes": 2162659,
 		"whole": {
 			"svelte": {
-				"median": 4908.8,
-				"low": 4743.8,
-				"high": 5083.1
+				"median": 4547.6,
+				"low": 4302.8,
+				"high": 4616.4
 			},
 			"runes": {
-				"median": 2202.6,
-				"low": 2089.2,
-				"high": 2373.1
+				"median": 2296.1,
+				"low": 2142.5,
+				"high": 2415.9
 			}
 		},
 		"compiling": {
 			"svelte": {
-				"median": 2587.8,
-				"low": 2421.4,
-				"high": 2831.1
+				"median": 3450.8,
+				"low": 3172.8,
+				"high": 3457.6
 			},
 			"runes": {
-				"median": 814.5,
-				"low": 727.1,
-				"high": 905.9
+				"median": 1119.2,
+				"low": 1072,
+				"high": 1220.7
 			}
 		}
 	}

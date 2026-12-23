@@ -57,7 +57,7 @@
 		</div>
 		<div>
 			<h2>Before you use it</h2>
-			<p>Version 0.1 has been used in few real apps. It needs Svelte 5.63.0, exactly. <a href={resolve('/docs/differences/')}>See what differs</a></p>
+			<p>It is days old: the first commit is from 22 December 2026, and we know of no app that uses it in production. It needs Svelte 5.63.0, exactly. <a href={resolve('/docs/differences/')}>See what differs</a></p>
 		</div>
 	</section>
 </main>

@@ -48,6 +48,7 @@ node tests/suites/run.mjs CHECKOUT      # Svelte's own tests with our compiler. 
 node tests/a11y-inputs.mjs SVELTE OUT   # random components for the accessibility warnings, to compare with the line above
 node bench/run.mjs                      # the benchmarks, see docs/benchmarks.md
 node bench/build.mjs                    # the same for a whole Vite build
+node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
 ```
 

@@ -8,10 +8,11 @@ This page lists the exceptions.
 
 - **Casts like `(x: T)`** outside of parameters are an error here, as in TypeScript. Svelte drops the type or crashes.
 - **Comments stay in place** in files with a line break other than `\n` or `\r\n`, such as a lone `\r`. Svelte drops them or moves them into other code.
+- **Where Svelte's compiler crashes**, or writes code that isn't valid JavaScript, ours may give something else. Broken files can cause that. The checks count these cases, and don't compare them any further.
 
 ## Scripts in Blood
 
-`<script lang="blood">` makes [a Blood component](blood-components.md), which is experimental and not in a release yet. Svelte reads such a script as JavaScript.
+`<script lang="blood">` makes [a Blood component](blood-components.md), which is experimental. Svelte reads such a script as JavaScript.
 
 ## Small things
 

@@ -9,15 +9,15 @@ Blood Runes compiles [Svelte 5](https://svelte.dev) components. It is a port of 
 
 | | Svelte's compiler | Blood Runes |
 |---|---:|---:|
-| Compile 1,213 components | 3.2 s | 0.8 s |
-| Build a Vite app with 695 components | 4.9 s | 2.2 s |
+| Compile 1,213 components | 3.3 s | 0.9 s |
+| Build a Vite app with 695 components | 4.5 s | 2.3 s |
 
-Both rows come from [benchmarks you can run](docs/benchmarks.md). In a small app you won't notice the difference.
+These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GHz, from [benchmarks you can run](docs/benchmarks.md). The components are those of published libraries. A real app also has other code, so it gains less, and in a small one you won't notice the difference.
 
 **Before you try it:**
 
 - It follows one version of Svelte at a time, now 5.63.0.
-- It is version 0.1, and few real apps have used it.
+- It is days old. The first commit is from 22 December 2026, and we know of no app that uses it in production.
 - Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). [How we know that it works](docs/questions.md#how-can-code-written-by-ai-be-trusted) explains what checks it.
 
 ## Try it
@@ -57,7 +57,7 @@ There is a playground on [the site](https://runes.vibes.dev/), which compiles in
 
 Every function of `svelte/compiler` is there, with every option: components with runes and in the syntax of Svelte 4, client and server output, source maps, scoped CSS, TypeScript, custom elements, hot reload, all errors and warnings, `parse`, `print`, `preprocess` and `migrate`. The package has no Svelte compiler inside and never falls back to it.
 
-Components can also have [a script in Blood](docs/blood-components.md), which becomes WebAssembly. That is experimental and not in a release yet.
+Components can also have [a script in Blood](docs/blood-components.md), which becomes WebAssembly. That is experimental.
 
 ## Licence
 

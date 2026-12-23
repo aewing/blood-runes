@@ -3,7 +3,7 @@ namespace runes.cli
 /// Compiles Svelte components and modules. Without `--out` it only reports errors and warnings.
 @derive(cli.Command)
 // The version of the npm package, which `tests/command.mjs` compares.
-@cli.Command(name: "runes", version: "0.1.0")
+@cli.Command(name: "runes", version: "0.2.0")
 pub struct Arguments {
   @cli.Command(positional: true, value_name: "PATH", help: "Components, modules, or folders. In a folder it takes *.svelte, *.svelte.js and *.svelte.ts, but not from node_modules or hidden folders")
   paths: Vec<str>,

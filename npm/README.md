@@ -1,6 +1,6 @@
 # blood-runes
 
-A faster compiler for [Svelte 5](https://svelte.dev) components, with runes or in the syntax of Svelte 4. It takes the place of `svelte/compiler`, and gives the same code, styles, source maps, warnings and errors as version 5.63.0. A Vite build of 695 library components takes 2.2 seconds with it instead of 4.9.
+A faster compiler for [Svelte 5](https://svelte.dev) components, with runes or in the syntax of Svelte 4. It takes the place of `svelte/compiler`, and gives the same code, styles, source maps, warnings and errors as version 5.63.0. A Vite build of 695 library components takes 2.3 seconds with it instead of 4.5.
 
 It is a port of Svelte's compiler to [Blood](https://github.com/anomalyco/blood), in one WebAssembly file. Claude, Anthropic's coding agent, wrote it, starting from the JavaScript parser of [ichor](https://github.com/terror/ichor), and [every change is compared with Svelte's compiler](https://runes.vibes.dev/docs/checks/). Your app still needs the `svelte` package, in the same version, for the code that components import.
 

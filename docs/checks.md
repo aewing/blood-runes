@@ -17,6 +17,6 @@ Only the tests use Svelte's compiler. The package doesn't contain it.
 
 All of these run on GitHub for every pull request, and so does the build of this site.
 
-A few differences are on purpose, and [they are listed](differences.md). The comparison knows each of them by name and counts it, so nothing else can hide behind them.
+A few differences are on purpose, and [they are listed](differences.md). The comparison knows each kind by name and prints how often it came up.
 
 To run the checks yourself, see [CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md).
