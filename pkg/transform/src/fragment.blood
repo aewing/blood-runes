@@ -204,6 +204,7 @@ pub fn Context.find_space(c: Context, nodes: [u32]) -> Option<Namespace> {
   if seen.has_text { .None } else { seen.first }
 }
 
+@derive(Copy)
 pub struct SeenSpace {
   is_html: bool = false
   has_text: bool = false

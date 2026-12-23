@@ -257,8 +257,7 @@ priv fn find_blockers(mut a: Analysis) {
 /// Statements without an `await` share a step.
 priv fn end_group(mut a: Analysis, mut group: Vec<u32>) {
   if group.is_empty() { return }
-  a.body.async_steps.push(AsyncStep { nodes: group.clone(), has_await: false })
-  group.clear()
+  a.body.async_steps.push(AsyncStep { nodes: std.mem.take(mut group), has_await: false })
 }
 
 priv fn add_step(mut a: Analysis, list: u32, mut group: Vec<u32>, id: u32, waits: bool) {

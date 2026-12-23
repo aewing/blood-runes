@@ -11,6 +11,7 @@ pub enum SourceKind { Script, Module }
 @derive(Copy, Eq, Show)
 pub enum Types { Erase, Keep }
 
+@derive(Copy)
 pub struct Options {
   pub kind: SourceKind = SourceKind.Script
   pub typescript: bool = false

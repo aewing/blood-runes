@@ -126,7 +126,6 @@ for (let i = 0; i < random_count; i++) sources.push([`random ${i}`, make_source(
 const count = {};
 let shown = 0;
 for (const [i, [name, source]] of sources.entries()) {
-	if (process.env.ONLY && !name.endsWith(` ${process.env.ONLY}`)) continue;
 	const number = seed * 7919 + i;
 	const [expected, actual] = [await describe(theirs.preprocess, source, number), await describe(ours.preprocess, source, number)];
 	const failed = [expected, actual].map((text) => 'error' in JSON.parse(text));

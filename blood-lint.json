@@ -1,0 +1,3 @@
+{
+  "allow": ["shadowed_param", "bool_param_flag", "lex_make_constructor", "lex_of_prefix", "large_copy_struct", "is_and_fallthrough", "conditional_assert"]
+}

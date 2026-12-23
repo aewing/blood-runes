@@ -206,6 +206,3 @@ pub fn Context.add_paths(mut c: Context, mut out: Paths, pattern: u32, expressio
 
 /// The name of a declared variable.
 pub fn Context.name_of(c: Context, identifier: u32) -> u32 { c.js(identifier).a }
-
-/// A copy of an identifier that reads as one that nothing declared.
-pub fn Context.fresh(mut c: Context, identifier: u32) -> u32 { c.duplicate(identifier) }

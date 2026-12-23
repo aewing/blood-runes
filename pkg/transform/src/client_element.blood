@@ -568,15 +568,15 @@ pub fn Context.init_value(mut c: Context, statement: u32, multiple_waits: bool, 
 
 /// What a `<select>` does once its options are there.
 pub fn Context.finish_select(mut c: Context, id: u32, list: Attributes, multiple_waits: bool, s: State) {
-  let has_default = false
-  for item in list.plain {
+  let has_default = for item in list.plain {
     let attribute = c.attribute(item) ?? continue
     if c.property_name(id, attribute) != "defaultValue" { continue }
     let (value, has_state) = c.attribute_value(attribute.value, .Add(s.memoizer), s)
     let update = c.stmt(c.call("$$.set_default_select_value", [s.node, value]))
     if has_state { c.collect(s.update, update) } else { c.init_value(update, multiple_waits, "__defaultValue", s) }
-    has_default = true
-    break
+    break true
+  } else {
+    false
   }
   let is_dynamic = c.named_attribute(list.plain, "value") is .Some(value) && !(value.value is .True) && !c.is_text_attribute(value)
   if has_default || is_dynamic || list.binds("value") { c.collect(s.init, c.stmt(c.call("$$.init_select", [s.node]))) }

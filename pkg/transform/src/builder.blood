@@ -289,12 +289,6 @@ pub fn is_identifier(name: [u8]) -> bool {
 
 priv fn is_name_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '$' }
 
-/// A copy of a node, to change without changing the original.
-pub fn Context.duplicate(mut c: Context, id: u32) -> u32 {
-  let node = c.js(id)
-  c.add(node)
-}
-
 pub fn Context.with_a(mut c: Context, id: u32, a: u32) -> u32 {
   let node = c.js(id)
   node.a = a

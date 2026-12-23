@@ -20,6 +20,7 @@ pub enum Value {
 }
 
 /// An operation that throws. Svelte then takes the value as unknown.
+@derive(Copy)
 pub struct Thrown {}
 
 pub fn Value.text(text: [u8]) -> Value { .String(text.to_vec()) }

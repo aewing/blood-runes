@@ -82,7 +82,7 @@ priv fn list_words(words: Vec<str>, conjunction: str) -> str {
 
 priv fn quoted(list: str) -> Vec<str> {
   let words = to_words(list)
-  for i in 0..words.len() { words[i] = "\"${words[i]}\"" }
+  for word in mut words { word = "\"$word\"" }
   words
 }
 
@@ -278,14 +278,14 @@ priv fn is_script_link(value: str) -> bool {
 
 /// Whether a text has one of the words that every image could have in its `alt`.
 priv fn is_redundant_alt(value: str) -> bool {
-  let word = ""
+  let word: Vec<u8> = []
   for byte in std.bytes.of_str("${std.text.ascii_lower_str(value)} ") {
     if std.text.is_ascii_alnum(byte) || byte == '_' {
-      word.push_byte(byte)
+      word.push(byte)
       continue
     }
-    if word == "image" || word == "picture" || word == "photo" { return true }
-    word = ""
+    if word[..].eq("image") || word[..].eq("picture") || word[..].eq("photo") { return true }
+    word.clear()
   }
   false
 }

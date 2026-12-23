@@ -2,6 +2,7 @@ namespace runes.template
 
 // The tree as JSON, the way Svelte's `parse(source, { modern: true })` returns it.
 
+@derive(Copy)
 pub struct JsonOptions {
   /// Write only the positions of scripts, expressions and styles.
   pub outline: bool = false

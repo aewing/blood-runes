@@ -1,6 +1,6 @@
 namespace runes.js
 
-pub const UNICODE_VERSION: str = "17.0"
+// From Unicode 17.0.
 
 priv const ID_START: [u32; 1368] = [
   65, 91, 97, 123, 170, 171, 181, 182, 186, 187, 192, 215,

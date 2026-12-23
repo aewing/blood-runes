@@ -124,8 +124,6 @@ pub fn Analysis.name(a: Analysis, atom: u32) -> str { std.text.from_utf8_lossy(a
 
 pub fn Analysis.intern(mut a: Analysis, text: [u8]) -> u32 { a.component.js.atoms.intern(text) }
 
-pub fn Analysis.start(a: Analysis, node: Ref) -> u32 { a.span(node).start }
-
 pub fn Analysis.span(a: Analysis, node: Ref) -> runes.js.Span {
   match node {
     .None => runes.js.Span.nowhere()

@@ -208,8 +208,6 @@ pub fn Atoms.new() -> Atoms {
   atoms
 }
 
-pub fn Atoms.len(atoms: Atoms) -> u64 { atoms.hashes.len() }
-
 pub fn Atoms.text(atoms: Atoms, atom: u32) -> [u8] {
   let index = atom.to_u64()
   atoms.bytes[atoms.starts[index].to_u64()..atoms.starts[index + 1].to_u64()]

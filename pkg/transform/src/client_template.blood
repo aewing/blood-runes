@@ -226,6 +226,7 @@ pub enum Start {
   Child(u32)
 }
 
+@derive(Copy)
 pub struct Walker {
   previous: Start
   skipped: u32 = 0

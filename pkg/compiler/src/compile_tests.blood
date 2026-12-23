@@ -1,0 +1,32 @@
+namespace runes.compiler
+
+priv fn compiled(source: str, move request: Request) -> str {
+  match compile(std.bytes.of_str(source), move request) {
+    .Done(json) => std.text.from_utf8_lossy(json)
+    .Asking(_) => "asking"
+  }
+}
+
+test "for the browser and for the server" {
+  let source = "<script>let n = $$state(0)</script><button onclick={() => n++}>{n}</button>"
+  let client = compiled(source, move Request { generate: "client" })
+  assert client.contains("svelte/internal/client") && client.contains("$$.delegated('click'")
+  let server = compiled(source, move Request { generate: "server" })
+  assert server.contains("svelte/internal/server") && !server.contains("onclick")
+  assert !compiled(source, move Request { generate: "none" }).contains("\"code\":")
+}
+
+test "mistakes come as errors with a place" {
+  let json = compiled("<p>\n{#if}</p>", move Request { generate: "client", filename: .Some("A.svelte") })
+  assert json.contains("\"error\"") && json.contains("\"line\":2")
+}
+
+test "legacy mode is refused" {
+  assert compiled("<svelte:options runes={false} />", move Request { generate: "client" }).contains("legacy_mode_unsupported")
+}
+
+test "the tree after compiling" {
+  let source = "<p>\n  a\n</p>\n<style>p { color: red }</style>"
+  let json = std.text.from_utf8_lossy(compiled_tree(std.bytes.of_str(source), Request { generate: "client" }, true))
+  assert json.contains("\"name\":\"class\",\"name_loc\":null") && json.contains("\"data\":\"a\"")
+}

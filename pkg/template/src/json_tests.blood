@@ -1,0 +1,30 @@
+namespace runes.template
+
+priv fn tree_of(source: str, loose: bool) -> Component fails { runes.diagnostics.Diagnostic } {
+  parse(std.bytes.of_str(source), ParseOptions { loose, keep_types: true })?
+}
+
+test "the tree has the form of Svelte 5" {
+  let json = std.text.from_utf8_lossy(tree_of("{#if a}b{/if}", false)?.json(JsonOptions {}))
+  assert json.contains("\"type\":\"Root\"") && json.contains("\"consequent\":{\"type\":\"Fragment\",\"nodes\":[{")
+}
+
+test "or that of Svelte 4" {
+  let json = std.text.from_utf8_lossy(Component.legacy_json(tree_of("{#if a} b {:else}c{/if}", false)?))
+  assert json.starts_with("{\"html\":{\"type\":\"Fragment\",\"start\":0,\"end\":23,\"children\":[{\"type\":\"IfBlock\"")
+  assert json.contains("\"data\":\"b\"") && json.contains("\"else\":{\"type\":\"ElseBlock\",\"start\":17,\"end\":18")
+}
+
+test "old codes in comments get their new names too" {
+  let json = std.text.from_utf8_lossy(Component.legacy_json(tree_of("<!-- svelte-ignore a11y-structure -->", false)?))
+  assert json.contains("\"ignores\":[\"a11y-structure\",\"a11y_figcaption_parent\"]")
+}
+
+test "loose mode goes on after unfinished code" {
+  for source in ["<p", "<p a=\"", "{#if a}{:else if b}{:else if }", "{#if }x{/if}", "<p>{a.}</p>"] {
+    assert tree_of(source, true)?.json(JsonOptions {}).len() > 0
+    assert Component.legacy_json(tree_of(source, true)?).len() > 0
+  }
+  // Closing more blocks than there are is still an error.
+  assert (try { let _ = tree_of("{#if a}{:else if b}{:else if c}{/x}", true)?; "" } catch { runes.diagnostics.Diagnostic { code, .. } => code }) == "block_unexpected_close"
+}

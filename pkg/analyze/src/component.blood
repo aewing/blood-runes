@@ -27,7 +27,7 @@ priv fn prepare(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
   apply_component_options(mut a)?
   a.find_scopes()?
   find_stores(mut a)?
-  name_component(mut a)?
+  name_component(mut a)
 }
 
 /// The part after `begin`.
@@ -311,7 +311,7 @@ priv fn name_from_file(filename: [u8]) -> str {
   "${std.text.upper(start)}$rest"
 }
 
-priv fn name_component(mut a: Analysis) fails { runes.diagnostics.Diagnostic } {
+priv fn name_component(mut a: Analysis) {
   a.file_name = name_from_file(a.options.filename ?? "(unknown)")
   let name = a.options.name ?? a.file_name.clone()
   if name.starts_with("$$") { name = "_$name" }
@@ -479,13 +479,9 @@ priv fn finish_elements(mut a: Analysis) {
     let has_style = false
     let needs_class = data.scoped
     let needs_style = false
-    let has_spread = false
-    for item in a.component.siblings(element.attributes) {
+    let has_spread = for item in a.component.siblings(element.attributes) {
       match a.data(item) {
-        .SpreadAttribute { .. } => {
-          has_spread = true
-          break
-        }
+        .SpreadAttribute { .. } => break true
         .Attribute(attribute) => {
           let name = runes.css.lower(a.component.slice(attribute.name))
           if name[..].eq("class") { has_class = true }
@@ -495,6 +491,8 @@ priv fn finish_elements(mut a: Analysis) {
         .StyleDirective(_) => needs_style = true
         _ => {}
       }
+    } else {
+      false
     }
     // The spread adds the class by itself.
     if has_spread { continue }

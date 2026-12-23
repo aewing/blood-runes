@@ -42,8 +42,6 @@ priv fn start_of(tree: runes.js.Tree, id: u32) -> u32 { if id == runes.js.NONE {
 
 priv fn end_of(tree: runes.js.Tree, id: u32) -> u32 { if id == runes.js.NONE { NOWHERE } else { tree.node(id).span.end } }
 
-priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
-
 priv fn holds_collection(tree: runes.js.Tree, id: u32) -> bool {
   if id == runes.js.NONE { return false }
   let node = tree.node(id)

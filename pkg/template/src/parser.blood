@@ -1,5 +1,6 @@
 namespace runes.template
 
+@derive(Copy)
 pub struct ParseOptions {
   /// Treat scripts and expressions as TypeScript without `lang="ts"`.
   pub typescript: bool = false

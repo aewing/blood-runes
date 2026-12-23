@@ -30,6 +30,7 @@ pub struct CustomElement {
   pub extend: u32 = 0
 }
 
+@derive(Copy)
 pub enum Shadow {
   Default
   Open

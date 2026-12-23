@@ -1,0 +1,42 @@
+namespace runes.preprocess
+
+priv fn text(json: Vec<u8>) -> str { std.text.from_utf8_lossy(json) }
+
+test "tags in comments and in other tags don't count" {
+  let markup = std.bytes.of_str("<!-- <script>a</script> --><style><script></script></style><script lang=\"ts\">b</script><scripty></scripty>")
+  let tags = find_tags(markup, "script")
+  assert tags.len() == 1
+  assert markup[tags[0].content..tags[0].content_end].eq("b")
+  let attributes = find_attributes(markup, tags[0].attributes, tags[0].attributes_end)
+  assert attributes.len() == 1
+  assert markup[attributes[0].name..attributes[0].name_end].eq("lang")
+}
+
+test "places are in UTF-16" {
+  assert text(tags_json(std.bytes.of_str("😀<style>é{}</style>"), "style")) == "[{\"start\":2,\"attributes\":[8,8],\"content\":[9,12],\"list\":[]}]"
+}
+
+test "a tag gets its new content, and the map leads back" {
+  let markup = std.bytes.of_str("<p>x</p><style>a</style>")
+  let json = text(replace_json(markup, "style", "{\"file\":\"A.svelte\",\"replies\":[{\"code\":[0,3]}]}", std.bytes.of_str("bcd")))
+  assert json.contains("\"code\":\"<p>x</p><style>bcd</style>\"")
+  assert json.contains("\"sources\":[\"A.svelte\"]")
+}
+
+test "a tag without a reply stays" {
+  let json = text(replace_json(std.bytes.of_str("<style>a</style>"), "style", "{\"replies\":[null]}", []))
+  assert json.contains("\"code\":\"<style>a</style>\"")
+}
+
+test "a map that is no map is reported" {
+  let replies = "{\"replies\":[{\"code\":[0,1],\"map\":\"nonsense\"}]}"
+  assert text(replace_json(std.bytes.of_str("<style>a</style>"), "style", replies, std.bytes.of_str("b"))).contains("badMap")
+}
+
+test "maps form a chain" {
+  // The last step moved everything one column, and the one before it two columns.
+  let last = "{\"version\":3,\"file\":\"A.svelte\",\"names\":[],\"sources\":[\"A.svelte\"],\"mappings\":\"CAAA\"}"
+  let first = "{\"version\":3,\"file\":\"A.svelte\",\"names\":[],\"sources\":[\"A.svelte\"],\"mappings\":\"AAAE\"}"
+  let json = text(combine_json(std.bytes.of_str("{\"file\":\"A.svelte\",\"maps\":[$last,$first]}")))
+  assert json.contains("\"mappings\":\"CAAE\"")
+}

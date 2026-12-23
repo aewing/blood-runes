@@ -172,7 +172,7 @@ priv fn read_json(text: [u8], unnamed: str) -> Origin fails { std.json.Bad, BadM
     while list.next_elem()? is .Some(item) { sources.push(if item.kind()? == .Str { item.as_str()? } else { "" }) }
   }
   if sources.len() == 1 && sources[0].is_empty() { sources[0] = unnamed.clone() }
-  for i in 0..sources.len() { sources[i] = resolve(if root.is_empty() { sources[i].clone() } else { "$root/${sources[i]}" }) }
+  for source in mut sources { source = resolve(if root.is_empty() { source.clone() } else { "$root/$source" }) }
   let names = read_names(c)?
   let ignored: Vec<u64> = []
   let ignore = c.opt_field("ignoreList")?

@@ -27,9 +27,9 @@ pub fn fuzzy_match(name: [u8], names: [str]) -> Option<str> {
     if scores.is_empty() { continue }
     sort_descending(mut scores)
     scores.truncate(50)
-    for i in 0..scores.len() {
-      let candidate = scores[i].1
-      scores[i] = (1.0 - distance(known[candidate], wanted).to_f64() / std.num.max(known[candidate].len(), wanted.len()).to_f64(), candidate)
+    for score in mut scores {
+      let candidate = score.1
+      score = (1.0 - distance(known[candidate], wanted).to_f64() / std.num.max(known[candidate].len(), wanted.len()).to_f64(), candidate)
     }
     sort_descending(mut scores)
     return if scores[0].0 > 0.7 { .Some(written[scores[0].1].clone()) } else { .None }
