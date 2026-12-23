@@ -1,5 +1,5 @@
 // Compares the JavaScript that we compile components to with what Svelte does, byte for byte.
-// usage: node tests/output.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase client|client-dev|client-sync|client-element|client-renderer|client-options|client-module] [--show N] [--sample N] [--known N] [--list] [--javascript]
+// usage: node tests/output.mjs SVELTE_PACKAGE (DIR|FILE|@LIST)... [--phase (client|server)[-dev|-sync|-element|-renderer|-options|-module]] [--show N] [--sample N] [--known N] [--list] [--javascript]
 // `client-options` turns on all options that only change the output, and `client-module` compiles
 // JavaScript files, as for `.svelte.js`. Svelte runs with `runes: true`, since we only have runes mode. --sample takes every Nth file,
 // --list prints only the names of the files that differ, and --javascript leaves out files with

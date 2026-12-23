@@ -6,7 +6,7 @@ pub const SVELTE_VERSION: str = "5.63.0"
 /// Turns an analyzed component into JavaScript.
 pub fn transform_component(move a: runes.analyze.Analysis, move options: Options) -> Context fails { runes.diagnostics.Diagnostic } {
   let c = Context.new(move a, move options)
-  c.client_component()?
+  if c.a.options.server { c.server_component()? } else { c.client_component()? }
   c
 }
 
@@ -14,7 +14,7 @@ pub fn transform_component(move a: runes.analyze.Analysis, move options: Options
 pub fn transform_module(move a: runes.analyze.Analysis, move options: Options) -> Context {
   let c = Context.new(move a, move options)
   let program = c.a.component.js.root
-  c.client_module(program)
+  if c.a.options.server { c.server_module(program) } else { c.client_module(program) }
   c
 }
 

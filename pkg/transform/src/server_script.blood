@@ -1,5 +1,293 @@
 namespace runes.transform
 
-pub fn Context.visit_on_server(mut c: Context, id: u32, s: State) -> u32 { c.visit_children(id, s) }
+// JavaScript in the scripts and in the template, for the server. State is a plain variable there, and
+// a derived value a function that is called.
 
-pub fn Context.server_build_assignment(mut c: Context, op: runes.js.Op, left: u32, right: u32, s: State) -> u32 { NONE }
+pub fn Context.visit_on_server(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  match node.kind {
+    .Identifier => c.server_identifier(id, s)
+    .Member if c.is_private_derived(id, s) => c.call_of(c.visit_receiver(id, s), [])
+    .Assign => {
+      let out = c.visit_assignment(id, s)
+      if out == NONE { c.visit_children(id, s) } else { out }
+    }
+    .Update => c.server_update(id, s)
+    .VariableDeclaration => c.server_declaration(id, s)
+    .ClassBody => c.server_class(id, s)
+    .Field => c.server_field(id, s)
+    .Call => c.server_call(id, s)
+    .ExpressionStatement => c.server_statement(id, s)
+    .ExportNamed if s.is_instance => if node.a == NONE { c.empty() } else { c.visit(node.a, s) }
+    .ForOf => c.visit_for_of(id, s)
+    _ => c.visit_children(id, s)
+  }
+}
+
+/// `this.#x`, where `#x` is `$derived`.
+pub fn Context.is_private_derived(c: Context, id: u32, s: State) -> bool {
+  let node = c.js(id)
+  node.kind == .Member && c.kind(node.b) == .PrivateName && c.state_field(s.class, id) is .Some(field) && field.rune.is_derived()
+}
+
+pub fn Context.server_identifier(mut c: Context, id: u32, s: State) -> u32 {
+  let parent = c.parent_js()
+  if !c.a.component.js.is_reference(id, parent) { return id }
+  let name = c.text(c.name_of(id)).to_vec()
+  if name[..].eq("$$$$props") { return c.id("$$$$sanitized_props") }
+  if name[..].starts_with(b"$$derived_array") { return c.call_of(id, []) }
+  c.server_getter(id, s)
+}
+
+/// What an identifier turns into where it is read.
+pub fn Context.server_getter(mut c: Context, node: u32, s: State) -> u32 {
+  let binding = c.binding(s.scope, c.name_of(node))
+  if binding == NONE || c.a.scopes.bindings[binding.to_u64()].node == node { return node }
+  match c.binding_kind(binding) {
+    .StoreSub => {
+      let name = c.name_of(node)
+      let subscriptions = c.store_subscriptions()
+      let store = c.server_getter(c.id(c.text(name)[1..].to_vec()), s)
+      c.call("$$.store_get", [subscriptions, c.string_of(name), store])
+    }
+    .Derived => if c.a.scopes.bindings[binding.to_u64()].declaration == .Var { c.maybe_call(node, []) } else { c.call_of(node, []) }
+    _ => node
+  }
+}
+
+/// `$$store_subs ??= {}`
+pub fn Context.store_subscriptions(mut c: Context) -> u32 { c.assign(.Coalesce, c.id("$$$$store_subs"), c.object([])) }
+
+/// What an assignment turns into, or `NONE` if it can stay.
+pub fn Context.server_build_assignment(mut c: Context, op: runes.js.Op, left: u32, right: u32, s: State) -> u32 {
+  let target = c.js(left)
+  let is_member = target.kind is .Member | .Index
+  if is_member && (c.kind(target.a) == .This || c.kind(target.b) == .PrivateName) && c.state_field(s.class, left) is .Some(field) {
+    if c.kind(field.node) == .Assign && c.js(field.node).a == left {
+      // The declaration of state in the constructor.
+      let rune = c.a.rune(s.scope, right)
+      if rune != .None {
+        let value = c.visit(right, s)
+        return if rune.is_state() { c.assign(op, left, value) } else { c.assign_state_field(left, field, value, s) }
+      }
+    } else if field.rune.is_derived() && c.kind(target.b) == .PrivateName {
+      return c.assign_private(op, left, right, s, false)
+    }
+  }
+  let object = c.a.component.js.object(left)
+  if object == NONE { return NONE }
+  let name = c.text(c.name_of(object)).to_vec()
+  if name.len() > 1 && name[0] == '$' && (std.text.is_ascii_alpha(name[1]) || name[1] == '_') {
+    let plain = c.a.intern(name[1..].to_vec())
+    if c.binding(s.scope, plain) == NONE { return NONE }
+    if object == left {
+      let value = c.visit(c.assigned_value(op, left, right), s)
+      return c.call("$$.store_set", [c.name(plain), value])
+    }
+    let subscriptions = c.store_subscriptions()
+    let place = c.visit(left, s)
+    let change = c.assign(op, place, c.visit(right, s))
+    return c.call("$$.store_mutate", [subscriptions, c.string(name), c.name(plain), change])
+  }
+  let binding = c.binding(s.scope, c.name_of(object))
+  if binding != NONE && c.binding_kind(binding) == .Derived && object == left {
+    let value = c.visit(c.assigned_value(op, left, right), s)
+    return c.call_of(object, [value])
+  }
+  NONE
+}
+
+pub fn Context.server_update(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let is_prefix = node.has(runes.js.FLAG_PREFIX)
+  let derived = if is_prefix { "$$.update_derived_pre" } else { "$$.update_derived" }
+  let step = if node.op == .Decrement { c.minus_one() } else { NONE }
+  if c.is_private_derived(node.a, s) { return c.call(derived, [c.visit_receiver(node.a, s), step]) }
+  if c.kind(node.a) == .Identifier {
+    let name = c.name_of(node.a)
+    let binding = c.binding(s.scope, name)
+    if binding != NONE && c.binding_kind(binding) == .StoreSub {
+      let plain = c.id(c.text(name)[1..].to_vec())
+      return c.call(if is_prefix { "$$.update_store_pre" } else { "$$.update_store" }, [c.store_subscriptions(), c.string_of(name), plain, step])
+    }
+    if binding != NONE && c.binding_kind(binding) == .Derived { return c.call(derived, [c.a.scopes.bindings[binding.to_u64()].node, step]) }
+  }
+  c.visit_children(id, s)
+}
+
+/// Effects never run on the server, so their statements go, with the comments in them. Those would
+/// otherwise end up at the next statement.
+pub fn Context.server_statement(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if !(c.a.rune(s.scope, node.a) is .Effect | .EffectPre | .EffectRoot | .InspectTrace) { return c.visit_children(id, s) }
+  if node.span.start != runes.js.NOWHERE {
+    let kept: Vec<runes.js.Comment> = []
+    for comment in c.a.component.js.comments {
+      if comment.span.start < node.span.start || comment.span.end > node.span.end { kept.push(comment) }
+    }
+    c.a.component.js.comments = kept
+  }
+  c.empty()
+}
+
+pub fn Context.server_call(mut c: Context, id: u32, s: State) -> u32 {
+  let argument = c.first_argument(id)
+  let rune = c.a.rune(s.scope, id)
+  match rune {
+    // An effect is only here after an `await`, where its statement is not removed.
+    .Host | .Effect | .EffectPre | .InspectTrace => c.void0()
+    .EffectTracking => c.boolean(false)
+    .EffectRoot => c.arrow([], c.block([]), false)
+    .EffectPending => c.number(0)
+    .State | .StateRaw | .StateDeep => if argument == NONE { c.void0() } else { c.unwrap_call(id, c.visit(argument, s)) }
+    .Derived | .DerivedDeep => {
+      // This stays a function even for `source()`, which may be declared later.
+      let value = c.visit(argument, s)
+      c.call("$$.derived", [c.arrow([], value, false)])
+    }
+    .DerivedBy => c.call("$$.derived", [c.visit(argument, s)])
+    .StateEager => c.visit(argument, s)
+    .StateSnapshot => {
+      let value = c.visit(argument, s)
+      c.call("$$.snapshot", [value, c.true_if(c.is_ignored(.Js(id), "state_snapshot_uncloneable"))])
+    }
+    .Inspect | .InspectWith => {
+      if !c.dev() { return c.empty() }
+      let is_plain = rune == .Inspect
+      let values = c.visit_arguments(if is_plain { id } else { c.js(c.js(id).a).a }, s)
+      let arguments: Vec<u32> = [c.string(if is_plain { "$$inspect(" } else { "init" })]
+      arguments.append_copy(values)
+      if is_plain { arguments.push(c.string(")")) }
+      c.call_of(if is_plain { c.id("console.log") } else { c.visit(argument, s) }, arguments)
+    }
+    _ => c.visit_children(id, s)
+  }
+}
+
+/// A class field with `$state` has just the value.
+pub fn Context.server_field(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  if node.has(runes.js.FLAG_STATIC) || c.kind(node.b) != .Call || !c.a.rune(s.scope, node.b).is_state() { return c.visit_children(id, s) }
+  c.with_b(id, c.visit(c.first_argument(node.b), s))
+}
+
+pub fn Context.server_class(mut c: Context, id: u32, s: State) -> u32 {
+  let class = c.a.class_of.lookup(id) ?? return c.visit_children(id, s)
+  let inner = s
+  inner.class = class
+  let body: Vec<u32> = []
+  for (name, field) in c.a.classes[class.to_u64()].public.entries() {
+    // Fields that the constructor declares need a private one.
+    if name is .Name(atom) && c.kind(field.node) == .Assign && field.rune.is_derived() {
+      body.push(c.field(c.private_name(field.key), NONE))
+      let key = c.key(atom)
+      c.derived_accessors(key, key, field.key, false, mut body)
+    }
+  }
+  for member in c.items(c.js(id).a) {
+    let definition = c.js(member)
+    if definition.kind != .Field {
+      body.push(c.visit(member, inner))
+      continue
+    }
+    let is_computed = definition.has(runes.js.FLAG_COMPUTED)
+    let field = c.state_field(class, member)
+    if field is .Some(found) && c.kind(definition.a) != .PrivateName && !found.rune.is_state() {
+      if found.node != member { continue }
+      let (get, set) = c.class_keys(definition, s)
+      body.push(c.field(c.private_name(found.key), c.visit(found.value, inner)))
+      c.derived_accessors(get, set, found.key, is_computed, mut body)
+      continue
+    }
+    let property = c.visit(member, inner)
+    // The value belongs to the class, but the key is evaluated outside of it.
+    if field is .Some(found) && is_computed && found.node == member { property = c.with_a(property, c.visit(definition.a, s)) }
+    body.push(property)
+  }
+  c.with_a(id, c.list(body))
+}
+
+/// A getter and a setter for a private field with a derived value.
+pub fn Context.derived_accessors(mut c: Context, get: u32, set: u32, private: u32, computed: bool, mut out: Vec<u32>) {
+  let member = c.member_of(c.this(), c.private_name(private))
+  out.push(c.method(.Get, get, [], [c.return_(c.call_of(member, []))], computed))
+  let value = c.id("$$$$value")
+  out.push(c.method(.Set, set, [value], [c.return_(c.call_of(member, [value]))], computed))
+}
+
+pub fn Context.server_declaration(mut c: Context, id: u32, s: State) -> u32 {
+  let node = c.js(id)
+  let out: Vec<u32> = []
+  for declarator in c.items(node.a) {
+    let d = c.js(declarator)
+    let rune = c.a.rune(s.scope, d.b)
+    if rune == .PropsId { continue }
+    if rune == .Props { out.push(c.server_props(d.a, s)) } else if rune.is_state() { c.server_state(d, mut out, s) } else if rune.is_derived() {
+      c.server_derived(rune, d, mut out, s)
+    } else {
+      out.push(c.visit(declarator, s))
+    }
+  }
+  if out.is_empty() { return c.empty() }
+  c.with_a(id, c.list(out))
+}
+
+/// `let { a = 1, ...rest } = $$props`
+pub fn Context.server_props(mut c: Context, pattern: u32, s: State) -> u32 {
+  let node = c.js(pattern)
+  let slots = c.id("$$$$slots")
+  // The component can have a variable with that name.
+  let slots_name = if c.a.uses_slots { c.id("$$$$slots_") } else { slots }
+  let events = c.id("$$$$events")
+  // What the rest has must not include these.
+  let hidden: Vec<u32> = [c.property(.Init, slots, slots_name, false), c.property(.Init, events, events, false)]
+  if node.kind == .Identifier {
+    hidden.push(c.rest(c.name(node.a)))
+    return c.declarator(c.visit(c.make_list(.ObjectPattern, hidden), s), c.id("$$$$props"))
+  }
+  let properties: Vec<u32> = []
+  for property in c.items(node.a) {
+    if c.kind(property) == .Rest { properties.append_copy(hidden) }
+    let value = c.js(c.js(property).b)
+    if c.kind(property) != .Property || value.kind != .AssignPattern || c.a.rune(s.scope, value.b) != .Bindable {
+      properties.push(property)
+      continue
+    }
+    let argument = c.first_argument(value.b)
+    let initial = if argument == NONE { c.void0() } else { c.visit(argument, s) }
+    properties.push(c.with_b(property, c.make(.AssignPattern, value.a, initial)))
+  }
+  c.declarator(c.visit(c.with_a(pattern, c.list(properties)), s), c.id("$$$$props"))
+}
+
+pub fn Context.server_state(mut c: Context, d: runes.js.Node, mut out: Vec<u32>, s: State) {
+  if c.kind(d.a) == .Identifier { return out.push(c.visit(c.declarator(d.a, d.b), s)) }
+  let temporary = c.name(c.a.generate(s.scope, "tmp"))
+  let paths = c.extract_paths_in_order(d.a, temporary, s.scope)
+  out.push(c.visit(c.declarator(temporary, d.b), s))
+  for path in paths { out.push(c.visit(c.declarator(path.node, path.expression), s)) }
+}
+
+pub fn Context.server_derived(mut c: Context, rune: runes.analyze.Rune, d: runes.js.Node, mut out: Vec<u32>, s: State) {
+  let argument = c.first_argument(d.b)
+  let value = c.visit(argument, s)
+  let init = if rune == .DerivedBy { c.call("$$.derived", [value]) } else if c.a.async_deriveds.contains(d.b) {
+    c.await_(c.call("$$.async_derived", [c.async_arrow(value, [])]))
+  } else {
+    // This stays a function even for `source()`, which may be declared later.
+    c.call("$$.derived", [c.arrow([], value, false)])
+  }
+  if c.kind(d.a) == .Identifier { return out.push(c.declarator(c.visit(d.a, s), init)) }
+  let source = argument
+  if rune == .DerivedBy || c.kind(argument) != .Identifier {
+    let whole = c.name(c.a.generate(s.scope, "$$$$d"))
+    source = c.call_of(whole, [])
+    out.push(c.declarator(whole, init))
+  }
+  let paths = c.extract_paths(d.a, source)
+  for (array, part) in paths.inserts {
+    c.a.component.js.nodes[array.to_u64()].a = c.a.generate(s.scope, "$$$$derived_array")
+    out.push(c.declarator(array, c.call("$$.derived", [c.visit(c.thunk(part), s)])))
+  }
+  for path in paths.paths { out.push(c.declarator(path.node, c.call("$$.derived", [c.thunk(c.visit(path.expression, s))]))) }
+}

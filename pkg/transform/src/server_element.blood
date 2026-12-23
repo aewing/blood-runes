@@ -1,0 +1,535 @@
+namespace runes.transform
+
+// Elements and their attributes, for the server.
+
+priv const ELEMENT_IS_NAMESPACED: u32 = 1
+priv const ELEMENT_PRESERVE_ATTRIBUTE_CASE: u32 = 2
+priv const ELEMENT_IS_INPUT: u32 = 4
+
+pub enum ServerAttribute {
+  /// An attribute or a spread. With `clsx` its value can be an object or an array.
+  Item { id: u32, clsx: bool }
+  Binding { id: u32, directive: runes.template.Directive }
+  /// The value is visited already.
+  Done { name: Vec<u8>, value: u32 }
+}
+
+/// An attribute's name in the HTML.
+pub fn Context.html_name(c: Context, element: u32, name: runes.js.Span) -> Vec<u8> {
+  let data = c.element_data(element)
+  if data.svg || data.mathml { c.slice(name).to_vec() } else { to_lower(c.slice(name)) }
+}
+
+priv fn is_boolean_attribute(name: [u8]) -> bool { is_one_of(runes.analyze.DOM_BOOLEAN_ATTRIBUTES, std.text.from_utf8_lossy(name)) }
+
+/// White space does not matter in these.
+priv fn is_loose(name: [u8]) -> bool { name.eq("class") || name.eq("style") }
+
+/// Makes one space of each run of white space.
+priv fn squash_spaces(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let was_space = false
+  for x in text {
+    let is_space = x == ' ' || x == '\t' || x == '\n' || x == '\r' || x == 0x0c
+    if !is_space { out.push(x) } else if !was_space { out.push(' ') }
+    was_space = is_space
+  }
+  out
+}
+
+/// The value of an attribute. For an element, text by itself is escaped.
+pub fn Context.server_value(mut c: Context, value: runes.template.Value, promises: u32, trims: bool, is_component: bool, s: State) -> u32 {
+  if value is .True { return c.boolean(true) }
+  let parts = c.value_parts(value)
+  if parts.len() == 1 {
+    if c.data(parts[0]) is .ExpressionTag { expression } {
+      let visited = c.visit(expression, s)
+      return c.promised(promises, visited, c.meta(parts[0]))
+    }
+    let data = c.a.component.data(parts[0]).to_vec()
+    if trims { data = runes.analyze.trim(squash_spaces(data)).to_vec() }
+    return c.string(if is_component { data } else { escape_html(data, true) })
+  }
+  let quasis: Vec<u32> = []
+  let expressions: Vec<u32> = []
+  let text: Vec<u8> = []
+  for part in parts {
+    let .ExpressionTag { expression } = c.data(part) else {
+      let data = c.a.component.data(part).to_vec()
+      text.push_bytes(if trims { squash_spaces(data) } else { data })
+      continue
+    }
+    let evaluated = c.a.evaluate(s.scope, expression)
+    if evaluated.is_known {
+      text.push_bytes(shown_text(evaluated.value))
+      continue
+    }
+    let visited = c.visit(expression, s)
+    let out = c.promised(promises, visited, c.meta(part))
+    expressions.push(if evaluated.is_string && evaluated.is_defined { out } else { c.call("$$.stringify", [out]) })
+    quasis.push(c.quasi(text))
+    text = []
+  }
+  if expressions.is_empty() { return c.string(text) }
+  quasis.push(c.quasi(text))
+  c.template(quasis, expressions)
+}
+
+/// The text of an attribute with only text.
+pub fn Context.text_of(c: Context, attribute: runes.template.Attribute) -> [u8] {
+  if runes.analyze.text_value(c.a, attribute.value) is .Some(text) { c.a.component.data(text) } else { b"" }
+}
+
+pub fn Context.has_text_attribute(c: Context, items: [u32], name: [u8], text: [u8]) -> bool {
+  std.slice.any(items) { id =>
+    c.attribute(id) is .Some(attribute) && c.slice(attribute.name).eq(name) && c.is_text_attribute(attribute) && c.text_of(attribute).eq(text)
+  }
+}
+
+/// The expression of a binding. `bind:value={get, set}` calls `get`.
+pub fn Context.bound_value(mut c: Context, directive: runes.template.Directive, s: State) -> u32 {
+  let expression = c.visit(directive.expression, s)
+  if c.kind(expression) == .Sequence { c.call_of(c.items(c.js(expression).a)[0], []) } else { expression }
+}
+
+/// Writes the attributes. For attributes and bindings that are the content of the element, such as
+/// the value of a `<textarea>`, it returns that content.
+pub fn Context.server_attributes(mut c: Context, id: u32, element: runes.template.Element, promises: u32, s: State) -> u32 {
+  let name = c.slice(element.name).to_vec()
+  let can_load = is_one_of(runes.analyze.LOAD_ERROR_ELEMENTS, std.text.from_utf8_lossy(name))
+  let items = c.a.component.siblings(element.attributes)
+  let attributes: Vec<ServerAttribute> = []
+  let classes: Vec<u32> = []
+  let styles: Vec<u32> = []
+  let events: Vec<str> = []
+  let content = NONE
+  let has_spread = false
+  for item in items {
+    match c.data(item) {
+      .Attribute(attribute) => {
+        let own = c.slice(attribute.name).to_vec()
+        if own[..].eq("value") {
+          if name[..].eq("textarea") {
+            c.keep_first_newline(attribute)
+            content = c.call("$$.escape", [c.server_value(attribute.value, promises, false, false, s)])
+          } else if !name[..].eq("select") {
+            // For a `<select>` it says nothing about which option is selected.
+            attributes.push(.Item { id: item, clsx: false })
+          }
+        } else if c.is_event(attribute) {
+          if can_load && (own[..].eq("onload") || own[..].eq("onerror")) { add_event(mut events, std.text.from_utf8_lossy(own)) }
+        } else if own[..].eq("defaultValue") || own[..].eq("defaultChecked") {
+          if element.kind == .Regular && name[..].eq("input") {
+            attributes.push(.Item { id: item, clsx: false })
+            // The runtime knows what these do to `value` and `checked`.
+            has_spread = true
+          }
+        } else {
+          attributes.push(.Item { id: item, clsx: own[..].eq("class") && c.a.needs_clsx.contains(item) })
+        }
+      }
+      .Directive(directive) if directive.kind == .Bind => {
+        let own = c.slice(directive.name).to_vec()
+        if own[..].eq("value") && (name[..].eq("select") || c.has_file_type(attributes)) || own[..].eq("this") || is_browser_only(own) { continue }
+        let expression = c.promised(promises, c.bound_value(directive, s), c.meta(item))
+        if own[..].eq("innerHTML") { content = expression } else if own[..].eq("textContent") || own[..].eq("innerText") || own[..].eq("value") && name[..].eq("textarea") {
+          content = c.call("$$.escape", [expression])
+        } else if own[..].eq("group") && c.kind(directive.expression) != .Sequence {
+          let value: Option<runes.template.Attribute> = .None
+          for other in items { if value is .None && c.attribute(other) is .Some(found) && c.slice(found.name).eq("value") { value = .Some(found) } }
+          let .Some(found) = value else { continue }
+          let is_checkbox = c.has_text_attribute(items, "type", "checkbox")
+          let checked = if is_checkbox {
+            let list = c.member(c.logical(.Coalesce, expression, c.array([])), "includes")
+            c.call_of(list, [c.server_value(found.value, promises, false, false, s)])
+          } else {
+            c.binary(.StrictEqual, expression, c.server_value(found.value, promises, false, false, s))
+          }
+          attributes.push(.Done { name: b"checked".to_vec(), value: checked })
+        } else {
+          attributes.push(.Done { name: c.html_name(id, directive.name), value: expression })
+        }
+      }
+      .SpreadAttribute { .. } => {
+        attributes.push(.Item { id: item, clsx: false })
+        has_spread = true
+        if can_load {
+          add_event(mut events, "onload")
+          add_event(mut events, "onerror")
+        }
+      }
+      .StyleDirective(_) => styles.push(item)
+      .AttachTag { expression } => { let _ = c.visit(expression, s) }
+      .Directive(directive) => match directive.kind {
+        .Use => if can_load {
+          add_event(mut events, "onload")
+          add_event(mut events, "onerror")
+        }
+        .Class => classes.push(item)
+        .Let => {}
+        // Nothing comes of these, but visiting them can use up names.
+        _ => { let _ = c.visit(directive.expression, s) }
+      }
+      _ => {}
+    }
+  }
+  if has_spread {
+    let arguments = c.spread_arguments(id, element, attributes, classes, styles, promises, s)
+    c.collect(s.template, c.call("$$.attributes", arguments))
+  } else {
+    for i in 0..attributes.len() { c.server_attribute(id, attributes[i].clone(), classes, styles, promises, s) }
+  }
+  for event in events { c.emit(" $event=\"this.__e=event\"", s) }
+  content
+}
+
+priv fn add_event(mut events: Vec<str>, name: str) { if !events.any({ known => known == name }) { events.push(name.clone()) } }
+
+/// Bindings that only the browser can give a value.
+priv fn is_browser_only(name: [u8]) -> bool {
+  for property in runes.analyze.BINDABLE { if std.bytes.of_str(property.name)[..].eq(name) { return property.omit_in_ssr } }
+  false
+}
+
+/// HTML drops a newline right after `<textarea>`, so text that starts with one needs another.
+pub fn Context.keep_first_newline(mut c: Context, attribute: runes.template.Attribute) {
+  let parts = c.value_parts(attribute.value)
+  if attribute.value is .Expression(_) || parts.is_empty() || !c.is_text(parts[0]) { return }
+  let data = c.a.component.data(parts[0]).to_vec()
+  if !(data[..].starts_with(b"\n") || data[..].starts_with(b"\r\n")) { return }
+  let raw = c.a.component.raw(parts[0]).to_vec()
+  let longer = b"\n".to_vec()
+  longer.push_bytes(data)
+  c.a.component.set_text(parts[0], raw, longer)
+}
+
+/// Whether one of the attributes so far is `type="file"`.
+pub fn Context.has_file_type(c: Context, attributes: [ServerAttribute]) -> bool {
+  for i in 0..attributes.len() { if attributes[i] is .Item { id, .. } && c.has_text_attribute([id], "type", "file") { return true } }
+  false
+}
+
+pub fn Context.item_value(mut c: Context, attribute: runes.template.Attribute, clsx: bool, trims: bool, promises: u32, s: State) -> u32 {
+  if !clsx { return c.server_value(attribute.value, promises, trims, false, s) }
+  let tag = c.value_parts(attribute.value)[0]
+  let .ExpressionTag { expression } = c.data(tag) else { return c.server_value(attribute.value, promises, trims, false, s) }
+  let value = c.call("$$.clsx", [c.visit(expression, s)])
+  c.promised(promises, value, c.meta(tag))
+}
+
+/// Writes one attribute.
+pub fn Context.server_attribute(mut c: Context, element: u32, item: ServerAttribute, classes: [u32], styles: [u32], promises: u32, s: State) {
+  let hash: Vec<u8> = if c.element_data(element).scoped { std.bytes.of_str(c.options.css_hash) } else { [] }
+  match item {
+    .Done { name, value } => c.collect(s.template, c.call("$$.attr", [c.string(name), value, c.true_if(is_boolean_attribute(name))]))
+    .Binding { .. } => {}
+    .Item { id, clsx } => {
+      let attribute = c.attribute(id) ?? return
+      let name = c.html_name(element, attribute.name)
+      let is_class = name[..].eq("class")
+      let is_style = name[..].eq("style")
+      let is_whole = !(is_class && !classes.is_empty()) && !(is_style && !styles.is_empty())
+      let value = c.item_value(attribute, clsx, is_loose(name), promises, s)
+      if is_whole && (attribute.value is .True || c.is_text_attribute(attribute)) {
+        let text: Vec<u8> = if attribute.value is .True { [] } else { c.text(c.js(value).a).to_vec() }
+        if is_class && !hash.is_empty() {
+          if attribute.value is .True { text = b"true".to_vec() }
+          text = with_hash(text, hash)
+        }
+        if !is_class || !text.is_empty() || attribute.value is .True { c.emit_attribute(name, text, s) }
+        return
+      }
+      if is_whole && c.kind(value) == .String {
+        let text = c.text(c.js(value).a).to_vec()
+        if is_class && !hash.is_empty() { text = with_hash(text, hash) }
+        c.emit_attribute(name, escape_html(text, true), s)
+      } else if is_class {
+        c.collect(s.template, c.attr_class(value, classes, hash, promises, s))
+      } else if is_style {
+        let directives = if styles.is_empty() { NONE } else { c.server_styles(styles, promises, s) }
+        c.collect(s.template, c.call("$$.attr_style", [value, directives]))
+      } else {
+        c.collect(s.template, c.call("$$.attr", [c.string(name), value, c.true_if(is_boolean_attribute(name))]))
+      }
+    }
+  }
+}
+
+priv fn with_hash(text: [u8], hash: [u8]) -> Vec<u8> {
+  let out = text.to_vec()
+  out.push(' ')
+  out.push_bytes(hash)
+  runes.analyze.trim(out).to_vec()
+}
+
+pub fn Context.emit_attribute(mut c: Context, name: [u8], text: [u8], s: State) {
+  let out = b" ".to_vec()
+  out.push_bytes(name)
+  out.push_bytes("=\"")
+  out.push_bytes(text)
+  out.push('"')
+  c.emit(out, s)
+}
+
+/// `$.attr_class(value, hash, { active: … })`
+pub fn Context.attr_class(mut c: Context, value: u32, directives: [u32], hash: [u8], promises: u32, s: State) -> u32 {
+  let object = NONE
+  if !directives.is_empty() {
+    let properties: Vec<u32> = []
+    for id in directives {
+      let .Directive(directive) = c.data(id) else { continue }
+      let expression = c.visit(directive.expression, s)
+      properties.push(c.property(.Init, c.string(c.slice(directive.name).to_vec()), c.promised(promises, expression, c.meta(id)), false))
+    }
+    object = c.object(properties)
+  }
+  let node = c.js(value)
+  let hash_argument = NONE
+  let shown = value
+  if !hash.is_empty() {
+    // A literal in the source is printed as it is there, so the class is not in it.
+    if node.kind != .String { hash_argument = c.string(hash) } else if node.span.start == runes.js.NOWHERE { shown = c.string(with_hash(c.text(node.a), hash)) }
+  }
+  c.call("$$.attr_class", [shown, hash_argument, object])
+}
+
+pub fn Context.style_value(mut c: Context, id: u32, directive: runes.template.StyleDirective, promises: u32, s: State) -> u32 {
+  if directive.value is .True { return c.promised(promises, c.server_getter(c.id(c.slice(directive.name).to_vec()), s), c.meta(id)) }
+  c.server_value(directive.value, promises, true, false, s)
+}
+
+/// An object with the styles, or an array with those that are `|important` in a second object.
+pub fn Context.server_styles(mut c: Context, directives: [u32], promises: u32, s: State) -> u32 {
+  let normal: Vec<u32> = []
+  let important: Vec<u32> = []
+  for id in directives {
+    let .StyleDirective(directive) = c.data(id) else { continue }
+    let value = c.style_value(id, directive, promises, s)
+    let name = c.slice(directive.name).to_vec()
+    if !name[..].starts_with(b"--") { name = to_lower(name) }
+    let property = c.init(name, value)
+    if c.has_modifier(directive.modifiers, "important") { important.push(property) } else { normal.push(property) }
+  }
+  let object = c.object(normal)
+  if important.is_empty() { object } else { c.array([object, c.object(important)]) }
+}
+
+/// The arguments of `$.attributes`: the attributes, the class that scopes the style, `class:` and
+/// `style:` directives, and flags.
+pub fn Context.spread_arguments(
+  mut c: Context, id: u32, element: runes.template.Element, attributes: [ServerAttribute], classes: [u32], styles: [u32], promises: u32, s: State,
+) -> Vec<u32> {
+  let class_object = NONE
+  let style_object = NONE
+  if !classes.is_empty() {
+    let properties: Vec<u32> = []
+    for item in classes {
+      let .Directive(directive) = c.data(item) else { continue }
+      let expression = c.visit(directive.expression, s)
+      properties.push(c.init(c.slice(directive.name).to_vec(), c.promised(promises, expression, c.meta(item))))
+    }
+    class_object = c.object(properties)
+  }
+  if !styles.is_empty() {
+    let properties: Vec<u32> = []
+    for item in styles {
+      let .StyleDirective(directive) = c.data(item) else { continue }
+      properties.push(c.init(c.slice(directive.name).to_vec(), c.style_value(item, directive, promises, s)))
+    }
+    style_object = c.object(properties)
+  }
+  let data = c.element_data(id)
+  let is_select = element.kind == .Regular && c.slice(element.name).eq("select")
+  let is_input = element.kind == .Regular && c.slice(element.name).eq("input")
+  let flags = if data.svg || data.mathml { ELEMENT_IS_NAMESPACED | ELEMENT_PRESERVE_ATTRIBUTE_CASE } else if c.a.is_custom_element(id) {
+    ELEMENT_PRESERVE_ATTRIBUTE_CASE
+  } else if is_input { ELEMENT_IS_INPUT } else { 0 }
+  let properties: Vec<u32> = []
+  for i in 0..attributes.len() {
+    match attributes[i].clone() {
+      .Done { name, value } => properties.push(c.init(name, value))
+      .Binding { directive, .. } => {
+        let name = c.html_name(id, directive.name)
+        properties.push(c.init(name, c.bound_value(directive, s)))
+      }
+      .Item { id: item, clsx } => if c.attribute(item) is .Some(attribute) {
+        let name = c.html_name(id, attribute.name)
+        if is_select && name[..].eq("defaultvalue") { name = b"defaultValue".to_vec() }
+        properties.push(c.init(name, c.item_value(attribute, clsx, is_loose(name), promises, s)))
+      } else {
+        let expression = c.visit_template(item, s)
+        properties.push(c.spread(c.promised(promises, expression, c.meta(item))))
+      }
+    }
+  }
+  let object = c.object(properties)
+  let hash = if data.scoped && !c.options.css_hash.is_empty() { c.string(std.bytes.of_str(c.options.css_hash)) } else { NONE }
+  [object, hash, class_object, style_object, if flags == 0 { NONE } else { c.number(flags) }].to_vec()
+}
+
+/// The same for all that a `<select>` or `<option>` has.
+pub fn Context.all_spread_arguments(mut c: Context, id: u32, element: runes.template.Element, promises: u32, s: State) -> Vec<u32> {
+  let attributes: Vec<ServerAttribute> = []
+  let classes: Vec<u32> = []
+  let styles: Vec<u32> = []
+  for item in c.a.component.siblings(element.attributes) {
+    match c.data(item) {
+      .Attribute(_) | .SpreadAttribute { .. } => attributes.push(.Item { id: item, clsx: false })
+      .Directive(directive) if directive.kind == .Bind => attributes.push(.Binding { id: item, directive })
+      .Directive(directive) if directive.kind == .Class => classes.push(item)
+      .StyleDirective(_) => styles.push(item)
+      _ => {}
+    }
+  }
+  c.spread_arguments(id, element, attributes, classes, styles, promises, s)
+}
+
+/// In development, tells the runtime where an element is.
+pub fn Context.enter_element(mut c: Context, id: u32, tag: u32) -> u32 {
+  let (line, column) = c.locate(c.a.component.node(id).start)
+  c.stmt(c.call("$$.push_element", [c.renderer(), tag, c.number(line), c.number(column)]))
+}
+
+pub fn Context.server_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  let source_name = c.slice(element.name).to_vec()
+  let name = if s.space == .Html { to_lower(source_name) } else { source_name.clone() }
+  let is_void = runes.template.is_void(name)
+  let has_declarations = c.data(element.fragment) is .Fragment(fragment) && !fragment.transparent
+  let state = c.enter(.Template(element.fragment), s)
+  state.space = c.inner_space(id)
+  if source_name[..].eq("pre") || source_name[..].eq("textarea") { state.preserve_whitespace = true }
+  state.init = c.new_list()
+  state.template = c.new_list()
+  state.async_constants = c.new_async_constants()
+  let attribute_state = state
+  attribute_state.scope = s.scope
+  attribute_state.transform = s.transform
+  let promises = c.new_promises()
+  let is_select = name[..].eq("select") && c.has_select_value(element)
+  let is_option = name[..].eq("option")
+  let content = NONE
+  if !is_select && !is_option {
+    let open = b"<".to_vec()
+    open.push_bytes(name)
+    c.emit(open, state)
+    content = c.server_attributes(id, element, promises, attribute_state)
+    c.emit(if is_void { "/>" } else { ">" }, state)
+  }
+  let close = b"</".to_vec()
+  close.push_bytes(name)
+  close.push('>')
+  let nodes = c.a.component.siblings(c.a.component.first(element.fragment))
+  if (name[..].eq("script") || name[..].eq("style")) && nodes.len() == 1 {
+    c.emit(c.a.component.data(nodes[0]).to_vec(), state)
+    c.emit(close, state)
+    return c.collect_all(s.template, c.render_promises(promises, c.output(state.init, state.template), false))
+  }
+  let cleaned = c.clean_nodes(id, element.fragment, nodes, state.space, state.preserve_whitespace, state)
+  for node in cleaned.hoisted { let _ = c.visit_template(node, state) }
+  if c.dev() && !is_select && !is_option { c.collect(state.template, c.enter_element(id, c.string(name))) }
+  let is_rich = runes.analyze.has_rich_content(c.a, element.fragment, source_name)
+  if is_select || is_option {
+    let value_node = c.element_data(id).value_node
+    let body = if is_option && value_node != NONE && c.data(value_node) is .ExpressionTag { expression } {
+      c.promised(promises, c.visit(expression, s), c.meta(value_node))
+    } else {
+      let inner = state
+      // What the children declare gets lost, as it does in Svelte.
+      inner.init = c.new_list()
+      inner.template = c.new_list()
+      c.collect_all(inner.template, c.lists[state.template.to_u64()].clone())
+      c.server_children(cleaned.trimmed, inner)
+      let statements = c.output(state.init, inner.template)
+      if is_option && c.dev() {
+        let all: Vec<u32> = [c.enter_element(id, c.string(name))]
+        all.append_copy(statements)
+        all.push(c.stmt(c.call("$$.pop_element", [])))
+        statements = all
+      }
+      c.arrow([c.renderer()], c.block(statements), false)
+    }
+    let arguments = c.all_spread_arguments(id, element, promises, s)
+    let all: Vec<u32> = [arguments[0], body]
+    for i in 1..arguments.len() { all.push(arguments[i]) }
+    if is_rich { all.push(c.boolean(true)) }
+    let statements = c.lists[state.init.to_u64()].clone()
+    statements.push(c.stmt(c.call(if is_select { "$$$$renderer.select" } else { "$$$$renderer.option" }, all)))
+    return c.collect_all(s.template, c.render_promises(promises, statements, false))
+  }
+  if content != NONE {
+    // The children are only there when the value is empty.
+    let inner = state
+    inner.init = c.new_list()
+    inner.template = c.new_list()
+    c.server_children(cleaned.trimmed, inner)
+    let value = content
+    if c.kind(content) != .Identifier {
+      value = c.name(c.a.generate(state.scope, "$$$$body"))
+      c.collect(state.template, c.const_(value, content))
+    }
+    let yes = c.block(c.build_template([value]))
+    c.collect(state.template, c.if_(value, yes, c.block(c.output(inner.init, inner.template))))
+  } else {
+    c.server_children(cleaned.trimmed, state)
+    if is_rich && (name[..].eq("optgroup") || name[..].eq("select")) { c.emit(EMPTY_COMMENT, state) }
+  }
+  if !is_void { c.emit(close, state) }
+  if c.dev() { c.collect(state.template, c.stmt(c.call("$$.pop_element", []))) }
+  if has_declarations {
+    let run = c.run_constants(state)
+    if run != NONE { c.collect(state.init, run) }
+    let block = c.block(c.output(state.init, state.template))
+    c.collect_all(s.template, c.render_promises(promises, [block], false))
+  } else if c.promises_wait(promises) {
+    c.collect_all(s.template, c.render_promises(promises, c.output(state.init, state.template), false))
+  } else {
+    c.collect_all(s.init, c.lists[state.init.to_u64()].clone())
+    c.collect_all(s.template, c.lists[state.template.to_u64()].clone())
+  }
+}
+
+/// Whether something says which option of a `<select>` is selected.
+pub fn Context.has_select_value(c: Context, element: runes.template.Element) -> bool {
+  c.a.component.siblings(element.attributes).any({ item =>
+    match c.data(item) {
+      .Attribute(attribute) => c.slice(attribute.name).eq("value") || to_lower(c.slice(attribute.name))[..].eq("defaultvalue")
+      .Directive(directive) if directive.kind == .Bind => c.slice(directive.name).eq("value") || to_lower(c.slice(directive.name))[..].eq("defaultvalue")
+      .SpreadAttribute { .. } => true
+      _ => false
+    }
+  })
+}
+
+pub fn Context.server_dynamic_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  let tag = match element.this {
+    .Expression(expression) => c.visit(expression, s)
+    .Text(text) => c.string(c.a.component.data(text).to_vec())
+    .None => NONE
+  }
+  if c.dev() {
+    // Development uses it more than once, and it must not be evaluated each time.
+    if c.kind(tag) != .Identifier {
+      let name = c.name(c.a.generate(s.scope, "$$$$tag"))
+      c.collect(s.init, c.const_(name, tag))
+      tag = name
+    }
+    c.collect(s.init, c.stmt(c.call("$$.validate_dynamic_element_tag", [c.thunk(tag)])))
+    if c.a.component.first(element.fragment) != NONE { c.collect(s.init, c.stmt(c.call("$$.validate_void_dynamic_element", [c.thunk(tag)]))) }
+  }
+  let state = s
+  state.space = c.inner_space(id)
+  state.init = c.new_list()
+  state.template = c.new_list()
+  let promises = c.new_promises()
+  let _ = c.server_attributes(id, element, promises, state)
+  let statements: Vec<u32> = []
+  if c.dev() { statements.push(c.enter_element(id, tag)) }
+  let attributes = c.output(state.init, state.template)
+  let children = c.visit_template(element.fragment, state)
+  let first = if attributes.is_empty() { NONE } else { c.thunk(c.block(attributes)) }
+  let second = if c.has_statements(children) { c.thunk(children) } else { NONE }
+  let call = c.stmt(c.call("$$.element", [c.renderer(), tag, first, second]))
+  statements.append_copy(c.render_promises(promises, [call], false))
+  if c.dev() { statements.push(c.stmt(c.call("$$.pop_element", []))) }
+  c.collect_all(s.template, c.child_of(statements, c.meta(id), true))
+}

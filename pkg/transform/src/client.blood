@@ -12,6 +12,17 @@ pub fn Context.import_default(mut c: Context, local: [u8], source: [u8]) -> u32 
   c.make(.Import, specifiers, c.string(source))
 }
 
+/// The state at the top of the module.
+pub fn Context.first_state(c: Context) -> State {
+  let state = State { scope: c.a.scopes.module, transform: 0, preserve_whitespace: c.a.component.options.preserve_whitespace ?? c.options.preserve_whitespace }
+  state.space = match c.a.component.options.element_namespace ?? c.a.options.element_namespace.clone() {
+    "svg" => .Svg
+    "mathml" => .Mathml
+    _ => .Html
+  }
+  state
+}
+
 /// The program of a script, or `NONE`.
 pub fn Context.program_of(c: Context, script: u32) -> u32 {
   if script == NONE { return NONE }
@@ -85,12 +96,7 @@ pub fn Context.own_props(c: Context) -> Vec<(u32, u32)> {
 pub fn Context.client_component(mut c: Context) fails { runes.diagnostics.Diagnostic } {
   c.hoisted.push(c.import_all("$$", "svelte/internal/client"))
   c.hoisted.append_copy(c.a.body.hoisted)
-  let state = State { scope: c.a.scopes.module, transform: 0, preserve_whitespace: c.a.component.options.preserve_whitespace ?? c.options.preserve_whitespace }
-  state.space = match c.a.component.options.element_namespace ?? c.a.options.element_namespace.clone() {
-    "svg" => .Svg
-    "mathml" => .Mathml
-    _ => .Html
-  }
+  let state = c.first_state()
   let module = c.client_program(c.program_of(c.a.component.module), state)
   let instance_program = c.program_of(c.a.component.instance)
   let instance = state
@@ -198,8 +204,8 @@ pub fn Context.store_getters(mut c: Context) -> (Vec<u32>, u32) {
   (out, c.const_(pattern, c.call("$$.setup_stores", [])))
 }
 
-/// Declares the style at the top of the module, and returns the statement that adds it to the page.
-pub fn Context.injected_style(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic } {
+/// `{ hash: 'svelte-xyz', code: '…' }`
+pub fn Context.style_object_of(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic } {
   let code: Vec<u8> = []
   if c.a.component.css is .Some(tree) && c.a.style is .Some(style) {
     let source = c.a.component.js.source
@@ -208,8 +214,12 @@ pub fn Context.injected_style(mut c: Context) -> u32 fails { runes.diagnostics.D
     code = output.code.clone()
   }
   let hash = c.string(std.bytes.of_str(c.options.css_hash))
-  let object = c.object([c.init("hash", hash), c.init("code", c.string(code))])
-  c.hoisted.push(c.const_(c.id("$$$$css"), object))
+  c.object([c.init("hash", hash), c.init("code", c.string(code))])
+}
+
+/// Declares the style at the top of the module, and returns the statement that adds it to the page.
+pub fn Context.injected_style(mut c: Context) -> u32 fails { runes.diagnostics.Diagnostic } {
+  c.hoisted.push(c.const_(c.id("$$$$css"), c.style_object_of()?))
   c.stmt(c.call("$$.append_styles", [c.anchor(), c.id("$$$$css")]))
 }
 

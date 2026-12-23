@@ -147,6 +147,9 @@ pub struct Context {
   priv memoizers: Vec<Memoizer>
   priv templates: Vec<TemplateParts>
   priv async_constants: Vec<AsyncConstants> = []
+  priv promises: Vec<Promises> = []
+  /// The functions that snippets are on the server.
+  priv snippet_functions: std.IdSet
   /// Blocks that are all the content of an element, and use that as their anchor.
   priv controlled: std.IdSet
   /// Statements for the top of the module.
@@ -189,6 +192,7 @@ pub fn Context.new(move a: runes.analyze.Analysis, move options: Options) -> Con
     known_templates: Map.new(),
     pickled: std.IdSet.new(),
     controlled: std.IdSet.new(),
+    snippet_functions: std.IdSet.new(),
   }
 }
 

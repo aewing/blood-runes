@@ -8,6 +8,11 @@ pub fn Context.visit_template(mut c: Context, id: u32, s: State) -> u32 {
   c.path.push(.Template(id))
   let inner = c.enter(.Template(id), s)
   let out = NONE
+  if c.a.options.server {
+    out = c.server_node(id, inner)
+    let _ = c.path.try_pop()
+    return out
+  }
   match c.data(id) {
     .Fragment(fragment) => out = c.client_fragment(id, c.a.component.siblings(fragment.first), inner)
     .Comment(span) => c.push_comment(inner.template, c.slice(span).to_vec())
@@ -76,7 +81,7 @@ pub fn Context.id_at(mut c: Context, name: [u8], span: runes.js.Span) -> u32 {
 /// Visits some of the nodes of a fragment as if they were all it has.
 pub fn Context.visit_part(mut c: Context, fragment: u32, nodes: [u32], s: State) -> u32 {
   c.path.push(.Template(fragment))
-  let out = c.client_fragment(fragment, nodes, s)
+  let out = if c.a.options.server { c.server_fragment(fragment, nodes, s) } else { c.client_fragment(fragment, nodes, s) }
   let _ = c.path.try_pop()
   out
 }
@@ -189,7 +194,7 @@ pub fn Context.run_constants(mut c: Context, s: State) -> u32 {
   let i = s.async_constants.to_u64()
   let thunks = c.async_constants[i].thunks.clone()
   if thunks.is_empty() { return NONE }
-  c.var_(c.name(c.async_constants[i].name), c.call("$$.run", [c.array(thunks)]))
+  c.var_(c.name(c.async_constants[i].name), c.call(if c.a.options.server { "$$$$renderer.run" } else { "$$.run" }, [c.array(thunks)]))
 }
 
 pub fn Context.is_plain_element(c: Context, id: u32) -> bool { c.element(id) is .Some(element) && element.kind == .Regular }

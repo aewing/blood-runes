@@ -1,0 +1,316 @@
+namespace runes.transform
+
+// Components and the elements that Svelte gives a meaning of its own, for the server.
+
+pub fn Context.server_any_element(mut c: Context, id: u32, element: runes.template.Element, s: State) {
+  match element.kind {
+    .Regular => c.server_element(id, element, s)
+    .Component => c.server_component_tag(id, element, c.visit(c.member_path(c.slice(element.name).to_vec()), s), s)
+    .SvelteComponent => if element.this is .Expression(expression) { c.server_component_tag(id, element, c.visit(expression, s), s) }
+    .SvelteSelf => c.server_component_tag(id, element, c.component_name(), s)
+    .SvelteElement => c.server_dynamic_element(id, element, s)
+    .SvelteBoundary => c.server_boundary(element, s)
+    .SvelteFragment => c.collect(s.template, c.visit_template(element.fragment, s))
+    .SvelteHead => {
+      let body = c.visit_template(element.fragment, s)
+      let file = c.string(runes.css.hash(std.bytes.of_str(c.file)))
+      c.collect(s.template, c.stmt(c.call("$$.head", [file, c.renderer(), c.arrow([c.renderer()], body, false)])))
+    }
+    .Slot => c.server_slot(element, s)
+    .Title => {
+      let children: Vec<u32> = []
+      for child in c.a.component.siblings(c.a.component.first(element.fragment)) {
+        if !c.is_inspection(child, s.scope) { children.push(child) } else if c.dev() { let _ = c.visit_template(child, s) }
+      }
+      let inner = s
+      inner.template = c.new_list()
+      c.emit("<title>", inner)
+      c.server_children(children, inner)
+      c.emit("</title>", inner)
+      let body = c.block(c.build_template(c.lists[inner.template.to_u64()].clone()))
+      c.collect(s.template, c.stmt(c.call("$$$$renderer.title", [c.arrow([c.renderer()], body, false)])))
+    }
+    .SvelteWindow | .SvelteDocument | .SvelteBody | .SvelteOptions => {}
+  }
+}
+
+/// The nodes for one slot of a component.
+pub struct SlotContent {
+  name: u32
+  nodes: Vec<u32> = []
+  lets: Vec<u32> = []
+}
+
+priv fn find_slot(mut slots: Vec<SlotContent>, name: u32) -> u64 {
+  for i in 0..slots.len() { if slots[i].name == name { return i } }
+  slots.push(SlotContent { name })
+  slots.len() - 1
+}
+
+/// Renders a component. `callee` is visited already.
+pub fn Context.server_component_tag(mut c: Context, id: u32, element: runes.template.Element, callee: u32, s: State) {
+  let groups: Vec<PropGroup> = []
+  let delayed: Vec<u32> = []
+  let css: Vec<u32> = []
+  let promises = c.new_promises()
+  let default_slot = c.a.intern("default")
+  let slots: Vec<SlotContent> = [SlotContent { name: default_slot }]
+  let attributes = c.a.component.siblings(element.attributes)
+  // With a `slot` attribute, `let:` is for the component itself and not only for what is in it.
+  let is_slotted = attributes.any({ item => c.attribute(item) is .Some(attribute) && c.slice(attribute.name).eq("slot") })
+  let has_children_prop = false
+  for item in attributes {
+    match c.data(item) {
+      .Directive(directive) if directive.kind == .Let => if !is_slotted { slots[0].lets.push(item) }
+      .SpreadAttribute { .. } => {
+        let expression = c.visit_template(item, s)
+        groups.push(.Spread(c.promised(promises, expression, c.meta(item))))
+      }
+      .Attribute(attribute) => {
+        let value = c.server_value(attribute.value, promises, false, true, s)
+        let name = c.slice(attribute.name).to_vec()
+        if name[..].starts_with(b"--") {
+          css.push(c.init(name, value))
+          continue
+        }
+        if name[..].eq("children") { has_children_prop = true }
+        push_prop(mut groups, c.init(name, value))
+      }
+      .Directive(directive) if directive.kind == .Bind => c.server_bind_prop(item, directive, promises, mut groups, mut delayed, s)
+      // The browser can wait for what an attachment uses, and the markers have to match.
+      .AttachTag { .. } => c.promise_blockers(promises, c.meta(item))
+      _ => {}
+    }
+  }
+  // Bindings go last, so that a spread does not replace them.
+  for property in delayed { push_prop(mut groups, property) }
+  let snippets = c.new_list()
+  let entries: Vec<u32> = []
+  for child in c.a.component.siblings(c.a.component.first(element.fragment)) {
+    if c.data(child) is .SnippetBlock(snippet) {
+      let inner = s
+      inner.init = snippets
+      let _ = c.visit_template(child, inner)
+      push_prop(mut groups, c.property(.Init, snippet.name, snippet.name, false))
+      // A component that still has slots can use the snippet.
+      let name = c.text(c.name_of(snippet.name)).to_vec()
+      entries.push(c.init(if name[..].eq("children") { b"default".to_vec() } else { name }, c.boolean(true)))
+      continue
+    }
+    let slot = 0u64
+    if c.element(child) is .Some(inner) {
+      let lets: Vec<u32> = []
+      for item in c.a.component.siblings(inner.attributes) { if c.is_let_directive(item) { lets.push(item) } }
+      if c.slot_of(child) is .Some(name) {
+        slot = find_slot(mut slots, name)
+        slots[slot].lets = lets
+      } else if inner.kind == .SvelteFragment {
+        slots[0].lets.append_copy(lets)
+      }
+    }
+    slots[slot].nodes.push(child)
+  }
+  c.server_slots(id, element, slots, default_slot, has_children_prop, mut groups, mut entries, s)
+  if !entries.is_empty() { push_prop(mut groups, c.init("$$$$slots", c.object(entries))) }
+  let is_dynamic = element.kind == .SvelteComponent || element.kind == .Component && c.a.dynamic_renderers.contains(id)
+  let statement = c.stmt(c.call_of(callee, [c.renderer(), c.server_component_props(groups)]))
+  if is_dynamic {
+    let yes = c.block([c.push(c.string(BLOCK_OPEN)), statement, c.push(c.string(BLOCK_CLOSE))])
+    let no = c.block([c.push(c.string(BLOCK_OPEN_ELSE)), c.push(c.string(BLOCK_CLOSE))])
+    statement = c.if_(callee, yes, no)
+  }
+  let declarations = c.lists[snippets.to_u64()].clone()
+  if !declarations.is_empty() {
+    declarations.push(statement)
+    statement = c.block(declarations)
+  }
+  if !css.is_empty() {
+    let body = c.thunk(c.block([statement]))
+    statement = c.stmt(c.call("$$.css_props", [c.renderer(), c.boolean(s.space != .Svg), c.object(css), body, c.true_if(is_dynamic)]))
+  }
+  if element.kind != .SvelteSelf { c.promise_blockers(promises, c.meta(id)) }
+  c.collect_all(s.template, c.render_promises(promises, [statement], true))
+  if !is_dynamic && !c.promises_wait(promises) && !s.is_standalone && css.is_empty() { c.emit(EMPTY_COMMENT, s) }
+}
+
+pub fn Context.server_component_props(mut c: Context, groups: Vec<PropGroup>) -> u32 {
+  let parts: Vec<u32> = []
+  for i in 0..groups.len() {
+    match groups[i].clone() {
+      .Props(list) => parts.push(c.object(list))
+      .Spread(value) => parts.push(value)
+    }
+  }
+  if parts.is_empty() { return c.object([]) }
+  if parts.len() == 1 && groups[0] is .Props(_) { parts[0] } else { c.call("$$.spread_props", [c.array(parts)]) }
+}
+
+pub fn Context.server_bind_prop(
+  mut c: Context, item: u32, directive: runes.template.Directive, promises: u32, mut groups: Vec<PropGroup>, mut delayed: Vec<u32>, s: State,
+) {
+  // The value of a binding is never awaited here, but something in it can wait.
+  c.promise_blockers(promises, c.meta(item))
+  if c.slice(directive.name).eq("this") { return }
+  let name = c.a.intern(c.slice(directive.name).to_vec())
+  if c.kind(directive.expression) == .Sequence {
+    let pair = c.items(c.js(c.visit(directive.expression, s)).a)
+    let get = c.name(c.a.generate(s.scope, "bind_get"))
+    let set = c.name(c.a.generate(s.scope, "bind_set"))
+    c.collect(s.init, c.var_(get, pair[0]))
+    c.collect(s.init, c.var_(set, pair[1]))
+    push_prop(mut groups, c.get(name, [c.return_(c.call_of(get, []))]))
+    return push_prop(mut groups, c.set(name, [c.stmt(c.call_of(set, [c.id("$$$$value")]))]))
+  }
+  let value = c.visit(directive.expression, s)
+  delayed.push(c.get(name, [c.return_(value)]))
+  let assignment = c.visit(c.assign(.None, directive.expression, c.id("$$$$value")), s)
+  delayed.push(c.set(name, [c.stmt(assignment), c.stmt(c.assign(.None, c.id("$$$$settled"), c.boolean(false)))]))
+}
+
+/// `{ item: name }` for the `let:` directives of a slot.
+pub fn Context.let_pattern(mut c: Context, lets: [u32]) -> u32 {
+  let properties: Vec<u32> = []
+  for id in lets {
+    let .Directive(directive) = c.data(id) else { continue }
+    let name = c.slice(directive.name).to_vec()
+    let value = if directive.expression == NONE { c.id(name) } else { directive.expression }
+    // It was parsed as an expression.
+    if c.kind(value) == .Object { value = c.make(.ObjectPattern, c.js(value).a, NONE) } else if c.kind(value) == .Array { value = c.make(.ArrayPattern, c.js(value).a, NONE) }
+    properties.push(c.init(name, value))
+  }
+  c.make_list(.ObjectPattern, properties)
+}
+
+/// Adds the content of a component to its props and to the entries of `$$slots`.
+pub fn Context.server_slots(
+  mut c: Context, id: u32, element: runes.template.Element, slots: Vec<SlotContent>, default_slot: u32, has_children_prop: bool,
+  mut groups: Vec<PropGroup>, mut entries: Vec<u32>, s: State,
+) {
+  // The default slot is wherever its first node is.
+  let order: Vec<u64> = []
+  for child in c.a.component.siblings(c.a.component.first(element.fragment)) {
+    for i in 0..slots.len() { if slots[i].nodes.contains(child) && !order.contains(i) { order.push(i) } }
+  }
+  for i in order {
+    let state = s
+    state.scope = c.a.scopes.of_slot.lookup((id, slots[i].name)) ?? s.scope
+    let content = c.items(c.js(c.visit_part(element.fragment, slots[i].nodes, state)).a)
+    if content.is_empty() { continue }
+    let parameters: Vec<u32> = [c.renderer()]
+    if !slots[i].lets.is_empty() { parameters.push(c.let_pattern(slots[i].lets)) }
+    let function = c.arrow(parameters, c.block(content), false)
+    let name = c.text(slots[i].name).to_vec()
+    if slots[i].name != default_slot || has_children_prop {
+      entries.push(c.init(name, function))
+      continue
+    }
+    let has_lets = !slots[i].lets.is_empty()
+      || slots[i].nodes.any({ node =>
+        c.element(node) is .Some(inner) && inner.kind == .SvelteFragment && c.a.component.siblings(inner.attributes).any({ item => c.is_let_directive(item) })
+      })
+    if has_lets {
+      entries.push(c.init(name, function))
+      push_prop(mut groups, c.init("children", c.id("$$.invalid_default_snippet")))
+    } else {
+      push_prop(mut groups, c.init("children", if c.dev() { c.call("$$.prevent_snippet_stringification", [function]) } else { function }))
+      // With this a `<slot>` in the component finds it too.
+      entries.push(c.init(name, c.boolean(true)))
+    }
+  }
+}
+
+pub fn Context.server_slot(mut c: Context, element: runes.template.Element, s: State) {
+  let properties: Vec<u32> = []
+  let spreads: Vec<u32> = []
+  let promises = c.new_promises()
+  let name = c.string("default")
+  for item in c.a.component.siblings(element.attributes) {
+    match c.data(item) {
+      .SpreadAttribute { .. } => {
+        let expression = c.visit_template(item, s)
+        spreads.push(c.promised(promises, expression, c.meta(item)))
+      }
+      .Attribute(attribute) => {
+        let value = c.server_value(attribute.value, promises, false, true, s)
+        let key = c.slice(attribute.name).to_vec()
+        if key[..].eq("name") { name = value } else if !key[..].eq("slot") { properties.push(c.init(key, value)) }
+      }
+      _ => {}
+    }
+  }
+  let props = c.object(properties)
+  if !spreads.is_empty() {
+    let all: Vec<u32> = [props]
+    all.append_copy(spreads)
+    props = c.call("$$.spread_props", [c.array(all)])
+  }
+  let fallback = if c.a.component.first(element.fragment) == NONE { c.null() } else { c.thunk(c.visit_template(element.fragment, s)) }
+  let call = c.stmt(c.call("$$.slot", [c.renderer(), c.id("$$$$props"), name, props, fallback]))
+  c.emit(BLOCK_OPEN, s)
+  c.collect_all(s.template, c.render_promises(promises, [call], true))
+  c.emit(BLOCK_CLOSE, s)
+}
+
+/// The snippet with a name right in a fragment, or `NONE`.
+pub fn Context.own_snippet(c: Context, nodes: [u32], name: [u8]) -> u32 {
+  for node in nodes { if c.data(node) is .SnippetBlock(snippet) && c.text(c.name_of(snippet.name)).eq(name) { return node } }
+  NONE
+}
+
+pub fn Context.first_attribute(c: Context, element: runes.template.Element, name: [u8]) -> Option<runes.template.Attribute> {
+  for item in c.a.component.siblings(element.attributes) {
+    if c.attribute(item) is .Some(attribute) && c.slice(attribute.name).eq(name) { return .Some(attribute) }
+  }
+  .None
+}
+
+/// `[open, statement, close]` as statements.
+pub fn Context.in_markers(mut c: Context, open: [u8], statement: u32) -> u32 {
+  c.block(c.build_template([c.string(open), statement, c.string(BLOCK_CLOSE)]))
+}
+
+pub fn Context.server_boundary(mut c: Context, element: runes.template.Element, s: State) {
+  let nodes = c.a.component.siblings(c.a.component.first(element.fragment))
+  let failed_snippet = c.own_snippet(nodes, "failed")
+  let pending_snippet = c.own_snippet(nodes, "pending")
+  let failed_attribute = c.first_attribute(element, "failed")
+  let pending_attribute = c.first_attribute(element, "pending")
+  let can_be_nothing = pending_attribute is .Some(attribute) && attribute.value is .Expression(tag) && c.data(tag) is .ExpressionTag { expression }
+    && !c.a.evaluate(s.scope, expression).is_defined
+  let children: Vec<u32> = []
+  for node in nodes {
+    let is_own = c.data(node) is .SnippetBlock(snippet) && (c.text(c.name_of(snippet.name)).eq("failed") || c.text(c.name_of(snippet.name)).eq("pending"))
+    if !is_own { children.push(node) }
+  }
+  let inner = s
+  let scope = c.a.scopes.at(.Template(element.fragment))
+  if scope != NONE { inner.scope = scope }
+  let block = c.visit_part(element.fragment, children, inner)
+  let body = NONE
+  if pending_attribute is .Some(attribute) {
+    let callee = c.server_value(attribute.value, 0, false, true, s)
+    let pending = c.in_markers(BLOCK_OPEN_ELSE, c.stmt(c.call_of(callee, [c.renderer()])))
+    body = if can_be_nothing && pending_snippet == NONE { c.block([c.if_(callee, pending, c.in_markers(BLOCK_OPEN, block))]) } else { pending }
+  } else if pending_snippet != NONE {
+    if c.data(pending_snippet) is .SnippetBlock(snippet) { body = c.in_markers(BLOCK_OPEN_ELSE, c.visit_template(snippet.body, s)) }
+  } else {
+    body = c.in_markers(BLOCK_OPEN, block)
+  }
+  // Without anything for errors, there is no need for the boundary.
+  if failed_snippet == NONE && failed_attribute is .None { return c.collect_all(s.template, c.items(c.js(body).a)) }
+  let init = c.new_list()
+  let failed = NONE
+  if failed_snippet != NONE {
+    let state = s
+    state.init = init
+    let _ = c.visit_template(failed_snippet, state)
+    if c.data(failed_snippet) is .SnippetBlock(snippet) { failed = snippet.name }
+  } else if failed_attribute is .Some(attribute) {
+    failed = c.server_value(attribute.value, 0, false, true, s)
+  }
+  let boundary = c.stmt(c.call("$$$$renderer.boundary", [c.object([c.init("failed", failed)]), c.arrow([c.renderer()], body, false)]))
+  let statements = c.lists[init.to_u64()].clone()
+  if statements.is_empty() { return c.collect(s.template, boundary) }
+  statements.push(boundary)
+  c.collect(s.template, c.block(statements))
+}
