@@ -4,4 +4,4 @@ Please report security problems [privately on GitHub](https://github.com/aewing/
 
 Only the newest version of `blood-runes` gets fixes.
 
-A problem in Svelte itself, which Svelte's own compiler has too, belongs [to the Svelte team](https://github.com/sveltejs/svelte/security/policy). [What protects you from bugs in Blood](docs/questions.md#is-it-safe-to-run-a-compiler-made-with-a-pre-alpha-language) is in the documentation.
+A problem in Svelte itself, which Svelte's own compiler has too, belongs [to the Svelte team](https://github.com/sveltejs/svelte/security/policy). [What protects you from bugs in Blood](docs/questions.md#is-it-safe-to-run) is in the documentation.

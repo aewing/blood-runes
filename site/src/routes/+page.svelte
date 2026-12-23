@@ -2,291 +2,346 @@
 	import Meta from '#lib/Meta.svelte';
 	import { resolve } from '$app/paths';
 	import Bars from '#lib/Bars.svelte';
+	import Dots from '#lib/Dots.svelte';
 	import Playground from '#lib/Playground.svelte';
-	import Stone from '#lib/Stone.svelte';
+	import Race from '#lib/Race.svelte';
+	import Rune from '#lib/Rune.svelte';
+	import Tabs from '#lib/Tabs.svelte';
 	import { copy_buttons } from '#lib/copy.js';
 	import { repository } from '#lib/pages.js';
+	import logo from '../../../assets/logo-dark.svg';
 
 	let { data } = $props();
 	const { about, results, build } = $derived(data.benchmark);
-	const times = (/** @type {string} */ key) => ({ svelte: results[key].svelte.median, runes: results[key].runes.median });
-	const seconds = (/** @type {{ median: number }} */ { median }) => (median / 1000).toFixed(1);
+	const race = (/** @type {string} */ key, /** @type {string} */ tab, /** @type {string} */ text) => ({ tab, text, svelte: results[key].svelte.median, runes: results[key].runes.median });
+	const races = $derived({
+		client: race('client', 'browser', 'the speed of Svelte’s own compiler, when it compiles components for the browser.'),
+		server: race('server', 'server', 'the speed of Svelte’s own compiler, when it compiles components for the server.'),
+		folder: race('folder', 'native', `the speed of Svelte’s own compiler, with the native command on ${about.machine.match(/\d+ threads/)?.[0]}. Svelte’s runs on one.`)
+	});
+	let chosen = $state('client');
+	const times = $derived((races[chosen].svelte / races[chosen].runes).toFixed(1));
+	const seconds = (/** @type {number} */ time) => `${(time / 1000).toFixed(1)} s`;
+	let setup = $state('sveltekit');
+
+	/** @type {import('svelte').Component | undefined} */
+	let Numbers = $state.raw();
+	/** Loads the component in Blood, with its program, when it is nearly in view. */
+	function near(/** @type {HTMLElement} */ node) {
+		const watch = new IntersectionObserver(
+			async ([entry]) => {
+				if (!entry.isIntersecting) return;
+				watch.disconnect();
+				Numbers = (await import('../../../docs/examples/Numbers.svelte')).default;
+			},
+			{ rootMargin: '600px' }
+		);
+		watch.observe(node);
+		return () => watch.disconnect();
+	}
 </script>
 
 <Meta
 	type="website"
-	title="the Svelte 5 compiler, written in Blood"
-	description="A faster Svelte 5 compiler for Vite and SvelteKit. It generates the same code as Svelte's own compiler in about a quarter of the time."
+	title="the Svelte 5 compiler, rebuilt in Blood"
+	description="A stupidly fast Svelte 5 compiler for Vite and SvelteKit. The same output as Svelte's own compiler, byte for byte, at almost four times the speed."
 />
 
-<main id="content">
+<main id="content" {@attach copy_buttons}>
 	<section class="intro band">
+		<div class="stone"><Rune /></div>
 		<div class="text">
-			<h1>The Svelte&nbsp;5 compiler, written in Blood</h1>
-			<p>Blood Runes replaces <code>svelte/compiler</code> in your Vite or SvelteKit app. It generates the same code, byte for byte, in about a quarter of the time. You don’t have to change your components.</p>
+			<img src={logo} alt="" width="518" height="128" />
+			<h1 class="hidden">Blood Runes: the Svelte 5 compiler, rebuilt in Blood</h1>
+			<p class="lead">
+				a <a class="stamp" href="#speed">stupidly fast</a> Svelte 5 compiler.<br />
+				<a class="stamp" href="#same">byte for byte</a> the same output as the original.<br />
+				rebuilt in <a class="stamp" href="#blood">Blood</a>.
+			</p>
+			<p>works with Vite and SvelteKit. your components stay as they are.</p>
+			{@html data.install}
 			<p class="links">
-				<a class="main" href={resolve('/docs/getting-started/')}>Get started</a>
-				<a href={repository}>View the source</a>
+				<a href={resolve('/docs/getting-started/')}>get started</a>
+				<a class="arrow" href={repository}>GitHub</a>
 			</p>
 		</div>
-		<div class="stone"><Stone /></div>
 	</section>
 
-	<div class="try band"><Playground examples={data.examples} first={data.first} /></div>
-
-	<section class="speed band">
-		<div>
-			<h2>A {seconds(build.whole.svelte)}-second build now takes {seconds(build.whole.runes)}</h2>
-			<p>We built an app with {build.files} components from four published libraries. Both compilers gave the same bundle. The other bars show the compiler alone, on {about.files.toLocaleString('en')} components.</p>
-			<p>The more components your app has, the more you gain. A small app builds quickly with either compiler.</p>
-			<p><a href={resolve('/docs/benchmarks/')}>See all the benchmarks</a></p>
-		</div>
-		<Bars
-			rows={[
-				{ label: 'The whole build', svelte: build.whole.svelte.median, runes: build.whole.runes.median },
-				{ label: 'Compiling for the browser', ...times('client') },
-				{ label: 'Compiling for the server', ...times('server') }
-			]}
-		/>
-	</section>
-
-	<section class="proof band">
-		<h2>The same result, every time</h2>
-		<dl>
-			<div><dt>components compiled with both compilers</dt><dd>191,944</dd></div>
-			<div><dt>npm packages that they come from</dt><dd>3,225</dd></div>
-			<div><dt>differences in code, styles, source maps, warnings or errors</dt><dd>0</dd></div>
-		</dl>
-		<p>Nearly half of these components use the Svelte 4 syntax. Each change to Blood Runes also has to pass Svelte’s own tests. <a href={resolve('/docs/checks/')}>How it is tested</a></p>
-	</section>
-
-	<section class="setup band" {@attach copy_buttons}>
-		<div>
-			<h2>One package, one option</h2>
-			<p>Install it next to Svelte, then pass it to the plugin in your Vite config. If you change your mind, remove the option and you are back on Svelte’s compiler.</p>
-			<p>You need Svelte {data.version} and Vite 8. <a href={resolve('/docs/getting-started/')}>Getting started</a> has the details, and the setup without SvelteKit.</p>
+	<section class="band rail" id="speed">
+		<div class="side">
+			<h2>Stupidly fast</h2>
+			<p><span class="stamp">{times}×</span> {races[chosen].text}</p>
+			<p><a href={resolve('/docs/benchmarks/')}>all the benchmarks</a></p>
 		</div>
 		<div>
-			{@html data.install}
-			{@html data.config}
+			<Race files={about.files} {races} bind:chosen />
+			<div class="bars">
+				<Bars
+					rows={[
+						{ label: `Vite build, ${build.files} components`, svelte: build.whole.svelte.median, runes: build.whole.runes.median, show: seconds },
+						{ label: 'start the compiler', svelte: results.start.svelte.median, runes: results.start.runes.median, show: (time) => `${Math.round(time)} ms` },
+						{ label: 'peak memory', svelte: results.memory.svelte.median, runes: results.memory.runes.median, show: (size) => `${Math.round(size)} MB` }
+					]}
+				/>
+			</div>
 		</div>
 	</section>
 
-	<section class="facts band">
-		<h2>Before you decide</h2>
-		<div>
-			<h3>It is brand new</h3>
-			<p>The first commit is from 22 December 2026, and we don’t know of any app that uses it in production. It supports one version of Svelte at a time, so an update may have to wait for us.</p>
-			<p><a href={resolve('/docs/differences/')}>Where it differs from Svelte</a></p>
+	<section class="band rail" id="same">
+		<div class="side">
+			<h2>Zero differences</h2>
+			<p>we compiled <b>191,944</b> components from <b>3,225</b> npm packages with both compilers.</p>
+			<p>code, styles, source maps, warnings, errors: <span class="stamp">identical</span></p>
+			<p>Svelte’s own test suites run on every change.</p>
+			<p><a href={resolve('/docs/checks/')}>how it is tested</a></p>
 		</div>
 		<div>
-			<h3>An AI wrote it</h3>
-			<p>Claude, Anthropic’s coding agent, wrote this compiler, directed by a person. Only the JavaScript parser started from other code, <a href="https://github.com/terror/ichor">ichor</a>. You can check the result: it has to match what Svelte’s compiler gives.</p>
-			<p><a href={resolve('/docs/questions/')}>Why trust it, and other questions</a></p>
+			<p class="try">every dot is an npm package. <span>the zero is how many came out different.</span></p>
+			<Dots />
+		</div>
+	</section>
+
+	<section class="band" id="playground">
+		<div class="across">
+			<h2>Try it here</h2>
+			<p>the whole compiler runs in this page, as WebAssembly. <span>edit the component.</span></p>
+		</div>
+		<Playground examples={data.examples} first={data.first} />
+	</section>
+
+	<section class="band rail" id="setup">
+		<div class="side">
+			<h2>One option</h2>
+			<p>install it, pass it to the plugin, and every build, test and hot reload uses it.</p>
+			<p>made for Svelte {data.version} and Vite 8. runes and the Svelte 4 syntax both work.</p>
+			<p><a href={resolve('/docs/getting-started/')}>getting started</a></p>
 		</div>
 		<div>
-			<h3>Blood is a language</h3>
-			<p><a href="https://github.com/anomalyco/blood">Blood</a> is new and typed, and compiles to native code and WebAssembly. Blood Runes comes as WebAssembly, so you don’t have to install Blood. If you do, you can also write components in it, which is still experimental.</p>
-			<p><a href={resolve('/docs/blood-components/')}>Try a Blood component</a></p>
+			<Tabs tabs={{ sveltekit: 'SvelteKit', vite: 'Vite' }} bind:value={setup} label="Your setup" panel="setup-code" />
+			<div class="setup" id="setup-code" role="tabpanel" aria-labelledby="setup-code-{setup}">{@html data.configs[setup]}</div>
+		</div>
+	</section>
+
+	<section class="band rail" id="blood">
+		<div class="side">
+			<h2>Scripts in Blood</h2>
+			<p>write <code>lang="blood"</code> and the script of your component becomes typed WebAssembly. runes, bindings and hot reload still work.</p>
+			<p>this one sorts up to a million numbers as you drag, at <span class="stamp">4.3×</span> the speed of the same component in JavaScript.</p>
+			<p><a href={resolve('/docs/blood-components/')}>Blood components</a></p>
+		</div>
+		<div>
+			<p class="try">a component in Blood, live. <span>drag a slider.</span></p>
+			<div class="live">
+				<div class="source" role="region" aria-label="The source of the component">{@html data.numbers}</div>
+				<div class="running" {@attach near}>{#if Numbers}<Numbers />{/if}</div>
+			</div>
 		</div>
 	</section>
 </main>
 
 <style>
-	section p {
-		margin: 1rem 0 0;
+	section {
+		padding-block: 4.5rem;
 	}
 
 	h2 {
-		font-size: clamp(2rem, 4vw, 2.75rem);
+		font-size: 1.3em;
+	}
+
+	section p {
+		margin: 0.9rem 0 0;
+		text-wrap: pretty;
 	}
 
 	.intro {
 		position: relative;
+		margin-top: -4.5rem;
+		padding-block: 7.5rem 7rem;
 		overflow: hidden;
-		padding-block: clamp(2.5rem, 7vw, 6rem) 15rem;
-		color: #fff;
-		background: var(--field);
 	}
 
-	.text {
+	.intro .text {
 		position: relative;
-		z-index: 1;
-		max-width: 44rem;
+		max-width: 41rem;
 	}
 
-	h1 {
-		font-size: clamp(2.5rem, 6.5vw, 4.75rem);
-		line-height: 0.98;
+	.intro img {
+		display: block;
+		width: min(26rem, 100%);
+		height: auto;
+		margin-left: -0.4rem;
 	}
 
-	.intro p {
-		max-width: 34rem;
-		margin-top: 1.5rem;
-		font-size: 1.1875rem;
+	.lead {
+		margin-top: 2.25rem;
+		font-size: clamp(1rem, 0.75rem + 1vw, 1.3125rem);
+		line-height: 1.75;
 	}
 
-	.intro a {
-		color: inherit;
-	}
-
-	.intro :focus-visible {
-		outline-color: #fff;
+	.lead + p {
+		margin: 1.25rem 0 1.75rem;
+		color: var(--ink-soft);
 	}
 
 	.links {
 		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.75rem 1.5rem;
-	}
-
-	.intro .main {
-		padding: 0.625rem 1.5rem;
-		border-radius: 4px;
-		background: #fff;
-		color: #8a1402;
-		font-weight: 600;
-		text-decoration: none;
-	}
-
-	.intro .main:hover {
-		background: #ffe3dc;
+		gap: 3ch;
 	}
 
 	.stone {
 		position: absolute;
-		top: -3rem;
-		left: calc(50% + 6rem);
-		width: 40rem;
+		top: 2.25rem;
+		left: calc(50% + 2.5rem);
+		width: 42rem;
 	}
 
-	/* The playground lies half on the red field. */
+	.rail {
+		display: grid;
+		grid-template-columns: 16.25rem minmax(0, 1fr);
+		gap: 2rem 3.4rem;
+	}
+
+	.side p,
+	.across p,
 	.try {
-		position: relative;
-		margin-top: -9rem;
+		color: var(--ink-soft);
 	}
 
-	.speed,
+	.side :is(b, code),
+	:is(.across, .try) span {
+		color: var(--ink);
+		font-weight: 400;
+	}
+
+	.side .stamp {
+		font-weight: 700;
+	}
+
+	.try {
+		margin: 0 0 1.6rem;
+	}
+
+	.bars {
+		margin-top: 2.5rem;
+	}
+
+	.across {
+		margin-bottom: 1.75rem;
+	}
+
+	.across p {
+		margin-top: 0.5rem;
+	}
+
 	.setup {
+		margin-top: 1.4rem;
+	}
+
+	.live {
 		display: grid;
-		grid-template-columns: 2fr 3fr;
-		gap: 2rem 5rem;
-		padding-block: 6rem;
+		grid-template-columns: minmax(0, 1fr) 24.5rem;
+		gap: 2rem;
 	}
 
-	.proof {
-		padding-block: 5rem;
-		color: #ebe9ef;
-		background: var(--slab);
+	.source {
+		max-height: 32rem;
+		overflow: hidden;
+		mask: linear-gradient(#000 75%, transparent);
+		font-size: 0.875em;
 	}
 
-	.proof h2 {
-		color: #fff;
+	/* nothing to scroll to: the page about Blood components has all of it */
+	.source :global(.shiki) {
+		overflow: hidden;
 	}
 
-	.proof dl {
-		display: grid;
-		grid-template-columns: 2fr 1.4fr 1.4fr;
-		gap: 2rem 4rem;
-		margin: 2.5rem 0;
+	/* as high as what will be there */
+	.running {
+		min-height: 25rem;
 	}
 
-	.proof dl div {
-		display: flex;
-		flex-direction: column-reverse;
-		justify-content: flex-end;
-	}
-
-	.proof dd {
-		margin: 0;
-		font: 600 clamp(3.5rem, 8vw, 6rem) / 0.9 var(--display);
-		font-variant-numeric: lining-nums;
-		color: #fff;
-	}
-
-	.proof dt {
-		max-width: 17rem;
-		margin-top: 0.75rem;
-		color: #c1bdca;
-	}
-
-	.proof p {
-		max-width: 42rem;
-	}
-
-	.proof a {
-		color: #ff8a70;
-	}
-
-	.facts {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 2.5rem 4rem;
-		padding-block: 5rem 2rem;
-		border-top: 1px solid var(--edge);
-	}
-
-	.facts h2 {
-		grid-column: 1 / -1;
-	}
-
-	h3 {
-		font-size: 1.625rem;
-	}
-
-	.facts p {
-		max-width: 36rem;
-	}
-
-	@media (max-width: 72rem) {
-		.intro p {
-			max-width: min(34rem, 54vw);
+	.running :global {
+		label {
+			margin-bottom: 1.25rem;
 		}
 
+		input {
+			width: 100%;
+			height: 1.5rem;
+			accent-color: var(--stamp);
+		}
+
+		.bars {
+			margin: 0 0 1.25rem;
+			color: var(--stamp);
+			border-bottom: 1px solid var(--edge);
+		}
+
+		dl {
+			color: var(--ink-soft);
+		}
+
+		dd {
+			color: var(--ink);
+		}
+	}
+
+	@media (max-width: 75rem) {
 		.stone {
-			left: 63%;
-			width: 32rem;
+			left: 54%;
+			width: 36rem;
 		}
 	}
 
-	@media (max-width: 64rem) {
-		.facts {
+	@media (max-width: 60rem) {
+		.rail {
 			grid-template-columns: minmax(0, 1fr);
 		}
-	}
 
-	@media (max-width: 56rem) {
-		.speed,
-		.setup {
-			grid-template-columns: minmax(0, 1fr);
-			padding-block: 4rem;
+		.side {
+			max-width: 38rem;
 		}
 
-		.proof dl {
-			grid-template-columns: minmax(0, 1fr);
-		}
-	}
-
-	/* Text needs the whole width here, so the stone looks in from the corner below it. */
-	@media (max-width: 48rem) {
 		.intro {
-			padding-bottom: 20rem;
+			padding-top: 6rem;
 		}
 
-		.intro p {
-			max-width: 34rem;
-		}
-
+		/* the words need the width, so the stone comes after them */
 		.stone {
+			position: relative;
+			order: 1;
 			top: auto;
-			bottom: -1.5rem;
-			left: 24%;
-			width: 21rem;
+			left: auto;
+			width: min(30rem, 100%);
+			margin: 0 auto -3rem;
 		}
 
-		.try {
-			margin-top: -7rem;
+		.intro {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+			padding-bottom: 1rem;
+		}
+	}
+
+	@media (max-width: 48rem) {
+		.intro :global(.shiki) {
+			white-space: pre-wrap;
+		}
+
+		section {
+			padding-block: 3rem;
+		}
+
+		.live {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.running {
+			order: -1;
+		}
+
+		.source {
+			max-height: 20rem;
 		}
 	}
 </style>

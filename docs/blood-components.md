@@ -2,7 +2,7 @@
 
 You can write the script of a Svelte component in [Blood](https://github.com/anomalyco/blood) instead of JavaScript. Blood is a typed language that compiles to WebAssembly. The template and styles stay the same, and the component works alongside your JavaScript and TypeScript ones.
 
-**This is experimental, and Blood itself is pre-alpha.** Updates to either can break your component.
+Both sides are still moving, so pin the versions of Blood and Blood Runes that you use.
 
 The three examples below run live on this page, compiled by Blood Runes from the source shown with them.
 
@@ -24,9 +24,9 @@ The three examples below run live on this page, compiled by Blood Runes from the
 
 When you move a slider, Blood generates up to a million numbers, sorts them and counts them for the chart. JavaScript only receives the 40 bars and three results.
 
-## Should you use it?
+## When to use it
 
-Use it if a component does heavy computation on numbers or lists, or if you simply want to write Blood. Otherwise, stay with JavaScript: the component will be much smaller, and nobody on your team needs another toolchain.
+Use it when a component does heavy computation on numbers or lists, or when you simply want to write Blood. For a button or a form, JavaScript is the smaller download.
 
 ### Size
 

@@ -1,8 +1,25 @@
 import { createHighlighter } from 'shiki';
 // from the repository of Blood, see THIRD_PARTY_NOTICES.md
 import blood from './blood.tmLanguage.json';
+import { palette } from './palette.js';
 
-const highlighter = await createHighlighter({ themes: ['github-light-high-contrast', 'github-dark'], langs: ['svelte', 'js', 'css', 'bash', { ...blood, name: 'blood' }] });
+/** Red for the words of the language, white for names, and the rest is quiet. */
+const theme = {
+	name: 'blood',
+	type: 'dark',
+	fg: palette.text,
+	bg: palette.ground,
+	settings: Object.entries({
+		comment: palette.comment,
+		'keyword, storage, storage.type, keyword.operator, constant.language, variable.language, punctuation.definition.template-expression': palette.keyword,
+		'string, constant.numeric, constant.other, constant.character, support.constant, keyword.other.unit': palette.string,
+		'entity.name, support.function, support.class, support.type, meta.property-name': palette.name,
+		'entity.other.attribute-name': palette.quiet,
+		'punctuation, meta.brace, keyword.operator.type.annotation, keyword.operator.expression, keyword.operator.assignment, keyword.operator.arithmetic, keyword.operator.relational, storage.type.function.arrow': palette.quiet
+	}).map(([scope, foreground]) => ({ scope: scope.split(', '), settings: { foreground } }))
+};
+
+const highlighter = await createHighlighter({ themes: [theme], langs: ['svelte', 'js', 'css', 'bash', { ...blood, name: 'blood' }] });
 
 /** Code as HTML. Unknown languages are shown as they are. */
 export function highlight(code, lang) {
@@ -18,9 +35,7 @@ export function highlight(code, lang) {
 const colored = (code, lang) =>
 	highlighter.codeToHtml(code, {
 		lang: highlighter.getLoadedLanguages().includes(lang) ? lang : 'text',
-		themes: { light: 'github-light-high-contrast', dark: 'github-dark' },
-		// comments are too faint on our ground, and the editor has this colour too
-		colorReplacements: { 'github-dark': { '#6a737d': '#9aa4af' } }
+		theme: 'blood'
 	});
 
 /** The same with a button, which needs `copy_buttons`. */

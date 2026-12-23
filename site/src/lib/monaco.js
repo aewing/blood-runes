@@ -19,6 +19,7 @@ import 'monaco-editor/languages/definitions/css/register';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { registerBlood } from 'monaco-blood';
 import { javascript, scriptConfiguration, typescript } from './script-languages.js';
+import { palette } from './palette.js';
 import { svelteConfiguration, svelteLanguage } from './svelte-language.js';
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -34,75 +35,50 @@ for (const [id, configuration, tokens] of [
 	monaco.languages.setMonarchTokensProvider(id, tokens);
 }
 
-/** The colours that the code in the documents has too, on the ground of the page. */
-const theme = (base, code, colors) => ({
-	base,
+const { ground, text, comment, keyword, string, name, quiet } = palette;
+monaco.editor.defineTheme('blood', {
+	base: 'vs-dark',
 	inherit: true,
 	colors: {
+		'editor.background': ground,
+		'editor.foreground': text,
+		'editorGutter.background': ground,
+		'editorLineNumber.foreground': '#827e77',
+		'editorLineNumber.activeForeground': name,
+		'editor.lineHighlightBackground': '#151413',
 		'editor.lineHighlightBorder': '#00000000',
+		'editor.selectionBackground': '#5c1a25',
+		'editorCursor.foreground': keyword,
 		// brackets are as quiet as the text
-		...Object.fromEntries([1, 2, 3, 4, 5, 6].map((level) => [`editorBracketHighlight.foreground${level}`, `#${code.text}`])),
-		'editorBracketHighlight.unexpectedBracket.foreground': `#${code.text}`,
-		'editorGutter.background': colors['editor.background'],
-		...colors
+		...Object.fromEntries([1, 2, 3, 4, 5, 6].map((level) => [`editorBracketHighlight.foreground${level}`, quiet])),
+		'editorBracketHighlight.unexpectedBracket.foreground': quiet
 	},
 	rules: Object.entries({
-		'': code.text,
-		comment: code.comment,
-		keyword: code.keyword,
-		'keyword.flow': code.keyword,
-		'keyword.constant': code.constant,
-		string: code.string,
-		number: code.constant,
-		regexp: code.string,
-		annotation: code.function,
-		type: code.function,
-		'type.identifier': code.function,
-		function: code.function,
-		'variable.interpolation': code.constant,
-		tag: code.tag,
-		'attribute.name': code.function,
-		'attribute.value': code.string,
-		// the base themes name these with their language, so this has to as well
-		'attribute.value.number.css': code.constant,
-		'attribute.value.unit.css': code.constant,
-		'attribute.value.hex.css': code.constant,
-		delimiter: code.text,
-		'delimiter.html': code.text,
-		operator: code.keyword
-	}).map(([token, foreground]) => ({ token, foreground }))
+		'': text,
+		comment,
+		keyword,
+		'keyword.flow': keyword,
+		'keyword.constant': keyword,
+		string,
+		number: string,
+		regexp: string,
+		annotation: name,
+		type: name,
+		'type.identifier': name,
+		function: name,
+		'variable.interpolation': string,
+		tag: name,
+		'attribute.name': quiet,
+		'attribute.name.css': name,
+		'attribute.value': string,
+		// the base theme names these with their language, so this has to as well
+		'attribute.value.number.css': string,
+		'attribute.value.unit.css': string,
+		'attribute.value.hex.css': string,
+		delimiter: quiet,
+		'delimiter.html': quiet,
+		operator: quiet
+	}).map(([token, colour]) => ({ token, foreground: colour.slice(1) }))
 });
-monaco.editor.defineTheme(
-	'stone-light',
-	theme(
-		'vs',
-		{ text: '1d1b20', comment: '66707b', keyword: 'a0111f', constant: '023b95', string: '032563', function: '622cbc', tag: '024c1a' },
-		{
-			'editor.background': '#ffffff',
-			'editor.foreground': '#1d1b20',
-			'editorLineNumber.foreground': '#74717e',
-			'editorLineNumber.activeForeground': '#1d1b20',
-			'editor.lineHighlightBackground': '#f6f5f8',
-			'editor.selectionBackground': '#f3cfc8',
-			'editorCursor.foreground': '#a81a04'
-		}
-	)
-);
-monaco.editor.defineTheme(
-	'stone-dark',
-	theme(
-		'vs-dark',
-		{ text: 'e1e4e8', comment: '9aa4af', keyword: 'f97583', constant: '79b8ff', string: '9ecbff', function: 'b392f0', tag: '85e89d' },
-		{
-			'editor.background': '#1c1a1f',
-			'editor.foreground': '#ebe9ef',
-			'editorLineNumber.foreground': '#8b909c',
-			'editorLineNumber.activeForeground': '#ebe9ef',
-			'editor.lineHighlightBackground': '#242228',
-			'editor.selectionBackground': '#6b2e22',
-			'editorCursor.foreground': '#ff7658'
-		}
-	)
-);
 
 export { monaco };

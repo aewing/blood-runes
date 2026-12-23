@@ -18,7 +18,7 @@ These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GH
 
 - It supports one version of Svelte at a time, currently 5.63.0.
 - It is days old. The first commit is from 22 December 2026, and we don't know of any app that uses it in production.
-- Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). You can [check the result yourself](docs/questions.md#how-can-code-written-by-ai-be-trusted).
+- Claude, Anthropic's coding agent, wrote the code, directed by a person. Only the JavaScript parser started from another project, [ichor](https://github.com/terror/ichor). You can [check the result yourself](docs/questions.md#how-do-i-know-that-the-output-is-right).
 
 ## Try it
 

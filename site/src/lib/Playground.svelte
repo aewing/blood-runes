@@ -2,6 +2,7 @@
 	import { mount, tick, unmount } from 'svelte';
 	import Editor from './Editor.svelte';
 	import Example from './Example.svelte';
+	import Tabs from './Tabs.svelte';
 
 	/** @type {{ examples: Record<string, string>, first: Record<'source' | 'js' | 'server' | 'css', string> }} */
 	let { examples, first } = $props();
@@ -123,14 +124,6 @@
 		});
 		return () => (current = false);
 	}
-
-	function move(event) {
-		const names = Object.keys(tabs);
-		const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-		if (!step) return;
-		tab = names[(names.indexOf(tab) + step + names.length) % names.length];
-		event.currentTarget.querySelector(`#tab-${tab}`).focus();
-	}
 </script>
 
 <div class="playground">
@@ -146,12 +139,8 @@
 	</div>
 
 	<div class="output">
-		<div class="tabs" role="tablist" aria-label="What to show" tabindex="-1" onkeydown={move}>
-			{#each Object.entries(tabs) as [name, label] (name)}
-				<button role="tab" id="tab-{name}" aria-selected={tab === name} aria-controls="panel" tabindex={tab === name ? 0 : -1} onclick={() => (tab = name)}>{label}</button>
-			{/each}
-		</div>
-		<div class="panel" id="panel" role="tabpanel" aria-labelledby="tab-{tab}" tabindex="0">
+		<div class="bar"><Tabs {tabs} bind:value={tab} label="What to show" panel="panel" /></div>
+		<div class="panel" id="panel" role="tabpanel" aria-labelledby="panel-{tab}" tabindex="0">
 			{#if result?.error}
 				<p class="error">{result.error}</p>
 			{:else if tab !== 'result'}
@@ -189,13 +178,9 @@
 <style>
 	.playground {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-		height: 32rem;
-		background: var(--raised);
+		grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+		height: 34rem;
 		border: 1px solid var(--edge);
-		border-radius: 8px;
-		box-shadow: var(--shadow);
-		overflow: hidden;
 	}
 
 	.editor,
@@ -209,70 +194,40 @@
 		border-left: 1px solid var(--edge);
 	}
 
-	.bar,
-	.tabs {
-		display: flex;
-		align-items: stretch;
-		height: 2.75rem;
-		background: var(--sunk);
-		flex: none;
-	}
-
 	.bar {
+		display: flex;
+		flex: none;
 		align-items: center;
 		gap: 0.75rem;
-		padding: 0 0.5rem 0 1rem;
+		height: 3.25rem;
+		padding: 0 0.75rem 0 1.1rem;
+		border-bottom: 1px solid var(--edge);
 	}
 
-	.bar span {
+	.bar > span {
 		margin-right: auto;
-		font-weight: 600;
 	}
 
-	.bar :is(button, select) {
+	.bar > :is(button, select) {
 		font: inherit;
-		font-size: 0.9375rem;
 		color: inherit;
 		background: var(--raised);
 		border: 1px solid var(--edge);
-		border-radius: 4px;
-		min-height: 1.875rem;
+		min-height: 2rem;
 		padding: 0 0.5rem;
 		cursor: pointer;
 	}
 
-	.bar :is(button, select):hover {
-		border-color: var(--stone);
+	.bar > :is(button, select):hover {
+		border-color: #6b6760;
 	}
 
-	.bar button {
+	.bar > button {
 		color: var(--blood);
 		background: none;
 		border-color: transparent;
 	}
 
-	.tabs button {
-		font: inherit;
-		color: var(--ink-soft);
-		background: none;
-		border: 0;
-		border-bottom: 3px solid transparent;
-		padding: 3px 1rem 0;
-		cursor: pointer;
-	}
-
-	.tabs button:hover {
-		color: var(--ink);
-	}
-
-	.tabs button[aria-selected='true'] {
-		color: var(--ink);
-		font-weight: 600;
-		background: var(--raised);
-		border-bottom-color: var(--blood);
-	}
-
-	.tabs button:focus-visible,
 	.panel:focus-visible {
 		outline-offset: -3px;
 	}
@@ -280,7 +235,7 @@
 	.panel {
 		flex: 1;
 		overflow: auto;
-		padding: 1rem;
+		padding: 1.1rem;
 	}
 
 	pre {
@@ -299,10 +254,9 @@
 
 	.status {
 		margin: 0;
-		padding: 0.5rem 1rem;
+		padding: 0.6rem 1.1rem;
 		border-top: 1px solid var(--edge);
 		color: var(--ink-soft);
-		font-size: 0.9375rem;
 	}
 
 	@media (max-width: 48rem) {
@@ -317,8 +271,9 @@
 			border-top: 1px solid var(--edge);
 		}
 
-		.tabs button {
-			padding-inline: 0.75rem;
+		.output .bar :global(.tabs) {
+			gap: 1.5ch;
+			font-size: 0.875rem;
 		}
 	}
 </style>

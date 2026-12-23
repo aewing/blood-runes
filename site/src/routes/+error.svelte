@@ -31,7 +31,7 @@
 	}
 
 	h1 {
-		font-size: clamp(2.375rem, 5vw, 3.5rem);
+		font-size: clamp(1.75rem, 1.3rem + 2vw, 2.625rem);
 	}
 
 	ul {

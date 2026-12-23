@@ -1,48 +1,63 @@
-/* White or night, the greys of the stone, and one red. The red field at the top is the same in both. */
-:root {
-	--ground: #ffffff;
-	--raised: #ffffff;
-	--sunk: #f2f1f4;
-	--edge: #dbd9e0;
-	--ink: #1d1b20;
-	--ink-soft: #5c5966;
-	--blood: #a81a04;
-	--ember: #b85300;
-	--stone: #7b7f8c;
-	--bar-stone: #a9acb8;
-	--bar-blood: #b0200a;
-	--field: #a01803;
-	--slab: #1d1b20;
-	--shadow: 0 1.5rem 3rem -1rem rgb(29 27 32 / 0.28);
-	--code: 'Source Code Pro Variable', ui-monospace, monospace;
-	--display: 'Grenze', Georgia, serif;
-	color: var(--ink);
-	background: var(--ground);
-	font: 1.0625rem / 1.6 'Source Sans 3 Variable', system-ui, sans-serif;
-	scroll-padding-top: 1rem;
+/* The look of blood-lang.org: one black ground, one red, and OpenMono for everything. */
+@font-face {
+	font-family: 'OpenMono';
+	font-weight: 400;
+	font-display: swap;
+	src: url('./lib/fonts/openmono-kinky-400.woff2') format('woff2');
 }
 
-@media (prefers-color-scheme: dark) {
-	:root {
-		--ground: #131215;
-		--raised: #1c1a1f;
-		--sunk: #242228;
-		--edge: #38353e;
-		--ink: #ebe9ef;
-		--ink-soft: #aaa6b4;
-		--blood: #ff7658;
-		--ember: #f09a4a;
-		--stone: #7d818e;
-		--bar-stone: #6c6f7c;
-		--bar-blood: #e0452b;
-		--field: #8a1402;
-		--slab: #211f25;
-		--shadow: 0 1.5rem 3rem -1rem rgb(0 0 0 / 0.7);
-	}
-	.shiki,
-	.shiki span {
-		color: var(--shiki-dark) !important;
-	}
+@font-face {
+	font-family: 'OpenMono';
+	font-weight: 700;
+	font-display: swap;
+	src: url('./lib/fonts/openmono-brand-700.woff2') format('woff2');
+}
+
+@font-face {
+	font-family: 'OpenMono Cond';
+	font-weight: 500;
+	font-display: swap;
+	src: url('./lib/fonts/openmono-cond-500.woff2') format('woff2');
+}
+
+/* As wide as OpenMono, so nothing moves when it arrives. */
+@font-face {
+	font-family: 'Mono Fallback';
+	src: local('Menlo'), local('Consolas'), local('DejaVu Sans Mono'), local('Courier New');
+	size-adjust: 99.66%;
+	ascent-override: 97%;
+	descent-override: 22%;
+	line-gap-override: 6%;
+}
+
+@font-face {
+	font-family: 'Cond Fallback';
+	src: local('Menlo'), local('Consolas'), local('DejaVu Sans Mono'), local('Courier New');
+	size-adjust: 87.2%;
+	ascent-override: 110%;
+	descent-override: 25%;
+	line-gap-override: 7%;
+}
+
+:root {
+	color-scheme: dark;
+	--ground: #0a0a0a;
+	--raised: #131211;
+	--edge: #343230;
+	--ink: #f2f0ec;
+	--ink-soft: #a5a29c;
+	--blood: #ff4258;
+	--stamp: #e8304a;
+	--hatch: repeating-linear-gradient(-45deg, #3a3835 0 1px, transparent 1px 4px);
+	/* red in two densities of dots, like a cheap print */
+	--print: radial-gradient(circle at 50% 50%, #0a0a0a 0.55px, transparent 0.85px) 0 0 / 4px 4px, linear-gradient(90deg, #a91c31, var(--stamp) 70%);
+	--code: 'OpenMono', 'Mono Fallback', ui-monospace, monospace;
+	--display: 'OpenMono Cond', 'Cond Fallback', 'OpenMono', monospace;
+	color: var(--ink);
+	background: var(--ground);
+	font: clamp(0.9375rem, 0.9rem + 0.1vw, 1rem) / 1.65 var(--code);
+	scroll-padding-top: 1.5rem;
+	scrollbar-color: #4a4743 transparent;
 }
 
 *,
@@ -55,41 +70,147 @@ body {
 	margin: 0;
 }
 
-/* Colour runs from edge to edge, and what is on it is in the middle. */
+::selection {
+	color: #0a0a0a;
+	background: var(--stamp);
+}
+
 .band {
-	padding-inline: max(1.5rem, (100% - 73rem) / 2);
+	padding-inline: max(1.25rem, (100% - 75rem) / 2);
+}
+
+@media (max-width: 80rem) and (min-width: 40rem) {
+	.band {
+		padding-inline: 2.5rem;
+	}
 }
 
 h1,
 h2,
 h3 {
 	font-family: var(--display);
-	font-weight: 600;
-	line-height: 1.1;
+	font-weight: 500;
+	letter-spacing: 0.04em;
+	line-height: 1.25;
+	text-transform: uppercase;
 	text-wrap: balance;
 	margin: 0;
 }
 
+b,
+strong,
+th {
+	font-weight: 700;
+}
+
 a {
 	color: var(--blood);
-	text-underline-offset: 0.2em;
+	text-decoration-color: #7a2632;
 	text-decoration-thickness: 1px;
+	text-underline-offset: 0.28em;
 }
 
 a:hover {
-	text-decoration-thickness: 2px;
+	color: #fff;
+	text-decoration-color: var(--blood);
 }
 
 :focus-visible {
-	outline: 3px solid var(--ember);
-	outline-offset: 2px;
+	outline: 2px solid var(--blood);
+	outline-offset: 3px;
 }
 
 code,
 pre,
 textarea {
-	font-family: var(--code);
-	font-size: 0.875rem;
+	font-family: inherit;
+	font-size: inherit;
+}
+
+pre {
+	line-height: 1.6;
+}
+
+/* Words printed on red. The edge is as rough as that of a rubber stamp, and the filter leaves the letters alone. */
+.stamp {
+	position: relative;
+	z-index: 0;
+	padding: 0 calc(0.5ch - 0.04em) 0 0.5ch;
+	color: #0a0a0a;
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.stamp::before {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	inset: -1px 0;
+	border-radius: 2px;
+	background: var(--stamp);
+	filter: url(#ink-1);
+}
+
+.stamp:nth-of-type(3n + 2)::before {
+	filter: url(#ink-2);
+}
+
+.stamp:nth-of-type(3n)::before {
+	filter: url(#ink-3);
+}
+
+a.stamp:hover {
+	color: #0a0a0a;
+}
+
+a.stamp:hover::before {
+	background: #ff5c70;
+}
+
+.arrow::after {
+	content: ' ↗';
+}
+
+/* Rows of tabs. Each label has a line, and the chosen one has ink on it. */
+.tabs {
+	display: flex;
+	gap: 2ch;
+}
+
+.tabs button {
+	position: relative;
+	font: inherit;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	white-space: nowrap;
+	color: var(--ink-soft);
+	background: none;
+	border: 0;
+	border-bottom: 1px solid #505050;
+	padding: 0 0 0.35rem;
+	cursor: pointer;
+}
+
+.tabs button:hover {
+	color: #fff;
+	border-color: #999;
+}
+
+.tabs button[aria-selected='true'] {
+	color: #fff;
+	border-color: transparent;
+}
+
+.tabs button[aria-selected='true']::after {
+	content: '';
+	position: absolute;
+	inset: auto 0 -2px;
+	height: 3px;
+	background: var(--stamp);
+	filter: url(#ink-1);
 }
 
 .shiki {
@@ -107,53 +228,63 @@ th,
 td {
 	text-align: left;
 	vertical-align: top;
-	padding: 0.5rem 1rem 0.5rem 0;
-	border-bottom: 1px solid var(--edge);
-}
-
-th {
-	font-weight: 600;
+	padding: 0.5rem 2ch 0.5rem 0;
+	border-bottom: 1px solid #262422;
 }
 
 /* Code with a button that copies it, see lib/copy.js. */
 .code {
 	position: relative;
-	margin: 0 0 1.25rem;
+	margin: 0 0 1.5rem;
 }
 
 .code .shiki {
 	background: var(--raised) !important;
 	border: 1px solid var(--edge);
-	border-radius: 6px;
-	padding: 1rem 1.125rem;
+	padding: 1.1em 1.4em;
 	overflow-x: auto;
-	line-height: 1.55;
 }
 
 .copy {
 	position: absolute;
-	top: 0.5rem;
-	right: 0.5rem;
+	top: 1px;
+	right: 1px;
 	font: inherit;
-	font-size: 0.875rem;
+	line-height: 1.6;
 	color: var(--ink-soft);
 	background: var(--raised);
-	border: 1px solid var(--edge);
-	border-radius: 3px;
-	padding: 0.125rem 0.625rem;
+	border: 0;
+	padding: 1.1em 1.4em 0.3em;
 	cursor: pointer;
+	text-transform: lowercase;
 }
 
 .copy:hover {
-	color: var(--ink);
-	border-color: var(--stone);
+	color: #fff;
+}
+
+.copy:focus-visible {
+	outline-offset: -3px;
 }
 
 /* Lines run up to the edge here, so the button gets a line of its own. */
 @media (max-width: 40rem) {
 	.code .shiki {
-		padding-top: 2.75rem;
+		padding: 2.9em 1rem 1em;
 	}
+
+	.copy {
+		padding: 0.6em 1rem;
+	}
+}
+
+.hidden {
+	position: absolute;
+	clip-path: inset(50%);
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	white-space: nowrap;
 }
 
 /* What a component in the playground doesn't style itself. It has to win against this. */
@@ -161,10 +292,14 @@ th {
 	font: inherit;
 	color: inherit;
 	background: none;
-	border: 1px solid currentColor;
+	border: 1px solid #8a8780;
 	padding: 0.25rem 0.75rem;
 }
 
 :where(.stage) :where(button) {
 	cursor: pointer;
+}
+
+:where(.stage) :where(input) {
+	accent-color: var(--stamp);
 }

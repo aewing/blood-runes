@@ -9,9 +9,6 @@
 		"images": "node images.js"
 	},
 	"devDependencies": {
-		"@fontsource-variable/source-code-pro": "5.3.2",
-		"@fontsource-variable/source-sans-3": "5.3.2",
-		"@fontsource/grenze": "5.3.1",
 		"@sveltejs/adapter-static": "4.0.2",
 		"@sveltejs/kit": "3.7.0",
 		"@sveltejs/vite-plugin-svelte": "7.4.0",

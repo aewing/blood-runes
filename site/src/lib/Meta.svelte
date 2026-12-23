@@ -20,6 +20,6 @@
 	<meta property="og:image:type" content="image/png" />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
-	<meta property="og:image:alt" content="A blood rune beside the words: Blood Runes, the Svelte 5 compiler, written in Blood" />
+	<meta property="og:image:alt" content="A blood rune beside the words: Blood Runes, the Svelte 5 compiler, rebuilt in Blood" />
 	<meta name="twitter:card" content="summary_large_image" />
 </svelte:head>

@@ -18,7 +18,6 @@
 		container-type: inline-size;
 		margin: 0 0 1.5rem;
 		border: 1px solid var(--edge);
-		border-radius: 6px;
 		overflow: hidden;
 	}
 
@@ -33,7 +32,7 @@
 			font: inherit;
 			color: inherit;
 			background: var(--raised);
-			border: 1px solid var(--stone);
+			border: 1px solid #8a8780;
 			padding: 0.25rem 0.75rem;
 		}
 
@@ -51,7 +50,7 @@
 
 		input[type='range'],
 		input[type='checkbox'] {
-			accent-color: var(--blood);
+			accent-color: var(--stamp);
 			height: 1.5rem;
 		}
 
@@ -62,7 +61,7 @@
 		}
 
 		.bars {
-			color: var(--bar-blood);
+			color: var(--stamp);
 		}
 
 		ul {
@@ -88,7 +87,6 @@
 	figcaption {
 		border-top: 1px solid var(--edge);
 		padding: 0.375rem 1rem;
-		font-size: 0.9375rem;
 	}
 
 	/* Next to each other where both have room. */

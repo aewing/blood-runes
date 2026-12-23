@@ -21,8 +21,8 @@ All of the checks below run on GitHub for every pull request.
 
 Some comparisons are too large to run for every change. The biggest covers 191,944 components from 3,225 npm packages, and found no differences. We have also built two large apps, GitButler and svelte.dev. [Does it work for real apps?](questions.md#does-it-work-for-real-apps) has the details.
 
-## What this can't show
+## Check your own app
 
-Tests only cover the code that they run. Yours may contain something that nobody has tried, so build your app with each compiler and compare the two output folders before you rely on this one.
+Tests cover the code that they run. To cover yours, build your app with each compiler and compare the two output folders. They should be identical.
 
 [CONTRIBUTING.md](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md) explains how to run the tests yourself. Only the tests use Svelte's compiler. The package never does.

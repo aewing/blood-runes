@@ -12,7 +12,7 @@ That covers both of Svelte 5's modes: **runes mode**, for components that use `$
 
 ## Blood components
 
-`<script lang="blood">` makes [a Blood component](blood-components.md), which is an experimental feature of ours. Svelte would read that script as JavaScript.
+`<script lang="blood">` makes [a Blood component](blood-components.md), which only we have. Svelte would read that script as JavaScript.
 
 ## Details of the API
 
