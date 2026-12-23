@@ -10,16 +10,18 @@
 </script>
 
 <form onsubmit={carve}>
-	<input bind:value={name} aria-label="Rune" placeholder="nature" />
+	<input bind:value={name} placeholder="nature" aria-label="Rune" />
 	<button>Carve</button>
 </form>
 
 <ul>
 	{#each runes as rune, i}
-		<li><button onclick={() => runes.splice(i, 1)}>{rune}</button></li>
+		<li>
+			<button onclick={() => runes.splice(i, 1)}>{rune}</button>
+		</li>
 	{/each}
 </ul>
-<p>{runes.length} {runes.length === 1 ? 'rune' : 'runes'}. Click one to break it.</p>
+<p>Runes: {runes.length}. Click one to break it.</p>
 
 <style>
 	ul { display: flex; flex-wrap: wrap; gap: 0.75rem; padding: 0; list-style: none }

@@ -3,13 +3,15 @@
 	import Editor from './Editor.svelte';
 	import Example from './Example.svelte';
 
-	/** @type {{ example: string, first: Record<'source' | 'js' | 'server' | 'css', string> }} */
-	let { example, first } = $props();
+	/** @type {{ examples: Record<string, string>, first: Record<'source' | 'js' | 'server' | 'css', string> }} */
+	let { examples, first } = $props();
 
 	const tabs = { result: 'Result', js: 'Client JS', server: 'Server JS', css: 'CSS' };
 
 	// svelte-ignore state_referenced_locally
-	let source = $state(example);
+	let chosen = $state(Object.keys(examples)[0]);
+	// svelte-ignore state_referenced_locally
+	let source = $state(examples[chosen]);
 	let tab = $state('result');
 	/** @type {undefined | { js?: string, server?: string, css?: string, warnings?: string[], error?: string, time?: number, problems: any[] }} */
 	let result = $state.raw();
@@ -39,6 +41,15 @@
 
 	/** What a component without runes imports. It turns that mode on in the runtime. */
 	const legacy_flag = "import 'svelte/internal/flags/legacy';\n";
+
+	/** @type {Editor} */
+	let editor;
+	/** Puts the chosen example in the editor. */
+	function restart() {
+		editor.prepare();
+		source = examples[chosen];
+		update().catch(() => {});
+	}
 
 	let running = 0;
 	async function update() {
@@ -124,8 +135,14 @@
 
 <div class="playground">
 	<div class="editor">
-		<span aria-hidden="true">App.svelte</span>
-		<Editor label="App.svelte" coloured={first.source} bind:value={source} bind:monaco problems={result?.problems} onfocus={() => load().catch(() => {})} oninput={() => update().catch(() => {})} />
+		<div class="bar">
+			<span aria-hidden="true">App.svelte</span>
+			{#if source !== examples[chosen]}<button onclick={restart}>Undo</button>{/if}
+			<select aria-label="Example" onpointerenter={() => editor.prepare()} bind:value={chosen} onchange={restart}>
+				{#each Object.keys(examples) as name (name)}<option>{name}</option>{/each}
+			</select>
+		</div>
+		<Editor bind:this={editor} label="App.svelte" coloured={first.source} bind:value={source} bind:monaco problems={result?.problems} onfocus={() => load().catch(() => {})} oninput={() => update().catch(() => {})} />
 	</div>
 
 	<div class="output">
@@ -157,6 +174,8 @@
 		<p class="status" aria-live="polite">
 			{#if status}
 				{status}
+			{:else if result?.error}
+				Blood Runes gives the same message as Svelte, at the same place.
 			{:else if result?.time !== undefined}
 				Compiled in {result.time.toFixed(1)} ms.
 				{#if result.warnings?.length}{result.warnings.join(' ')}{/if}
@@ -190,7 +209,7 @@
 		border-left: 1px solid var(--edge);
 	}
 
-	.editor span,
+	.bar,
 	.tabs {
 		display: flex;
 		align-items: stretch;
@@ -199,10 +218,37 @@
 		flex: none;
 	}
 
-	.editor span {
+	.bar {
 		align-items: center;
-		padding: 0 1rem;
+		gap: 0.75rem;
+		padding: 0 0.5rem 0 1rem;
+	}
+
+	.bar span {
+		margin-right: auto;
 		font-weight: 600;
+	}
+
+	.bar :is(button, select) {
+		font: inherit;
+		font-size: 0.9375rem;
+		color: inherit;
+		background: var(--raised);
+		border: 1px solid var(--edge);
+		border-radius: 4px;
+		min-height: 1.875rem;
+		padding: 0 0.5rem;
+		cursor: pointer;
+	}
+
+	.bar :is(button, select):hover {
+		border-color: var(--stone);
+	}
+
+	.bar button {
+		color: var(--blood);
+		background: none;
+		border-color: transparent;
 	}
 
 	.tabs button {

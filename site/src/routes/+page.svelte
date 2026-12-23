@@ -32,7 +32,7 @@
 		<div class="stone"><Stone /></div>
 	</section>
 
-	<div class="try band"><Playground example={data.example} first={data.first} /></div>
+	<div class="try band"><Playground examples={data.examples} first={data.first} /></div>
 
 	<section class="speed band">
 		<div>
