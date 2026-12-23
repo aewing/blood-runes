@@ -1,6 +1,8 @@
 # The `runes` command
 
-`runes` compiles components and modules without Node. It uses all the threads of the machine.
+`runes` is a native program that compiles whole folders of components, on all the threads of the machine and without Node. You don't need it for an app with Vite or SvelteKit.
+
+There is no download yet, so you have to build it, which needs [Blood and Clang](https://github.com/aewing/blood-runes/blob/master/CONTRIBUTING.md#setup):
 
 ```bash
 blood build runes.cli.main --release -o out/runes

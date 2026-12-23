@@ -9,7 +9,7 @@ export function load() {
 	return {
 		example,
 		// what the playground shows until something is changed
-		first: { js: highlight(js.code, 'js'), server: highlight(compiled('server').js.code, 'js'), css: highlight(css.code, 'css') },
+		first: { source: highlight(example, 'svelte'), js: highlight(js.code, 'js'), server: highlight(compiled('server').js.code, 'js'), css: highlight(css.code, 'css') },
 		benchmark
 	};
 }

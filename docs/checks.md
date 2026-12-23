@@ -1,6 +1,8 @@
 # How it is checked
 
-Svelte's own compiler decides what is right. The tests run both compilers over the same files and compare the results as text: code, source maps, CSS, warnings, errors and their positions. Svelte's compiler is only used by the tests. It is not part of the package, and there is no fallback to it.
+A port has one advantage over a new program: the right answer is always known. The tests give the same file to Svelte's compiler and to this one, and compare the results as text. One different character in the code, a source map, the CSS, a warning or the position of an error is a failure.
+
+Only the tests use Svelte's compiler. The package doesn't contain it.
 
 | Check | What it compares |
 |---|---|

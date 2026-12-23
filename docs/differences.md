@@ -1,14 +1,14 @@
 # What differs from Svelte's compiler
 
-The goal is the same result, byte for byte, as Svelte 5.63.0 in runes mode. These are the exceptions.
+Svelte 5 has two modes. **Runes mode** is for components with `$state`, `$props` and the other runes. **Legacy mode** is for the syntax of Svelte 4, with `export let` and `$:`. Blood Runes has runes mode, and its results there are the same as those of Svelte 5.63.0, byte for byte. This page lists the exceptions.
 
 ## Always runes mode
 
-Svelte compiles a component that uses no runes in legacy mode. Blood Runes compiles every component as if the option `runes` were `true`:
+Svelte picks the mode for each component, and one without any runes gets legacy mode. Blood Runes compiles every component as if the option `runes` were `true`:
 
 - `export let` and `$:` are errors, with the messages that Svelte has for them in runes mode.
 - `runes: false`, as an option or in `<svelte:options>`, is the error `legacy_mode_unsupported`.
-- For a component without runes, the code differs from what Svelte makes unless you set `runes: true` there.
+- For a component without runes, the code differs from what Svelte makes unless you set `runes: true` there. It behaves the same unless the component relies on legacy mode, for example on a plain `let` that updates the page.
 
 [`migrate`](api.md) rewrites most old components.
 
