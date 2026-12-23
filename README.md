@@ -40,7 +40,7 @@ export default defineConfig({
 
 With SvelteKit, write `sveltekit({ compiler })`. To go back to Svelte's compiler, take the option out again.
 
-There is a playground on [the site](https://aewing.github.io/blood-runes/), which compiles in your browser.
+There is a playground on [the site](https://runes.vibes.dev/), which compiles in your browser.
 
 ## Documentation
 
