@@ -160,7 +160,7 @@ A release has the npm package, and the `runes` command for Linux x64, Linux arm6
 
 `build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
 
-**The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed (see the pull request that added this for the numbers). On Linux it is built with glibc 2.28.
+**The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
 | Not done | Why |
 |---|---|
