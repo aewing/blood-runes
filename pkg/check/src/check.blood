@@ -236,7 +236,11 @@ priv fn run_typescript(launch: Launch, program: Program) -> Run needs { std.sys.
   std.sys.in_dir(mut command, folder)
   command.env = .Some(launch.environment.clone())
   let output = try { std.sys.Process.run_status(command)? } catch {
-    std.sys.IoError { kind, .. } => return Run { report: TypeReport {}, failure: "${launch.typescript} can't be started: ${kind.message()}", milliseconds: 0 }
+    std.sys.IoError { kind, .. } => {
+      // It is more than 128 MB.
+      let failure = if kind.message() == "File too large" { "TypeScript found more problems in ${program.tsconfig} than anyone could read. Is it the right tsconfig?" } else { "${launch.typescript} can't be started: ${kind.message()}" }
+      return Run { report: TypeReport {}, failure, milliseconds: 0 }
+    }
   }
   let run = Run { report: read_types(std.bytes.of_str(output.stdout), folder), milliseconds: output.elapsed_ms }
   // 1 and 2 mean that there are problems.

@@ -1,0 +1,16 @@
+{
+	// The comments and the comma at the end are part of the test.
+	"compilerOptions": {
+		"module": "esnext",
+		"moduleResolution": "bundler",
+		"target": "esnext",
+		"strict": true,
+		"noUnusedLocals": true,
+		"allowJs": true,
+		"checkJs": true,
+		"outDir": "build",
+		"types": [],
+	},
+	"include": ["src"],
+	"contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
+}

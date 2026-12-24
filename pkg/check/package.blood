@@ -9,6 +9,7 @@ Package {
         Dep { name: "runes.tsx" }
         Dep { name: "runes.draft" }
         Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.blood" }
         Dep { name: "runes.compiler" }
         Dep { name: "runes.sourcemap" }
     ]

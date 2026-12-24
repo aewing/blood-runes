@@ -92,6 +92,27 @@ jobs:
       - run: mkdir -p out && blood build runes.phases.main --release -o out/phases
       - run: ${{ matrix.run }}
 
+  # `runes check`, next to `svelte-check` on whole projects, and the TypeScript that it makes of components.
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUNES_BUILT: 1
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes && blood build runes.phases.main --release -o out/phases
+      - run: node tests/check.mjs
+      # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
+      - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
+      - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
+
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:
     uses: ./.github/workflows/build.yml

@@ -230,10 +230,10 @@ priv fn write_error(mut w: std.json.Writer, code: i64, message: str) {
 priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx.Options, is_editor: bool) {
   let source = std.bytes.of_str(content)
   let problem: Option<runes.diagnostics.Diagnostic> = .None
-  let output = try { runes.tsx.convert(source, options)? } catch {
+  let output = try { if runes.blood.is_blood(source) { blood_component(source, options)? } else { runes.tsx.convert(source, options)? } } catch {
     runes.diagnostics.Diagnostic { code, message, start, end, .. } => {
       problem = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
-      runes.tsx.convert_script(source)
+      if runes.blood.is_blood(source) { unknown_component() } else { runes.tsx.convert_script(source) }
     }
     runes.draft.Broken { message } => return write_error(mut w, -32603, message)
   }
@@ -270,6 +270,23 @@ priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx
   }
   w.end_array()
   w.end_object()
+}
+
+/// A component with a script in Blood. TypeScript can check how others use it. What is inside is the
+/// compiler's to check.
+priv fn blood_component(source: [u8], options: runes.tsx.Options) -> runes.tsx.Output fails { runes.diagnostics.Diagnostic } {
+  let name = options.filename.strip_suffix(".svelte") ?? options.filename
+  let identifier = ""
+  for byte in std.bytes.of_str(name) { if is_word(byte) && byte != '$' { identifier.push_byte(byte) } }
+  if identifier == "" || std.text.is_ascii_digit(std.bytes.of_str(identifier)[0]) { identifier = "Component" }
+  let code: Vec<u8> = []
+  code.push_bytes(std.bytes.of_str(runes.blood.typings(source, identifier)?))
+  runes.tsx.Output { code, is_ts: true, mappings: [], ignored: [] }
+}
+
+/// If the script can't be read, nothing can be said about the props.
+priv fn unknown_component() -> runes.tsx.Output {
+  runes.tsx.Output { code: b"declare const component: import('svelte').Component<any>;\nexport default component;\n".to_vec(), is_ts: true, mappings: [], ignored: [] }
 }
 
 priv fn write_numbers(mut w: std.json.Writer, numbers: [u32]) {

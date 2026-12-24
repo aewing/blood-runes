@@ -61,7 +61,7 @@ pub struct Outside {
 }
 
 /// A prop that only JavaScript has: a snippet.
-pub struct Foreign { pub name: str, pub key: str, pub is_optional: bool }
+pub struct Foreign { pub name: str, pub key: str, pub ty: str, pub is_optional: bool }
 
 pub struct Field { pub name: str, pub ty: str, pub value: Range }
 
@@ -407,7 +407,7 @@ priv fn read_props(code: Code, mut script: Script, at: u32, equals: u32, end: u3
     let name_span = span_of(code, Range { from: name_at, to: name_at + 1 })
     if bare == "Snippet" || bare.starts_with("Snippet<") {
       define(mut script, name, .Foreign(script.foreigns.len().to_u32()), name_span)?
-      script.foreigns.push(Foreign { name, key, is_optional: bare != ty })
+      script.foreigns.push(Foreign { name, key, is_optional: bare != ty, ty: bare })
     } else if bare.contains("->") {
       if !bare.ends_with("()") { fail unsupported(name_span.start, name_span.end, "A callback runs after the Blood code that calls it, so it can't return a value. Its type has to end with `-> ()`") }
       if !value.is_empty() { fail unsupported(name_span.start, name_span.end, "A callback can't have a default. With the type `Option<$bare>` it can be left out") }

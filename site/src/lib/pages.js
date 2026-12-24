@@ -9,6 +9,7 @@ export const groups = [
 			{ slug: 'getting-started', title: 'Getting started', description: 'Install Blood Runes and use it in Vite or SvelteKit instead of svelte/compiler. It takes one package and one option.' },
 			{ slug: 'blood-components', title: 'Blood components', description: 'Write the script of a Svelte component in Blood and compile it to WebAssembly. With live examples, sizes, speeds and limits.' },
 			{ slug: 'command', title: 'The runes command', description: 'Compile whole folders of Svelte components with one native program that uses every CPU thread and does not need Node.' },
+			{ slug: 'type-checking', title: 'Type checking', description: 'Check the types in Svelte components with runes check. It finds what svelte-check finds, and takes seconds where that takes minutes.' },
 			{ slug: 'api', title: 'API', description: 'The functions of the blood-runes package. They match svelte/compiler, take the same options, and work in Node and in browsers.' }
 		]
 	},

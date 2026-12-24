@@ -131,11 +131,14 @@ pub struct Tree {
 | `runes.blood` | Lowers a component with Blood to an ordinary one and a program |
 | `runes.bridge` | The format of values between a program and JavaScript. It is built into programs, not into the compiler. |
 | `runes.wasm` | WebAssembly exports |
+| `runes.tsx` | Turns a component into TypeScript, as `svelte2tsx` does |
+| `runes.draft` | Edits a source text and keeps track of where each piece is from. For `runes.migrate` and `runes.tsx` |
+| `runes.check` | [The type checker](#type-checking) |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
 | `npm/` | JavaScript wrapper with the `svelte/compiler` API |
 
-Every package except the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
+Every package except `runes.check` and the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
 
 ### The WebAssembly boundary
 
@@ -384,6 +387,24 @@ As with runes mode, there is no list of known failures.
 | Svelte's samples are small and libraries are not | The libraries above are part of the checks, not a one-time test |
 | Legacy mode goes away in a later Svelte | `legacy.blood` and the two files in `runes.transform` go with it. Branches on the mode are easy to find, because they all ask the same question. |
 
+## Type checking
+
+`runes check` does what `svelte-check` does. TypeScript 7.1 has content mappers: programs that it asks to turn a file into TypeScript, with a map of positions. `runes check` writes a tsconfig into `node_modules/.runes` that extends the project's own and names itself as the mapper, and starts TypeScript with it.
+
+| Decision | Instead of | Why |
+|---|---|---|
+| Use TypeScript 7 | A type checker of our own | It is right by definition, and a native program. The slow parts of `svelte-check` were around it. |
+| Its output as text | Its API | The API takes a request for every file. The text has everything but the ends of ranges, which the underlines show. |
+| Same code and map as `svelte2tsx` | A simpler conversion | Every message about a type depends on the code around it, so only the same code gives the same messages |
+| Workers that take requests in turn | A batch at a time | TypeScript sends its next requests while it waits for others, so a batch leaves threads idle |
+| Read configs without running them | A helper in Node | Starting Node and loading Vite takes longer than the whole check. What can't be told is reported. |
+| Leave out warnings that the project's Svelte lacks | All that 5.63.0 has | A check shouldn't ask for changes that the installed version doesn't know. `tools/since.mjs` finds the versions. |
+| Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. |
+
+In Windmill, `tsrs` takes 4.5 of 4.5 seconds, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed.
+
+A component with Blood becomes the declaration of a component with the types of its props.
+
 ## Build order
 
 Each step ends with something that runs.
@@ -409,7 +430,7 @@ Each phase is ported in full before the next one starts. A phase is done when it
 | A Blood release breaks our code | Pin the version. Upgrade in a separate change with the full comparison run. |
 | Blood compiler bugs. Its ownership checker has known gaps, and wasm32 has open bugs such as [pointer fields laid out as 8 bytes](https://github.com/anomalyco/blood/issues/654). | Pass only integers and byte slices across the boundary. Report bugs upstream with small examples; the project doesn't take outside pull requests. |
 | Svelte releases often and its internals move | Pin one version, and [compare with every new one](CONTRIBUTING.md#following-a-new-svelte-release). Keep the port close to Svelte's file structure so upstream diffs map across. |
-| TypeScript syntax is large | Svelte only strips types, so we parse and discard them. No type checking. |
+| TypeScript syntax is large | Svelte only strips types, so the compiler parses and discards them. [Checking them](#type-checking) is TypeScript's work. |
 | WebAssembly turns out no faster than V8 on this workload | Measure after each step. The native command line still gains from running files in parallel. |
 | Building Blood needs more memory than a small machine has | A first build peaked at 1.2 GB in one process with almost no code of ours. Measure again as the compiler grows. |
 

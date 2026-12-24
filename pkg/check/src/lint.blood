@@ -54,7 +54,7 @@ priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } {
     if tag.name == "script" {
       if tag.language is "ts" | "typescript" { component.is_ts = true }
       if !tag.is_module { component.script_language = tag.language.clone() }
-      if !(tag.language is "" | "ts" | "typescript" | "js" | "javascript") { has_foreign_script = true }
+      if !(tag.language is "" | "blood" | "ts" | "typescript" | "js" | "javascript") { has_foreign_script = true }
     }
   }
   component.is_pug = runes.tsx.has_pug(bytes)
