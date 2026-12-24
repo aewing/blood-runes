@@ -12,7 +12,7 @@
 		<path fill="#c0240a" d="M78 28 67 54 64 68 54 75 46 76 47 64 56 52Z"/>
 		<path fill="#d86604" d="M60 52 60 61 53 69 49 69 50 63Z"/>
 	</g>
-	<g fill="none" stroke="#e8452a" stroke-width="7" stroke-linejoin="bevel" stroke-linecap="square">
+	<g fill="none" stroke="#e8304a" stroke-width="7" stroke-linejoin="bevel" stroke-linecap="square">
 		<path transform="translate(152 44)" d="M0 0V40L20 30 0 20 20 10Z"/>
 		<path transform="translate(187 44)" d="M0 0V40H18"/>
 		<path transform="translate(220 44)" d="M11 0 22 11V29L11 40 0 29V11Z"/>
