@@ -2,7 +2,7 @@
 
 `runes check` finds what `svelte-check` finds: type errors in scripts and templates, errors and warnings of the compiler, and unused styles. It prints them in the same format, so it can take its place in your scripts and on CI.
 
-It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,239 components, in 4.5 seconds. `svelte-check` needs more than three minutes.
+It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,239 components, in under 5 seconds. `svelte-check` needs more than three minutes.
 
 ## Set it up
 
@@ -33,8 +33,8 @@ Seconds for a whole check, with nothing cached, on a machine with 4 cores:
 | `svelte-check --tsgo`, `tsrs` | not measured | 66.3 |
 | `svelte-check-native` 2.2.1, TypeScript 7.1 | 5.9 | 12.5 |
 | `svelte-check-native` 2.2.1, `tsrs` | 2.9 | 6.5 |
-| **`runes check`**, TypeScript 7.1 | 2.1 | 9.7 |
-| **`runes check`**, `tsrs` | 1.0 | 4.5 |
+| **`runes check`**, TypeScript 7.1 | 2.3 | 10.0 |
+| **`runes check`**, `tsrs` | 1.1 | 4.7 |
 
 For Immich, every line of its output is the same as from `svelte-check --tsgo`. For Windmill these differ:
 

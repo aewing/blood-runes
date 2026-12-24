@@ -10,7 +10,7 @@ To make Svelte apps build faster. A compiler is a good match for Blood: it works
 
 That depends on how many components you have. In [our benchmark](benchmarks.md), a build with 695 components takes 4.5 seconds, and Svelte's compiler accounts for 3.5 of them. Blood Runes brings the build down to 2.3 seconds. The more of your build is components, the closer you get to that. A small app with 30 components already compiles in a fraction of a second, so there is little left to gain.
 
-Type checking gets faster as well, with [a command of its own](type-checking.md). It takes 4.5 seconds for an app with 2,239 components, where `svelte-check` takes more than three minutes.
+Type checking gets faster as well, with [a command of its own](type-checking.md). It takes under 5 seconds for an app with 2,239 components, where `svelte-check` takes more than three minutes.
 
 ## Does it work for real apps?
 

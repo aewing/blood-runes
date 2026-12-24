@@ -401,7 +401,7 @@ As with runes mode, there is no list of known failures.
 | Leave out warnings that the project's Svelte lacks | All that 5.63.0 has | A check shouldn't ask for changes that the installed version doesn't know. `tools/since.mjs` finds the versions. |
 | Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. |
 
-In Windmill, `tsrs` takes 4.5 of 4.5 seconds, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed.
+In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed.
 
 A component with Blood becomes the declaration of a component with the types of its props.
 

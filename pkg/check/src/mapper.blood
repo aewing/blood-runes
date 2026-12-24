@@ -277,7 +277,7 @@ priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx
 priv fn blood_component(source: [u8], options: runes.tsx.Options) -> runes.tsx.Output fails { runes.diagnostics.Diagnostic } {
   let name = options.filename.strip_suffix(".svelte") ?? options.filename
   let identifier = ""
-  for byte in std.bytes.of_str(name) { if is_word(byte) && byte != '$' { identifier.push_byte(byte) } }
+  for byte in std.bytes.of_str(name) { if byte < 128 && is_word(byte) && byte != '$' { identifier.push_byte(byte) } }
   if identifier == "" || std.text.is_ascii_digit(std.bytes.of_str(identifier)[0]) { identifier = "Component" }
   let code: Vec<u8> = []
   code.push_bytes(std.bytes.of_str(runes.blood.typings(source, identifier)?))
