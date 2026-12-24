@@ -183,7 +183,7 @@ priv fn finish_problem(move problem: TypeProblem, body: [str]) -> TypeProblem {
       problem.excerpt.push(line[start..line.len()])
       let last = marker.len()
       while last > start && !(marker[last - 1] is '~' | '^') { last -= 1 }
-      let number = try { std.num.parse_u32(line[gutter..gutter + digits])? } catch { _ => 1 }
+      let number = number_in(line[gutter..gutter + digits]).to_u32()
       let end_line = number.saturating_sub(1)
       let end_column = (last - std.num.min(start, last)).to_u32()
       let f = problem.finding

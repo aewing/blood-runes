@@ -72,7 +72,7 @@ fn Printer.finding(mut p: Printer, path: str, text: str, f: Finding) {
     }
     .Human | .HumanVerbose => {
       let source = if f.source == "" { "" } else { "(${f.source})" }
-      p.out.push("${std.path.join(p.workspace, "")}${p.colored(32, name)}:${f.line + 1}:${f.column + 1}\n")
+      p.out.push("${p.workspace}/${p.colored(32, name)}:${f.line + 1}:${f.column + 1}\n")
       p.out.push("${if f.is_error { p.colored(31, "Error") } else { p.colored(33, "Warn") }}: ${f.message} $source\n")
       if p.format == .HumanVerbose { p.out.push("${p.colored(36, p.code_around(text, f))}\n") }
       p.out.push("\n")

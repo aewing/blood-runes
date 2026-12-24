@@ -4,7 +4,7 @@ namespace runes.migrate
 priv const MODIFIERS: [str; 6] = ["preventDefault", "stopPropagation", "stopImmediatePropagation", "self", "trusted", "once"]
 
 /// Turns the `on:` directives of an element into attributes.
-priv fn migrate_events(mut m: Migration, element: runes.template.Element) fails { Stop, runes.draft.Broken } {
+priv fn migrate_events(mut m: Migration, element: runes.template.Element) fails { runes.draft.Broken } {
   let events: Map<str, Vec<u32>> = Map.new()
   for id in m.a.component.siblings(element.attributes) {
     let .Directive(directive) = m.a.data(id) else { continue }

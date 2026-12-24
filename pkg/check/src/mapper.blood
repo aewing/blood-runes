@@ -166,17 +166,14 @@ priv fn open_project(handle: str, path: str, is_isolated: bool, setup: Setup) ->
 
 /// The namespace with the types of elements: `svelteOptions.namespace` in the tsconfig.
 priv fn typings_of(path: str) -> str needs { std.sys.Fs } {
-  try {
-    let json = plain_json(std.sys.Fs.read(path)?)
-    if std.json.Cursor.new(json).get_field("svelteOptions")? is .Some(options) {
-      let name = options.str_or("namespace", "")?
-      if name != "" { return name }
-    }
-  } catch {
-    std.sys.IoError { .. } => {}
-    std.json.Bad { .. } => {}
-  }
-  "svelteHTML"
+  let text = read_text(path) ?? return "svelteHTML"
+  // TypeScript itself says what is wrong with the file.
+  let name = try { namespace_in(plain_json(std.bytes.of_str(text)))? } catch { std.json.Bad { .. } => return "svelteHTML" }
+  if name == "" { "svelteHTML" } else { name }
+}
+
+priv fn namespace_in(json: [u8]) -> str fails { std.json.Bad } {
+  if std.json.Cursor.new(json).get_field("svelteOptions")? is .Some(options) { options.str_or("namespace", "")? } else { "" }
 }
 
 /// Puts the type definitions that converted components refer to into `node_modules`, so that their imports
@@ -235,7 +232,7 @@ priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx
   let problem: Option<runes.diagnostics.Diagnostic> = .None
   let output = try { runes.tsx.convert(source, options)? } catch {
     runes.diagnostics.Diagnostic { code, message, start, end, .. } => {
-      problem = .Some(runes.diagnostics.Diagnostic.new(code, message, start, end))
+      problem = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
       runes.tsx.convert_script(source)
     }
     runes.draft.Broken { message } => return write_error(mut w, -32603, message)

@@ -66,7 +66,7 @@ priv fn migrate_import(mut m: Migration, node: runes.js.Node) fails { Stop, rune
 }
 
 /// Takes the props out of `export { a, b }`.
-priv fn migrate_export(mut m: Migration, node: runes.js.Node) fails { Stop, runes.draft.Broken } {
+priv fn migrate_export(mut m: Migration, node: runes.js.Node) fails { runes.draft.Broken } {
   let specifiers = if node.b == NONE { [] } else { m.a.component.js.list(node.b).to_vec() }
   let removed = 0u64
   for id in specifiers {

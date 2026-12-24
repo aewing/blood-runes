@@ -3,7 +3,7 @@ namespace runes.check
 // Type definitions of Svelte's `svelte2tsx` (MIT, see THIRD_PARTY_NOTICES.md), which `runes.tsx` makes its
 // output for. `tools/shims.mjs` puts them here.
 
-priv const SHIMS: str = r##"// Whenever a ambient declaration changes, its number should be increased
+priv const SHIMS: str = r#"// Whenever a ambient declaration changes, its number should be increased
 // This way, we avoid the situation where multiple ambient versions of svelte2tsx
 // are loaded and their declarations conflict each other
 // See https://github.com/sveltejs/language-tools/issues/1059 for an example bug that stems from it
@@ -309,9 +309,9 @@ declare function __sveltets_2_isomorphic_component<
 declare function __sveltets_2_isomorphic_component_slots<
     Props extends Record<string, any>, Events extends Record<string, any>, Slots extends Record<string, any>, Exports extends Record<string, any>, Bindings extends string
 >(klass: {props: Props, events: Events, slots: Slots, exports?: Exports, bindings?: Bindings }): __sveltets_2_IsomorphicComponent<__sveltets_2_PropsWithChildren<Props, Slots>, Events, Slots, Exports, Bindings>;
-"##
+"#
 
-priv const NATIVE: str = r##"declare namespace svelteNative.JSX {
+priv const NATIVE: str = r#"declare namespace svelteNative.JSX {
 
     // Every namespace eligible for use needs to implement the following two functions
     function mapElementTag(
@@ -342,4 +342,4 @@ priv const NATIVE: str = r##"declare namespace svelteNative.JSX {
     interface IntrinsicElements {
         [name: string]: { [name: string]: any };
     }
-}"##
+}"#

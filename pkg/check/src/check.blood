@@ -1,6 +1,7 @@
 namespace runes.check
 
 /// What can be done at the same time.
+@derive(Copy)
 priv enum Job {
   /// Runs TypeScript for a program.
   Types(u64)
@@ -52,8 +53,7 @@ priv fn refuse(message: str) -> u8 needs { std.sys.Stdio } {
   2
 }
 
-/// If nobody reads the output, there is nobody to tell.
-priv fn write_all(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => {} } }
+priv fn write_all(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: the output can't be written: ${kind.message()}") } }
 
 priv fn has_colors() -> bool needs { std.sys.Env, std.sys.Stdio } {
   if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return false }
@@ -71,7 +71,7 @@ priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.
   let config_path = if a.config is .Some(path) { std.path.normalize(std.path.join(printer.workspace, path)) } else { "" }
   if config_path != "" && !exists(config_path) { fail Refusal { message: "There is no $config_path." } }
 
-  let typescript = find_typescript(folder)?
+  let typescript = find_typescript(folder, a.typescript ?? "")?
   let programs = find_programs(tsconfig, typescript)?
   blank_ambient_module(folder)
   let config = if config_path == "" { find_config(folder) } else { read_config(config_path) }
@@ -141,7 +141,7 @@ priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.
       text = component.text
     } else if !problems.is_empty() && (has_types || path.ends_with(".json")) {
       for problem in problems { add_finding(mut findings, with_hint(problem.finding)) }
-      if printer.format == .HumanVerbose { text = try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => "" } }
+      if printer.format == .HumanVerbose { text = read_text(path) ?? "" }
     }
     if findings.is_empty() { continue }
     bad_files += 1
@@ -189,12 +189,10 @@ priv fn environment_for(tsconfig: str, config: str, programs: u64) -> Vec<str> n
   if config != "" { result.push("RUNES_CHECK_CONFIG=$config") }
   // TypeScript spends up to a third of its time on collecting garbage. It ends in a few seconds, so it can
   // as well do without, as long as there is memory.
-  let free = free_memory()
-  if !has_collector && free > 0 {
+  let share = free_memory() / 2 / programs
+  if !has_collector && share > 2000000000 {
     result.push("GOGC=off")
-    result.push("GOMEMLIMIT=${free / 2 / programs}")
-  } else if !has_collector {
-    result.push("GOGC=300")
+    result.push("GOMEMLIMIT=$share")
   }
   result
 }
@@ -202,11 +200,11 @@ priv fn environment_for(tsconfig: str, config: str, programs: u64) -> Vec<str> n
 /// The bytes that programs can still take, or 0 where the system doesn't say.
 priv fn free_memory() -> u64 needs { std.sys.Fs } {
   let free: u64 = 0
-  let info = try { std.sys.Fs.read_text("/proc/meminfo")? } catch { _ => return 0 }
+  let info = read_text("/proc/meminfo") ?? return 0
   for line in info.split("\n") { if line.starts_with("MemAvailable:") { free = number_in(line) * 1024 } }
   // Containers have a limit of their own.
-  let limit = try { std.sys.Fs.read_text("/sys/fs/cgroup/memory.max")? } catch { _ => "" }
-  let used = try { std.sys.Fs.read_text("/sys/fs/cgroup/memory.current")? } catch { _ => "" }
+  let limit = read_text("/sys/fs/cgroup/memory.max") ?? ""
+  let used = read_text("/sys/fs/cgroup/memory.current") ?? ""
   if number_in(limit) > 0 { free = std.num.min(free, number_in(limit).saturating_sub(number_in(used))) }
   free
 }

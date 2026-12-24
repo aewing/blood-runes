@@ -140,6 +140,7 @@ priv fn read_settings(mut config: SvelteConfig, tree: runes.js.Tree, object: u32
   if member(tree, options, "warningFilter") is .Found(value) { config.warning_filter = slice_of(tree, value) }
 }
 
+@derive(Copy)
 priv enum Member { Found(u32), Missing, Unclear }
 
 priv fn read_setting(mut setting: Setting, tree: runes.js.Tree, found: Member) {

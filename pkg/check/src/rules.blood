@@ -29,7 +29,7 @@ priv fn settle(problems: [TypeProblem], component: Component, lints: [Finding]) 
     if problem.is_virtual || finding.code == "18080" {
       if finding.code is "6385" | "6387" || is_phantom(finding.message) { continue }
       let stores = stores_of(problem, text)
-      for place in stores { add_finding(mut result, reword(place)) }
+      for place in stores { add_finding(mut result, reword(Finding { source: source.clone(), ..place.clone() })) }
       if !stores.is_empty() { continue }
       add_finding(mut result, reword(Finding { line: 0, column: 0, end_line: 0, end_column: 0, is_nowhere: true, message: "${finding.message}$NOWHERE_NOTE", ..finding }))
       continue

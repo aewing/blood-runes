@@ -27,7 +27,7 @@ priv struct Description {
 }
 
 /// Finds the type of a prop. Takes out the comments that belong to it.
-priv fn describe_prop(mut m: Migration, declarator: runes.js.Node) -> Description fails { Stop, runes.draft.Broken } {
+priv fn describe_prop(mut m: Migration, declarator: runes.js.Node) -> Description fails { runes.draft.Broken } {
   let leading: Vec<u32> = []
   let trailing: Vec<u32> = []
   let is_export = false
@@ -73,7 +73,7 @@ priv fn describe_prop(mut m: Migration, declarator: runes.js.Node) -> Descriptio
   if m.uses_ts { Description { type_text, comment, trailing_comment } } else { Description { type_text, comment: cleaned, trailing_comment: cleaned_trailing } }
 }
 
-priv fn take_comment(mut m: Migration, index: u32) -> str fails { Stop, runes.draft.Broken } {
+priv fn take_comment(mut m: Migration, index: u32) -> str fails { runes.draft.Broken } {
   let span = m.a.component.js.comments[index.to_u64()].span
   m.draft.update(span.start.to_i64(), span.end.to_i64(), "")?
   m.draft.original(span.start.to_i64(), span.end.to_i64())

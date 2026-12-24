@@ -1,0 +1,66 @@
+// Compares `runes check` with `svelte-check` on whole projects: every line of the output, in each format.
+// usage: node tests/check.mjs [PROJECT...] [--tsconfig FILE] [--typescript PACKAGE]
+// Without PROJECT these are the ones in tests/check, once with each TypeScript. Needs out/runes, and
+// `npm ci --prefix tests/check --ignore-scripts`.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const args = process.argv.slice(2);
+const option = (name) => {
+	const at = args.indexOf(name);
+	return at < 0 ? undefined : args.splice(at, 2)[1];
+};
+const tsconfig = option('--tsconfig');
+const typescript = option('--typescript');
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const fixtures = path.join(root, 'tests/check');
+const projects = args.length ? args.map((project) => path.resolve(project)) : ['app', 'broken', 'references'].map((name) => path.join(fixtures, name));
+const compilers = typescript || args.length ? [typescript] : ['tsrs', 'typescript'];
+const FORMATS = args.length ? ['machine-verbose'] : ['machine-verbose', 'machine', 'human', 'human-verbose'];
+
+function run(command, options, cwd) {
+	return new Promise((resolve, reject) => {
+		const started = performance.now();
+		const child = spawn(command, options, { cwd, env: { ...process.env, CLAUDECODE: '', FORCE_COLOR: '', NODE_OPTIONS: '--max-old-space-size=8000' } });
+		let text = '';
+		child.stdout.setEncoding('utf8').on('data', (part) => (text += part));
+		child.stderr.resume();
+		child.on('error', reject);
+		child.on('close', (status) => resolve({ text, status, seconds: (performance.now() - started) / 1000 }));
+	});
+}
+
+// The order of the files differs from run to run, and the times do as well.
+function pieces(text, format) {
+	if (format.startsWith('machine')) return text.replace(/^\d+ /gm, '').trim().split('\n').sort();
+	const [body, end] = text.split(/^=+$/m);
+	// The first lines say what it is about to do.
+	return [...body.replace(/^Loading[^]*?\n\n/, '').split(/\n(?=\/)/), end ?? ''].map((part) => part.trim()).filter(Boolean).sort();
+}
+
+let failed = false;
+for (const project of projects) {
+	const bin = [project, fixtures].map((folder) => path.join(folder, 'node_modules/.bin/svelte-check')).find((file) => fs.existsSync(file));
+	for (const format of FORMATS) {
+		const options = ['--output', format, ...(tsconfig ? ['--tsconfig', tsconfig] : [])];
+		const official = await run(bin, ['--tsgo', ...options], project);
+		const expected = pieces(official.text, format);
+		for (const compiler of compilers) {
+			const ours = await run(path.join(root, 'out/runes'), ['check', ...options, ...(compiler ? ['--typescript', compiler] : [])], project);
+			const actual = pieces(ours.text, format);
+			const only = (some, others) => some.filter((line) => !others.includes(line));
+			const missing = only(expected, actual);
+			const extra = only(actual, expected);
+			const is_same = !missing.length && !extra.length && expected.length === actual.length && ours.status === official.status;
+			console.log(`${is_same ? 'same' : 'DIFFERENT'}: ${path.basename(project)}, ${format}${compiler ? `, ${compiler}` : ''}: ${expected.length - 1} lines, ${official.seconds.toFixed(1)} s and ${ours.seconds.toFixed(1)} s`);
+			if (is_same) continue;
+			failed = true;
+			if (ours.status !== official.status) console.log(`  exit ${official.status} and ${ours.status}`);
+			for (const line of missing.slice(0, 20)) console.log(`  - ${line}`);
+			for (const line of extra.slice(0, 20)) console.log(`  + ${line}`);
+		}
+	}
+}
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,1 @@
+{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "strict": true, "types": [], "composite": true }, "include": ["src"], "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }] }

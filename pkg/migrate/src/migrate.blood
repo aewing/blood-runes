@@ -132,7 +132,7 @@ priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool
 }
 
 /// Removes the option that lets props be set from outside, which exports do now.
-priv fn remove_accessors(mut m: Migration) fails { Stop, runes.draft.Broken } {
+priv fn remove_accessors(mut m: Migration) fails { runes.draft.Broken } {
   let options = m.a.component.options.node
   if options == NONE { return }
   let .Element(element) = m.a.data(options) else { return }
@@ -155,7 +155,7 @@ priv fn attribute_of(m: Migration, script: u32, name: str) -> Option<u32> {
 }
 
 /// Whether the script has `lang="ts"`.
-priv fn has_typescript(m: Migration) -> bool fails { Stop, runes.draft.Broken } {
+priv fn has_typescript(m: Migration) -> bool fails { Stop } {
   let id = attribute_of(m, m.a.component.instance, "lang") ?? return false
   let .Attribute(attribute) = m.a.data(id) else { return false }
   let text = runes.analyze.text_value(m.a, attribute.value) ?? fail crash("Cannot read properties of undefined (reading 'data')")
@@ -216,7 +216,7 @@ priv fn finish(mut m: Migration) fails { Stop, runes.draft.Broken } {
 
 /// Moves the `$:` statements to the end of the script if one of them comes before something that it
 /// uses. Svelte 4 ran them in the right order, but `$derived` and `run` don't.
-priv fn move_statements(mut m: Migration) fails { Stop, runes.draft.Broken } {
+priv fn move_statements(mut m: Migration) fails { runes.draft.Broken } {
   let statements: Vec<u32> = []
   let out_of_order = false
   for statement in m.a.legacy.statements {
@@ -292,13 +292,13 @@ pub fn Migration.find(mut m: Migration, name: str) -> u32 {
 }
 
 /// Fails if a variable keeps the code from using a rune.
-pub fn Migration.check_free(mut m: Migration, rune: str) fails { Stop, runes.draft.Broken } {
+pub fn Migration.check_free(mut m: Migration, rune: str) fails { Stop } {
   if m.find(rune) == NONE { return }
   fail .Refused("migrating this component would require adding a `$$$rune` rune but there's already a variable named $rune.\n     Rename the variable and try again or migrate by hand.")
 }
 
 /// The same for the change of one statement.
-pub fn Migration.check_rune(mut m: Migration, statement: runes.js.Span, label: str, rune: str) fails { Stop, runes.draft.Broken } {
+pub fn Migration.check_rune(mut m: Migration, statement: runes.js.Span, label: str, rune: str) fails { Stop } {
   if m.find(rune) == NONE { return }
   let code = m.draft.original(statement.start.to_i64(), statement.end.to_i64())
   fail .Refused("can't migrate `$label$code` to `$$$rune` because there's a variable named $rune.\n     Rename the variable and try again or migrate by hand.")

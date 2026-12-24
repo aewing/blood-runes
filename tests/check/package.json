@@ -1,0 +1,13 @@
+{
+	"name": "runes-check-tests",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@sveltejs/ts-content-mapper": "0.2.2",
+		"svelte": "5.63.0",
+		"svelte-check": "4.8.2",
+		"svelte2tsx": "0.7.68",
+		"tsrs": "7.1.0",
+		"typescript": "7.1.2"
+	}
+}

@@ -143,7 +143,7 @@ priv fn is_for_slot(m: Migration, element: runes.template.Element, name: str) ->
 }
 
 /// Removes attributes with the white space in front of them, if there is some after them.
-priv fn remove_attribute(mut m: Migration, id: u32, element: runes.template.Element, from: i64, end: i64) fails { Stop, runes.draft.Broken } {
+priv fn remove_attribute(mut m: Migration, id: u32, element: runes.template.Element, from: i64, end: i64) fails { runes.draft.Broken } {
   let start = from
   let content = m.a.component.first(element.fragment)
   let until = if content != NONE { m.a.component.node(content).start } else { m.a.component.node(id).end }
