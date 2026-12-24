@@ -252,6 +252,19 @@ test('every type, and more than fits at once', async () => {
 	assert.equal(await page.evaluate(() => window.show('Long', {}).then(() => 'worked', (error) => error.message)), 'Long.svelte expected the prop `every` to be a `Every`');
 });
 
+test('texts of every length, and a getter that runs another component', async () => {
+	const letters = 'abcdefghij'.repeat(6);
+	const list = ['', 'a', letters.slice(0, 47), letters.slice(0, 48), letters.slice(0, 49), `é${letters.slice(0, 46)}`, `${letters.slice(0, 46)}é`, 'a🩸b', '\x7f\x80', letters.repeat(200)];
+	await show('TextsHost', { texts: list });
+	assert.deepEqual(await page.locator('pre').evaluateAll((all) => all.map((node) => node.textContent)), list.map((text) => `${Buffer.byteLength(text)} ${text}`));
+	const named = await texts('b');
+	assert.equal(named.length, 3);
+	assert.equal(named[0], 'first 1');
+	assert.match(named[1], /^second [1-9]\d*$/);
+	assert.equal(named[2], 'third 3');
+	assert.deepEqual(problems, []);
+});
+
 test('inputs that are empty or hold something else', async () => {
 	await show('Inputs', { given: null });
 	assert.equal(await text('p'), 'true 3 1.5 1');
