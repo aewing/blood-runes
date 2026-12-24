@@ -130,6 +130,32 @@ export function embedded(text, name) {
 	return new Program(new WebAssembly.Module(Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0))), name);
 }
 
+/** @type {Writer | undefined} */
+let spare;
+
+/**
+ * The places of rows, and then values. The next call overwrites the result.
+ * @param {Handle[]} [rows]
+ * @param {any[]} [values]
+ */
+function write(rows, values) {
+	// a getter in a value can lead back here, so nobody else has this writer until it is done
+	const writer = spare ?? new Writer();
+	spare = undefined;
+	writer.size = 0;
+	if (rows) for (const row of rows) writer.word(row.index);
+	if (values) for (const value of values) writer.value(value);
+	// a big list doesn't keep its memory
+	if (writer.bytes.length <= 65536) spare = writer;
+	return writer.done();
+}
+
+function is_same(a, b) {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
 /** Collects values for the program. */
 class Writer {
 	bytes = new Uint8Array(256);
@@ -156,8 +182,24 @@ class Writer {
 	}
 
 	text(value) {
-		this.#room(4 + value.length * 3);
-		const { written } = encoder.encodeInto(value, this.bytes.subarray(this.size + 4));
+		const { length } = value;
+		this.#room(4 + length * 3);
+		const start = this.size + 4;
+		// the encoder takes long to get going, and most texts are names and labels
+		if (length < 48) {
+			let i = 0;
+			for (; i < length; i++) {
+				const code = value.charCodeAt(i);
+				if (code > 127) break;
+				this.bytes[start + i] = code;
+			}
+			if (i === length) {
+				this.word(length);
+				this.size += length;
+				return;
+			}
+		}
+		const { written } = encoder.encodeInto(value, this.bytes.subarray(start));
 		this.word(written);
 		this.size += written;
 	}
@@ -291,11 +333,10 @@ class Instance {
 	constructor(program, options) {
 		this.#options = options;
 		const machine = (this.#machine = program.machine());
-		const writer = new Writer();
 		const props = options.untrack(() => options.props?.() ?? []);
-		for (const value of props) writer.value(value);
-		machine.put(writer.done());
-		const handle = BigInt.asUintN(64, machine.call((wasm) => wasm.component_create(machine.input, writer.size, machine.target, machine.size)));
+		const input = write(undefined, props);
+		machine.put(input);
+		const handle = BigInt.asUintN(64, machine.call((wasm) => wasm.component_create(machine.input, input.length, machine.target, machine.size)));
 		machine.look();
 		if (handle === 0n) {
 			this.#open(machine.size);
@@ -319,17 +360,15 @@ class Instance {
 	 * @param {any} value
 	 */
 	prop(which, value) {
-		const writer = new Writer();
-		writer.value(value);
-		const bytes = writer.done();
+		const bytes = write(undefined, [value]);
 		const last = this.#last[which];
-		if (this.#is_dropped || (last && last.length === bytes.length && last.every((byte, i) => byte === bytes[i]))) return this.#prop_counts[which];
+		if (this.#is_dropped || (last && is_same(last, bytes))) return this.#prop_counts[which];
 		const size = this.#ask('component_set', which, bytes);
 		if (size > 0) {
 			this.#open(size);
 			throw this.#problem(value);
 		}
-		this.#last[which] = bytes;
+		this.#last[which] = bytes.slice();
 		this.#version++;
 		return (this.#prop_counts[which] = ++this.#count);
 	}
@@ -462,10 +501,7 @@ class Instance {
 	/** The places of rows, and then values. */
 	#input(rows, values) {
 		if (!rows && !values) return undefined;
-		const writer = new Writer();
-		if (rows) for (const row of rows) writer.word(row.index);
-		if (values) for (const value of values) writer.value(value);
-		return writer.done();
+		return write(rows, values);
 	}
 
 	/** Calls the program, and gives the size of the answer. */

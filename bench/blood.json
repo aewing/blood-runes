@@ -1,0 +1,100 @@
+{
+	"about": {
+		"date": "2026-12-24",
+		"machine": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads, linux x64",
+		"browser": "Chromium 159.0.8154.112",
+		"rounds": 5
+	},
+	"results": {
+		"numbers": {
+			"plain": 33,
+			"blood": 7.25,
+			"turns": [
+				4.43,
+				4.6,
+				4.64,
+				4.7,
+				4.05
+			],
+			"kilobytes": {
+				"plain": 1,
+				"blood": 21.4
+			}
+		},
+		"search": {
+			"plain": 16.1,
+			"blood": 3.525,
+			"turns": [
+				4.57,
+				4.35,
+				4.38,
+				4.51,
+				4.55
+			],
+			"kilobytes": {
+				"plain": 0.8,
+				"blood": 20
+			}
+		},
+		"route": {
+			"plain": 14.8,
+			"blood": 11.15,
+			"turns": [
+				1.32,
+				1.31,
+				1.32,
+				1.33,
+				1.33
+			],
+			"kilobytes": {
+				"plain": 0.8,
+				"blood": 13.7
+			}
+		},
+		"rows": {
+			"plain": 9,
+			"blood": 7.4,
+			"turns": [
+				1.22,
+				1.21,
+				1.2,
+				1.21,
+				1.25
+			],
+			"kilobytes": {
+				"plain": 0.8,
+				"blood": 20
+			}
+		},
+		"switches": {
+			"plain": 2.75,
+			"blood": 8,
+			"turns": [
+				0.347,
+				0.355,
+				0.344,
+				0.34,
+				0.369
+			],
+			"kilobytes": {
+				"plain": 0.3,
+				"blood": 18
+			}
+		},
+		"orders": {
+			"plain": 0.016,
+			"blood": 4.175,
+			"turns": [
+				0.00386,
+				0.00388,
+				0.00393,
+				0.00379,
+				0.00379
+			],
+			"kilobytes": {
+				"plain": 0.3,
+				"blood": 19.8
+			}
+		}
+	}
+}

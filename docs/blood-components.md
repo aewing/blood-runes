@@ -26,7 +26,20 @@ When you move a slider, Blood generates up to a million numbers, sorts them and 
 
 ## When to use it
 
-Use it when a component does heavy computation on numbers or lists, or when you simply want to write Blood. For a button or a form, JavaScript is the smaller download.
+Use it when a component does heavy computation on numbers, texts or lists, or when you simply want to write Blood. For a button or a form, JavaScript is faster and the smaller download.
+
+### Speed
+
+We wrote six components twice, in JavaScript and in Blood. Three of them suit Blood, one doesn't care, and two suit JavaScript.
+
+[The six matches, as numbers](../bench/blood.json)
+
+- **Blood is faster when it can keep working.** It sorts 200,000 numbers at 4.6 times the speed of JavaScript, and searches 20,000 words with typos at 4.6 times. Finding a route on a map is closer, at 1.3 times.
+- **Lists are about even.** Most of that time is the browser's work on the page.
+- **Many small components are slower.** Creating 500 switches takes 8.0 ms instead of 2.8 ms, because each one crosses between JavaScript and WebAssembly several times. A single click on a counter takes about 0.01 ms in both.
+- **Big props are the worst case.** Values are copied when they cross, so 10,000 objects take 4.2 ms to arrive. JavaScript reads them where they are, in 0.02 ms. Create or load the data inside the component if you can, or pass only the fields that it needs.
+
+The JavaScript versions are written to be fast: they use typed arrays, and `$state.raw` for the list. Each time covers everything from the event until the page has changed, before the browser draws it. To repeat the measurement, run `node bench.js` in `tests/blood`.
 
 ### Size
 
@@ -34,30 +47,11 @@ This is what the browser downloads for one component, in kB with gzip and withou
 
 | Component | In JavaScript | In Blood | WebAssembly part |
 |---|---:|---:|---:|
-| Counter | 0.3 | 12.7 | 9.0 |
-| Groceries | 1.1 | 25.1 | 20.7 |
-| Numbers | 1.0 | 21.5 | 17.3 |
+| Counter | 0.3 | 12.7 | 8.9 |
+| Groceries | 1.1 | 24.9 | 20.4 |
+| Numbers | 1.0 | 21.4 | 17.2 |
 
-About 3.5 kB of the Blood version is JavaScript that all Blood components share. The WebAssembly isn't shared: each component includes the parts of Blood's library that it uses, even if another component has them too.
-
-### Speed
-
-This is the time in milliseconds from an event until the page has changed, before the browser draws it:
-
-| Measured | JavaScript | Blood |
-|---|---:|---:|
-| Click on the counter | 0.006 | 0.010 |
-| Create the counter | 0.10 | 0.17 |
-| Create 1,000 rows | 8.3 | 5.7 |
-| Change every 10th of 1,000 rows | 0.2 | 0.5 |
-| Remove one of 1,000 rows | 1.9 | 0.4 |
-| Process 1,000,000 numbers, as in the example | 187 | 43 |
-
-- **Computation is much faster in Blood.**
-- **Small updates are slower**, because each one crosses between JavaScript and WebAssembly.
-- **Lists are about even.** The JavaScript version here uses `$state`, which wraps every row. With `$state.raw` and copied lists, JavaScript creates 1,000 rows in 5.4 ms and removes one in 0.2 ms.
-
-These are medians of five runs in Chromium on Linux, on an Intel Xeon at 2.1 GHz. To repeat them, run `node bench.js` in `tests/blood`.
+About 3.6 kB of the Blood version is JavaScript that all Blood components share. The WebAssembly isn't shared: each component includes the parts of Blood's library that it uses, even if another component has them too.
 
 ## What you need
 

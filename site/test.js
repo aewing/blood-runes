@@ -202,6 +202,51 @@ test('the components in Blood run next to their source', async () => {
 	assert.deepEqual(problems, []);
 });
 
+test('JavaScript and Blood compete in the browser', async () => {
+	const { results } = JSON.parse(await readFile(new URL('../bench/blood.json', import.meta.url), 'utf8'));
+	await page.goto(`${start}docs/blood-components/`, { waitUntil: 'networkidle' });
+	const duel = page.getByRole('region', { name: 'JavaScript against Blood' });
+	const verdicts = duel.locator('.verdict');
+	const factor = ({ plain, blood }) => Math.max(plain / blood, blood / plain);
+	const recorded = Object.values(results).map(factor);
+	assert.deepEqual((await verdicts.allInnerTexts()).map((text) => parseFloat(text)), recorded.map((times) => (times < 10 ? +times.toFixed(1) : Math.round(times))));
+
+	// one of them
+	await duel.getByRole('button', { name: 'Search 20,000 words' }).click();
+	await duel.getByText('1 of 6 measured in your browser').waitFor();
+	assert.equal(await duel.locator('.score').count(), 0);
+
+	// and all. How fast each is depends on the machine, but not who wins by far
+	await duel.getByRole('button', { name: 'run all again' }).click();
+	await duel.locator('.stage').last().locator('.bars i').first().waitFor({ state: 'attached' });
+	await duel.getByText('Measured just now in your browser').waitFor({ timeout: 60000 });
+	assert.match(await verdicts.first().innerText(), /Blood/);
+	assert.match(await verdicts.last().innerText(), /JavaScript/);
+	assert.equal(await duel.locator('.score').count(), 2);
+	assert.equal(await duel.locator('.stage > *').count(), 0);
+
+	// leaving in the middle stops it
+	await duel.getByRole('button', { name: 'Sort 200,000 numbers' }).click();
+	await page.getByRole('link', { name: 'Benchmarks' }).first().click();
+	await page.waitForURL('**/benchmarks/');
+	await page.waitForTimeout(500);
+	assert.deepEqual(problems, []);
+});
+
+test('the documentation has the recorded numbers', async () => {
+	const { results } = JSON.parse(await readFile(new URL('../bench/blood.json', import.meta.url), 'utf8'));
+	const text = await readFile(new URL('../docs/blood-components.md', import.meta.url), 'utf8');
+	const times = (name) => (results[name].plain / results[name].blood).toFixed(1);
+	for (const part of [
+		`200,000 numbers at ${times('numbers')} times`,
+		`with typos at ${times('search')} times`,
+		`closer, at ${times('route')} times`,
+		`takes ${results.switches.blood.toFixed(1)} ms instead of ${results.switches.plain.toFixed(1)} ms`,
+		`10,000 objects take ${results.orders.blood.toFixed(1)} ms to arrive`,
+		`where they are, in ${results.orders.plain.toFixed(2)} ms`
+	]) assert.ok(text.includes(part), `the docs don't say "${part}"`);
+});
+
 test('the race ends with the measured times', async () => {
 	const { results } = JSON.parse(await readFile(new URL('../bench/results.json', import.meta.url), 'utf8'));
 	await page.goto(start, { waitUntil: 'networkidle' });
