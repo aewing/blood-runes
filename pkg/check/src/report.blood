@@ -98,7 +98,7 @@ fn Printer.code_around(p: Printer, text: str, f: Finding) -> str {
   let last = offset_at(bytes, f.end_line + 2, 0)
   if last < end { last = bytes.len() }
   let marked = std.text.from_utf8_lossy(bytes[start..end])
-  let shown = if p.has_colors && marked != "" { "\x1b[35m$marked\x1b[36m" } else { marked }
+  let shown = if p.has_colors { "\x1b[35m$marked\x1b[36m" } else { marked }
   "${std.text.from_utf8_lossy(bytes[first..start])}$shown${std.text.from_utf8_lossy(bytes[end..last])}".trim_end().clone()
 }
 
@@ -109,6 +109,6 @@ fn Printer.finish(mut p: Printer, files: u64, errors: u64, warnings: u64, bad_fi
   }
   if bad_files > 0 { p.out.push("====================================\n") }
   let place = if bad_files > 0 { " in $bad_files ${if bad_files == 1 { "file" } else { "files" }}" } else { "" }
-  let line = "svelte-check found $errors ${if errors == 1 { "error" } else { "errors" }} and $warnings ${if warnings == 1 { "warning" } else { "warnings" }}$place"
-  p.out.push("${p.colored(if errors > 0 { 31 } else if warnings > 0 { 33 } else { 32 }, line)}\n")
+  let line = "svelte-check found $errors ${if errors == 1 { "error" } else { "errors" }} and $warnings ${if warnings == 1 { "warning" } else { "warnings" }}$place\n"
+  p.out.push("${p.colored(if errors > 0 { 31 } else if warnings > 0 { 33 } else { 32 }, line)}")
 }

@@ -55,6 +55,7 @@ For Immich, every line of its output is the same as from `svelte-check --tsgo`. 
 | `--compiler-warnings LIST` | Warnings to leave out or to treat as errors, such as `css_unused_selector:ignore,a11y_autofocus:error` |
 | `--diagnostic-sources LIST` | What to check: `js`, `svelte` or both |
 | `--typescript PACKAGE` | Which TypeScript to use, if there are several |
+| `--color`, `--no-color` | Use colors or don't, whatever the output goes to |
 | `--timings` | Show where the time goes |
 
 It exits with 0 if there are no errors, 1 if there are some, and 2 if the arguments are wrong.

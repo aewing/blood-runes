@@ -37,7 +37,7 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
   let format = read_format(name) ?? return refuse("there is no output format `$name`. There are human-verbose, human, machine and machine-verbose")
   if !(a.threshold is "warning" | "error") { return refuse("the threshold is `warning` or `error`, and not `${a.threshold}`") }
   let printer = Printer {
-    format, has_colors: has_colors(), only_errors: a.threshold == "error", now: std.sys.Clock.wall().ns / 1000000,
+    format, has_colors: !a.no_color && (a.color || has_colors()), only_errors: a.threshold == "error", now: std.sys.Clock.wall().ns / 1000000,
     workspace: try { std.path.resolve(a.workspace)? } catch { std.sys.IoError { kind, .. } => return refuse("${a.workspace}: ${kind.message()}") },
   }
   try { check(a, mut printer)? } catch {
@@ -58,7 +58,9 @@ priv fn write_all(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write
 priv fn has_colors() -> bool needs { std.sys.Env, std.sys.Stdio } {
   if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return false }
   let forced = std.sys.Env.var("FORCE_COLOR") ?? ""
-  if forced != "" { forced != "0" } else { std.sys.Stdio.is_tty(1) }
+  if forced != "" { return forced != "0" }
+  // The logs of CI services show colors.
+  (std.sys.Env.var("CI") ?? "") != "" || std.sys.Stdio.is_tty(1) && (std.sys.Env.var("TERM") ?? "") != "dumb"
 }
 
 priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {

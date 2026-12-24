@@ -21,6 +21,10 @@ pub struct Arguments {
   compiler_warnings: Option<str>,
   @cli.Command(value_name: "LIST", help: "What to check, out of js, svelte and css", default: "js,svelte,css")
   diagnostic_sources: str,
+  @cli.Command(help: "Use colors, also if the output goes to a file")
+  color: bool,
+  @cli.Command(help: "Don't use colors")
+  no_color: bool,
   @cli.Command(value_name: "PACKAGE", help: "The package with TypeScript: tsrs, typescript, @typescript/native or @typescript/native-preview. Without this it is the first of them that is installed and new enough")
   typescript: Option<str>,
   @cli.Command(help: "Has no effect. The types are always checked with TypeScript 7")

@@ -18,12 +18,13 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const fixtures = path.join(root, 'tests/check');
 const projects = args.length ? args.map((project) => path.resolve(project)) : ['app', 'broken', 'references'].map((name) => path.join(fixtures, name));
 const compilers = typescript || args.length ? [typescript] : ['tsrs', 'typescript'];
-const FORMATS = args.length ? ['machine-verbose'] : ['machine-verbose', 'machine', 'human', 'human-verbose'];
+const FORMATS = args.length ? ['machine-verbose'] : ['machine-verbose', 'machine', 'human', 'human-verbose', 'human-verbose in color'];
 
-function run(command, options, cwd) {
+// `svelte-check` uses colors on CI, and so do we.
+function run(command, options, cwd, CI = '') {
 	return new Promise((resolve, reject) => {
 		const started = performance.now();
-		const child = spawn(command, options, { cwd, env: { ...process.env, CLAUDECODE: '', FORCE_COLOR: '', NODE_OPTIONS: '--max-old-space-size=8000' } });
+		const child = spawn(command, options, { cwd, env: { ...process.env, CLAUDECODE: '', FORCE_COLOR: '', NO_COLOR: '', CI, NODE_OPTIONS: '--max-old-space-size=8000' } });
 		let text = '';
 		child.stdout.setEncoding('utf8').on('data', (part) => (text += part));
 		child.stderr.resume();
@@ -32,6 +33,7 @@ function run(command, options, cwd) {
 	});
 }
 
+// A path starts each problem, and can have a color.
 // The order of the files differs from run to run, and the times do as well.
 function pieces(text, format) {
 	if (format.startsWith('machine')) return text.replace(/^\d+ /gm, '').trim().split('\n').sort();
@@ -44,11 +46,12 @@ let failed = false;
 for (const project of projects) {
 	const bin = [project, fixtures].map((folder) => path.join(folder, 'node_modules/.bin/svelte-check')).find((file) => fs.existsSync(file));
 	for (const format of FORMATS) {
-		const options = ['--output', format, ...(tsconfig ? ['--tsconfig', tsconfig] : [])];
-		const official = await run(bin, ['--tsgo', ...options], project);
+		const [output, , color] = format.split(' ');
+		const options = ['--output', output, ...(tsconfig ? ['--tsconfig', tsconfig] : [])];
+		const official = await run(bin, ['--tsgo', ...options], project, color && '1');
 		const expected = pieces(official.text, format);
 		for (const compiler of compilers) {
-			const ours = await run(path.join(root, 'out/runes'), ['check', ...options, ...(compiler ? ['--typescript', compiler] : [])], project);
+			const ours = await run(path.join(root, 'out/runes'), ['check', ...options, ...(compiler ? ['--typescript', compiler] : [])], project, color && '1');
 			const actual = pieces(ours.text, format);
 			const only = (some, others) => some.filter((line) => !others.includes(line));
 			const missing = only(expected, actual);
