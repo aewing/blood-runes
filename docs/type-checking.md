@@ -34,13 +34,28 @@ Seconds for a whole check, with nothing cached, on a machine with 4 cores:
 | `svelte-check-native` 2.2.1, TypeScript 7.1 | 5.9 | 12.5 |
 | `svelte-check-native` 2.2.1, `tsrs` | 2.9 | 6.5 |
 | **`runes check`**, TypeScript 7.1 | 2.3 | 10.0 |
-| **`runes check`**, `tsrs` | 1.1 | 4.7 |
+| **`runes check`**, `tsrs` | 1.1 | 4.9 |
 
 For Immich, every line of its output is the same as from `svelte-check --tsgo`. For Windmill these differ:
 
 - 47 warnings have newer wording, because they come from Svelte 5.63.0 and the app has 5.57.0.
 - 7 warnings about `@apply` are missing. See [below](#what-it-leaves-out).
 - 2 errors are missing on purpose. They are about names that nobody wrote, and come and go with the order in which TypeScript's threads work.
+
+## Check while you edit
+
+```bash
+./runes check --watch
+```
+
+This stays open and checks again after each change, also when you change a config. Press Ctrl+C to end it. Seconds from saving a component to the result:
+
+| Checker | Immich | Windmill |
+|---|---:|---:|
+| `svelte-check --tsgo --watch` | 4.4 | 22.6 |
+| **`runes check --watch`**, `tsrs` | 0.6 | 2.4 |
+
+These are medians, except that `svelte-check` got the better of two times for Windmill. `svelte-check-native` can't watch.
 
 ## Options
 
@@ -56,6 +71,8 @@ For Immich, every line of its output is the same as from `svelte-check --tsgo`. 
 | `--diagnostic-sources LIST` | What to check: `js`, `svelte` or both |
 | `--typescript PACKAGE` | Which TypeScript to use, if there are several |
 | `--color`, `--no-color` | Use colors or don't, whatever the output goes to |
+| `--watch` | Stay, and check again after each change |
+| `--preserveWatchOutput` | Don't clear the screen between checks |
 | `--timings` | Show where the time goes |
 
 It exits with 0 if there are no errors, 1 if there are some, and 2 if the arguments are wrong.
@@ -68,7 +85,7 @@ Inside the Blood component it finds what the compiler finds. Types in the Blood 
 
 ## What it leaves out
 
-- **Watching and `--incremental`.** Each run starts from scratch.
+- **`--incremental`.** Each run starts from scratch. `--watch` doesn't.
 - **The CSS checks of editors**, such as unknown properties and at-rules. Unused selectors and errors in the CSS are reported.
 - **Your preprocessors.** It never runs them. It understands TypeScript, leaves the content of Sass, Less and similar styles alone, and knows `<style global>` and Melt UI's `use:melt`. It skips the markup of Pug.
 - **Configs that need to run.** It reads `svelte.config.js` and the Vite config without running them. If a `warningFilter` does more than compare codes, it says so and leaves the filter out.
@@ -78,4 +95,6 @@ Inside the Blood component it finds what the compiler finds. Types in the Blood 
 
 TypeScript 7.1 can ask another program to turn a file into TypeScript. `runes check` starts TypeScript with itself as that program, and converts components on every CPU thread while TypeScript reads the rest. At the same time it compiles all components for their warnings. No JavaScript runs at any point.
 
-[Every pull request](https://github.com/aewing/blood-runes/blob/master/tests/check.mjs) compares the output with that of `svelte-check`, on projects made to have as many kinds of problems as possible, in each format and with both TypeScripts.
+With `--watch`, TypeScript stays and only checks again what a change can reach, and only the components that changed are compiled.
+
+[Every pull request](https://github.com/aewing/blood-runes/blob/master/tests/check.mjs) compares the output with that of `svelte-check`, on projects made to have as many kinds of problems as possible, in each format and with both TypeScripts. [Another test](https://github.com/aewing/blood-runes/blob/master/tests/watch.mjs) changes projects under `--watch`, and compares each result with a new check.

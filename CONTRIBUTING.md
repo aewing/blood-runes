@@ -39,6 +39,7 @@ node tests/print.mjs SVELTE DIR... --seed 1     # `print`, over whole trees, par
 node tests/runtime.mjs SVELTE [OTHER]...        # the runtime has every function that our output calls
 node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
 node tests/check.mjs                            # `runes check` against svelte-check. `npm ci --prefix tests/check --ignore-scripts` first. With a PROJECT it compares that one
+node tests/watch.mjs                            # `runes check --watch` against a new check after each change
 node tests/tsx.mjs tests/check DIR...           # components as TypeScript, against svelte2tsx
 node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
 node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub

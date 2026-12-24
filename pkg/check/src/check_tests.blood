@@ -65,3 +65,14 @@ test "TypeScript 7.1 is new enough" {
   assert is_new_enough("7.1.2") && is_new_enough("7.10.0") && is_new_enough("8.0.0")
   assert !is_new_enough("7.0.4") && !is_new_enough("5.9.3") && !is_new_enough("")
 }
+
+test "a round ends at the line of the watcher, and not at code with the same words" {
+  let text = b"[\x1b[90m07:49:31 PM\x1b[0m] Starting compilation in watch mode...\n\n\x1b[7m3\x1b[0m [''] || \"Watching for file changes.\"\n[''] || Watching\n[\x1b[90m07:49:32 PM\x1b[0m] Found 1 error. Watching for file changes.\n\n[\x1b[90m07:49:33 PM\x1b[0m] File change detected. Starting incremental compilation...\n[\x1b[90m07:49:34 PM\x1b[0m] Found 0 err"
+  let at: u64 = 0
+  assert next_mark(text, mut at) is .Some((_, true))
+  assert next_mark(text, mut at) is .Some((_, false))
+  let before = at
+  assert next_mark(text, mut at) is .None
+  // The line goes on with more output, so the search starts there again.
+  assert at == before
+}

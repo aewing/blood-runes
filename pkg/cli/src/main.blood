@@ -14,7 +14,7 @@ pub fn main() -> u8 {
 }
 
 /// `runes check`, which has options of its own.
-priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
   let words: Vec<str> = []
   let i: u64 = 1
   while std.sys.Env.arg(i) is .Some(word) {
