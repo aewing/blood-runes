@@ -172,3 +172,35 @@ priv fn blank_verbatim(source: [u8], elements: Vec<Verbatim>) -> Vec<u8> {
   }
   out
 }
+
+/// A `<script>` or `<style>`, for tools that need to know its language.
+pub struct Tag {
+  /// `script` or `style`.
+  pub name: str
+  /// The value of `lang`, or "".
+  pub language: str
+  pub is_module: bool
+  /// `<style global>`, which `svelte-preprocess` has.
+  pub is_global: bool
+  /// Where the content is.
+  pub start: u64
+  pub end: u64
+}
+
+pub fn find_tags(source: [u8]) -> Vec<Tag> {
+  let result: Vec<Tag> = []
+  for tag in find_verbatim(source) {
+    let language = if tag.attribute("lang") is .Some(attribute) { attribute.value ?? "" } else { "" }
+    let is_module = tag.has_value("context", "module") || tag.attribute("module") is .Some(_)
+    result.push(Tag { name: if tag.is_script { "script" } else { "style" }, language, is_module, is_global: !tag.is_script && tag.attribute("global") is .Some(_), start: tag.content_start.to_u64(), end: tag.content_end.to_u64() })
+  }
+  result
+}
+
+/// Whether the markup is in a `<template lang="pug">`, which only a preprocessor can read.
+pub fn has_pug(source: [u8]) -> bool {
+  let at = std.bytes.find(source, 0, source.len, b"<template")
+  if at >= source.len { return false }
+  let end = std.bytes.find_byte(source, at, source.len, '>')
+  std.bytes.find(source, at, end, b"pug") < end
+}

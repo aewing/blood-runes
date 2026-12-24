@@ -13,6 +13,8 @@ pub struct Options {
   pub foreign: bool = false
   /// TypeScript's `isolatedDeclarations`.
   pub isolated: bool = false
+  /// Only the types count, as for components of other packages. TypeScript finds no errors in them.
+  pub is_unchecked: bool = false
   /// Type definitions that the output refers to.
   pub shims: Vec<str> = []
 }
@@ -84,6 +86,7 @@ pub fn convert(source: [u8], options: Options) -> Output fails { runes.diagnosti
   c.d.prepend("///<reference types=\"svelte\" />\n")
   let checked: Option<Verbatim> = if instance_tag is .Some(tag) { .Some(tag.clone()) } else { module_tag.clone() }
   if checked is .Some(tag) { c.d.prepend(check_comments(source[tag.content_start.to_u64()..tag.content_end.to_u64()])) }
+  if options.is_unchecked { c.d.prepend("// @ts-nocheck\n") }
   let Mapped { code, mappings, ignored } = c.spans.finish(c.d)
   Output { code, is_ts: c.is_ts, mappings, ignored }
 }
@@ -169,4 +172,29 @@ priv fn check_comments(text: [u8]) -> str {
     }
     at = end
   }
+}
+
+/// Only the script of a component, for one that can't be read. Its problems are ignored, because without
+/// the template they would be guesses: everything that only the template uses looks unused.
+pub fn convert_script(source: [u8]) -> Output {
+  let script: Option<Verbatim> = .None
+  let is_module = true
+  let is_ts = false
+  for tag in find_verbatim(source) {
+    if !tag.is_script { continue }
+    if tag.has_value("lang", "ts") || tag.has_value("lang", "typescript") { is_ts = true }
+    let is_outer = tag.has_value("context", "module") || tag.attribute("module") is .Some(_)
+    if !is_outer || is_module { script = .Some(tag.clone()) }
+    if !is_outer { is_module = false }
+  }
+  let output = Output { code: [], is_ts, mappings: [], ignored: [] }
+  if script is .Some(tag) {
+    let length = tag.content_end - tag.content_start
+    output.code.push_bytes(source[tag.content_start.to_u64()..tag.content_end.to_u64()])
+    if length > 0 {
+      output.mappings.push(Mapping { at: 0, length: length.to_u32(), from: tag.content_start.to_u32(), original: length.to_u32(), atom: false, features: FEATURE_ALL })
+      output.ignored.push(Ignored { from: tag.content_start.to_u32(), start: 0, end: length.to_u32() })
+    }
+  }
+  output
 }

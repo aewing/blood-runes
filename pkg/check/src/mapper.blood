@@ -1,0 +1,286 @@
+namespace runes.check
+
+// The program that TypeScript 7 starts to read components: a "content mapper". They talk in JSON-RPC over
+// standard input and output, with a `Content-Length` header for each message.
+
+/// A project that TypeScript has open.
+priv struct Project {
+  handle: str
+  config: SvelteConfig
+  options: runes.tsx.Options
+}
+
+/// The input, from which the workers take messages in turn.
+priv struct Intake {
+  input: std.bytes.Bytes
+  /// How much of `input` has been taken.
+  at: u64 = 0
+}
+
+/// Settings from the command that started TypeScript.
+priv struct Setup {
+  /// The tsconfig of the project, if TypeScript has another one, which `runes check` made. Otherwise the
+  /// program is for an editor.
+  tsconfig: str
+  config: str
+}
+
+/// Answers TypeScript until it closes the input. It asks for many files at once, so each worker takes a
+/// message, converts it and writes the answer.
+pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
+  let setup = Setup { tsconfig: std.sys.Env.var("RUNES_CHECK_TSCONFIG") ?? "", config: std.sys.Env.var("RUNES_CHECK_CONFIG") ?? "" }
+  let intake = std.sync.Mutex.new(Intake { input: std.bytes.Bytes.new() })
+  let projects = std.sync.Mutex.new(no_projects())
+  let output = std.sync.Mutex.new(0u64)
+  std.tasks.parallel_for(std.tasks.Tasks.width()) { _ => work(setup, intake, projects, output) }
+  let _ = (move intake).into_inner()
+  let _ = (move projects).into_inner()
+  let _ = (move output).into_inner()
+}
+
+priv fn work(setup: Setup, intake: std.sync.Mutex<Intake>, projects: std.sync.Mutex<Vec<Project>>, output: std.sync.Mutex<u64>) needs { std.sys.Fs, std.sys.Stdio } {
+  loop {
+    let taken = intake.with { mut queue => take_message(mut queue) }
+    let body = taken ?? return
+    let reply = try { answer(body, setup, projects)? } catch { std.json.Bad { .. } => [] }
+    if reply.is_empty() { continue }
+    let is_open = output.with { mut count =>
+      count += 1
+      send(reply)
+    }
+    if !is_open { return }
+  }
+}
+
+priv fn send(reply: [u8]) -> bool needs { std.sys.Stdio } {
+  try {
+    std.sys.Stdio.write_out(std.bytes.of_str("Content-Length: ${reply.len}\r\n\r\n"))?
+    std.sys.Stdio.write_out(reply)?
+    true
+  } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn no_projects() -> Vec<Project> { [] }
+
+/// The next message, or nothing at the end of the input.
+priv fn take_message(mut queue: Intake) -> Option<Vec<u8>> needs { std.sys.Stdio } {
+  loop {
+    let from = queue.at
+    let input = queue.input.view_of()
+    let end = std.bytes.find(input, from, input.len, b"\r\n\r\n")
+    if end < input.len {
+      let length: u64 = 0
+      for i in std.bytes.find(input, from, end, b"Content-Length:") + 15..end {
+        if input[i] >= '0' && input[i] <= '9' { length = length * 10 + (input[i] - '0').to_u64() } else if input[i] != ' ' { break }
+      }
+      let start = end + 4
+      if input.len - start >= length {
+        queue.at = start + length
+        return .Some(input[start..start + length].to_vec())
+      }
+    }
+    if from > 0 {
+      let rest = queue.input.view_of()[from..].to_vec()
+      queue.input.clear()
+      queue.input.push_bytes(rest)
+      queue.at = 0
+    }
+    let count = try { std.sys.Stdio.read_in(mut queue.input)? } catch { std.sys.IoError { .. } => 0 }
+    if count == 0 { return .None }
+  }
+}
+
+/// The answer to a message, which is empty for a notification.
+priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>) -> Vec<u8> needs { std.sys.Fs } fails { std.json.Bad } {
+  let message = std.json.Cursor.new(body)
+  let id = message.get_field("id")? ?? return []
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_str("jsonrpc", "2.0")
+  w.field_raw("id", std.text.from_utf8_lossy(id.raw()?))?
+  let method = message.str_or("method", "")?
+  match method {
+    "initialize" => {
+      w.key("result")
+      w.begin_object()
+      w.field_str("positionEncoding", "utf-8")
+      w.field_str("diagnosticSource", "svelte")
+      w.end_object()
+    }
+    "openProject" => {
+      let params = message.field("params")?
+      let options = params.get_field("compilerOptions")?
+      let is_isolated = if options is .Some(found) { found.bool_or("isolatedDeclarations", false)? } else { false }
+      let project = open_project(params.str_or("projectHandle", "")?, params.str_or("configFileName", "")?, is_isolated, setup)
+      w.key("result")
+      w.begin_object()
+      w.field_str("configIdentity", "${project.config.fingerprint} ${project.options.typings}")
+      w.key("watchedFiles")
+      w.begin_array()
+      for path in project.config.watched { w.str(path) }
+      w.end_array()
+      w.end_object()
+      projects.with { mut list => list.push(project.clone()) }
+    }
+    "closeProject" => {
+      let handle = message.field("params")?.str_or("projectHandle", "")?
+      projects.with { mut list => list.retain { project => project.handle != handle } }
+      w.key("result")
+      w.begin_object()
+      w.end_object()
+    }
+    "transform" => {
+      let params = message.field("params")?
+      let handle = params.str_or("projectHandle", "")?
+      let path = params.field("fileName")?.as_str()?
+      let options = projects.with { mut list => options_of(list, handle) }
+      options.filename = std.path.file_name(path) ?? path
+      let is_editor = setup.tsconfig == ""
+      options.is_unchecked = !is_editor && !is_own(path)
+      write_component(mut w, params.field("content")?.as_str()?, options, is_editor)
+    }
+    _ => write_error(mut w, -32601, "there is no method `$method`")
+  }
+  w.end_object()
+  w.finish_bytes().into_vec()
+}
+
+priv fn options_of(projects: [Project], handle: str) -> runes.tsx.Options {
+  for project in projects { if project.handle == handle { return project.options.clone() } }
+  runes.tsx.Options {}
+}
+
+priv fn open_project(handle: str, path: str, is_isolated: bool, setup: Setup) -> Project needs { std.sys.Fs } {
+  let tsconfig = if setup.tsconfig == "" { path } else { setup.tsconfig }
+  let folder = std.path.parent(tsconfig) ?? "."
+  let config = if setup.config == "" { find_config(folder) } else { read_config(setup.config) }
+  let options = runes.tsx.Options {
+    typings: typings_of(tsconfig),
+    accessors: config.accessors is .Yes || config.accessors is .Unset && config.custom_element is .Yes,
+    foreign: config.namespace_name == "foreign",
+    isolated: is_isolated,
+    shims: place_shims(folder),
+  }
+  Project { handle: handle.clone(), config, options }
+}
+
+/// The namespace with the types of elements: `svelteOptions.namespace` in the tsconfig.
+priv fn typings_of(path: str) -> str needs { std.sys.Fs } {
+  try {
+    let json = plain_json(std.sys.Fs.read(path)?)
+    if std.json.Cursor.new(json).get_field("svelteOptions")? is .Some(options) {
+      let name = options.str_or("namespace", "")?
+      if name != "" { return name }
+    }
+  } catch {
+    std.sys.IoError { .. } => {}
+    std.json.Bad { .. } => {}
+  }
+  "svelteHTML"
+}
+
+/// Puts the type definitions that converted components refer to into `node_modules`, so that their imports
+/// of `svelte` find the project's own. Gives the paths.
+priv fn place_shims(folder: str) -> Vec<str> needs { std.sys.Fs } {
+  let paths: Vec<str> = []
+  if nearest(folder, "node_modules") is .Some(modules) {
+    let home = std.path.join(modules, ".runes")
+    for (name, text) in [("svelte-shims-v4.d.ts", SHIMS), ("svelte-native-jsx.d.ts", NATIVE)] {
+      let path = std.path.join(home, name)
+      if keep_file(path, text) { paths.push(path) }
+    }
+  }
+  if nearest(folder, "node_modules/svelte/svelte-html.d.ts") is .Some(path) { paths.push(try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path }) }
+  paths
+}
+
+/// Writes a file if it has another content. It appears as a whole, as several checks can run at once.
+priv fn keep_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+  try {
+    let same = try { std.sys.Fs.read(path)?.view_of().eq(std.bytes.of_str(text)) } catch { std.sys.IoError { .. } => false }
+    if !same {
+      std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+      std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    }
+    true
+  } catch {
+    std.sys.IoError { .. } => false
+  }
+}
+
+/// A file or folder with this name in the folder or in one above.
+priv fn nearest(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+  let current = folder.clone()
+  loop {
+    let path = std.path.join(current, name)
+    if exists(path) { return .Some(path) }
+    let above = std.path.parent(current) ?? current
+    if above == current { return .None }
+    current = above
+  }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+priv fn write_error(mut w: std.json.Writer, code: i64, message: str) {
+  w.key("error")
+  w.begin_object()
+  w.field_i64("code", code)
+  w.field_str("message", message)
+  w.end_object()
+}
+
+priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx.Options, is_editor: bool) {
+  let source = std.bytes.of_str(content)
+  let problem: Option<runes.diagnostics.Diagnostic> = .None
+  let output = try { runes.tsx.convert(source, options)? } catch {
+    runes.diagnostics.Diagnostic { code, message, start, end, .. } => {
+      problem = .Some(runes.diagnostics.Diagnostic.new(code, message, start, end))
+      runes.tsx.convert_script(source)
+    }
+    runes.draft.Broken { message } => return write_error(mut w, -32603, message)
+  }
+  w.key("result")
+  w.begin_object()
+  w.field_str("text", std.text.from_utf8_lossy(output.code))
+  w.field_str("extension", if output.is_ts { ".ts" } else { ".js" })
+  w.key("mappings")
+  w.begin_array()
+  for m in output.mappings {
+    let kind: u32 = if m.atom { 1 } else { 0 }
+    if is_editor { write_numbers(mut w, [m.at, m.length, m.from, m.original, kind, m.features]) } else { write_numbers(mut w, [m.at, m.length, m.from, m.original, kind]) }
+  }
+  w.end_array()
+  w.key("diagnosticDirectives")
+  w.begin_object()
+  w.key("unusedExpectDirectiveDiagnostics")
+  w.begin_array()
+  w.end_array()
+  w.key("directives")
+  w.begin_array()
+  for part in output.ignored { write_numbers(mut w, [part.from, 0, part.start, part.end, 0]) }
+  w.end_array()
+  w.end_object()
+  w.key("diagnostics")
+  w.begin_array()
+  if problem is .Some(found) {
+    w.begin_object()
+    w.field_str("messageText", found.message)
+    w.field_u64("start", found.start.to_u64())
+    w.field_u64("length", (found.end - found.start).to_u64())
+    w.field_i64("code", -1)
+    w.end_object()
+  }
+  w.end_array()
+  w.end_object()
+}
+
+priv fn write_numbers(mut w: std.json.Writer, numbers: [u32]) {
+  w.begin_array()
+  for number in numbers { w.u64(number.to_u64()) }
+  w.end_array()
+}
+
+/// Whether problems in the component are the project's. Those in `node_modules` are not, except in a
+/// folder of that name in `src`, which Sapper had.
+priv fn is_own(path: str) -> bool { !path.contains("/node_modules/") || path.contains("/src/node_modules/") }

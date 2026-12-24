@@ -1,0 +1,226 @@
+namespace runes.check
+
+@derive(Copy)
+pub enum Setting {
+  Unset
+  Yes
+  No
+  /// It takes running the config to tell.
+  Unclear
+}
+
+/// What the project's Svelte config says, as far as the checker needs it. The file is read and not run:
+/// starting Node.js and all of the plugins takes about a second.
+pub struct SvelteConfig {
+  /// The file with the settings, or "" without one.
+  pub path: str = ""
+  pub accessors: Setting = .Unset
+  pub custom_element: Setting = .Unset
+  pub is_async: Setting = .Unset
+  /// For the components of the project itself, not for those in `node_modules`.
+  pub runes: Setting = .Unset
+  pub namespace_name: str = ""
+  /// The source of `warningFilter`, or "".
+  pub warning_filter: str = ""
+  pub has_preprocess: bool = false
+  /// The files that would change the settings if they changed or came to be.
+  pub watched: Vec<str> = []
+  /// Their content, to tell whether there was a change.
+  pub fingerprint: u64 = 0
+}
+
+priv const VITE_FILES: [str; 6] = ["vite.config.js", "vite.config.mjs", "vite.config.ts", "vite.config.cjs", "vite.config.mts", "vite.config.cts"]
+priv const SVELTE_FILES: [str; 5] = ["svelte.config.js", "svelte.config.cjs", "svelte.config.mjs", "svelte.config.ts", "svelte.config.mts"]
+
+/// Finds the config for a folder: in it, or in the nearest folder above that has one.
+pub fn find_config(folder: str) -> SvelteConfig needs { std.sys.Fs } {
+  let config = SvelteConfig {}
+  let current = folder.clone()
+  loop {
+    let vite = read_first(mut config, current, VITE_FILES)
+    let svelte = read_first(mut config, current, SVELTE_FILES)
+    if vite is .Some(file) && read_vite(mut config, file, svelte) { return config }
+    if svelte is .Some(file) {
+      read_svelte(mut config, file)
+      return config
+    }
+    let above = std.path.parent(current) ?? current
+    if above == current { return config }
+    current = above
+  }
+}
+
+/// Reads one file that was named with `--config`.
+pub fn read_config(path: str) -> SvelteConfig needs { std.sys.Fs } {
+  let config = SvelteConfig {}
+  let name = std.path.file_name(path) ?? path
+  let file = read_first(mut config, std.path.parent(path) ?? ".", [name.clone()])
+  if file is .Some(found) { if name.starts_with("svelte.config.") || !read_vite(mut config, found, .None) { read_svelte(mut config, found) } }
+  config
+}
+
+priv struct ConfigFile {
+  path: str
+  tree: runes.js.Tree
+}
+
+priv fn read_first(mut config: SvelteConfig, folder: str, names: [str]) -> Option<ConfigFile> needs { std.sys.Fs } {
+  let found: Option<ConfigFile> = .None
+  for name in names {
+    let path = std.path.join(folder, name)
+    config.watched.push(path.clone())
+    if found is .Some(_) { continue }
+    let source = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+    for byte in std.bytes.of_str(path) { config.fingerprint = mix(config.fingerprint, byte) }
+    for byte in source { config.fingerprint = mix(config.fingerprint, byte) }
+    let tree = runes.js.parse_bytes(source, runes.js.Options { kind: .Module, typescript: name.ends_with("ts") }).tree
+    found = .Some(ConfigFile { path: move path, tree: move tree })
+  }
+  found
+}
+
+/// FNV-1a.
+@overflow(wrap)
+priv fn mix(hash: u64, byte: u8) -> u64 { ((if hash == 0 { 0xcbf29ce484222325 } else { hash }) ^ byte.to_u64()) * 0x100000001b3 }
+
+/// The options that a Vite config gives to Svelte's plugin or to SvelteKit. Gives `false` if it has none,
+/// in which case `svelte.config` counts.
+priv fn read_vite(mut config: SvelteConfig, file: ConfigFile, base: Option<ConfigFile>) -> bool {
+  let plugins: Vec<str> = []
+  for id in file.tree.list(root_list(file.tree)) {
+    let node = file.tree.node(id)
+    if node.kind != .Import || !(text_of(file.tree, node.b) is "@sveltejs/kit/vite" | "@sveltejs/vite-plugin-svelte") { continue }
+    for part in file.tree.list(node.a) {
+      let import = file.tree.node(part)
+      if import.kind == .ImportSpecifier && text_of(file.tree, import.a) is "sveltekit" | "svelte" { plugins.push(text_of(file.tree, import.b)) }
+    }
+  }
+  for i in 0..file.tree.nodes.len() {
+    let call = file.tree.nodes[i]
+    if call.kind != .Call || !plugins.contains(text_of(file.tree, call.a)) { continue }
+    let arguments = file.tree.list(call.b)
+    if arguments.is_empty() { continue }
+    // The options in the call are added to those of the file.
+    if base is .Some(other) && !(member(file.tree, arguments[0], "configFile") is .Found(value) && is_false(file.tree, value)) { read_svelte(mut config, other) }
+    config.path = file.path.clone()
+    read_settings(mut config, file.tree, arguments[0])
+    return true
+  }
+  false
+}
+
+priv fn read_svelte(mut config: SvelteConfig, file: ConfigFile) {
+  config.path = file.path.clone()
+  for id in file.tree.list(root_list(file.tree)) {
+    let node = file.tree.node(id)
+    if node.kind == .ExportDefault { read_settings(mut config, file.tree, node.a) }
+    // `module.exports = …`
+    if node.kind == .ExpressionStatement && file.tree.node(node.a).kind == .Assign && slice_of(file.tree, file.tree.node(node.a).a) == "module.exports" {
+      read_settings(mut config, file.tree, file.tree.node(node.a).b)
+    }
+  }
+}
+
+priv fn read_settings(mut config: SvelteConfig, tree: runes.js.Tree, object: u32) {
+  if !(member(tree, object, "preprocess") is .Missing) { config.has_preprocess = true }
+  let options = match member(tree, object, "compilerOptions") {
+    .Found(value) => value
+    .Missing => return
+    .Unclear => {
+      config.accessors = .Unclear
+      config.custom_element = .Unclear
+      return
+    }
+  }
+  read_setting(mut config.accessors, tree, member(tree, options, "accessors"))
+  read_setting(mut config.custom_element, tree, member(tree, options, "customElement"))
+  read_setting(mut config.runes, tree, member(tree, options, "runes"))
+  if member(tree, options, "namespace") is .Found(value) && tree.node(value).kind == .String { config.namespace_name = text_of(tree, value) }
+  if member(tree, options, "experimental") is .Found(value) { read_setting(mut config.is_async, tree, member(tree, value, "async")) }
+  if member(tree, options, "warningFilter") is .Found(value) { config.warning_filter = slice_of(tree, value) }
+}
+
+priv enum Member { Found(u32), Missing, Unclear }
+
+priv fn read_setting(mut setting: Setting, tree: runes.js.Tree, found: Member) {
+  match found {
+    .Found(value) => setting = setting_of(tree, value)
+    .Missing => {}
+    .Unclear => setting = .Unclear
+  }
+}
+
+/// `true`, `false`, or a function such as the one in new SvelteKit projects:
+/// `({ filename }) => filename.split(/[/\\]/).includes('node_modules') ? undefined : true`.
+priv fn setting_of(tree: runes.js.Tree, id: u32) -> Setting {
+  let node = tree.node(resolve(tree, id))
+  match node.kind {
+    .Boolean => if node.has(runes.js.FLAG_TRUE) { .Yes } else { .No }
+    .Identifier => if text_of(tree, resolve(tree, id)) == "undefined" { .Unset } else { .Unclear }
+    .Unary => if node.op == .Void { .Unset } else { .Unclear }
+    .Arrow => {
+      if tree.node(node.c).kind != .Block { return setting_of(tree, node.c) }
+      let body = tree.list(tree.node(node.c).a)
+      if body.len == 1 && tree.node(body[0]).kind == .Return { setting_of(tree, tree.node(body[0]).a) } else { .Unclear }
+    }
+    .Conditional => {
+      let condition = slice_of(tree, node.a)
+      if !condition.contains("node_modules") || condition.contains("&&") || condition.contains("||") { return .Unclear }
+      setting_of(tree, if condition.starts_with("!") { node.b } else { node.c })
+    }
+    _ => .Unclear
+  }
+}
+
+priv fn is_false(tree: runes.js.Tree, id: u32) -> bool { tree.node(id).kind == .Boolean && !tree.node(id).has(runes.js.FLAG_TRUE) }
+
+/// Follows a name to the value that it has at the top of the file.
+priv fn resolve(tree: runes.js.Tree, start: u32) -> u32 {
+  let id = start
+  for _ in 0..8 {
+    if tree.node(id).kind != .Identifier { return id }
+    let name = text_of(tree, id)
+    let value = runes.js.NONE
+    for statement in tree.list(root_list(tree)) {
+      if tree.node(statement).kind != .VariableDeclaration { continue }
+      for part in tree.list(tree.node(statement).a) { if text_of(tree, tree.node(part).a) == name { value = tree.node(part).b } }
+    }
+    if value == runes.js.NONE { return id }
+    id = value
+  }
+  id
+}
+
+/// The value of a key in an object. The last one counts.
+priv fn member(tree: runes.js.Tree, object: u32, key: str) -> Member {
+  let node = tree.node(resolve(tree, object))
+  // `defineConfig({ … })` and the like give their argument.
+  if node.kind == .Call && tree.list(node.b).len == 1 { return member(tree, tree.list(node.b)[0], key) }
+  if node.kind != .Object { return .Unclear }
+  let result: Member = .Missing
+  for part in tree.list(node.a) {
+    let entry = tree.node(part)
+    if entry.kind == .Spread {
+      match member(tree, entry.a, key) {
+        .Found(value) => result = .Found(value)
+        .Missing => {}
+        .Unclear => if result is .Missing { result = .Unclear }
+      }
+    } else if entry.has(runes.js.FLAG_COMPUTED) {
+      result = .Unclear
+    } else if text_of(tree, entry.a) == key {
+      result = .Found(resolve(tree, entry.b))
+    }
+  }
+  result
+}
+
+priv fn root_list(tree: runes.js.Tree) -> u32 { if tree.root == runes.js.NONE { 0 } else { tree.node(tree.root).a } }
+
+/// The name or the string that a node is, or "".
+priv fn text_of(tree: runes.js.Tree, id: u32) -> str {
+  let node = tree.node(id)
+  if node.kind is .Identifier | .String { std.text.from_utf8_lossy(tree.text(node.a)) } else { "" }
+}
+
+priv fn slice_of(tree: runes.js.Tree, id: u32) -> str { std.text.from_utf8_lossy(tree.slice(tree.node(id).span)) }

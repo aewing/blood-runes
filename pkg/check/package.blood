@@ -1,0 +1,15 @@
+/// Type checking for Svelte projects: what `svelte-check` does. TypeScript 7 checks the types, and asks
+/// `serve` to turn each component into TypeScript. The compiler and `runes.css` find the rest.
+Package {
+    name: "runes.check"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
+    deps: [
+        Dep { name: "runes.js" }
+        Dep { name: "runes.tsx" }
+        Dep { name: "runes.draft" }
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.compiler" }
+        Dep { name: "runes.sourcemap" }
+    ]
+}

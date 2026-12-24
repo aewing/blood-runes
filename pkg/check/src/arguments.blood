@@ -1,0 +1,28 @@
+namespace runes.check
+
+/// Checks a project: the types in components and scripts, and what the compiler has to say. It takes the
+/// options of `svelte-check` and gives the same output.
+@derive(cli.Command)
+@cli.Command(name: "runes check")
+pub struct Arguments {
+  @cli.Command(value_name: "DIR", help: "The folder of the project", default: ".")
+  workspace: str,
+  @cli.Command(value_name: "FILE", help: "The tsconfig or jsconfig. Without this it is the nearest one")
+  tsconfig: Option<str>,
+  @cli.Command(value_name: "FILE", help: "The Svelte or Vite config, if it isn't in its usual place")
+  config: Option<str>,
+  @cli.Command(value_name: "FORMAT", help: "How to show problems: human-verbose, human, machine or machine-verbose")
+  output: Option<str>,
+  @cli.Command(value_name: "LEVEL", help: "`error` leaves warnings out", default: "warning")
+  threshold: str,
+  @cli.Command(help: "Fail if there are warnings")
+  fail_on_warnings: bool,
+  @cli.Command(value_name: "LIST", help: "Compiler warnings to leave out or to treat as errors, like `css_unused_selector:ignore,a11y_autofocus:error`")
+  compiler_warnings: Option<str>,
+  @cli.Command(value_name: "LIST", help: "What to check, out of js, svelte and css", default: "js,svelte,css")
+  diagnostic_sources: str,
+  @cli.Command(help: "Has no effect. The types are always checked with TypeScript 7")
+  tsgo: bool,
+  @cli.Command(help: "Show where the time goes")
+  timings: bool,
+}
