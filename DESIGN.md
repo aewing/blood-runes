@@ -14,7 +14,7 @@ Status: the compiler works, and passes Svelte's own tests through the npm wrappe
 
 | Finding | Effect on the design |
 |---|---|
-| Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.19, with a Linux arm64 build. | We can start now. |
+| Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.22, with a Linux arm64 build. | We can start now. |
 | Blood is pre-alpha and promises no compatibility before 1.0. | Pin the compiler version and upgrade on purpose. |
 | Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and numbers instead. |
 | Blood has one owner per value and no hidden reference counting. | Trees are flat arrays with `u32` ids, never linked objects. |
@@ -168,7 +168,7 @@ A release has the npm package, and the `runes` command for Linux x64, Linux arm6
 | Not done | Why |
 |---|---|
 | A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
-| Windows | Blood 0.0.19 has no compiler for it to download |
+| Windows | Blood has a compiler for it since 0.0.21, marked experimental. We have not tried it yet |
 | `npx` | It takes a package per platform and one for the command, each published by hand the first time and then released together with the others. Putting them into `blood-runes` would add 3 MB for everybody who only uses the Vite plugin. People with npm have the compiler already, so the command is for those without Node. |
 
 ### Using it

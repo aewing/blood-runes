@@ -6,14 +6,14 @@
 # Svelte, it gets the right one. VERSION is for trying one that we don't port yet.
 set -eu
 
-BLOOD=0.0.19
+BLOOD=0.0.22
 dir=${1:-"$HOME/.cache/blood-runes/svelte"}
 SVELTE=svelte@${2:-$(node -p 'require(process.argv[1]).peerDependencies.svelte' "$(cd "$(dirname "$0")/.." && pwd)/npm/package.json")}
 
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) host=linux-x86_64 sum=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
-  Linux-aarch64) host=linux-arm64 sum=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 ;;
-  Darwin-arm64) host=macos-arm64 sum=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
+  Linux-x86_64) host=linux-x86_64 sum=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b ;;
+  Linux-aarch64) host=linux-arm64 sum=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 ;;
+  Darwin-arm64) host=macos-arm64 sum=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
   *) echo "Blood has no build for this machine" >&2; exit 1 ;;
 esac
 

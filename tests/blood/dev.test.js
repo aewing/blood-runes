@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import * as compiler from 'blood-runes';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { BLOOD_VERSION } from '../../npm/src/programs.js';
 
 const root = import.meta.dirname;
 let browser;
@@ -79,7 +80,7 @@ test('no toolchain', async () => {
 		await develop({ 'App.svelte': counter }, async ({ page, url }) => {
 			await page.goto(url);
 			await page.locator('vite-error-overlay').waitFor();
-			assert.match(await overlay(page), /need Blood 0\.0\.19, and there is no `blood` on the PATH or in ~\/\.blood/);
+			assert.match(await overlay(page), new RegExp(`need Blood ${BLOOD_VERSION.replaceAll('.', '\\.')}, and there is no \`blood\` on the PATH or in ~/\\.blood`));
 		});
 	} finally {
 		Object.assign(process.env, { PATH, HOME, ...(BLOOD_CC && { BLOOD_CC }) });

@@ -4,7 +4,7 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 ## Setup
 
-`tools/setup.sh DIR` installs Blood 0.0.19 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
+`tools/setup.sh DIR` installs Blood 0.0.22 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
