@@ -1,0 +1,499 @@
+namespace runes.tsx
+
+// How the output maps back to the component, in the form that TypeScript 7 takes from content mappers.
+//
+// Text that was only moved maps to itself. Code that was made up says where its errors belong: such
+// code is put between two comments with a number, which travel along when the text moves, and which
+// are taken out at the very end.
+
+/// Which features of an editor may use a part of the output. These are TypeScript's own bits.
+pub const FEATURE_HOVER: u32 = 1
+pub const FEATURE_COMPLETION: u32 = 4
+pub const FEATURE_DEFINITION: u32 = 8
+pub const FEATURE_IMPLEMENTATION: u32 = 32
+pub const FEATURE_REFERENCES: u32 = 64
+pub const FEATURE_HIGHLIGHTS: u32 = 128
+pub const FEATURE_RENAME: u32 = 256
+pub const FEATURE_CALLS: u32 = 512
+pub const FEATURE_ACTIONS: u32 = 1024
+pub const FEATURE_FORMATTING: u32 = 2048
+pub const FEATURE_TOKENS: u32 = 8192
+pub const FEATURE_SELECTION: u32 = 32768
+pub const FEATURE_SYMBOLS: u32 = 262144
+pub const FEATURE_ALL: u32 = 1048575
+
+/// No features were asked for, which means all of them.
+priv const UNSET: u32 = 0xffff_ffff
+
+pub const IGNORE_START: str = "/*Ωignore_startΩ*/"
+pub const IGNORE_END: str = "/*Ωignore_endΩ*/"
+pub const IGNORE_POSITION: str = "/*Ωignore_positionΩ*/"
+
+/// Marks code whose errors mean nothing to the author of the component.
+priv fn ignored(text: str) -> str { "$IGNORE_START$text$IGNORE_END" }
+
+/// A part of the output and what it stands for. All numbers are bytes.
+@derive(Copy, Eq, Show)
+pub struct Mapping {
+  pub at: u32
+  pub length: u32
+  pub from: u32
+  pub original: u32
+  /// The text differs, so that a position inside of it has no counterpart.
+  pub atom: bool
+  pub features: u32 = UNSET
+}
+
+/// A part of the output where errors are left out, and the place in the component nearest to it.
+@derive(Copy, Eq, Show)
+pub struct Ignored {
+  pub from: u32
+  pub start: u32
+  pub end: u32
+}
+
+@derive(Copy)
+enum Note {
+  Segment { from: u32, original: u32, atom: bool, features: u32 }
+  Keep
+  Ignore
+}
+
+@derive(Copy)
+struct Wish {
+  end: i64
+  features: u32
+}
+
+@derive(Copy)
+struct Range {
+  start: u32
+  end: u32
+}
+
+pub struct Spans {
+  priv wishes: Map<i64, Wish>
+  /// For each byte of the component, whether it maps to nothing.
+  priv skipped: Vec<u8>
+  priv notes: Vec<Note> = []
+  priv marker: str
+}
+
+pub fn Spans.new(source: [u8]) -> Spans {
+  let skipped: Vec<u8> = []
+  skipped.resize_u8(source.len() + 1, 0)
+  // The component can't contain a marker of ours.
+  let marker = "/*Ω#"
+  while std.bytes.rfind(source, std.bytes.of_str(marker)) is .Some(_) { marker = "/*Ω${marker[2..marker.len()]}" }
+  Spans { wishes: Map.new(), skipped, marker }
+}
+
+/// Says that a name or value from the component belongs together.
+fn Spans.add(mut s: Spans, start: i64, end: i64) { s.wishes.insert(start, Wish { end, features: UNSET }) }
+
+fn Spans.add_for(mut s: Spans, start: i64, end: i64, features: u32) { s.wishes.insert(start, Wish { end, features }) }
+
+fn Spans.skip(mut s: Spans, position: i64) {
+  if position >= 0 && position < s.skipped.len().to_i64() { s.skipped[position.to_u64()] = 1 }
+}
+
+fn Spans.mark(mut s: Spans, text: str, note: Note) -> str {
+  let id = s.notes.len()
+  s.notes.push(note)
+  "${s.marker}${id}Ω*/$text${s.marker}${id}Ω*/"
+}
+
+/// Made-up code whose errors belong to a range of the component.
+fn Spans.made(mut s: Spans, text: str, start: i64, end: i64, features: u32) -> str {
+  s.mark(text, .Segment { from: start.to_u32(), original: (end - start).to_u32(), atom: true, features })
+}
+
+/// A copy of a range of the component.
+fn Spans.copied(mut s: Spans, text: str, start: i64, features: u32) -> str {
+  s.mark(text, .Segment { from: start.to_u32(), original: text.len().to_u32(), atom: false, features })
+}
+
+/// Code in an ignored part whose errors count after all.
+fn Spans.kept(mut s: Spans, text: str) -> str { s.mark(text, .Keep) }
+
+/// Leaves out the errors that start in a range of the component, wherever that ends up.
+fn Spans.ignore(mut s: Spans, mut d: runes.draft.Draft, start: i64, end: i64) fails { runes.draft.Broken } {
+  let id = s.notes.len()
+  s.notes.push(.Ignore)
+  let marker = "${s.marker}${id}Ω*/"
+  d.prepend_right(start, marker)?
+  d.append_left(end, marker)?
+}
+
+/// The length of the character that starts at a position.
+priv fn width_at(text: [u8], at: u64) -> u64 {
+  if at >= text.len() { return 1 }
+  let byte = text[at]
+  let width: u64 = if byte < 0xc0 { 1 } else if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 }
+  std.num.min(width, text.len() - at)
+}
+
+/// Text from the component that nothing changed, or the start of a line in text that replaced some.
+@derive(Copy)
+struct Run {
+  at: u32
+  from: u32
+  /// 0 for text that replaced some.
+  length: u32
+}
+
+priv fn runs_of(d: runes.draft.Draft) -> Vec<Run> {
+  let runs: Vec<Run> = []
+  let at = d.before.len().to_u32()
+  let id = d.first
+  while id != runes.draft.NONE {
+    let i = id.to_u64()
+    let from = d.chunks[i].start.to_u32()
+    at += d.chunks[i].before.len().to_u32()
+    if d.chunks[i].edited {
+      let content = std.bytes.of_str(d.chunks[i].content)
+      if !content.is_empty() {
+        runs.push(Run { at, from, length: 0 })
+        for j in 0..content.len() - 1 {
+          if content[j] == '\n' { runs.push(Run { at: at + j.to_u32() + 1, from, length: 0 }) }
+        }
+      }
+      at += content.len().to_u32()
+    } else {
+      let length = (d.chunks[i].end - d.chunks[i].start).to_u32()
+      if length > 0 { runs.push(Run { at, from, length }) }
+      at += length
+    }
+    at += d.chunks[i].after.len().to_u32()
+    id = d.chunks[i].next
+  }
+  runs
+}
+
+/// Whether the characters at two places are the same.
+priv fn same_at(a: [u8], i: u64, b: [u8], j: u64) -> bool {
+  let width = width_at(a, i)
+  i < a.len() && width == width_at(b, j) && j + width <= b.len() && a[i..i + width].eq(b[j..j + width])
+}
+
+/// The map that follows from where the text of the component went.
+priv fn derive_mappings(s: Spans, d: runes.draft.Draft, output: [u8]) -> Vec<Mapping> {
+  let source = d.source.view_of()
+  let runs = runs_of(d)
+  let out: Vec<Mapping> = []
+  // Whether the last mapping can grow, and where the text that it covers ends on both sides.
+  let is_open = false
+  let at_end: u32 = 0
+  let from_end: u32 = 0
+  // How much of a run is done already.
+  let done: u32 = 0
+  for i in 0..runs.len() {
+    let run = runs[i]
+    if run.length > 0 {
+      while done < run.length {
+        let at = run.at + done
+        let from = run.from + done
+        if s.skipped[from.to_u64()] != 0 {
+          is_open = false
+          done += width_at(source, from.to_u64()).to_u32()
+          continue
+        }
+        let stop = std.bytes.find_byte(s.skipped, from.to_u64(), (run.from + run.length).to_u64(), 1).to_u32()
+        let length = stop - from
+        if is_open && at == at_end && from == from_end && !out[out.len() - 1].atom {
+          let last = out.len() - 1
+          out[last].length += length
+          out[last].original += length
+        } else {
+          let features = if s.wishes.lookup(from.to_i64()) is .Some(wish) { wish.features } else { UNSET }
+          out.push(Mapping { at, length, from, original: length, atom: false, features })
+        }
+        is_open = true
+        at_end = at + length
+        from_end = from + length
+        done += length
+      }
+      done = 0
+      continue
+    }
+    let Run { at, from, .. } = run
+    if s.skipped[from.to_u64()] != 0 {
+      is_open = false
+      continue
+    }
+    let wide = width_at(output, at.to_u64()).to_u32()
+    let original = width_at(source, from.to_u64()).to_u32()
+    let is_same = same_at(source, from.to_u64(), output, at.to_u64())
+    let wish = s.wishes.lookup(from.to_i64())
+    if wish is .Some(asked) && !is_same {
+      // Something was put in front of the first character, as in `"on:click`. That is an atom, and the
+      // rest is as it was.
+      if i + 1 < runs.len() {
+        let next = runs[i + 1]
+        let before = next.at - std.num.min(original, next.at)
+        if next.from == from + original && before >= at && same_at(source, from.to_u64(), output, before.to_u64()) && same_at(source, next.from.to_u64(), output, next.at.to_u64()) {
+          if before > at { out.push(Mapping { at, length: before - at, from, original: 0, atom: true }) }
+          let second = width_at(source, next.from.to_u64()).to_u32()
+          out.push(Mapping { at: before, length: original + second, from, original: original + second, atom: false, features: asked.features })
+          is_open = true
+          at_end = next.at + second
+          from_end = next.from + second
+          done = if next.length > 0 { second } else { 0 }
+          // A run that replaced something is over with its first character.
+          if next.length == 0 { runs[i + 1].from = 0xffff_ffff }
+          continue
+        }
+      }
+      if asked.end == (from + original).to_i64() && output[at.to_u64()] == '"' && same_at(source, from.to_u64(), output, at.to_u64() + 1) {
+        out.push(Mapping { at, length: 1, from, original: 0, atom: true })
+        out.push(Mapping { at: at + 1, length: original, from, original, atom: false, features: asked.features })
+        is_open = true
+        at_end = at + 1 + original
+        from_end = from + original
+        continue
+      }
+    }
+    if is_open && is_same && at == at_end && from == from_end && !out[out.len() - 1].atom {
+      let last = out.len() - 1
+      out[last].length += original
+      out[last].original += original
+    } else {
+      let features = if wish is .Some(asked) { asked.features } else { UNSET }
+      out.push(Mapping { at, length: wide, from, original, atom: !is_same, features })
+    }
+    is_open = true
+    at_end = at + wide
+    from_end = from + original
+  }
+  out
+}
+
+struct Markers {
+  /// Where the markers are.
+  removed: Vec<Range> = []
+  /// How many bytes the markers have, up to and with each of them.
+  total: Vec<u32> = []
+  segments: Vec<Mapping> = []
+  keep: Vec<Range> = []
+  ignore: Vec<Range> = []
+}
+
+priv fn read_markers(s: Spans, output: [u8]) -> Markers {
+  let found = Markers {}
+  if s.notes.is_empty() { return found }
+  let marker = std.bytes.of_str(s.marker)
+  let open: Vec<u32> = []
+  for _ in s.notes { open.push(UNSET) }
+  let total: u32 = 0
+  let at = std.bytes.find(output, 0, output.len(), marker)
+  while at < output.len() {
+    let end = at + marker.len()
+    let id: u64 = 0
+    while end < output.len() && std.text.is_ascii_digit(output[end]) {
+      id = id * 10 + (output[end] - '0').to_u64()
+      end += 1
+    }
+    // The `Ω*/`
+    end += 4
+    found.removed.push(Range { start: at.to_u32(), end: end.to_u32() })
+    total += (end - at).to_u32()
+    found.total.push(total)
+    if open[id] == UNSET { open[id] = end.to_u32() } else {
+      let start = open[id]
+      open[id] = UNSET
+      let range = Range { start, end: at.to_u32() }
+      if range.start < range.end {
+        match s.notes[id] {
+          .Segment { from, original, atom, features } => found.segments.push(Mapping { at: start, length: range.end - start, from, original, atom, features })
+          .Keep => found.keep.push(range)
+          .Ignore => found.ignore.push(range)
+        }
+      }
+    }
+    at = std.bytes.find(output, end, output.len(), marker)
+  }
+  found
+}
+
+/// Where a position is once the markers are gone.
+fn Markers.shift(m: Markers, position: u32) -> u32 {
+  let low: u64 = 0
+  let high = m.removed.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if m.removed[middle].start < position { low = middle + 1 } else { high = middle }
+  }
+  if low == 0 { return position }
+  let range = m.removed[low - 1]
+  if position >= range.end { position - m.total[low - 1] } else { range.start - (if low > 1 { m.total[low - 2] } else { 0 }) }
+}
+
+fn Markers.shift_range(m: Markers, range: Range) -> Range { Range { start: m.shift(range.start), end: m.shift(range.end) } }
+
+priv fn slice_mapping(mapping: Mapping, from: u32, to: u32) -> Mapping {
+  if mapping.atom { return Mapping { at: from, length: to - from, ..mapping } }
+  Mapping { at: from, length: to - from, from: mapping.from + from - mapping.at, original: to - from, ..mapping }
+}
+
+/// Adds what is left of a mapping without a part of the output.
+priv fn cut_mapping(mapping: Mapping, start: u32, end: u32, mut out: Vec<Mapping>) {
+  let last = mapping.at + mapping.length
+  if end <= mapping.at || start >= last {
+    out.push(mapping)
+    return
+  }
+  if mapping.at < start { out.push(slice_mapping(mapping, mapping.at, start)) }
+  if end < last { out.push(slice_mapping(mapping, end, last)) }
+}
+
+/// Lays the mappings of made-up code over the others. Where they are nested, the inner one counts.
+priv fn overlay(derived: Vec<Mapping>, mut explicit: Vec<Mapping>) -> Vec<Mapping> {
+  explicit.sort_by { (a: Mapping, b: Mapping) -> Ordering => if a.at == b.at { b.length.cmp(a.length) } else { a.at.cmp(b.at) } }
+  let top: Vec<Mapping> = []
+  for segment in explicit {
+    let end = segment.at + segment.length
+    // Only the ones that reach into this one change, and those are at the end of the list.
+    let first = top.len()
+    while first > 0 && top[first - 1].at + top[first - 1].length > segment.at { first -= 1 }
+    let rest = top.slice(first, top.len())
+    while top.len() > first { let _ = top.try_pop() }
+    let after: Vec<Mapping> = []
+    for existing in rest {
+      let pieces: Vec<Mapping> = []
+      cut_mapping(existing, segment.at, end, mut pieces)
+      for piece in pieces { if piece.at < segment.at { top.push(piece) } else { after.push(piece) } }
+    }
+    top.push(segment)
+    for piece in after { top.push(piece) }
+  }
+  let out: Vec<Mapping> = []
+  let next: u64 = 0
+  for mapping in derived {
+    let end = mapping.at + mapping.length
+    let rest = mapping
+    let is_over = false
+    while next < top.len() && top[next].at < end {
+      let segment = top[next]
+      let segment_end = segment.at + segment.length
+      if segment_end <= rest.at {
+        out.push(segment)
+        next += 1
+        continue
+      }
+      if rest.at < segment.at { out.push(slice_mapping(rest, rest.at, segment.at)) }
+      if segment_end >= end {
+        // It can cover the next one too.
+        is_over = true
+        break
+      }
+      out.push(segment)
+      next += 1
+      rest = slice_mapping(rest, segment_end, end)
+    }
+    if !is_over { out.push(rest) }
+  }
+  while next < top.len() {
+    out.push(top[next])
+    next += 1
+  }
+  out
+}
+
+/// The parts between the comments that say so, without those where errors count after all.
+priv fn ignored_ranges(output: [u8], mut keep: Vec<Range>, move ranges: Vec<Range>) -> Vec<Range> {
+  keep.sort_by { (a: Range, b: Range) -> Ordering => a.start.cmp(b.start) }
+  let first = std.bytes.of_str(IGNORE_START)
+  let last = std.bytes.of_str(IGNORE_END)
+  let depth: u64 = 0
+  let opened: u64 = 0
+  let start = std.bytes.find(output, 0, output.len(), first)
+  let end = std.bytes.find(output, 0, output.len(), last)
+  while end < output.len() {
+    if start < end {
+      if depth == 0 { opened = start }
+      depth += 1
+      start = std.bytes.find(output, start + first.len(), output.len(), first)
+      continue
+    }
+    let after = end + last.len()
+    if depth > 0 {
+      depth -= 1
+      if depth == 0 {
+        let current = opened.to_u32()
+        for hole in keep {
+          if hole.end <= current || hole.start >= after.to_u32() { continue }
+          if hole.start > current { ranges.push(Range { start: current, end: hole.start }) }
+          current = std.num.max(current, hole.end)
+        }
+        if current < after.to_u32() { ranges.push(Range { start: current, end: after.to_u32() }) }
+      }
+    }
+    end = std.bytes.find(output, after, output.len(), last)
+  }
+  ranges.sort_by { (a: Range, b: Range) -> Ordering => a.start.cmp(b.start) }
+  let merged: Vec<Range> = []
+  for range in ranges {
+    let count = merged.len()
+    if count > 0 && merged[count - 1].end >= range.start { merged[count - 1].end = std.num.max(merged[count - 1].end, range.end) } else { merged.push(range) }
+  }
+  merged
+}
+
+struct Mapped {
+  code: Vec<u8>
+  mappings: Vec<Mapping>
+  ignored: Vec<Ignored>
+}
+
+/// The output without the markers, and its map.
+fn Spans.finish(s: Spans, d: runes.draft.Draft) -> Mapped {
+  let output = std.bytes.of_str(d.text())
+  let markers = read_markers(s, output)
+  let code: Vec<u8> = Vec.with_capacity(output.len())
+  let last: u64 = 0
+  for range in markers.removed {
+    code.push_bytes(output[last..range.start.to_u64()])
+    last = range.end.to_u64()
+  }
+  code.push_bytes(output[last..])
+  let mappings: Vec<Mapping> = []
+  let previous: u32 = 0
+  for mapping in overlay(derive_mappings(s, d, output), mut markers.segments) {
+    let at = markers.shift(mapping.at)
+    let length = markers.shift(mapping.at + mapping.length) - at
+    // TypeScript must not format the output: its edits would never be right for the component.
+    let features = (if mapping.features == UNSET { FEATURE_ALL } else { mapping.features }) & (FEATURE_ALL - FEATURE_FORMATTING)
+    let result = Mapping { at, length, features, ..mapping }
+    if length == 0 || !is_valid(d.source, code, result, previous) { continue }
+    mappings.push(result)
+    previous = at + length
+  }
+  let keep: Vec<Range> = []
+  for range in markers.keep { keep.push(markers.shift_range(range)) }
+  let ignore: Vec<Range> = []
+  for range in markers.ignore {
+    let shifted = markers.shift_range(range)
+    if shifted.start < shifted.end { ignore.push(shifted) }
+  }
+  let ignored: Vec<Ignored> = []
+  let next: u64 = 0
+  let anchor: u32 = 0
+  for range in ignored_ranges(code, mut keep, move ignore) {
+    while next < mappings.len() && mappings[next].at + mappings[next].length <= range.start {
+      anchor = mappings[next].from + mappings[next].original
+      next += 1
+    }
+    ignored.push(Ignored { from: anchor, start: range.start, end: range.end })
+  }
+  Mapped { code, mappings, ignored }
+}
+
+/// TypeScript turns down the whole file for one mapping that is wrong.
+priv fn is_valid(source: [u8], code: [u8], mapping: Mapping, previous: u32) -> bool {
+  let at = mapping.at.to_u64()
+  let from = mapping.from.to_u64()
+  let end = at + mapping.length.to_u64()
+  let original_end = from + mapping.original.to_u64()
+  if mapping.at < previous || end > code.len() || original_end > source.len() { return false }
+  mapping.atom || mapping.length == mapping.original && code[at..end].eq(source[from..original_end])
+}

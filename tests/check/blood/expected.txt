@@ -1,0 +1,9 @@
+ERROR "src/Parent.svelte" 7:19 "Type 'string' is not assignable to type 'number'."
+ERROR "src/Parent.svelte" 7:30 "Type 'string' is not assignable to type 'number | bigint | undefined'."
+ERROR "src/Parent.svelte" 7:64 "Property 'y' does not exist on type 'Point'."
+ERROR "src/Parent.svelte" 8:81 "'point.label' is possibly 'null' or 'undefined'."
+ERROR "src/Parent.svelte" 8:104 "Property 'foo' does not exist on type 'number'."
+ERROR "src/Parent.svelte" 8:20 "Cannot use 'bind:' with this property. It is declared as non-bindable inside the component.\nTo mark a property as bindable: 'let { size = $bindable() } = $props()'"
+ERROR "src/Parent.svelte" 9:2 "Property 'points' is missing in type '{ onpick: () => void; }' but required in type '{ points: Point[]; size?: number | bigint | undefined; value?: number | undefined; onpick: (value0: Point, value1: boolean) => void; row?: Snippet<[Point, number]> | undefined; }'."
+ERROR "src/Parent.svelte" 10:10 "Type 'number' is not assignable to type 'never'."
+COMPLETED 119 FILES 8 ERRORS 0 WARNINGS 1 FILES_WITH_PROBLEMS

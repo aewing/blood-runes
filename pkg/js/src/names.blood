@@ -133,7 +133,7 @@ priv fn declare_name(mut p: Parser, atom: u32, binding: Binding, start: u32) fai
     .Ambient => bind(mut p, scope.id, atom, BOUND_AMBIENT)
     .Interface => bind(mut p, scope.id, atom, BOUND_TYPE)
     .Type => {
-      if bits & BOUND_TYPE != 0 {
+      if bits & BOUND_TYPE != 0 && !p.is_checked {
         let name = atom_text(p, atom)
         fail raise(mut p, start, "type '$name' has already been declared.")
       }
@@ -169,7 +169,7 @@ priv fn declare_name(mut p: Parser, atom: u32, binding: Binding, start: u32) fai
       }
     }
   }
-  if redeclared {
+  if redeclared && !p.is_checked {
     let name = atom_text(p, atom)
     fail raise(mut p, start, "Identifier '$name' has already been declared")
   }

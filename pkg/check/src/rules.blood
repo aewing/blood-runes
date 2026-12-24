@@ -1,0 +1,114 @@
+namespace runes.check
+
+// What TypeScript says about a component, put into the terms of the component.
+
+priv const NOWHERE_NOTE: str = "\n(in code generated for this Svelte file, without a corresponding location)"
+
+/// Words that mean "never used", which can't be told if the template couldn't be read.
+priv fn is_unused(code: str) -> bool { code is "6133" | "6138" | "6192" | "6196" | "6198" | "6199" | "6205" }
+
+/// The problems of one component in one project. `lints` are those of the compiler.
+priv fn settle(problems: [TypeProblem], component: Component, lints: [Finding]) -> Vec<Finding> {
+  if component.script_language is "coffee" | "coffeescript" { return [] }
+  let is_broken = std.slice.any(problems, { problem => problem.finding.source == "svelte" })
+  let source = if component.is_ts { "ts" } else { "js" }
+  let text = std.bytes.of_str(component.text)
+  let result: Vec<Finding> = []
+  for problem in problems {
+    let finding = problem.finding.clone()
+    let is_own = finding.source == "svelte"
+    finding.source = source.clone()
+    if is_own {
+      // The compiler reports it as well.
+      if !std.slice.any(lints, { lint => lint.is_error && lint.line == finding.line && lint.column == finding.column && lint.message.starts_with(finding.message) }) { add_finding(mut result, finding) }
+      continue
+    }
+    if is_broken && is_unused(finding.code) { continue }
+    if component.is_pug && finding.code is "6133" | "6192" { continue }
+    if finding.code == "6387" && finding.message.contains("'$$$$_") { continue }
+    if problem.is_virtual || finding.code == "18080" {
+      if finding.code is "6385" | "6387" || is_phantom(finding.message) { continue }
+      let stores = stores_of(problem, text)
+      for place in stores { add_finding(mut result, reword(Finding { source: source.clone(), ..place.clone() })) }
+      if !stores.is_empty() { continue }
+      add_finding(mut result, reword(Finding { line: 0, column: 0, end_line: 0, end_column: 0, is_nowhere: true, message: "${finding.message}$NOWHERE_NOTE", ..finding }))
+      continue
+    }
+    let start = offset_at(text, finding.line, finding.column)
+    let end = std.num.max(start, offset_at(text, finding.end_line, finding.end_column))
+    // The label of a `$:` statement.
+    if finding.code == "7028" && text[start..end].eq("$$") { continue }
+    if finding.code == "2322" && text[start..end].starts_with(b"bind:") {
+      let name = std.text.from_utf8_lossy(text[start + 5..end])
+      for i in 0..name.len() {
+        if !is_word(std.bytes.of_str(name)[i]) {
+          name = name[0..i].clone()
+          break
+        }
+      }
+      if finding.message.starts_with("Type '\"$name\"' is not assignable to type ") {
+        finding.message = "Cannot use 'bind:' with this property. It is declared as non-bindable inside the component.\nTo mark a property as bindable: 'let { $name = $$bindable() } = $$props()'"
+      }
+    }
+    add_finding(mut result, reword(finding))
+  }
+  result
+}
+
+/// A component that renders itself makes TypeScript lose its type now and then, depending on which of its
+/// threads gets to it first. Nobody can have written these names.
+priv fn is_phantom(message: str) -> bool {
+  message.ends_with("does not exist on type 'never'.") && (message.starts_with("Property '$$on'") || message.starts_with("Property '$$$$"))
+}
+
+/// Says what the message is about in the words of the component.
+priv fn reword(finding: Finding) -> Finding {
+  let message = finding.message.replace("__SvelteComponent_", "")
+  if finding.code == "2345" && message.contains("ConstructorOfATypedSvelteComponent") {
+    message.push("\n\nPossible causes:\n- You use the instance type of a component where you should use the constructor type\n- Type definitions are missing for this Svelte Component. ")
+  }
+  if finding.code == "1184" { message.push("\nIf this is a declare statement, move it into <script context=\"module\">..</script>") }
+  Finding { message, ..finding.clone() }
+}
+
+/// An error in the call that reads a store belongs to the places where `$store` is used.
+priv fn stores_of(problem: TypeProblem, text: [u8]) -> Vec<Finding> {
+  let result: Vec<Finding> = []
+  if !(problem.finding.code is "2769" | "2345") { return result }
+  let excerpt = std.bytes.of_str(problem.excerpt)
+  let call = b"__sveltets_2_store_get("
+  let first_line = std.bytes.find_byte(excerpt, 0, excerpt.len(), '\n')
+  let at: u64 = 0
+  let names: Vec<str> = []
+  let chosen: Option<str> = .None
+  loop {
+    at = std.bytes.find(excerpt, at, excerpt.len(), call)
+    if at >= excerpt.len() { break }
+    let start = at + call.len()
+    let end = start
+    while end < excerpt.len() && is_word(excerpt[end]) { end += 1 }
+    let name = std.text.from_utf8_lossy(excerpt[start..end])
+    let column = problem.finding.column.to_u64()
+    // Several stores can be in the same line.
+    if at < first_line && at <= column && column <= end { chosen = .Some(name.clone()) }
+    names.push(name)
+    at = end
+  }
+  if names.len() == 1 { chosen = .Some(names[0].clone()) }
+  let store = chosen ?? return result
+  let wanted = std.bytes.of_str("$$$store")
+  at = 0
+  loop {
+    at = std.bytes.find(text, at, text.len, wanted)
+    if at >= text.len { return result }
+    let end = at + wanted.len()
+    if (at == 0 || !is_word(text[at - 1])) && (end == text.len || !is_word(text[end])) {
+      let (line, column) = position_of(text, at)
+      let (end_line, end_column) = position_of(text, end)
+      result.push(Finding { line, column, end_line, end_column, message: "Cannot use '$store' as a store. '$store' needs to be an object with a subscribe method on it.\n\n${problem.finding.message}", ..problem.finding.clone() })
+    }
+    at = end
+  }
+}
+
+priv fn is_word(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte is '_' | '$' }

@@ -2,13 +2,13 @@ namespace runes.migrate
 
 // The walk through the template.
 
-priv fn visit_template_children(mut m: Migration, node: runes.analyze.Ref) fails { Stop } {
+priv fn visit_template_children(mut m: Migration, node: runes.analyze.Ref) fails { Stop, runes.draft.Broken } {
   m.path.push(node)
   for child in children_of(m, node) { visit_template(mut m, child)? }
   m.path.truncate(m.path.len() - 1)
 }
 
-priv fn visit_template(mut m: Migration, here: runes.analyze.Ref) fails { Stop } {
+priv fn visit_template(mut m: Migration, here: runes.analyze.Ref) fails { Stop, runes.draft.Broken } {
   let .Template(id) = here else {
     if here is .Js(expression) && (m.a.js(expression).kind is .Identifier | .MetaProperty) { return migrate_identifier(mut m, expression)? }
     return visit_template_children(mut m, here)?
@@ -42,13 +42,13 @@ pub fn Migration.brace_after(m: Migration, position: i64) -> i64 { find(m.draft.
 
 /// Takes the white space out of `{:then value}` or `{:catch error}`. Svelte looks for it from the
 /// pattern. Without one it takes the last `{` of the component, and the first `}`.
-priv fn trim_branch(mut m: Migration, pattern: u32) fails { Stop } {
+priv fn trim_branch(mut m: Migration, pattern: u32) fails { runes.draft.Broken } {
   let from = if pattern == NONE { m.draft.len() } else { m.a.js(pattern).span.start.to_i64() }
   trim_block(mut m, find_last(m.draft.source, "{", from), m.brace_after(m.end_of(pattern)))?
 }
 
 /// Takes out the white space after a `{` and before its `}`.
-priv fn trim_block(mut m: Migration, start: i64, end: i64) fails { Stop } {
+priv fn trim_block(mut m: Migration, start: i64, end: i64) fails { runes.draft.Broken } {
   let text = m.draft.snip(start, end)?
   let bytes = std.bytes.of_str(text).view_of()
   // like `text.substring(1, text.length - 1)`
@@ -57,7 +57,7 @@ priv fn trim_block(mut m: Migration, start: i64, end: i64) fails { Stop } {
   if trimmed.len() != inner.len() { m.draft.update(start + 1, end - 1, std.text.from_utf8_lossy(trimmed))? }
 }
 
-priv fn visit_element(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+priv fn visit_element(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop, runes.draft.Broken } {
   let here = runes.analyze.Ref.Template(id)
   match element.kind {
     .Regular => {
@@ -90,7 +90,7 @@ priv fn visit_element(mut m: Migration, id: u32, element: runes.template.Element
 }
 
 /// Gives `<div />` an end tag.
-priv fn close_element(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+priv fn close_element(mut m: Migration, id: u32, element: runes.template.Element) fails { runes.draft.Broken } {
   let end = m.a.component.node(id).end.to_i64()
   if byte_at(m.draft.source, end - 2) != '/' { return }
   let name = m.slice(element.name)
@@ -116,7 +116,7 @@ priv fn without_prefix(name: [u8]) -> Vec<u8> {
 }
 
 /// Turns `<svelte:self>` into the component, which then imports itself.
-priv fn migrate_self(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+priv fn migrate_self(mut m: Migration, id: u32, element: runes.template.Element) fails { runes.draft.Broken } {
   let node = m.a.component.node(id)
   let start = node.start.to_i64()
   let end = node.end.to_i64()
@@ -138,7 +138,7 @@ priv fn migrate_self(mut m: Migration, id: u32, element: runes.template.Element)
 }
 
 /// Puts the braces around the text in `<svelte:element this="div">`.
-priv fn migrate_tag(mut m: Migration, element: runes.template.Element) fails { Stop } {
+priv fn migrate_tag(mut m: Migration, element: runes.template.Element) fails { runes.draft.Broken } {
   let span = match element.this {
     .None => return
     .Text(text) => m.a.component.node(text).span()
@@ -162,7 +162,7 @@ priv fn migrate_tag(mut m: Migration, element: runes.template.Element) fails { S
 priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
 
 /// Turns `<svelte:component this={x}>` into `<x>`, with a variable for `x` if it needs one.
-priv fn migrate_dynamic_component(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+priv fn migrate_dynamic_component(mut m: Migration, id: u32, element: runes.template.Element) fails { runes.draft.Broken } {
   let .Expression(this) = element.this else { return }
   let node = m.a.component.node(id)
   let start = node.start.to_i64()
@@ -187,7 +187,7 @@ priv fn migrate_dynamic_component(mut m: Migration, id: u32, element: runes.temp
 
 /// Declares a variable for a component where it is used, or in the script if nothing is around that.
 /// Gives its name.
-priv fn name_component(mut m: Migration, start: i64, name: str, value: str) -> str fails { Stop } {
+priv fn name_component(mut m: Migration, start: i64, name: str, value: str) -> str fails { runes.draft.Broken } {
   for i in 0..m.path.len() {
     let at = m.path.len() - 1 - i
     let .Template(around) = m.path[at] else { continue }

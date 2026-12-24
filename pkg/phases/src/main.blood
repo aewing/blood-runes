@@ -112,11 +112,52 @@ priv fn run(phase: str, list: str, out: str, first: u64) needs { std.sys.Fs, std
         }
         std.sys.write_text("$out/$index", result)?
       }
+      "tsx" | "tsx-loose" | "tsx-isolated" | "tsx-accessors" => std.sys.Fs.write("$out/$index", run_tsx(source, path, phase))?
       "css-parse" | "css-output" | "css-prune" => std.sys.Fs.write("$out/$index", run_css(phase, source)?)?
       _ => std.sys.Stdio.eprintln("phases: unknown phase $phase")
     }
     index += 1
   }
+}
+
+/// A component as TypeScript, with its map in the form that content mappers use.
+priv fn run_tsx(source: [u8], path: str, phase: str) -> Vec<u8> {
+  let name = if std.bytes.rfind_byte(std.bytes.of_str(path), '/') is .Some(at) { path[at + 1..path.len()] } else { path }
+  let options = runes.tsx.Options { filename: name.clone(), loose: phase == "tsx-loose", isolated: phase == "tsx-isolated", accessors: phase == "tsx-accessors" }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let result: Option<runes.tsx.Output> = try { .Some(runes.tsx.convert(source, options)?) } catch {
+    runes.diagnostics.Diagnostic { message, .. } => {
+      w.field_str("error", message)
+      .None
+    }
+    runes.draft.Broken { message } => {
+      w.field_str("error", message)
+      .None
+    }
+  }
+  if result is .Some(output) {
+    w.field_str("code", std.text.from_utf8_lossy(output.code))
+    w.field_bool("ts", output.is_ts)
+    w.key("mappings")
+    w.begin_array()
+    for m in output.mappings {
+      w.begin_array()
+      for number in [m.at, m.length, m.from, m.original, if m.atom { 1 } else { 0 }, m.features] { w.u64(number.to_u64()) }
+      w.end_array()
+    }
+    w.end_array()
+    w.key("ignored")
+    w.begin_array()
+    for part in output.ignored {
+      w.begin_array()
+      for number in [part.from, 0, part.start, part.end, 0] { w.u64(number.to_u64()) }
+      w.end_array()
+    }
+    w.end_array()
+  }
+  w.end_object()
+  w.finish_bytes().into_vec()
 }
 
 /// Runs a CSS phase over a bundle. Each part is a line with the length of the source and the words

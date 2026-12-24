@@ -1,0 +1,164 @@
+namespace runes.tsx
+
+// What the slots of a component pass on, in the words of its script. A slot can use the variables of the
+// blocks around it, which are not there outside of the template, so each has an expression for its type.
+
+/// A variable of the template and the expression that has its type.
+struct Binding {
+  name: str
+  value: str
+}
+
+/// The things that a slot passes on, by name.
+struct SlotDefinition {
+  name: str
+  attributes: Vec<(str, str)>
+}
+
+fn Conversion.variable(c: Conversion, name: str, limit: u64) -> str {
+  let i = limit
+  while i > 0 {
+    i -= 1
+    if c.bindings[i].name == name { return c.bindings[i].value.clone() }
+  }
+  name.clone()
+}
+
+struct Exchange {
+  start: i64
+  end: i64
+  text: str
+}
+
+/// An expression with the variables from before `limit` replaced.
+fn Conversion.resolve(c: Conversion, expression: u32, limit: u64) -> str {
+  let exchanges: Vec<Exchange> = []
+  c.find_exchanges(expression, limit, true, mut exchanges)
+  exchanges.sort_by { (a: Exchange, b: Exchange) -> Ordering => a.start.cmp(b.start) }
+  let at = c.p.start_of(expression)
+  let out = ""
+  for exchange in exchanges {
+    if exchange.start < at { continue }
+    out.push(c.d.original(at, exchange.start))
+    out.push(exchange.text)
+    at = exchange.end
+  }
+  out.push(c.d.original(at, c.p.end_of(expression)))
+  out
+}
+
+fn Conversion.find_exchanges(c: Conversion, id: u32, limit: u64, is_variable: bool, mut out: Vec<Exchange>) {
+  let node = c.p.c.js.node(id)
+  if node.kind == .Identifier && is_variable {
+    out.push(Exchange { start: c.p.start_of(id), end: c.p.end_of(id), text: c.variable(c.p.js_name(id), limit) })
+    return
+  }
+  if node.kind == .Property && node.has(runes.js.FLAG_SHORTHAND) {
+    let end = c.p.end_of(node.a)
+    out.push(Exchange { start: end, end, text: ":${c.variable(c.p.js_name(node.a), limit)}" })
+    return
+  }
+  let children: Vec<u32> = []
+  c.p.c.js.children(id, mut children)
+  for child in children {
+    let is_key = node.kind is .Member | .Index && child == node.b || node.kind == .Property && child == node.a
+    c.find_exchanges(child, limit, !is_key, mut out)
+  }
+}
+
+/// Adds the variables of a pattern, each with an expression made of the value of the whole.
+fn Conversion.bind_pattern(mut c: Conversion, pattern: u32, value: str) {
+  let kind = c.p.c.js.node(pattern).kind
+  if kind == .Identifier {
+    c.bindings.push(Binding { name: c.p.js_name(pattern), value: value.clone() })
+    return
+  }
+  let text = c.d.original(c.p.start_of(pattern), c.p.end_of(pattern))
+  let names: Vec<u32> = []
+  if kind is .Array | .Object {
+    // The value of `let:` is read as an expression.
+    for id in c.p.c.js.list(c.p.c.js.node(pattern).a) {
+      if id == NONE { continue }
+      let part = c.p.c.js.node(id)
+      names.append_copy(c.p.c.js.targets(if part.kind == .Property { part.b } else if part.kind == .Spread { part.a } else { id }))
+    }
+  } else if kind is .ArrayPattern | .ObjectPattern { names = c.p.c.js.targets(pattern) }
+  for id in names {
+    let name = c.p.js_name(c.p.c.js.object(id))
+    c.bindings.push(Binding { name: name.clone(), value: "(($text) => $name)($value)" })
+  }
+}
+
+fn Conversion.bind_lets(mut c: Conversion, component: u32, item: u32, slot: str) {
+  let name = c.p.items[component.to_u64()].name.clone()
+  let type_name = if name is "svelte:component" | "svelte:self" { "__sveltets_1_componentType()" } else { name }
+  let attributes = c.p.items[item.to_u64()].attributes.clone()
+  for id in attributes {
+    if c.p.items[id.to_u64()].kind != .Let { continue }
+    let variable = c.p.items[id.to_u64()].name.clone()
+    let value = "__sveltets_2_instanceOf($type_name).$$$$slot_def['$slot'].$variable"
+    let expression = c.p.items[id.to_u64()].expression
+    if expression == NONE { c.bindings.push(Binding { name: variable, value }) } else { c.bind_pattern(expression, value) }
+  }
+}
+
+/// The text of the first part of an attribute, if it has one.
+fn Conversion.attribute_text(c: Conversion, item: u32, name: str) -> Option<str> {
+  for id in c.p.items[item.to_u64()].attributes {
+    if c.p.items[id.to_u64()].name != name { continue }
+    if c.p.items[id.to_u64()].values.is_empty() { return .None }
+    let place = c.place_of(c.p.items[id.to_u64()].values[0])
+    return .Some(c.d.original(place.start, place.end))
+  }
+  .None
+}
+
+/// The variables that `let:` gives to what is in a component.
+fn Conversion.bind_component(mut c: Conversion, item: u32) {
+  if !c.has_slots { return }
+  c.bind_lets(item, item, "default")
+  let children = c.p.items[item.to_u64()].children.clone()
+  for child in children {
+    if c.attribute_text(child, "slot") is .Some(name) { c.bind_lets(item, child, name) }
+  }
+}
+
+priv fn set(mut list: Vec<(str, str)>, name: str, value: str) {
+  for i in 0..list.len() {
+    if list[i].0 == name {
+      list[i].1 = value.clone()
+      return
+    }
+  }
+  list.push((name.clone(), value.clone()))
+}
+
+fn Conversion.define_slot(mut c: Conversion, item: u32) {
+  let limit = c.bindings.len()
+  let attributes: Vec<(str, str)> = []
+  for id in c.p.items[item.to_u64()].attributes {
+    let i = id.to_u64()
+    let name = c.p.items[i].name.clone()
+    if name == "name" { continue }
+    if c.p.items[i].kind == .Spread {
+      let value = c.variable(c.p.js_name(c.p.items[i].expression), limit)
+      set(mut attributes, "__spread__$value", value)
+      continue
+    }
+    let count = c.p.items[i].values.len()
+    if count == 0 { continue }
+    let first = c.p.items[i].values[0].to_u64()
+    let value = if count > 1 { "\"__svelte_ts_string\"" } else if c.p.items[first].kind == .Text {
+      "\"${c.d.original(c.p.items[first].start, c.p.items[first].end)}\""
+    } else if c.p.items[first].kind == .Shorthand { c.variable(c.p.js_name(c.p.items[first].expression), limit) } else { c.resolve(c.p.items[first].expression, limit) }
+    set(mut attributes, name, value)
+  }
+  let name = c.attribute_text(item, "name") ?? "default"
+  for i in 0..c.slots.len() {
+    if c.slots[i].name == name {
+      c.slots[i].attributes = move attributes
+      return
+    }
+  }
+  c.slots.push(SlotDefinition { name, attributes: move attributes })
+}

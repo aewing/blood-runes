@@ -1,0 +1,264 @@
+namespace runes.check
+
+/// What can be done at the same time.
+@derive(Copy)
+priv enum Job {
+  /// Runs TypeScript for a program.
+  Types(u64)
+  /// Compiles some of the components.
+  Lints { from: u64, to: u64 }
+}
+
+priv enum Outcome {
+  Types(Run)
+  Lints(Vec<Component>)
+}
+
+/// How TypeScript did.
+priv struct Run {
+  report: TypeReport
+  /// Why its answers can't be trusted, or "".
+  failure: str = ""
+  milliseconds: u64
+}
+
+/// The settings for running TypeScript.
+priv struct Launch {
+  typescript: str
+  programs: Vec<Program>
+  environment: Vec<str>
+}
+
+priv const COMPONENTS_AT_ONCE: u64 = 8
+
+/// Checks a project. Gives 0 if there are no errors.
+pub fn run(a: Arguments) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+  let name = a.output ?? if std.sys.Env.var("CLAUDECODE") is .Some("1") { "machine" } else { "human-verbose" }
+  let format = read_format(name) ?? return refuse("there is no output format `$name`. There are human-verbose, human, machine and machine-verbose")
+  if !(a.threshold is "warning" | "error") { return refuse("the threshold is `warning` or `error`, and not `${a.threshold}`") }
+  let printer = Printer {
+    format, has_colors: !a.no_color && (a.color || has_colors()), only_errors: a.threshold == "error", now: std.sys.Clock.wall().ns / 1000000,
+    workspace: try { std.path.resolve(a.workspace)? } catch { std.sys.IoError { kind, .. } => return refuse("${a.workspace}: ${kind.message()}") },
+  }
+  try { check(a, mut printer)? } catch {
+    Refusal { message } => {
+      if printer.is_machine() { write_all("${printer.now} FAILURE ${quoted(message)}\n") } else { std.sys.Stdio.eprintln("runes: $message") }
+      1
+    }
+  }
+}
+
+priv fn refuse(message: str) -> u8 needs { std.sys.Stdio } {
+  std.sys.Stdio.eprintln("runes: $message")
+  2
+}
+
+priv fn write_all(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: the output can't be written: ${kind.message()}") } }
+
+priv fn has_colors() -> bool needs { std.sys.Env, std.sys.Stdio } {
+  if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return false }
+  let forced = std.sys.Env.var("FORCE_COLOR") ?? ""
+  if forced != "" { return forced != "0" }
+  // The logs of CI services show colors.
+  (std.sys.Env.var("CI") ?? "") != "" || std.sys.Stdio.is_tty(1) && (std.sys.Env.var("TERM") ?? "") != "dumb"
+}
+
+priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+  let began = std.sys.Clock.now()
+  let sources = a.diagnostic_sources.split(",")
+  let has_types = sources.contains("js")
+  let tsconfig = if a.tsconfig is .Some(path) { std.path.normalize(std.path.join(printer.workspace, path)) } else { find_tsconfig(printer.workspace)? }
+  if !exists(tsconfig) { fail Refusal { message: "There is no $tsconfig." } }
+  let folder = std.path.parent(tsconfig) ?? "/"
+  let config_path = if a.config is .Some(path) { std.path.normalize(std.path.join(printer.workspace, path)) } else { "" }
+  if config_path != "" && !exists(config_path) { fail Refusal { message: "There is no $config_path." } }
+
+  let typescript = find_typescript(folder, a.typescript ?? "")?
+  let programs = find_programs(tsconfig, typescript)?
+  blank_ambient_module(folder)
+  let config = if config_path == "" { find_config(folder) } else { read_config(config_path) }
+  let filter = read_filter(config.warning_filter)
+  if filter.is_unclear { std.sys.Stdio.eprintln("runes: `warningFilter` in ${config.path} does more than compare codes, so it is not used. `--compiler-warnings` can leave warnings out.") }
+  let lints = Lints { config, filter, is_wanted: sources.contains("svelte"), version: find_svelte(folder)? }
+  lints.read_levels(a.compiler_warnings ?? "")
+
+  // Which components belong to the project is only known at the end. Most that are there do, so they are
+  // compiled while TypeScript is at work.
+  let paths: Vec<str> = []
+  list_components(folder, mut paths)
+  let jobs: Vec<Job> = []
+  for i in 0..programs.len() { jobs.push(.Types(i)) }
+  let from: u64 = 0
+  while from < paths.len() {
+    jobs.push(.Lints { from, to: std.num.min(from + COMPONENTS_AT_ONCE, paths.len()) })
+    from += COMPONENTS_AT_ONCE
+  }
+  let launch = Launch { typescript, environment: environment_for(tsconfig, config_path, programs.len()), programs }
+  let started = std.sys.Clock.now()
+  let outcomes = std.tasks.par_map_dynamic(jobs, 1) { job => work_on(job, launch, paths, lints) }
+  let runs: Vec<Run> = []
+  let components = std.Map<str, Component>.new()
+  for outcome in move outcomes {
+    match move outcome {
+      .Types(run) => runs.push(move run)
+      .Lints(list) => for component in move list { components.insert(component.path.clone(), move component) }
+    }
+  }
+  let finished = std.sys.Clock.now()
+
+  for run in runs { if run.failure != "" { fail Refusal { message: run.failure.clone() } } }
+  let files: Vec<str> = []
+  let seen = std.Set<str>.new()
+  let by_file = std.Map<str, Vec<TypeProblem>>.new()
+  for i in 0..runs.len() {
+    for path in runs[i].report.files { if seen.insert(path.clone()) { files.push(path.clone()) } }
+    for problem in runs[i].report.problems {
+      let path = if problem.path == "" || problem.path == launch.programs[i].overlay { launch.programs[i].tsconfig.clone() } else { problem.path.clone() }
+      let list = by_file.lookup(path) ?? []
+      list.push(problem.clone())
+      by_file.insert(path, list)
+    }
+  }
+  // Problems of the project itself belong to its tsconfig, which is not a file of the program.
+  let count = files.len()
+  for run in runs { for problem in run.report.problems { if problem.path != "" && seen.insert(problem.path.clone()) { files.push(problem.path.clone()) } } }
+  for program in launch.programs { if seen.insert(program.tsconfig.clone()) { files.push(program.tsconfig.clone()) } }
+
+  printer.start()
+  let errors: u64 = 0
+  let warnings: u64 = 0
+  let bad_files: u64 = 0
+  let has_components = false
+  for path in files {
+    let is_component = path.ends_with(".svelte")
+    if is_component { has_components = true }
+    if !is_checked(path) || launch.programs.len() > 0 && path == launch.programs[0].overlay { continue }
+    let problems = by_file.lookup(path) ?? []
+    let findings: Vec<Finding> = []
+    let text = ""
+    if is_component {
+      let component = components.lookup(path) ?? lint(path, lints)
+      for item in component.findings { add_finding(mut findings, item) }
+      if has_types { for item in settle(problems, component, component.findings) { add_finding(mut findings, item) } }
+      text = component.text
+    } else if !problems.is_empty() && (has_types || path.ends_with(".json")) {
+      for problem in problems { add_finding(mut findings, with_hint(problem.finding)) }
+      if printer.format == .HumanVerbose { text = read_text(path) ?? "" }
+    }
+    if findings.is_empty() { continue }
+    bad_files += 1
+    for item in findings {
+      if item.is_error { errors += 1 } else { warnings += 1 }
+      printer.finding(path, text, item)
+    }
+  }
+  if !has_components { std.sys.Stdio.eprintln("runes: no component belongs to $tsconfig. If this is the wrong tsconfig, `--tsconfig` takes another one.") }
+  printer.finish(count, errors, warnings, bad_files)
+  write_all(printer.out)
+  if a.timings {
+    for run in runs { std.sys.Stdio.eprintln("TypeScript ${run.milliseconds} ms") }
+    std.sys.Stdio.eprintln("getting ready ${(started - began) / 1000000} ms, checking ${(finished - started) / 1000000} ms, reporting ${(std.sys.Clock.now() - finished) / 1000000} ms")
+  }
+  if errors > 0 || a.fail_on_warnings && warnings > 0 { 1 } else { 0 }
+}
+
+/// Whether problems in a file are the project's own.
+priv fn is_checked(path: str) -> bool {
+  if path.contains("/node_modules/.runes/") || path.ends_with("/node_modules/svelte/svelte-html.d.ts") { return false }
+  if path.ends_with(".svelte") { return is_own(path) }
+  !(path.contains("/node_modules/") && (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")))
+}
+
+priv fn with_hint(finding: Finding) -> Finding {
+  let hint = match finding.code {
+    "6305" => "\nThe declaration files of referenced projects have to be built first. Without `references`, and with packages that export their sources, no build is needed."
+    "6310" => "\nReferenced projects have to allow declaration files, for example with `composite` and `emitDeclarationOnly`, and these have to be built first."
+    _ => return finding.clone()
+  }
+  Finding { message: "${finding.message}$hint", ..finding.clone() }
+}
+
+/// The variables for TypeScript, which hands them on to our mapper.
+priv fn environment_for(tsconfig: str, config: str, programs: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+  let result: Vec<str> = []
+  let has_collector = false
+  for (name, value) in std.sys.Env.vars() {
+    if name.starts_with("RUNES_CHECK_") { continue }
+    if name is "GOGC" | "GOMEMLIMIT" { has_collector = true }
+    result.push("$name=$value")
+  }
+  result.push("RUNES_CHECK_TSCONFIG=$tsconfig")
+  if config != "" { result.push("RUNES_CHECK_CONFIG=$config") }
+  // TypeScript spends up to a third of its time on collecting garbage. It ends in a few seconds, so it can
+  // as well do without, as long as there is memory.
+  let share = free_memory() / 2 / programs
+  if !has_collector && share > 2000000000 {
+    result.push("GOGC=off")
+    result.push("GOMEMLIMIT=$share")
+  }
+  result
+}
+
+/// The bytes that programs can still take, or 0 where the system doesn't say.
+priv fn free_memory() -> u64 needs { std.sys.Fs } {
+  let free: u64 = 0
+  let info = read_text("/proc/meminfo") ?? return 0
+  for line in info.split("\n") { if line.starts_with("MemAvailable:") { free = number_in(line) * 1024 } }
+  // Containers have a limit of their own.
+  let limit = read_text("/sys/fs/cgroup/memory.max") ?? ""
+  let used = read_text("/sys/fs/cgroup/memory.current") ?? ""
+  if number_in(limit) > 0 { free = std.num.min(free, number_in(limit).saturating_sub(number_in(used))) }
+  free
+}
+
+priv fn number_in(text: str) -> u64 {
+  let result: u64 = 0
+  for byte in std.bytes.of_str(text) { if byte >= '0' && byte <= '9' { result = result.saturating_mul(10).saturating_add((byte - '0').to_u64()) } }
+  result
+}
+
+priv fn work_on(job: Job, launch: Launch, paths: [str], lints: Lints) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+  match job {
+    .Types(index) => .Types(run_typescript(launch, launch.programs[index]))
+    .Lints { from, to } => {
+      let list: Vec<Component> = []
+      for path in paths[from..to] { list.push(lint(path, lints)) }
+      .Lints(list)
+    }
+  }
+}
+
+priv fn run_typescript(launch: Launch, program: Program) -> Run needs { std.sys.Process } {
+  let folder = std.path.parent(program.tsconfig) ?? "/"
+  let command = std.sys.command(launch.typescript)
+  // The path for build information is only there so that a project with `incremental` keeps its own.
+  for argument in ["--project", program.overlay.clone(), "--runExternalCode", "--noEmit", "--pretty", "true", "--noErrorTruncation", "--locale", "en", "--listFiles", "--explainFiles", "false", "--tsBuildInfoFile", "${program.overlay}.tsbuildinfo"] {
+    std.sys.arg(mut command, argument)
+  }
+  std.sys.in_dir(mut command, folder)
+  command.env = .Some(launch.environment.clone())
+  let output = try { std.sys.Process.run_status(command)? } catch {
+    std.sys.IoError { kind, .. } => {
+      // It is more than 128 MB.
+      let failure = if kind.message() == "File too large" { "TypeScript found more problems in ${program.tsconfig} than anyone could read. Is it the right tsconfig?" } else { "${launch.typescript} can't be started: ${kind.message()}" }
+      return Run { report: TypeReport {}, failure, milliseconds: 0 }
+    }
+  }
+  let run = Run { report: read_types(std.bytes.of_str(output.stdout), folder), milliseconds: output.elapsed_ms }
+  // 1 and 2 mean that there are problems.
+  let is_done = match output.status {
+    .Code { code } => code == 0 || code <= 2 && !run.report.problems.is_empty()
+    _ => false
+  }
+  if !is_done {
+    run.failure = "TypeScript failed for ${program.tsconfig} (${output.status}):\n${std.text.trim_end(if output.stderr == "" { output.stdout } else { output.stderr })}"
+    return run
+  }
+  for problem in run.report.problems {
+    let code = number_in(problem.finding.code)
+    if problem.finding.source == "" && code >= 18065 && code <= 18124 && code != 18074 && code != 18080 {
+      run.failure = "TypeScript could not read the components: ${problem.finding.message}"
+    }
+  }
+  run
+}

@@ -1,4 +1,4 @@
-namespace runes.migrate
+namespace runes.draft
 
 /// What a draft of `abcdefghij` becomes.
 priv fn edited(edit: (mut Draft) -> () fails E) -> str fails E {
@@ -47,8 +47,7 @@ test "moved ranges take their edits along" {
     d.move_to(2, 6, 4)?
     ""
   } catch {
-    Stop.Broken { message, .. } => message
-    Stop.Refused(text) => text
+    Broken { message } => message
   }) == "Cannot move a selection inside itself"
 }
 
@@ -59,8 +58,7 @@ test "a replaced range can't be split" {
     d.append_left(4, "x")?
     ""
   } catch {
-    Stop.Broken { message, .. } => message
-    Stop.Refused(text) => text
+    Broken { message } => message
   }
   assert message.starts_with("Cannot split a chunk that has already been edited")
 }

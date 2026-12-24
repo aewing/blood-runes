@@ -4,7 +4,7 @@ namespace runes.migrate
 
 priv fn crash(message: str) -> Stop { .Broken { kind: "TypeError", message: message.clone() } }
 
-priv fn migrate_identifier(mut m: Migration, id: u32) fails { Stop } {
+priv fn migrate_identifier(mut m: Migration, id: u32) fails { Stop, runes.draft.Broken } {
   let node = m.a.js(id)
   let start = node.span.start.to_i64()
   let end = node.span.end.to_i64()
@@ -39,7 +39,7 @@ priv fn migrate_identifier(mut m: Migration, id: u32) fails { Stop } {
 }
 
 /// Turns `$$slots.name` into the prop for that slot.
-priv fn migrate_slot_check(mut m: Migration, start: i64, member: runes.js.Node) fails { Stop } {
+priv fn migrate_slot_check(mut m: Migration, start: i64, member: runes.js.Node) fails { Stop, runes.draft.Broken } {
   let property = m.a.js(member.b)
   // Svelte looks for the name of any other expression, which is `undefined`, as it is for the props
   // that are not slots.
@@ -66,7 +66,7 @@ priv fn migrate_slot_check(mut m: Migration, start: i64, member: runes.js.Node) 
 }
 
 /// Takes the types of the props from `interface $$Props` or `type $$Props`.
-priv fn read_props_type(mut m: Migration, declaration: runes.js.Node) fails { Stop } {
+priv fn read_props_type(mut m: Migration, declaration: runes.js.Node) fails { Stop, runes.draft.Broken } {
   m.has_type_or_fallback = true
   let list = m.a.js(declaration.b).a
   let members = if list == NONE { [] } else { m.a.component.js.list(list).to_vec() }

@@ -57,7 +57,7 @@ About 3.6 kB of the Blood version is JavaScript that all Blood components share.
 
 You only need these on the machine that builds your app. The result runs in any current browser.
 
-- **Blood 0.0.19.** Unpack [the release for your system](https://github.com/anomalyco/blood/releases/tag/v0.0.19), and put `blood` on your PATH or at `~/.blood/bin/blood`.
+- **Blood 0.0.22.** Unpack [the release for your system](https://github.com/anomalyco/blood/releases/tag/v0.0.22), and put `blood` on your PATH or at `~/.blood/bin/blood`.
 - **Clang 21 or newer.** If yours has an unusual name, set the environment variable `BLOOD_CC` to it.
 - **`wasm-ld`, at least as new as your Clang.** It is part of LLD. If you have a Rust toolchain, the one inside it is found automatically.
 - **Vite 8**, with or without SvelteKit.
@@ -237,7 +237,7 @@ The compiler reports each of these as an error and shows where it is:
 | `parse`, and writing output with [the `runes` command](command.md) | The command can still check the component for errors |
 | More than 64 variables or 64 `$derived` values | A `struct` that groups them |
 
-Editors don't support Blood components yet. The Svelte extension and `svelte-check` both report the script as broken JavaScript.
+Editors don't support Blood components yet. The Svelte extension and `svelte-check` both report the script as broken JavaScript. [`runes check`](type-checking.md#components-with-blood) knows their props and checks how other components use them.
 
 ## How it works
 

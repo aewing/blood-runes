@@ -1,0 +1,265 @@
+namespace runes.tsx
+
+// Puts the function around the instance script and the template, and the component behind it.
+
+const RENDER: str = "$$$$render"
+
+/// Names that the code behind the function uses.
+const RESERVED: [str; 10] = [
+  "Record", "ReturnType", "InstanceType", "Awaited", "CustomEvent", "HTMLElementEventMap", "WindowEventMap", "HTMLBodyElementEventMap",
+  "SvelteComponent", "SvelteComponentTyped",
+]
+
+priv fn is_identifier(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  if bytes.is_empty() || std.text.is_ascii_digit(bytes[0]) { return false }
+  std.slice.all(bytes, { byte => is_name_byte(byte) || byte == 0x24 })
+}
+
+fn Conversion.slots_text(c: Conversion) -> str {
+  let out: Vec<str> = []
+  for slot in c.slots {
+    let parts: Vec<str> = []
+    for (name, value) in slot.attributes {
+      parts.push(if name.starts_with("__spread__") { "...$value" } else if is_identifier(name) { "$name:$value" } else { "${json_quoted(name)}:$value" })
+    }
+    out.push("'${slot.name}': {${joined(parts, ", ")}}")
+  }
+  "{${joined(out, ", ")}}"
+}
+
+fn Conversion.slot_names(c: Conversion, value: str) -> str {
+  let out: Vec<str> = []
+  for slot in c.slots { out.push("'${slot.name}': $value") }
+  joined(out, ", ")
+}
+
+/// Begins the function where the instance script begins, or at `at` without one.
+fn Conversion.open_function(mut c: Conversion, s: Instance, has_script: bool, at: i64) fails { runes.draft.Broken } {
+  let variables = ""
+  if c.uses_props { variables.push(" let $$$$props = __sveltets_2_allPropsType();") }
+  if c.uses_rest { variables.push(" let $$$$restProps = __sveltets_2_restPropsType();") }
+  if c.uses_slots { variables.push(" let $$$$slots = __sveltets_2_slotsType({${c.slot_names("''")}});") }
+  let slots = ""
+  if !c.slots.is_empty() {
+    slots = "\n${ignored(if !s.has_slots_type { ";const __sveltets_createSlot = __sveltets_2_createCreateSlot();" } else if s.is_ts { ";const __sveltets_createSlot = __sveltets_2_createCreateSlot<$$$$Slots>();" } else {
+      "/** @type {ReturnType<typeof __sveltets_2_createCreateSlot<$$$$Slots>>} */ const __sveltets_createSlot = __sveltets_2_createCreateSlot();"
+    })}"
+  }
+  let template = if !s.is_ts && !s.generics.names.is_empty() { "\n/** @template ${joined(s.generics.names, ", ")} */\n" } else { "" }
+  let head = "$template${if s.has_await { "async " } else { "" }}function $RENDER"
+  let definition = if s.is_ts && s.generics.has_any() { ignored(s.generics.definition()) } else { "" }
+  if !has_script { return c.d.prepend_right(at, ";$head$definition() {$variables$slots\nasync () => {")? }
+  let tag = s.script.tag.clone()
+  let tag_end = c.rfind(">", tag.content_start) + 1
+  c.d.update(tag.start, tag.start + 1, ";")?
+  if s.generics.attribute is .Some(attribute) {
+    let start = attribute.value_start
+    let end = attribute.end
+    if c.byte(start) is '"' | '\'' {
+      start += 1
+      end -= 1
+    }
+    c.d.overwrite(tag.start + 1, start - 1, head)?
+    c.d.overwrite(start - 1, start, if s.is_ts { "<" } else { "" })?
+    if !s.is_ts { c.d.overwrite(start, end, "")? }
+    c.d.overwrite(end, tag_end, "${if s.is_ts { ">" } else { "" }}() {$variables\n")?
+  } else { c.d.overwrite(tag.start + 1, tag_end, "$head$definition() {$variables\n")? }
+  c.d.update(c.rfind("<", tag.end - 1), tag.end, "$slots;\nasync () => {")?
+}
+
+/// Ends the function with what it says about the component.
+fn Conversion.close_function(mut c: Conversion, s: Instance) {
+  let slots = if s.has_slots_type { "{} as unknown as $$$$Slots" } else { c.slots_text() }
+  let props = s.props_text(mut c, c.uses_props || c.uses_rest)
+  c.d.append("};")
+  c.d.append("\nreturn { props: $props${s.exports_text()}, slots: $slots, events: ${s.events.text(c.bubbled)} }}")
+}
+
+// The component
+
+/// The name of a component from the name of its file.
+priv fn component_name(filename: str) -> str {
+  let bytes = std.bytes.of_str(filename)
+  let stem: Vec<u8> = []
+  // Without the last extension first, so that `.svelte` has no name.
+  let dot = std.bytes.rfind_byte(bytes, '.') ?? bytes.len()
+  if dot == 0 { dot = bytes.len() }
+  for i in 0..dot {
+    if bytes[i] == '.' { break }
+    if is_name_byte(bytes[i]) || bytes[i] == '-' { stem.push(bytes[i]) }
+  }
+  let first: u64 = 0
+  while first < stem.len() && !std.text.is_ascii_alpha(stem[first]) { first += 1 }
+  let has_letter = first < stem.len()
+  // Without a letter, the original goes on with the last character.
+  if !has_letter { first = if stem.is_empty() { 0 } else { stem.len() - 1 } }
+  let out: Vec<u8> = []
+  if !has_letter { out.push('A') }
+  let is_start = true
+  for i in first..stem.len() {
+    if stem[i] is '-' | '_' {
+      is_start = true
+      continue
+    }
+    out.push(if is_start && stem[i] >= 'a' && stem[i] <= 'z' { stem[i] - 32 } else { stem[i] })
+    is_start = false
+  }
+  str_of(out)
+}
+
+/// The text of the comment with `@component`, as documentation.
+priv fn documentation_text(text: str) -> str {
+  if text == "" { return "" }
+  if !text.contains("\n") { return "/** $text */\n" }
+  let lines: Vec<str> = []
+  for line in text.split("\n") { lines.push(line.clone()) }
+  let least: Option<u64> = .None
+  for i in 1..lines.len() {
+    let bytes = std.bytes.of_str(lines[i])
+    let depth: u64 = 0
+    while depth < bytes.len() && bytes[depth] is ' ' | '\t' { depth += 1 }
+    if depth == 0 { continue }
+    if least is .Some(known) { least = .Some(std.num.min(known, depth)) } else { least = .Some(depth) }
+  }
+  let out = "/**\n"
+  for i in 0..lines.len() {
+    let bytes = std.bytes.of_str(lines[i])
+    let cut: u64 = 0
+    if i > 0 && least is .Some(depth) {
+      while cut < depth && cut < bytes.len() && bytes[cut] is ' ' | '\t' { cut += 1 }
+      if cut < depth { cut = 0 }
+    }
+    let line = lines[i][cut..lines[i].len()]
+    out.push(if line == "" { " *\n" } else { " * $line\n" })
+  }
+  "$out */\n"
+}
+
+fn Conversion.unused_name(c: Conversion) -> str {
+  let base = component_name(c.options.filename)
+  if base == "" { return "$$$$Component" }
+  if std.slice.any(RESERVED, { name => name == base }) || has_identifier(std.bytes.of_str(c.d.text()), std.bytes.of_str(base)) { "${base}__SvelteComponent_" } else { base }
+}
+
+/// The type of the slots, if none of them passes a value.
+fn Conversion.outer_slots(c: Conversion, s: Instance) -> Option<str> {
+  if s.has_slots_type { return .None }
+  for slot in c.slots { if !slot.attributes.is_empty() { return .None } }
+  .Some("{${c.slot_names("{}")}}")
+}
+
+fn Conversion.export_component(mut c: Conversion, s: Instance) {
+  let name = c.unused_name()
+  let declared = c.spans.made("const $name", 0, 0, FEATURE_DEFINITION)
+  let doc = documentation_text(c.documentation)
+  if s.generics.has_any() { c.export_generic(s, name, declared, doc) } else { c.export_simple(s, name, declared, doc) }
+}
+
+fn Conversion.is_open(c: Conversion, s: Instance) -> bool { s.props_name is .None && (c.uses_props || c.uses_rest) }
+
+fn Conversion.export_simple(mut c: Conversion, s: Instance, name: str, declared: str, doc: str) {
+  let is_open = c.is_open(s)
+  let has_slots = !c.slots.is_empty()
+  let has_events = s.events.has_any(c.bubbled)
+  let call = if s.has_await { "$$$RENDER" } else { "$RENDER()" }
+  // The project may not allow this here.
+  let wait = if s.has_await { "${ignored("const $$$RENDER = await $RENDER();")}\n" } else { "" }
+  let is_function = s.uses_runes() && !has_slots && !has_events
+  let type_text = ""
+  let comment_text = ""
+  if c.options.isolated && s.outer_props(is_open) is .Some(props) && s.outer_exports() is .Some(exports) {
+    let bindings = s.binding_types()
+    if is_function {
+      let hidden = if s.uses_runes() && !s.bindings.is_empty() { ignored(bindings) } else { bindings.clone() }
+      type_text = "import(\"svelte\").Component<$props, $exports, $hidden>"
+      comment_text = "import(\"svelte\").Component<$props, $exports, $bindings>"
+    } else if s.events.outer_type(s.hoisting, s.script, c.bubbled, s.events.are_strict(), []) is .Some(events) && c.outer_slots(s) is .Some(slots) {
+      let all = if has_slots { "__sveltets_2_PropsWithChildren<$props, $slots>" } else { props }
+      type_text = "__sveltets_2_IsomorphicComponent<$all, $events, $slots, $exports, $bindings>"
+      comment_text = type_text.clone()
+    }
+  }
+  let before = if s.is_ts { "" } else if comment_text == "" { "export " } else { "/** @type {$comment_text} */\nexport " }
+  let after = if s.is_ts && type_text != "" { ": $type_text" } else { "" }
+  let (value, kind) = if is_function { ("__sveltets_2_fn_component($call)", "ReturnType") } else {
+    let events = if s.events.are_strict() { call } else { "__sveltets_2_with_any_event($call)" }
+    let props = if s.uses_runes() { events } else if s.is_ts { if is_open { "__sveltets_2_with_any($events)" } else { events } } else {
+      let optional: Vec<str> = []
+      for entry in s.exports { if !entry.is_required { optional.push("'${entry.public_name()}'") } }
+      let partial = if is_open { "__sveltets_2_partial_with_any" } else { "__sveltets_2_partial" }
+      if optional.is_empty() { "$partial($events)" } else { "$partial([${joined(optional, ",")}], $events)" }
+    }
+    ("__sveltets_2_isomorphic_component${if has_slots { "_slots" } else { "" }}($props)", "InstanceType")
+  }
+  let alias = if s.is_ts { "type $name = $kind<typeof $name>;\n" } else { "/** @typedef {$kind<typeof $name>} $name */\n" }
+  c.d.append("\n$wait$doc$before$declared$after = $value;\n${ignored(alias)}export default $name;")
+}
+
+/// The type of what a method of the class returns that stands for the function.
+priv fn returned(part: str, arguments: str) -> str { "ReturnType<__sveltets_Render$arguments['$part']>" }
+
+priv fn constructor_options(props: str, has_slots: bool) -> str { "import('svelte').ComponentConstructorOptions<$props${if has_slots { "& {children?: any}" } else { "" }}>" }
+
+priv fn instance_of(props: str, events: str, slots: str) -> str { "import('svelte').SvelteComponent<$props, $events, $slots>" }
+
+fn Conversion.export_generic(mut c: Conversion, s: Instance, name: str, declared: str, doc: str) {
+  let is_open = c.is_open(s)
+  let has_slots = !c.slots.is_empty()
+  let has_events = s.events.has_any(c.bubbled)
+  let is_runes = s.uses_runes()
+  let definition = s.generics.definition()
+  let alias = s.generics.alias_definition()
+  let arguments = s.generics.arguments()
+  if c.options.isolated && s.is_ts {
+    if s.outer_props(is_open) is .Some(props) && s.events.outer_type(s.hoisting, s.script, c.bubbled, s.events.are_strict() || is_runes, s.generics.names) is .Some(events) && c.outer_slots(s) is .Some(slots) && s.outer_exports() is .Some(exports) {
+      let others: Vec<str> = []
+      if has_events || !is_runes { others.push("$$$$events?: $events") }
+      if has_slots {
+        others.push("$$$$slots?: $slots")
+        others.push("children?: any")
+      }
+      let all = if !is_open && s.has_no_props() { "{${joined(others, ", ")}}" } else { "$props & {${joined(others, ", ")}}" }
+      let bindings = s.binding_types()
+      c.d.append("\ninterface $$$$IsomorphicComponent {\n    new $definition(options: ${constructor_options(props, has_slots)}): ${instance_of(props, events, slots)} & { $$$$bindings?: $bindings } & $exports;\n    $definition(internal: unknown, props: $all): $exports;\n    z_$$$$bindings?: $bindings;\n}\n$doc$declared: $$$$IsomorphicComponent = __sveltets_2_any($RENDER);\n${ignored("type $name$alias = InstanceType<typeof $name$arguments>;\n")}export default $name;")
+      return
+    }
+  }
+  let template = if s.is_ts { "" } else { "/** @template ${joined(s.generics.names, ", ")} */\n" }
+  let own_definition = if s.is_ts { definition.clone() } else { "" }
+  let call_text = "$RENDER${if s.is_ts { arguments.clone() } else { "" }}()"
+  let call = if s.has_await { "(await $call_text)" } else { call_text }
+  let out = ""
+  if is_runes {
+    let type_text = "ReturnType<typeof $RENDER$arguments>"
+    if s.has_await { type_text = "Awaited<$type_text>" }
+    out.push("\n${template}class __sveltets_Render$own_definition {\n")
+    for part in ["props", "events", "slots"] {
+      if s.is_ts { out.push("    $part(): $type_text['$part'] { return null as any; }\n") } else {
+        out.push("    /** @returns {$type_text['$part']} */\n    $part() { return /** @type {any} */ (null); }\n")
+      }
+    }
+  } else {
+    let props = if is_open { "__sveltets_2_with_any($call)" } else { call.clone() }
+    let events = if s.events.are_strict() { call.clone() } else { "__sveltets_2_with_any_event($call)" }
+    out.push("\n${template}class __sveltets_Render$own_definition {\n    props() {\n        return $props.props;\n    }\n    events() {\n        return $events.events;\n    }\n    slots() {\n        return $call.slots;\n    }\n")
+  }
+  let exports = if s.has_exports() { "$call.exports" } else { "{}" }
+  out.push("    bindings() { return ${s.bindings_text()}; }\n    ${if s.has_await { "async " } else { "" }}exports() { return $exports; }\n}\n")
+  let others: Vec<str> = []
+  if has_events || !is_runes { others.push("$$$$events?: ${returned("events", arguments)}") }
+  if has_slots {
+    others.push("$$$$slots?: ${returned("slots", arguments)}")
+    others.push("children?: any")
+  }
+  let all = if !is_open && s.has_no_props() { "{${joined(others, ", ")}}" } else { "${returned("props", arguments)} & {${joined(others, ", ")}}" }
+  let bindings = "ReturnType<__sveltets_Render${s.generics.any_arguments()}['bindings']>"
+  let made = "${instance_of(returned("props", arguments), returned("events", arguments), returned("slots", arguments))} & { $$$$bindings?: ${returned("bindings", arguments)} } & ${returned("exports", arguments)}"
+  let options = constructor_options(returned("props", arguments), has_slots)
+  if s.is_ts {
+    out.push("\ninterface $$$$IsomorphicComponent {\n    new $definition(options: $options): $made;\n    $definition(internal: unknown, props: $all): ${returned("exports", arguments)};\n    z_$$$$bindings?: $bindings;\n}\n$doc$declared: $$$$IsomorphicComponent = null as any;\n${ignored("type $name$alias = InstanceType<typeof $name$arguments>;\n")}export default $name;")
+  } else {
+    out.push("\n$template/** @typedef {(new $definition(options: $options) => $made) & ($definition(internal: unknown, props: $all) => ${returned("exports", arguments)}) & {z_$$$$bindings?: $bindings}} $$$$IsomorphicComponent */\n$doc/** @type {$$$$IsomorphicComponent} */ export $declared = /** @type {any} */(null);\n/** @typedef {InstanceType<typeof $name>} $name */\nexport default $name;")
+  }
+  c.d.append(out)
+}

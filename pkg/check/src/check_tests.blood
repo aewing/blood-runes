@@ -1,0 +1,67 @@
+namespace runes.check
+
+test "a header has a place, a source and a number" {
+  let text = b"\x1b[96msrc/a.ts\x1b[0m:\x1b[93m3\x1b[0m:\x1b[93m5\x1b[0m - \x1b[91merror\x1b[0m\x1b[90m TS2322: \x1b[0mType 'a' is not b.\n  Because.\n\n\x1b[7m3\x1b[0m let error = 1\n\x1b[7m \x1b[0m \x1b[91m    ~~~~~\x1b[0m\n\n  \x1b[96msrc/b.ts\x1b[0m:\x1b[93m1\x1b[0m:\x1b[93m1\x1b[0m\n    \x1b[7m1\x1b[0m type b = 1\n    \x1b[7m \x1b[0m \x1b[96m~~~~~~~~~~\x1b[0m\n    It is declared here.\n\n/p/src/a.ts\n/p/src/b.ts\n"
+  let report = read_types(text, "/p")
+  assert report.problems.len() == 1
+  let problem = report.problems[0]
+  assert problem.path == "/p/src/a.ts"
+  assert problem.finding.message == "Type 'a' is not b.\n  Because."
+  assert problem.finding.code == "2322"
+  assert problem.finding.line == 2 && problem.finding.column == 4
+  assert problem.finding.end_line == 2 && problem.finding.end_column == 9
+  assert !problem.is_virtual
+  assert report.files == ["/p/src/a.ts", "/p/src/b.ts"].to_vec()
+}
+
+test "a problem of the project has no place" {
+  let report = read_types(b"error TS18003: No inputs were found.\n", "/p")
+  assert report.problems.len() == 1
+  assert report.problems[0].path == ""
+  assert report.problems[0].finding.is_nowhere
+}
+
+test "positions count UTF-16 units" {
+  let text = std.bytes.of_str("a\né🙂b\r\nc")
+  assert offset_at(text, 1, 3) == 8
+  assert position_of(text, 8) == (1, 3)
+  assert offset_at(text, 2, 0) == 11
+  assert offset_at(text, 9, 9) == text.len()
+}
+
+priv fn keeps(filter: str, code: str) -> Option<bool> { read_filter(filter).keeps(code, "") }
+
+test "the usual warning filters are understood" {
+  assert keeps("", "a11y_autofocus") == .Some(true)
+  assert keeps("(w) => !w.code.startsWith('a11y')", "a11y_autofocus") == .Some(false)
+  assert keeps("(w) => !w.code.startsWith('a11y')", "css_unused_selector") == .Some(true)
+  assert keeps("({ code }) => code !== 'css_unused_selector'", "css_unused_selector") == .Some(false)
+  assert keeps("(w) => !['a', 'b'].includes(w.code)", "b") == .Some(false)
+  assert keeps("function (w) { if (w.code === 'a') return false; return true; }", "a") == .Some(false)
+  assert keeps("(w) => { if (w.code === 'a') { return false } return true }", "b") == .Some(true)
+}
+
+test "a filter that does more is not guessed" {
+  assert read_filter("(w) => allowed.has(w.code)").is_unclear
+  assert read_filter("filter").is_unclear
+}
+
+test "comments and commas at the end are taken out of a tsconfig" {
+  let json = plain_json(b"{ // one\n \"a\": \"/* text */, }\", /* two */ \"b\": [1, 2, ], }")
+  let c = std.json.Cursor.new(json)
+  assert c.str_or("a", "")? == "/* text */, }"
+  assert c.get_field("b")? is .Some(_)
+}
+
+test "an older Svelte doesn't have the newer warnings" {
+  let l = Lints { config: SvelteConfig {}, filter: Filter {}, version: (57, 0) }
+  assert !l.knows("action_deprecated", "")
+  assert l.knows("css_unused_selector", "")
+  assert l.knows("event_directive_deprecated", "Using `on:click` to listen to the click event is deprecated.")
+  assert !l.knows("event_directive_deprecated", "Using `on:click` to forward events is deprecated.")
+}
+
+test "TypeScript 7.1 is new enough" {
+  assert is_new_enough("7.1.2") && is_new_enough("7.10.0") && is_new_enough("8.0.0")
+  assert !is_new_enough("7.0.4") && !is_new_enough("5.9.3") && !is_new_enough("")
+}

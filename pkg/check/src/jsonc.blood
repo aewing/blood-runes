@@ -1,0 +1,30 @@
+namespace runes.check
+
+/// JSON with comments and commas at the end, as in a tsconfig, turned into JSON.
+priv fn plain_json(source: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let i: u64 = if source.starts_with([0xef, 0xbb, 0xbf]) { 3 } else { 0 }
+  // Where the last comma is, if nothing but space came after it.
+  let comma: Option<u64> = .None
+  while i < source.len {
+    let byte = source[i]
+    if byte == '"' {
+      let start = i
+      i += 1
+      while i < source.len && source[i] != '"' { i += if source[i] == '\\' { 2 } else { 1 } }
+      i = std.num.min(i + 1, source.len)
+      out.push_bytes(source[start..i])
+      comma = .None
+    } else if source[i..].starts_with(b"//") {
+      i = std.bytes.find_byte(source, i, source.len, '\n')
+    } else if source[i..].starts_with(b"/*") {
+      i = std.num.min(std.bytes.find(source, i + 2, source.len, b"*/") + 2, source.len)
+    } else {
+      if byte is '}' | ']' && comma is .Some(at) { out[at] = ' ' }
+      if byte == ',' { comma = .Some(out.len()) } else if !(byte is ' ' | '\t' | '\r' | '\n') { comma = .None }
+      out.push(byte)
+      i += 1
+    }
+  }
+  out
+}

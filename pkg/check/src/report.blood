@@ -1,0 +1,114 @@
+namespace runes.check
+
+// The output, which is the one of `svelte-check`, as editors and build tools read it.
+
+@derive(Copy, Eq)
+priv enum Format { Human, HumanVerbose, Machine, MachineVerbose }
+
+struct Printer {
+  format: Format
+  has_colors: bool
+  only_errors: bool
+  workspace: str
+  /// Milliseconds since 1970, for the machine formats.
+  now: i64
+  out: str = ""
+}
+
+priv fn read_format(name: str) -> Option<Format> {
+  match name {
+    "human" => .Some(.Human)
+    "human-verbose" => .Some(.HumanVerbose)
+    "machine" => .Some(.Machine)
+    "machine-verbose" => .Some(.MachineVerbose)
+    _ => .None
+  }
+}
+
+fn Printer.is_machine(p: Printer) -> bool { p.format is .Machine | .MachineVerbose }
+
+fn Printer.colored(p: Printer, code: u32, text: str) -> str { if p.has_colors && text != "" { "\x1b[${code}m$text\x1b[39m" } else { text.clone() } }
+
+fn Printer.start(mut p: Printer) {
+  if p.is_machine() { p.out.push("${p.now} START ${quoted(p.workspace)}\n") } else if p.format == .HumanVerbose {
+    p.out.push("Loading svelte-check in workspace: ${p.workspace}\nGetting Svelte diagnostics...\n\n")
+  }
+}
+
+priv fn quoted(text: str) -> str {
+  let w = std.json.Writer.new()
+  w.str(text)
+  w.finish()
+}
+
+fn Printer.finding(mut p: Printer, path: str, text: str, f: Finding) {
+  if p.only_errors && !f.is_error { return }
+  let name = std.path.relative(p.workspace, path)
+  match p.format {
+    .Machine => p.out.push("${p.now} ${if f.is_error { "ERROR" } else { "WARNING" }} ${quoted(name)} ${f.line + 1}:${f.column + 1} ${quoted(f.message)}\n")
+    .MachineVerbose => {
+      let w = std.json.Writer.new()
+      w.begin_object()
+      w.field_str("type", if f.is_error { "ERROR" } else { "WARNING" })
+      w.field_str("filename", name)
+      write_position(mut w, "start", f.line, f.column)
+      write_position(mut w, "end", f.end_line, f.end_column)
+      w.field_str("message", f.message)
+      if f.source is "svelte" | "css" {
+        w.field_str("code", f.code)
+        if f.source == "svelte" && f.code.contains("_") {
+          w.key("codeDescription")
+          w.begin_object()
+          w.field_str("href", "https://svelte.dev/docs/svelte/compiler-${if f.is_error { "errors" } else { "warnings" }}#${f.code}")
+          w.end_object()
+        }
+      } else {
+        w.key("code")
+        try { w.raw(f.code)? } catch { std.json.Bad { .. } => w.null() }
+      }
+      if f.source != "" { w.field_str("source", f.source) }
+      w.end_object()
+      p.out.push("${p.now} ${w.finish()}\n")
+    }
+    .Human | .HumanVerbose => {
+      let source = if f.source == "" { "" } else { "(${f.source})" }
+      p.out.push("${p.workspace}/${p.colored(32, name)}:${f.line + 1}:${f.column + 1}\n")
+      p.out.push("${if f.is_error { p.colored(31, "Error") } else { p.colored(33, "Warn") }}: ${f.message} $source\n")
+      if p.format == .HumanVerbose { p.out.push("${p.colored(36, p.code_around(text, f))}\n") }
+      p.out.push("\n")
+    }
+  }
+}
+
+priv fn write_position(mut w: std.json.Writer, name: str, line: u32, column: u32) {
+  w.key(name)
+  w.begin_object()
+  w.field_u64("line", line.to_u64())
+  w.field_u64("character", column.to_u64())
+  w.end_object()
+}
+
+/// The lines of a problem with the ones before and after.
+fn Printer.code_around(p: Printer, text: str, f: Finding) -> str {
+  if text == "" || f.is_nowhere { return "" }
+  let bytes = std.bytes.of_str(text)
+  let first = offset_at(bytes, f.line.saturating_sub(1), 0)
+  let start = offset_at(bytes, f.line, f.column)
+  let end = std.num.max(start, offset_at(bytes, f.end_line, f.end_column))
+  let last = offset_at(bytes, f.end_line + 2, 0)
+  if last < end { last = bytes.len() }
+  let marked = std.text.from_utf8_lossy(bytes[start..end])
+  let shown = if p.has_colors { "\x1b[35m$marked\x1b[36m" } else { marked }
+  "${std.text.from_utf8_lossy(bytes[first..start])}$shown${std.text.from_utf8_lossy(bytes[end..last])}".trim_end().clone()
+}
+
+fn Printer.finish(mut p: Printer, files: u64, errors: u64, warnings: u64, bad_files: u64) {
+  if p.is_machine() {
+    p.out.push("${p.now} COMPLETED $files FILES $errors ERRORS $warnings WARNINGS $bad_files FILES_WITH_PROBLEMS\n")
+    return
+  }
+  if bad_files > 0 { p.out.push("====================================\n") }
+  let place = if bad_files > 0 { " in $bad_files ${if bad_files == 1 { "file" } else { "files" }}" } else { "" }
+  let line = "svelte-check found $errors ${if errors == 1 { "error" } else { "errors" }} and $warnings ${if warnings == 1 { "warning" } else { "warnings" }}$place\n"
+  p.out.push("${p.colored(if errors > 0 { 31 } else if warnings > 0 { 33 } else { 32 }, line)}")
+}

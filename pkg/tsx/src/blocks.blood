@@ -1,0 +1,309 @@
+namespace runes.tsx
+
+// Blocks and tags of the template, each as the statement of TypeScript that checks the same.
+
+fn Conversion.overwrite(mut c: Conversion, start: i64, end: i64, text: str) fails { runes.draft.Broken } { c.d.overwrite(start, end, text)? }
+
+fn Conversion.convert_text(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let data = std.bytes.of_str(c.p.items[item.to_u64()].data)
+  if data.is_empty() { return }
+  // Only the white space stays, for the lines.
+  let out: Vec<u8> = []
+  let at: u64 = 0
+  while at < data.len() {
+    let width = runes.js.white_space_at(data, at)
+    if width > 0 { out.push_bytes(data[at..at + width]) }
+    at += if width > 0 { width } else { width_at(data, at) }
+  }
+  if out.is_empty() { out.push(' ') }
+  let Place { start, end } = c.place_of(item)
+  c.d.update(start, end, str_of(out))?
+}
+
+/// An HTML comment goes away, unless it tells TypeScript about the line that follows.
+fn Conversion.convert_comment(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let Place { start, end } = c.place_of(item)
+  let after = end
+  while c.byte(after) is ' ' | '\t' { after += 1 }
+  let is_last = after >= c.d.len() || c.byte(after) == '\n' || c.byte(after) == '\r' && c.byte(after + 1) == '\n'
+  let text = ""
+  if is_last {
+    let data = std.bytes.of_str(c.p.items[item.to_u64()].data)
+    let rest = data[skip_space(data, 0)..]
+    for name in ["@ts-expect-error", "@ts-ignore"] {
+      if rest.starts_with(std.bytes.of_str(name)) && (rest.len() == name.len() || !is_name_byte(rest[name.len()])) { text = c.spans.made("/* $name */", start, end, 0) }
+    }
+  }
+  c.d.update(start, end, text)?
+}
+
+/// Ends a block at its end tag, or at its end if it has none.
+fn Conversion.close_block(mut c: Conversion, item: u32, text: str, is_content: bool) fails { runes.draft.Broken } {
+  let end = c.p.items[item.to_u64()].end
+  let tag = last_byte(c.d.source, '{', end - 1)
+  if c.is_unclosed(tag, item) { c.d.prepend_left(end, text)? } else if is_content { c.d.update(tag, end, text)? } else { c.d.overwrite(tag, end, text)? }
+}
+
+fn Conversion.convert_if(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let place = c.expression_place(c.p.items[i].expression)
+  if c.p.items[i].flag { c.d.overwrite(last_byte(c.d.source, '{', place.start), place.start, "} else if (")? } else { c.d.overwrite(c.p.items[i].start, place.start, "if(")? }
+  c.d.overwrite(place.end, first_byte(c.d.source, '}', place.end) + 1, "){")?
+  c.close_block(item, "}", false)?
+}
+
+fn Conversion.convert_else(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  // An `{#each}` takes care of its own.
+  if c.p.items[c.p.items[item.to_u64()].parent.to_u64()].kind != .If { return }
+  let end = last_byte(c.d.source, '}', c.p.items[item.to_u64()].start)
+  let word = c.rfind(":else", end)
+  let start = last_byte(c.d.source, '{', word)
+  c.d.overwrite(start, start + 1, "}")?
+  c.d.overwrite(end, end + 1, "{")?
+  c.d.remove(word, word + 1)?
+}
+
+fn Conversion.convert_key(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let place = c.expression_place(c.p.items[i].expression)
+  c.d.update(c.p.items[i].start, place.start, "")?
+  c.d.overwrite(place.end, first_byte(c.d.source, '}', place.end) + 1, "; {")?
+  let end = c.p.items[i].end
+  let tag = last_byte(c.d.source, '{', end - 1)
+  if !c.is_unclosed(tag, item) { c.d.update(tag, end, "}")? }
+}
+
+/// `{#each items as item, i (key)}` becomes `for(let item of items){let i = 1;key;`.
+fn Conversion.convert_each(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let expression = c.p.items[i].expression
+  let context = c.p.items[i].context
+  let key = c.p.items[i].key
+  let list = Place { start: c.p.start_of(expression), end: c.p.end_of(expression) }
+  let context_end = if context == NONE { list.end } else { c.p.end_with_type(context) }
+  let start_end = first_byte(c.d.source, '}', if key == NONE { context_end } else { c.p.end_of(key) }) + 1
+  // `{#each a, b}` is fine, but as an argument it needs parentheses.
+  let has_comma = c.d.original(list.start, list.end).contains(",")
+  let open = if has_comma { "(" } else { "" }
+  let close = if has_comma { ")" } else { "" }
+  let is_same = false
+  let name = Place { start: 0, end: 0 }
+  if context != NONE {
+    name = Place { start: c.p.start_of(context), end: c.end_without_type(context) }
+    is_same = c.d.original(list.start, c.end_without_type(expression)) == c.d.original(name.start, name.end)
+  }
+  let pieces: Vec<Piece> = []
+  if is_same {
+    // In `for (const items of items)` the second would be the first.
+    add_text(mut pieces, "{ const $$$$_each = __sveltets_2_ensureArray($open")
+    add_range(mut pieces, list.start, list.end)
+    add_text(mut pieces, "$close); for(let ")
+    add_range(mut pieces, name.start, name.end)
+    add_text(mut pieces, " of $$$$_each){")
+  } else {
+    add_text(mut pieces, "for(let ")
+    if context == NONE { add_text(mut pieces, "$$$$each_item") } else { add_range(mut pieces, name.start, name.end) }
+    add_text(mut pieces, " of __sveltets_2_ensureArray($open")
+    add_range(mut pieces, list.start, list.end)
+    add_text(mut pieces, "$close)){${if context == NONE { "$$$$each_item;" } else { "" }}")
+  }
+  let index = c.p.items[i].name.clone()
+  if !index.is_empty() {
+    let at = c.find(index, context_end)
+    add_text(mut pieces, "let ")
+    add_range(mut pieces, at, at + index.len().to_i64())
+    add_text(mut pieces, " = 1;")
+  }
+  if key != NONE {
+    add_range(mut pieces, c.p.start_of(key), c.p.end_of(key))
+    add_text(mut pieces, ";")
+  }
+  c.transform(c.p.items[i].start, start_end, move pieces)?
+  let closing = if is_same { "}}" } else { "}" }
+  let otherwise = c.p.items[i].otherwise
+  if otherwise == NONE { return c.close_block(item, closing, true)? }
+  let else_end = last_byte(c.d.source, '}', c.p.items[otherwise.to_u64()].start)
+  c.d.update(last_byte(c.d.source, '{', else_end), else_end + 1, closing)?
+  let end = c.p.items[i].end
+  let tag = last_byte(c.d.source, '{', end - 1)
+  if !c.is_unclosed(tag, item) { c.d.remove(tag, end)? }
+}
+
+/// The place of everything in a part of an `{#await}`.
+fn Conversion.children_place(c: Conversion, item: u32) -> Option<Place> {
+  let count = c.p.items[item.to_u64()].children.len()
+  if count == 0 { return .None }
+  .Some(Place { start: c.place_of(c.p.items[item.to_u64()].children[0]).start, end: c.place_of(c.p.items[item.to_u64()].children[count - 1]).end })
+}
+
+/// Comes after everything inside of the block, because this moves it.
+fn Conversion.convert_await(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let Item { expression, context, key: error, pending, fulfilled, rejected, start, end, .. } = c.p.items[i]
+  let has_pending = !c.p.items[pending.to_u64()].flag
+  let has_catch = !c.p.items[rejected.to_u64()].flag
+  let pieces: Vec<Piece> = [.Text("{ ")]
+  if has_pending {
+    let place = c.place_of(pending)
+    add_range(mut pieces, place.start, place.end)
+  }
+  if error != NONE || has_catch { add_text(mut pieces, "try { ") }
+  if context != NONE { add_text(mut pieces, "const $$$$_value = ") }
+  let place = c.expression_place(expression)
+  add_text(mut pieces, "await (")
+  add_range(mut pieces, place.start, place.end)
+  add_text(mut pieces, ");")
+  if context != NONE {
+    // Both `{#await a then a}` and a use of an outer `a` while it is pending are fine.
+    add_text(mut pieces, "{ const ")
+    add_range(mut pieces, c.p.start_of(context), c.p.end_with_type(context))
+    add_text(mut pieces, " = $$$$_value; ")
+  }
+  if !c.p.items[fulfilled.to_u64()].flag {
+    if !has_pending {
+      let part = c.place_of(fulfilled)
+      add_range(mut pieces, part.start, part.end)
+    } else if c.children_place(fulfilled) is .Some(part) { add_range(mut pieces, part.start, part.end) }
+  }
+  if context != NONE { add_text(mut pieces, "}") }
+  if error != NONE || has_catch {
+    add_text(mut pieces, "} catch($$$$_e) { ")
+    if error != NONE {
+      add_text(mut pieces, "const ")
+      add_range(mut pieces, c.p.start_of(error), c.p.end_with_type(error))
+      add_text(mut pieces, " = __sveltets_2_any();")
+    }
+    if has_catch && c.children_place(rejected) is .Some(part) { add_range(mut pieces, part.start, part.end) }
+    add_text(mut pieces, "}")
+  }
+  add_text(mut pieces, "}")
+  c.transform(start, end, move pieces)?
+}
+
+/// A snippet becomes a function. In a component it is one of the props, given by `builder`.
+fn Conversion.convert_snippet(mut c: Conversion, item: u32, builder: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let Place { start, end } = c.place_of(item)
+  let name = Place { start: c.p.start_of(c.p.items[i].expression), end: c.p.end_of(c.p.items[i].expression) }
+  c.close_block(item, if builder != NONE { "};return __sveltets_2_any(0)}" } else { "};return __sveltets_2_any(0)};" }, true)?
+  let count = c.p.items[i].names.len()
+  let parameters: Option<Place> = .None
+  if count > 0 {
+    let first = c.p.items[i].names[0]
+    let from = c.p.start_of(first)
+    let comments = c.p.c.js.leading_comments(first)
+    if !comments.is_empty() { from = c.p.c.js.comments[comments[0].to_u64()].span.start.to_i64() }
+    parameters = .Some(Place { start: from, end: c.p.end_with_type(c.p.items[i].names[count - 1]) })
+  }
+  let start_end = first_byte(c.d.source, '}', if parameters is .Some(place) { place.end } else { name.end }) + 1
+  // `{#await}` can be inside, so there is an async function.
+  let body = " => { async ()$IGNORE_POSITION => {"
+  if builder != NONE {
+    // `{#snippet }`, while the name is being typed.
+    let is_empty = name.start == name.end
+    let from = if is_empty { name.start - 1 } else { name.start }
+    c.d.update(start, from, "")?
+    if is_empty { c.d.update(from, name.start, " ")? }
+    let pieces: Vec<Piece> = [.Text("(")]
+    if parameters is .Some(place) {
+      add_range(mut pieces, place.start, place.end)
+      c.d.update(name.end, place.start, "")?
+      c.d.update(place.end, start_end, "")?
+    } else { c.d.update(name.end, start_end, "")? }
+    add_text(mut pieces, ")$body")
+    add_range(mut pieces, start_end, end)
+    c.add_attribute(builder, [.Range(from, name.end)], .Some(move pieces), "")
+    if c.builders[builder.to_u64()].is_component { c.builders[builder.to_u64()].snippets.push(c.d.original(from, name.end)) }
+    return
+  }
+  let types = c.p.items[i].type_parameters.clone()
+  let head = if !c.is_ts { "/** @returns {ReturnType<import('svelte').Snippet>} */ " } else if types.is_empty() { "" } else { "<$types>" }
+  let pieces: Vec<Piece> = [.Text("const "), .Range(name.start, name.end), .Text(IGNORE_POSITION), .Text(" = $head(")]
+  if parameters is .Some(place) { add_range(mut pieces, place.start, place.end) }
+  add_text(mut pieces, ")")
+  if c.is_ts { add_text(mut pieces, ignored(": ReturnType<import('svelte').Snippet>")) }
+  add_text(mut pieces, body)
+  c.transform(start, start_end, move pieces)?
+}
+
+/// What is in a component and not in a snippet is its `children`.
+fn Conversion.add_children(mut c: Conversion, item: u32, builder: u32) {
+  for child in c.p.items[item.to_u64()].children {
+    let i = child.to_u64()
+    let kind = c.p.items[i].kind
+    if kind is .Component | .Element | .SlotTemplate {
+      let is_elsewhere = false
+      for attribute in c.p.items[i].attributes {
+        let a = attribute.to_u64()
+        if c.p.items[a].kind != .Attribute || c.p.items[a].name != "slot" { continue }
+        if c.p.items[a].values.is_empty() || c.p.items[c.p.items[a].values[0].to_u64()].data != "default" { is_elsewhere = true }
+      }
+      if is_elsewhere { continue }
+    }
+    if kind is .Comment | .Slot | .Snippet || kind == .Text && c.is_white(child) { continue }
+    c.add_attribute(builder, [.Text("children")], .Some([.Text("() => { return __sveltets_2_any(0); }")]), "")
+    return
+  }
+}
+
+fn Conversion.is_white(c: Conversion, item: u32) -> bool { runes.js.trim_white_space(std.bytes.of_str(c.p.items[item.to_u64()].data)).is_empty() }
+
+/// Moves the snippets of an element or block to its top, because they can be used before they are there.
+fn Conversion.hoist_snippets(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  if c.p.items[item.to_u64()].kind is .Component | .Boundary { return }
+  let target: Option<i64> = .None
+  let children = c.p.items[item.to_u64()].children.clone()
+  for child in children {
+    let Place { start, end } = c.place_of(child)
+    let kind = c.p.items[child.to_u64()].kind
+    if kind != .Snippet {
+      if target is .None && (kind != .Text || !c.is_white(child)) { target = .Some(if kind == .Text { end } else { start }) }
+      continue
+    }
+    if target is .Some(position) && start != position { c.d.move_to(start, end, position)? }
+  }
+}
+
+fn Conversion.convert_mustache(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  if c.p.items[c.p.items[item.to_u64()].parent.to_u64()].kind is .Attribute | .StyleDirective { return }
+  let Place { start, end } = c.place_of(item)
+  let first = skip_space(c.d.source, (start + 1).to_u64()).to_i64()
+  let is_object = first < end - 1 && c.byte(first) == '{'
+  c.d.update(start, start + 1, if is_object { ";(" } else { "" })?
+  c.d.update(end - 1, end, if is_object { ");" } else { ";" })?
+}
+
+fn Conversion.convert_debug(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let Place { start, end } = c.place_of(item)
+  let names = c.p.items[item.to_u64()].names.clone()
+  for name in names {
+    c.d.update(start, c.p.start_of(name), ";")?
+    start = c.p.end_of(name)
+  }
+  c.d.update(start, end, ";")?
+}
+
+/// `{@html x}`, `{@render x()}`, `{@const x = y}` and `{const x = y}`.
+fn Conversion.convert_tag(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let Place { start, end } = c.place_of(item)
+  let expression = c.p.items[item.to_u64()].expression
+  let place = c.expression_place(expression)
+  match c.p.items[item.to_u64()].kind {
+    .RawMustache => {
+      c.d.overwrite(start, place.start, " ")?
+      c.d.overwrite(place.end, end, ";")?
+    }
+    .Render => {
+      c.d.update(start, place.start, ";__sveltets_2_ensureSnippet(")?
+      c.d.overwrite(place.end, end, ");")?
+    }
+    .Const => {
+      c.d.overwrite(start, place.start + 6, "const ")?
+      c.d.overwrite(place.end, end, ";")?
+    }
+    _ => {
+      c.d.remove(start, place.start)?
+      c.d.overwrite(c.p.end_of(expression), end, ";")?
+    }
+  }
+}

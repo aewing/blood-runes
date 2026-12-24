@@ -1,0 +1,76 @@
+namespace runes.tsx
+
+/// The type parameters of a component: from the attribute `generics`, or from types that are `$$Generic`.
+struct Generics {
+  attribute: Option<VerbatimAttribute> = .None
+  definitions: Vec<str> = []
+  /// Without `const`, which a type can't have.
+  alias_definitions: Vec<str> = []
+  /// What parameters extend.
+  constraints: Vec<str> = []
+  names: Vec<str> = []
+}
+
+priv fn read_generics(tag: Verbatim) -> Generics {
+  let .Some(attribute) = tag.attribute("generics") else { return Generics {} }
+  let .Some(text) = attribute.value.clone() else { return Generics {} }
+  let out = Generics { attribute: .Some(attribute) }
+  let source = "<$text>"
+  let session = runes.js.Session.with_types(std.bytes.of_str(source), true, .Keep)
+  // What can't be read is reported by TypeScript, where it stands.
+  let parsed = try { session.type_parameters(0)?.node } catch { runes.js.Error { .. } => NONE }
+  let tree = (move session).finish()
+  if parsed == NONE { return out }
+  for id in tree.list(tree.node(parsed).a) {
+    let node = tree.node(id)
+    let name = str_of(tree.text(node.a))
+    let definition = str_of(tree.slice(node.span))
+    let alias = definition.clone()
+    for word in ["const ", "in ", "out "] { if alias.starts_with(word) && !alias[word.len()..alias.len()].starts_with("extends") { alias = alias[word.len()..alias.len()].trim() } }
+    out.definitions.push(definition)
+    out.alias_definitions.push(alias)
+    out.names.push(name)
+  }
+  out
+}
+
+/// Reads `type T = $$Generic<...>`.
+fn Generics.read_type(mut g: Generics, mut c: Conversion, s: Script, id: u32) fails { runes.draft.Broken } {
+  if !s.is_generic(id) { return }
+  let node = s.tree.node(id)
+  if g.attribute is .Some(_) { fail runes.draft.Broken { message: "Invalid $$$$Generic declaration: $$$$Generic definitions are not allowed when the generics attribute is present on the script tag" } }
+  let name = s.name(node.a)
+  let arguments = s.tree.node(node.b).b
+  let definition = name.clone()
+  if arguments != NONE {
+    let list = s.tree.list(s.tree.node(arguments).a)
+    if list.len() > 1 { fail runes.draft.Broken { message: "Invalid $$$$Generic declaration: Only one type argument allowed" } }
+    definition = "$name extends ${s.text(list[0])}"
+    g.constraints.push(s.text(list[0]))
+  }
+  g.definitions.push(definition.clone())
+  g.alias_definitions.push(definition)
+  g.names.push(name)
+  c.d.remove(s.start(id), s.end(id))?
+}
+
+fn Script.is_generic(s: Script, id: u32) -> bool {
+  let node = s.tree.node(id)
+  node.kind == .TypeAlias && s.kind(node.b) == .TypeReference && s.name(s.tree.node(node.b).a) == "$$$$Generic"
+}
+
+priv fn angled(list: Vec<str>) -> str { if list.is_empty() { "" } else { "<${joined(list, ",")}>" } }
+
+fn Generics.definition(g: Generics) -> str { angled(g.definitions) }
+
+fn Generics.alias_definition(g: Generics) -> str { angled(g.alias_definitions) }
+
+fn Generics.arguments(g: Generics) -> str { angled(g.names) }
+
+fn Generics.any_arguments(g: Generics) -> str {
+  let out: Vec<str> = []
+  for _ in g.names { out.push("any") }
+  angled(out)
+}
+
+fn Generics.has_any(g: Generics) -> bool { !g.definitions.is_empty() }

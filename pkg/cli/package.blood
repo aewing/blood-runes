@@ -3,10 +3,11 @@ Package {
     name: "runes.cli"
     src: "src"
     entry: "runes.cli.main"
-    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
     // Before glibc 2.34, threads and `dlsym` were in libraries of their own, and Blood doesn't name them.
     ffi: Ffi { symbols: [], linux: Link { libs: ["pthread", "dl"] } }
     deps: [
+        Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
         Dep { name: "runes.compiler" }
         Dep { name: "runes.sourcemap" }
     ]

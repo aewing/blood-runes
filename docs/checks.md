@@ -14,6 +14,8 @@ All of the checks below run on GitHub for every pull request.
 | A whole app | A SvelteKit app: every file of its build, every module from its dev server, and what the browser shows while a component is edited and broken |
 | Blood components | Built with Vite, then run in a browser and on a server. One is compared with its JavaScript twin after every click, and broken ones have to give an error instead of a crash |
 | The `runes` command | Whole folders, file by file |
+| Type checking | Every line that `runes check` and `svelte-check` print for the same projects |
+| Components as TypeScript | What the type checker makes of each component from Svelte's tests, next to the result of `svelte2tsx` |
 
 [The known differences](differences.md) are the only ones the tests accept. They recognise each kind by name and print how often it came up.
 

@@ -1,0 +1,285 @@
+namespace runes.tsx
+
+// Finds out which types of the instance script can move out of the function that the component becomes.
+// A component's type can only name what is outside of it.
+
+/// A type that the script declares, and what it depends on.
+struct DeclaredType {
+  name: str
+  node: u32
+  pos: i64
+  end: i64
+  types: Vec<str> = []
+  values: Vec<str> = []
+}
+
+struct Hoisting {
+  module_types: Vec<str> = []
+  /// Types and values that have to stay, so that what depends on them does too.
+  fixed_types: Vec<str> = []
+  fixed_values: Vec<str> = []
+  declared: Vec<DeclaredType> = []
+  /// The type of the props: one of the declared ones, or `$$ComponentProps`.
+  props: Option<DeclaredType> = .None
+  /// Types that the type of the component names.
+  roots: Vec<str> = []
+  hoisted: Vec<str> = []
+}
+
+const COMPONENT_PROPS: str = "$$$$ComponentProps"
+
+/// The first name in `a.b.c`.
+fn Script.entity_root(s: Script, id: u32) -> str {
+  let at = id
+  while s.kind(at) is .QualifiedName | .Member { at = s.tree.node(at).a }
+  s.name(at)
+}
+
+fn Script.type_parameter_dependencies(s: Script, id: u32, mut types: Vec<str>, mut values: Vec<str>, known: Vec<str>, own: str) {
+  for parameter in s.type_parameters(id) {
+    for part in [s.tree.node(parameter).b, s.tree.node(parameter).c] { if part != NONE { s.dependencies(part, mut types, mut values, known, own) } }
+  }
+}
+
+/// The names in a computed key.
+fn Script.expression_names(s: Script, id: u32, mut out: Vec<str>) {
+  let node = s.tree.node(id)
+  if node.kind == .Identifier { add_once(mut out, s.name(id)) }
+  if node.kind == .Member { return s.expression_names(node.a, mut out) }
+  let children: Vec<u32> = []
+  s.tree.children(id, mut children)
+  for child in children { s.expression_names(child, mut out) }
+}
+
+fn Script.inferred_names(s: Script, id: u32, mut out: Vec<str>) {
+  if s.kind(id) == .InferType { out.push(s.name(s.tree.node(id).a)) }
+  let children: Vec<u32> = []
+  s.tree.children(id, mut children)
+  for child in children { s.inferred_names(child, mut out) }
+}
+
+/// The types and values that a type names. `known` are the type parameters around it, `own` is the name of
+/// the type itself.
+fn Script.dependencies(s: Script, id: u32, mut types: Vec<str>, mut values: Vec<str>, known: Vec<str>, own: str) {
+  if id == NONE { return }
+  let node = s.tree.node(id)
+  let inner = known.clone()
+  let key: u32 = NONE
+  match node.kind {
+    .TypeReference => {
+      let name = s.entity_root(node.a)
+      if name != own && !known.contains(name) { add_once(mut types, name) }
+    }
+    .TypeQuery => if s.kind(node.a) != .ImportType { add_once(mut values, s.entity_root(node.a)) }
+    .PropertySignature | .MethodSignature | .FunctionType | .ConstructorType | .CallSignature | .ConstructSignature => {
+      if node.has(runes.js.FLAG_COMPUTED) {
+        key = node.a
+        s.expression_names(key, mut values)
+      }
+      for name in s.parameter_names(id) { inner.push(name.clone()) }
+    }
+    .MappedType => {
+      s.dependencies(s.tree.node(node.a).b, mut types, mut values, known, own)
+      inner.push(s.name(node.a))
+      s.dependencies(node.b, mut types, mut values, inner, own)
+      s.dependencies(node.c, mut types, mut values, inner, own)
+      return
+    }
+    .ConditionalType => {
+      s.dependencies(node.a, mut types, mut values, known, own)
+      s.inferred_names(node.b, mut inner)
+      s.dependencies(node.b, mut types, mut values, known, own)
+      let branches = s.tree.list(node.c)
+      s.dependencies(branches[0], mut types, mut values, inner, own)
+      s.dependencies(branches[1], mut types, mut values, known, own)
+      return
+    }
+    _ => {}
+  }
+  let children: Vec<u32> = []
+  s.tree.children(id, mut children)
+  for child in children { if child != key { s.dependencies(child, mut types, mut values, inner, own) } }
+}
+
+/// The names of what `import type` brings in.
+fn Hoisting.add_imported_types(mut h: Hoisting, s: Script, id: u32, with_single: bool) {
+  let node = s.tree.node(id)
+  let is_type = node.has(runes.js.FLAG_TYPE_ONLY)
+  for specifier in s.tree.list(node.a) {
+    let part = s.tree.node(specifier)
+    if is_type || with_single && part.kind == .ImportSpecifier && part.has(runes.js.FLAG_TYPE_ONLY) {
+      add_once(mut h.module_types, s.name(if part.kind == .ImportSpecifier { part.b } else { part.a }))
+    }
+  }
+}
+
+fn Hoisting.read_module(mut h: Hoisting, s: Script) {
+  for statement in s.statements {
+    let node = s.tree.node(statement.node)
+    match node.kind {
+      .Import => h.add_imported_types(s, statement.node, true)
+      .TypeAlias | .InterfaceDeclaration | .EnumDeclaration => add_once(mut h.module_types, s.name(node.a))
+      .ModuleDeclaration => if s.kind(node.a) == .Identifier { add_once(mut h.module_types, s.name(node.a)) }
+      _ => {}
+    }
+  }
+}
+
+fn Hoisting.declare(mut h: Hoisting, move entry: DeclaredType) {
+  let is_known = h.fixed_types.contains(entry.name) || h.module_types.contains(entry.name)
+  if h.declares(entry.name) {
+    is_known = true
+    let rest: Vec<DeclaredType> = []
+    for other in h.declared { if other.name != entry.name { rest.push(other.clone()) } }
+    h.declared = move rest
+  }
+  // It hides another one or is a part of one.
+  if is_known { add_once(mut h.fixed_types, entry.name) } else { h.declared.push(move entry) }
+}
+
+fn Hoisting.read_statement(mut h: Hoisting, s: Script, statement: Statement) {
+  let id = statement.node
+  let node = s.tree.node(id)
+  match node.kind {
+    .Import => h.add_imported_types(s, id, false)
+    .InterfaceDeclaration | .TypeAlias => {
+      let entry = DeclaredType { name: s.name(node.a), node: id, pos: statement.pos, end: statement.end }
+      let known = s.parameter_names(id)
+      s.type_parameter_dependencies(id, mut entry.types, mut entry.values, known, entry.name.clone())
+      if node.kind == .TypeAlias { s.dependencies(node.b, mut entry.types, mut entry.values, known, entry.name.clone()) } else {
+        for member in s.tree.list(s.tree.node(node.b).a) {
+          if s.kind(member) == .MethodSignature && (s.tree.node(member).op is .Get | .Set) { continue }
+          s.dependencies(member, mut entry.types, mut entry.values, known, entry.name.clone())
+        }
+        for parent in s.tree.list(s.tree.fact(id).heritage) {
+          let name = s.name(s.tree.node(parent).a)
+          if name != "" && !known.contains(name) { add_once(mut entry.types, name) }
+          let arguments = s.tree.node(parent).b
+          if arguments != NONE { s.dependencies(arguments, mut entry.types, mut entry.values, known, entry.name.clone()) }
+        }
+      }
+      h.declare(move entry)
+    }
+    .VariableDeclaration => for declarator in s.tree.list(node.a) {
+      for target in s.tree.identifiers(s.tree.node(declarator).a) { add_once(mut h.fixed_values, s.name(target)) }
+    }
+    .FunctionDeclaration | .DeclareFunction => if node.a != NONE { add_once(mut h.fixed_values, s.name(node.a)) }
+    .ClassDeclaration | .EnumDeclaration | .ModuleDeclaration => if node.a != NONE && s.kind(node.a) == .Identifier {
+      add_once(mut h.fixed_types, s.name(node.a))
+      add_once(mut h.fixed_values, s.name(node.a))
+    }
+    _ => {}
+  }
+}
+
+/// Notes the type of the props.
+fn Hoisting.read_props(mut h: Hoisting, s: Script, declarator: u32) {
+  let name = s.tree.node(declarator).a
+  let id = s.type_of(name)
+  if s.kind(id) == .TypeReference {
+    let root = s.entity_root(s.tree.node(id).a)
+    for entry in h.declared { if entry.name == root { h.props = .Some(entry.clone()) } }
+    h.add_public(s, id, [])
+    return
+  }
+  let entry = DeclaredType { name: COMPONENT_PROPS, node: id, pos: s.type_pos(name), end: s.end(id) }
+  s.dependencies(id, mut entry.types, mut entry.values, [], "")
+  h.props = .Some(move entry)
+}
+
+/// Notes the types that a part of the component's type names.
+fn Hoisting.add_public(mut h: Hoisting, s: Script, id: u32, known: Vec<str>) {
+  let values: Vec<str> = []
+  s.dependencies(id, mut h.roots, mut values, known, "")
+}
+
+fn Hoisting.is_allowed(h: Hoisting, name: str) -> bool {
+  if h.fixed_values.contains(name) || name is "$$$$props" | "$$$$restProps" | "$$$$slots" { return false }
+  // It can be the value of a store.
+  !(name.starts_with("$$") && !name.starts_with("$$$$") && h.fixed_values.contains(name[1..name.len()]))
+}
+
+fn Hoisting.declares(h: Hoisting, name: str) -> bool { h.declared.any { entry => entry.name == name } }
+
+/// Whether a type means the same outside of the component.
+fn Hoisting.can_name(h: Hoisting, s: Script, id: u32, known: Vec<str>) -> bool {
+  let types: Vec<str> = []
+  let values: Vec<str> = []
+  s.dependencies(id, mut types, mut values, known, "")
+  for name in types { if h.fixed_types.contains(name) || h.declares(name) && !h.hoisted.contains(name) { return false } }
+  for name in values { if !h.is_allowed(name) { return false } }
+  true
+}
+
+/// What moves, in order, and whether the type of the props needs the type parameters of the component.
+fn Hoisting.compute(mut h: Hoisting, generics: Vec<str>, moved: Vec<str>) -> (Vec<DeclaredType>, bool) {
+  for name in moved { add_once(mut h.hoisted, name) }
+  for name in generics { add_once(mut h.fixed_types, name) }
+  let out: Vec<DeclaredType> = []
+  let names: Vec<str> = []
+  loop {
+    let before = out.len()
+    for i in 0..h.declared.len() {
+      let name = h.declared[i].name.clone()
+      if names.contains(name) { continue }
+      let can_move = true
+      for other in h.declared[i].types {
+        if h.fixed_types.contains(other) {
+          add_once(mut h.fixed_types, name)
+          can_move = false
+          break
+        }
+        if h.declares(other) && !names.contains(other) { can_move = false }
+      }
+      for other in h.declared[i].values {
+        if !h.is_allowed(other) {
+          add_once(mut h.fixed_types, name)
+          can_move = false
+          break
+        }
+      }
+      if can_move {
+        names.push(name)
+        out.push(h.declared[i].clone())
+      }
+    }
+    if out.len() == before { break }
+  }
+  let uses_generics = false
+  let is_needed = false
+  if h.props is .Some(props) {
+    if props.name == COMPONENT_PROPS {
+      let can_move = true
+      for name in props.types {
+        if generics.contains(name) { uses_generics = true } else if h.fixed_types.contains(name) || h.declares(name) && !names.contains(name) { can_move = false }
+      }
+      for name in props.values { if !h.is_allowed(name) { can_move = false } }
+      if can_move {
+        names.push(props.name.clone())
+        out.push(props.clone())
+      } else { uses_generics = false }
+    }
+    is_needed = names.contains(props.name)
+  }
+  for root in h.roots { if names.contains(root) { is_needed = true } }
+  if !is_needed { return ([], false) }
+  for name in names { add_once(mut h.hoisted, name) }
+  (move out, uses_generics)
+}
+
+/// Moves the types to the top of the script.
+fn Conversion.hoist_types(mut c: Conversion, types: Vec<DeclaredType>, to: i64, moved: Vec<u32>) fails { runes.draft.Broken } {
+  for entry in types {
+    if moved.contains(entry.node) { continue }
+    let pos = entry.pos
+    if entry.name != COMPONENT_PROPS {
+      // The space in front can have text of the statement before.
+      if c.byte(pos) == '\r' { pos += 1 }
+      if c.has_space(pos) { pos += 1 }
+      // Not a `;`, which TypeScript would take for the end of an import without one.
+      c.d.prepend_right(pos, "\n")?
+      c.d.append_left(entry.end, ";")?
+    }
+    c.d.move_to(pos, entry.end, to)?
+  }
+}

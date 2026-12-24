@@ -1,0 +1,69 @@
+namespace runes.blood
+
+/// A module in TypeScript with the type of a component, so that its parents can be checked.
+pub fn typings(source: [u8], name: str) -> str fails { runes.diagnostics.Diagnostic } {
+  let code = Code { source: source.to_vec() }
+  let holes = find_holes(mut code)?
+  let script = if holes.script is .Some(place) { read_script(mut code, place.start, place.end)? } else { Script {} }
+  let out = ""
+  for item in script.types {
+    // What a value of these is in JavaScript is only known where they are used.
+    if item.is_generic { continue }
+    if item.is_struct {
+      let fields: Vec<str> = []
+      for field in item.fields { fields.push("${field.name}${if without_option(field.ty) != field.ty { "?" } else { "" }}: ${typescript_type(field.ty, script)}") }
+      out.push("interface ${item.name} { ${std.text.join(fields, "; ")} }\n")
+    } else if !item.variants.is_empty() {
+      let names: Vec<str> = []
+      for variant in item.variants { names.push("'$variant'") }
+      out.push("type ${item.name} = ${std.text.join(names, " | ")};\n")
+    }
+  }
+  let props: Vec<str> = []
+  let bindings: Vec<str> = []
+  for root in script.roots {
+    if root.kind != .Prop { continue }
+    let is_optional = !root.value.is_empty() || without_option(root.ty) != root.ty
+    // Whole numbers with 64 bits can also come as a `bigint`.
+    let ty = if !root.is_bindable && root.ty is "i64" | "u64" { "number | bigint" } else { typescript_type(root.ty, script) }
+    props.push("${root.key}${if is_optional { "?" } else { "" }}: $ty")
+    if root.is_bindable { bindings.push("'${root.key}'") }
+  }
+  for item in script.outsides {
+    let key = item.prop ?? continue
+    let parameters: Vec<str> = []
+    if item.types is .Some(types) { for i in 0..types.len() { parameters.push("value$i: ${typescript_type(types[i], script)}") } }
+    props.push("$key${if item.is_optional { "?" } else { "" }}: (${std.text.join(parameters, ", ")}) => void")
+  }
+  for item in script.foreigns {
+    props.push("${item.key}${if item.is_optional { "?" } else { "" }}: ${snippet_type(item.ty, script)}")
+  }
+  let shape = if props.is_empty() { "Record<string, never>" } else { "{ ${std.text.join(props, "; ")} }" }
+  let names = if bindings.is_empty() { "''" } else { std.text.join(bindings, " | ") }
+  "${out}declare const ${name}__SvelteComponent_: import('svelte').Component<$shape, {}, $names>;\ntype ${name}__SvelteComponent_ = ReturnType<typeof ${name}__SvelteComponent_>;\nexport default ${name}__SvelteComponent_;\n"
+}
+
+/// What a type of Blood is in JavaScript.
+priv fn typescript_type(written: str, script: Script) -> str {
+  let ty = written.trim()
+  if ty is "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" { return "number" }
+  if ty == "bool" { return "boolean" }
+  if ty is "str" | "char" { return "string" }
+  let inner = without_option(ty)
+  if inner != ty { return "${typescript_type(inner, script)} | null | undefined" }
+  if ty.starts_with("Vec<") && ty.ends_with(">") { return "Array<${typescript_type(ty[4..ty.len() - 1], script)}>" }
+  if ty.starts_with("(") && ty.ends_with(")") {
+    let parts: Vec<str> = []
+    for part in callback_types("$ty ->") { parts.push(typescript_type(part, script)) }
+    return "[${std.text.join(parts, ", ")}]"
+  }
+  if std.slice.any(script.types, { item => item.name == ty && !item.is_generic && (item.is_struct || !item.variants.is_empty()) }) { return ty.clone() }
+  "any"
+}
+
+/// `Snippet<[Item, i64]>`, with the types of the parameters.
+priv fn snippet_type(ty: str, script: Script) -> str {
+  let parts: Vec<str> = []
+  if ty.starts_with("Snippet<[") && ty.ends_with("]>") { for part in callback_types("(${ty[9..ty.len() - 2]}) ->") { parts.push(typescript_type(part, script)) } }
+  "import('svelte').Snippet<[${std.text.join(parts, ", ")}]>"
+}

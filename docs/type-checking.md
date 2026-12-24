@@ -1,0 +1,81 @@
+# Type checking
+
+`runes check` finds what `svelte-check` finds: type errors in scripts and templates, errors and warnings of the compiler, and unused styles. It prints them in the same format, so it can take its place in your scripts and on CI.
+
+It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,239 components, in under 5 seconds. `svelte-check` needs more than three minutes.
+
+## Set it up
+
+It is part of [the `runes` command](command.md#download-it). Your project needs Svelte 5 and a TypeScript that is a native program. The fastest is [`tsrs`](https://github.com/oxc-project/tsrs), a port of TypeScript 7 to Rust:
+
+```bash
+npm install --save-dev tsrs
+```
+
+It can stay next to the TypeScript that you have. `typescript` 7.1 works too, also under the name `@typescript/native`.
+
+Then run it in the folder of your `tsconfig.json`. There is nothing to configure:
+
+```bash
+./runes check
+```
+
+With SvelteKit, run `svelte-kit sync` first, as you do for `svelte-check`.
+
+## How fast it is
+
+Seconds for a whole check, with nothing cached, on a machine with 4 cores:
+
+| Checker | [Immich](https://github.com/immich-app/immich), 412 components | Windmill, 2,239 components |
+|---|---:|---:|
+| `svelte-check` 4.8.2 | 23.8 | 189 |
+| `svelte-check --tsgo`, TypeScript 7.1 | 11.7 | 76.1 |
+| `svelte-check --tsgo`, `tsrs` | not measured | 66.3 |
+| `svelte-check-native` 2.2.1, TypeScript 7.1 | 5.9 | 12.5 |
+| `svelte-check-native` 2.2.1, `tsrs` | 2.9 | 6.5 |
+| **`runes check`**, TypeScript 7.1 | 2.3 | 10.0 |
+| **`runes check`**, `tsrs` | 1.1 | 4.7 |
+
+For Immich, every line of its output is the same as from `svelte-check --tsgo`. For Windmill these differ:
+
+- 47 warnings have newer wording, because they come from Svelte 5.63.0 and the app has 5.57.0.
+- 7 warnings about `@apply` are missing. See [below](#what-it-leaves-out).
+- 2 errors are missing on purpose. They are about names that nobody wrote, and come and go with the order in which TypeScript's threads work.
+
+## Options
+
+| Option | What it does |
+|---|---|
+| `--workspace DIR` | The folder of the project, instead of the current one |
+| `--tsconfig FILE` | The tsconfig or jsconfig, instead of the nearest one |
+| `--config FILE` | The Svelte or Vite config, if it isn't in its usual place |
+| `--output FORMAT` | `human-verbose`, `human`, `machine` or `machine-verbose` |
+| `--threshold LEVEL` | `error` leaves warnings out |
+| `--fail-on-warnings` | Fail if there are warnings |
+| `--compiler-warnings LIST` | Warnings to leave out or to treat as errors, such as `css_unused_selector:ignore,a11y_autofocus:error` |
+| `--diagnostic-sources LIST` | What to check: `js`, `svelte` or both |
+| `--typescript PACKAGE` | Which TypeScript to use, if there are several |
+| `--color`, `--no-color` | Use colors or don't, whatever the output goes to |
+| `--timings` | Show where the time goes |
+
+It exits with 0 if there are no errors, 1 if there are some, and 2 if the arguments are wrong.
+
+## Components with Blood
+
+Other checkers report [a script in Blood](blood-components.md) as broken JavaScript. This one knows the types of its props. A parent gets an error for a wrong or missing prop, for `bind:` on a prop that isn't bindable, and for wrong use of a callback's or a snippet's parameters.
+
+Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built.
+
+## What it leaves out
+
+- **Watching and `--incremental`.** Each run starts from scratch.
+- **The CSS checks of editors**, such as unknown properties and at-rules. Unused selectors and errors in the CSS are reported.
+- **Your preprocessors.** It never runs them. It understands TypeScript, leaves the content of Sass, Less and similar styles alone, and knows `<style global>` and Melt UI's `use:melt`. It skips the markup of Pug.
+- **Configs that need to run.** It reads `svelte.config.js` and the Vite config without running them. If a `warningFilter` does more than compare codes, it says so and leaves the filter out.
+- **Newer warnings than your Svelte has.** It leaves them out, so an older project doesn't get deprecations early.
+
+## How it works
+
+TypeScript 7.1 can ask another program to turn a file into TypeScript. `runes check` starts TypeScript with itself as that program, and converts components on every CPU thread while TypeScript reads the rest. At the same time it compiles all components for their warnings. No JavaScript runs at any point.
+
+[Every pull request](https://github.com/aewing/blood-runes/blob/master/tests/check.mjs) compares the output with that of `svelte-check`, on projects made to have as many kinds of problems as possible, in each format and with both TypeScripts.

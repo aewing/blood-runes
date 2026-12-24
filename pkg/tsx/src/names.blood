@@ -1,0 +1,598 @@
+namespace runes.tsx
+
+// What the instance script offers to the outside: props, exports, and the type of `$props()`.
+
+struct Export {
+  /// The name in the script.
+  name: str
+  /// The name outside, if it is another one or was declared here.
+  public: str = ""
+  is_let: bool = false
+  type_text: str = ""
+  type_node: u32 = NONE
+  is_required: bool = false
+  documentation: str = ""
+  documentation_start: i64 = -1
+  is_named: bool = false
+  /// The declaration, for a variable.
+  declaration: u32 = NONE
+}
+
+/// `$props()` without a type, of which the type is put together from the pattern.
+struct Untyped {
+  declarator: u32
+  text: str
+  is_annotated: bool
+  /// Variables and types that the made-up type names.
+  values: Vec<str>
+  types: Vec<u32>
+}
+
+struct Variable {
+  name: str
+  declarator: u32
+  is_const: bool
+  is_snapshot: bool
+}
+
+/// The files that SvelteKit gives a meaning.
+@derive(Copy)
+struct Route {
+  is_route: bool = false
+  is_layout: bool = false
+  is_error: bool = false
+}
+
+priv fn route_of(filename: str) -> Route {
+  let bytes = std.bytes.of_str(filename)
+  let dot = std.bytes.rfind_byte(bytes, '.') ?? bytes.len()
+  let stem = if std.bytes.find_byte_opt(bytes, '@') is .Some(at) { filename[0..at] } else { filename[0..dot] }
+  let is_route = stem is "+page" | "+layout" | "+page.server" | "+layout.server" | "+server"
+  Route { is_route, is_layout: is_route && filename.contains("layout"), is_error: filename[0..dot] == "+error" }
+}
+
+/// The instance script and all that is found out about it.
+struct Instance {
+  script: Script
+  is_ts: bool
+  route: Route
+  exports: Vec<Export> = []
+  /// Variables that an `export { a }` can still make public.
+  possible: Vec<Export> = []
+  functions: Vec<(str, Vec<u32>)> = []
+  variables: Vec<Variable> = []
+  /// Declarations that are taken care of.
+  widened: Vec<u32> = []
+  has_accessors: bool = false
+  is_runes: bool = false
+  /// The script declares `$$Props`, and where that name is.
+  props_name: Option<Place> = .None
+  props_type: str = ""
+  props_comment: str = ""
+  props_start: i64 = -1
+  props_node: u32 = NONE
+  /// The declaration with the type of the props written out.
+  inline_props: u32 = NONE
+  untyped: Option<Untyped> = .None
+  /// The type arguments behind `$$ComponentProps`.
+  props_arguments: str = ""
+  bindings: Vec<str> = []
+  /// Where the `@import` tags were.
+  comment_imports: Vec<Place> = []
+  hoisting: Hoisting
+  events: Events
+  generics: Generics
+  stores: StoreValues
+  interfaces: Vec<u32> = []
+  has_slots_type: bool = false
+  has_await: bool = false
+  // The state of the walk.
+  parents: Vec<u32> = []
+  scopes: Vec<NameScope>
+  scope: u32 = 0
+  /// Names with a `$` that may be stores: the scope, and whether it is `$props.id()`.
+  pending: Vec<(str, u32, bool)> = []
+  is_props_variable: bool = false
+}
+
+fn Script.assigned_type(s: Script, id: u32) -> str {
+  let node = s.type_of(id)
+  if node == NONE { "" } else { s.text(node) }
+}
+
+/// The comment in front of a variable or of its statement, without what belongs to `@typedef`.
+fn Instance.documentation_of(s: Instance, statement: Statement, declaration: u32, index: u64) -> Option<Place> {
+  let found = s.script.documentation(s.script.declarator_pos(declaration, index))
+  if found is .None { found = s.script.documentation(statement.pos) }
+  if found is .Some(remark) { .Some(Place { start: remark.start, end: remark.end }) } else { .None }
+}
+
+/// The text of a comment without its `@typedef` tags, which would declare their types a second time.
+/// With `@import` in it, there are spaces instead.
+priv fn without_typedefs(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let keeps_length = text.contains("@import")
+  let tags = tags_of(bytes)
+  let out: Vec<u8> = []
+  let at: u64 = 0
+  for i in 0..tags.len() {
+    if tags[i] < at || !is_tag(bytes, tags[i], "typedef") { continue }
+    // Its properties belong to it.
+    let last = i
+    while last + 1 < tags.len() && (is_tag(bytes, tags[last + 1], "property") || is_tag(bytes, tags[last + 1], "prop")) { last += 1 }
+    out.push_bytes(bytes[at..tags[i]])
+    at = end_of_note(bytes, tags, last)
+    if keeps_length { for _ in tags[i]..at { out.push(' ') } }
+  }
+  out.push_bytes(bytes[at..])
+  str_of(out)
+}
+
+fn Instance.find_export(s: Instance, name: str) -> Option<u64> {
+  for i in 0..s.exports.len() { if s.exports[i].name == name { return .Some(i) } }
+  .None
+}
+
+/// Makes a name public, with what is known about its declaration.
+fn Instance.add_export(mut s: Instance, mut c: Conversion, move entry: Export, is_replacing: bool) fails { runes.draft.Broken } {
+  let known: Option<Export> = .None
+  for other in s.possible { if other.name == entry.name { known = .Some(other.clone()) } }
+  if known is .Some(other) {
+    entry.is_let = entry.is_let || other.is_let
+    if entry.type_text == "" { entry.type_text = other.type_text.clone() }
+    if entry.type_node == NONE { entry.type_node = other.type_node }
+    entry.is_required = entry.is_required || other.is_required
+    if entry.documentation == "" {
+      entry.documentation = other.documentation.clone()
+      entry.documentation_start = other.documentation_start
+    }
+  }
+  if s.find_export(entry.name) is .Some(i) { if is_replacing { s.exports[i] = move entry } } else { s.exports.push(move entry) }
+  if known is .Some(other) && other.is_let { s.widen(mut c, other.declaration)? }
+}
+
+/// Goes through the names of a declaration. Those without `export` are only noted.
+fn Instance.add_names(mut s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken } {
+  let declaration = statement.node
+  let node = s.script.tree.node(declaration)
+  let is_let = node.op == .Let
+  let list = s.script.tree.list(node.a).to_vec()
+  for index in 0..list.len() {
+    let declarator = s.script.tree.node(list[index])
+    if s.script.kind(declarator.a) == .Identifier {
+      let name = s.script.name(declarator.a)
+      let entry = Export { public: name.clone(), name, is_let, type_text: s.script.assigned_type(declarator.a), type_node: s.script.type_of(declarator.a), is_required: declarator.b == NONE, declaration }
+      if s.documentation_of(statement, declaration, index) is .Some(place) {
+        entry.documentation = s.script.source_text(place.start, place.end)
+        // The original looks for the tags in the wrong place in any other statement.
+        if statement.pos == s.script.tag.content_start { entry.documentation = without_typedefs(entry.documentation) }
+        entry.documentation_start = place.start
+      }
+      if statement.is_exported { s.add_export(mut c, move entry, true)? } else { s.add_possible(move entry) }
+    } else {
+      for target in s.script.elements(declarator.a) {
+        if statement.is_exported { s.export_pattern(mut c, target, is_let)? } else if s.script.kind(target) == .Identifier {
+          s.add_possible(Export { name: s.script.name(target), is_let, declaration })
+        }
+      }
+    }
+  }
+}
+
+fn Instance.add_possible(mut s: Instance, move entry: Export) {
+  for i in 0..s.possible.len() {
+    if s.possible[i].name == entry.name {
+      s.possible[i] = move entry
+      return
+    }
+  }
+  s.possible.push(move entry)
+}
+
+fn Instance.export_pattern(mut s: Instance, mut c: Conversion, target: u32, is_let: bool) fails { runes.draft.Broken } {
+  if s.script.kind(target) == .Identifier { return s.add_export(mut c, Export { name: s.script.name(target), is_let }, true)? }
+  for inner in s.script.elements(target) { s.export_pattern(mut c, inner, is_let)? }
+}
+
+fn Instance.read_variables(mut s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken } {
+  let node = s.script.tree.node(statement.node)
+  let list = s.script.tree.list(node.a).to_vec()
+  for id in list {
+    let target = s.script.tree.node(id).a
+    if s.script.kind(target) == .Identifier { s.variables.push(Variable { name: s.script.name(target), declarator: id, is_const: node.op == .Const, is_snapshot: false }) }
+  }
+  s.add_names(mut c, statement)?
+  if statement.is_exported {
+    if node.op == .Let { s.widen(mut c, statement.node)? } else if node.op == .Const {
+      for index in 0..list.len() {
+        let target = s.script.tree.node(list[index]).a
+        if s.script.kind(target) != .Identifier || !s.route.is_route || s.script.name(target) != "snapshot" { continue }
+        if s.has_type(statement.node, index) { continue }
+        s.variables.push(Variable { name: "snapshot", declarator: list[index], is_const: true, is_snapshot: true })
+        s.add_route_type(mut c, "Snapshot", target)?
+      }
+    }
+    c.d.remove(statement.start, statement.start + 6)?
+    return
+  }
+  for index in 0..list.len() {
+    let value = s.script.tree.node(list[index]).b
+    if value != NONE && s.script.kind(value) == .Call && s.script.text(s.script.tree.node(value).a) == "$$props" { return s.read_props_rune(mut c, statement, index)? }
+  }
+}
+
+/// Whether a variable has a type, or a comment with one.
+fn Instance.has_type(s: Instance, declaration: u32, index: u64) -> bool {
+  let declarator = s.script.tree.list(s.script.tree.node(declaration).a)[index]
+  if s.script.type_of(s.script.tree.node(declarator).a) != NONE { return true }
+  if s.script.says_type(s.script.remarks(s.script.declarator_pos(declaration, index), true)) { return true }
+  if index > 0 { return false }
+  for statement in s.script.statements { if statement.node == declaration { return s.script.says_type(s.script.remarks(statement.pos, false)) } }
+  false
+}
+
+/// Gives a variable the type that SvelteKit makes for it.
+fn Instance.add_route_type(s: Instance, mut c: Conversion, name: str, target: u32) fails { runes.draft.Broken } {
+  let text = "import('./$$types.js').$name"
+  if s.is_ts { c.prepend(s.script.name_end(target), ignored(": $text"))? } else { c.prepend(s.script.start(target), "/** @type {$text} */ ")? }
+}
+
+/// Adds an assignment behind each variable, so that TypeScript does not take its first value for the only one.
+fn Instance.widen(mut s: Instance, mut c: Conversion, declaration: u32) fails { runes.draft.Broken } {
+  if s.widened.contains(declaration) { return }
+  s.widened.push(declaration)
+  let list = s.script.tree.list(s.script.tree.node(declaration).a).to_vec()
+  for index in 0..list.len() {
+    let declarator = s.script.tree.node(list[index])
+    let target = declarator.a
+    let name = s.script.name(target)
+    let has_type = s.has_type(declaration, index)
+    let route_type = if !s.route.is_route || has_type { "" } else {
+      match name {
+        "data" => if s.route.is_layout { "LayoutData" } else { "PageData" }
+        "form" => "ActionData"
+        "snapshot" => "Snapshot"
+        _ => ""
+      }
+    }
+    let end = s.script.end(list[index])
+    let is_widened = s.script.kind(target) == .Identifier && (declarator.b == NONE || has_type || s.script.kind(declarator.b) == .Boolean)
+    if is_widened && s.script.name_end(target) == end {
+      let before = ""
+      if route_type != "" {
+        if s.is_ts { before = ": import('./$$types.js').$route_type" } else { c.prepend(s.script.start(target), "/** @type {import('./$$types.js').$route_type} */ ")? }
+      }
+      c.prepend(end, ignored("$before;$name = __sveltets_2_any();$name;"))?
+      continue
+    }
+    if route_type != "" { s.add_route_type(mut c, route_type, target)? }
+    if is_widened { c.prepend(end, ignored(";$name = __sveltets_2_any();$name;"))? }
+  }
+  for index in 1..list.len() {
+    let comma = s.script.token_after(s.script.end(list[index - 1]))
+    c.replace(comma, comma + 1, ";let ")?
+  }
+}
+
+fn Instance.read_export_list(mut s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken } {
+  let node = s.script.tree.node(statement.node)
+  for id in s.script.tree.list(node.b).to_vec() {
+    let specifier = s.script.tree.node(id)
+    let entry = Export { name: s.script.name(specifier.a), is_named: true }
+    if specifier.b != specifier.a && specifier.b != NONE {
+      entry.public = s.script.name(specifier.b)
+      if s.script.documentation(s.pos_of_specifier(id)) is .Some(remark) {
+        entry.documentation = s.script.source_text(remark.start, remark.end)
+        entry.documentation_start = remark.start
+      } else if s.script.documentation(statement.pos) is .Some(remark) {
+        entry.documentation = s.script.source_text(remark.start, remark.end)
+        entry.documentation_start = remark.start
+      }
+    }
+    s.add_export(mut c, move entry, true)?
+  }
+  c.d.remove(statement.start, statement.end)?
+}
+
+/// The position after the `{` or `,` in front of a specifier.
+fn Instance.pos_of_specifier(s: Instance, id: u32) -> i64 {
+  let at = s.script.start(id)
+  let source = s.script.tree.source.view_of()
+  loop {
+    at = s.script.before_space(at)
+    let before = at.to_u64()
+    if before < 2 || !source[0..before].ends_with(b"*/") { return at }
+    at = if std.bytes.rfind(source[0..before], b"/*") is .Some(start) { start.to_i64() } else { 0 }
+  }
+}
+
+// $props()
+
+fn Instance.insert_position(s: Instance, declaration: u32) -> i64 {
+  for i in 0..s.script.statements.len() {
+    if s.script.statements[i].node != declaration { continue }
+    // What is right behind an import would move with it.
+    if i > 0 && s.script.kind(s.script.statements[i - 1].node) == .Import { return s.script.next_line(s.script.statements[i - 1].end) }
+    return s.script.statements[i].pos
+  }
+  0
+}
+
+fn Instance.declaration_of(s: Instance, declarator: u32) -> u32 {
+  for statement in s.script.statements {
+    if s.script.kind(statement.node) == .VariableDeclaration && std.slice.any(s.script.tree.list(s.script.tree.node(statement.node).a), { id => id == declarator }) { return statement.node }
+  }
+  NONE
+}
+
+fn Instance.read_props_rune(mut s: Instance, mut c: Conversion, statement: Statement, index: u64) fails { runes.draft.Broken } {
+  let id = s.script.tree.list(s.script.tree.node(statement.node).a)[index]
+  let target = s.script.tree.node(id).a
+  let is_pattern = s.script.kind(target) == .ObjectPattern
+  let bound = ""
+  let parts: Vec<u32> = if is_pattern { s.script.tree.list(s.script.tree.node(target).a).to_vec() } else { [] }
+  for part in parts {
+    let Some(names) = s.prop_names(part) else { continue }
+    let value = s.script.tree.node(names.2)
+    if value.kind == .AsExpression { value = s.script.tree.node(value.a) }
+    if value.kind == .Call && s.script.name(value.a) == "$$bindable" {
+      s.bindings.push(names.0.clone())
+      bound.push("${names.1};")
+    }
+  }
+  if bound != "" { c.d.append_left(s.script.end(id), ignored(";$bound"))? }
+  let type_node = s.script.type_of(target)
+  if type_node != NONE {
+    s.hoisting.read_props(s.script, id)
+    s.props_node = type_node
+    if s.script.kind(type_node) == .TypeReference {
+      s.props_type = s.script.text(type_node)
+      s.props_start = s.script.start(type_node)
+    } else {
+      // The type gets a name, so that renaming a prop works from other components too.
+      s.props_type = COMPONENT_PROPS.clone()
+      s.inline_props = id
+    }
+    return
+  }
+  let pos = s.script.declarator_pos(statement.node, index)
+  if !s.is_ts {
+    s.read_props_comment(mut c, pos, statement.pos)?
+    if s.props_comment != "" { return }
+  }
+  let untyped = Untyped { declarator: id, text: "Record<string, any>", is_annotated: false, values: [], types: [] }
+  let props: Vec<str> = []
+  let has_unknown = false
+  for part in parts {
+    let Some(names) = s.prop_names(part) else {
+      has_unknown = true
+      continue
+    }
+    let kit = "import('./$$types.js')"
+    if s.route.is_route {
+      match names.0 {
+        "data" => props.push("data: $kit.${if s.route.is_layout { "LayoutData" } else { "PageData" }}")
+        "form" => if !s.route.is_layout { props.push("form: $kit.ActionData") }
+        "params" => props.push("params: $kit.${if s.route.is_layout { "LayoutProps" } else { "PageProps" }}['params']")
+        _ => {}
+      }
+    } else if s.route.is_error {
+      if names.0 == "error" { props.push("error: App.Error") }
+    } else if names.2 != NONE { props.push("${names.0}?: ${s.guess_type(names.2, mut untyped)}") } else { props.push("${names.0}: any") }
+  }
+  if is_pattern {
+    if s.route.is_layout { props.push("children: import('svelte').Snippet") }
+    if !props.is_empty() { untyped.text = "{ ${joined(props, ", ")} }${if has_unknown { " & Record<string, any>" } else { "" }}" } else if !has_unknown { untyped.text = "Record<string, never>" }
+  }
+  untyped.is_annotated = !props.is_empty() || has_unknown
+  if s.is_ts {
+    s.props_type = COMPONENT_PROPS.clone()
+    s.untyped = .Some(move untyped)
+  } else {
+    s.props_comment = "/** @type {$$$$ComponentProps} */"
+    c.prepend(pos, "/** @typedef {${untyped.text}} $$$$ComponentProps */${if untyped.is_annotated { s.props_comment.clone() } else { "" }}")?
+  }
+}
+
+/// The name of a prop, the name of its variable, and the default value or `NONE`. `None` for what has no
+/// simple name.
+fn Instance.prop_names(s: Instance, part: u32) -> Option<(str, str, u32)> {
+  let node = s.script.tree.node(part)
+  if node.kind != .Property || node.has(runes.js.FLAG_COMPUTED) || s.script.kind(node.a) != .Identifier { return .None }
+  let value = s.script.tree.node(node.b)
+  let target = if value.kind == .AssignPattern { value.a } else { node.b }
+  if s.script.kind(target) != .Identifier { return .None }
+  .Some((s.script.name(node.a), s.script.name(target), if value.kind == .AssignPattern { value.b } else { NONE }))
+}
+
+/// The type of a prop with a default value.
+fn Instance.guess_type(s: Instance, id: u32, mut untyped: Untyped) -> str {
+  let node = s.script.tree.node(id)
+  if node.kind == .Call && s.script.name(node.a) == "$$bindable" {
+    let arguments = s.script.tree.list(node.b)
+    if arguments.is_empty() { return "any" }
+    node = s.script.tree.node(arguments[0])
+  }
+  match node.kind {
+    .AsExpression => {
+      untyped.types.push(node.b)
+      s.script.text(node.b)
+    }
+    .String => "string"
+    .Number => "number"
+    .Boolean => "boolean"
+    .Arrow => "Function"
+    .Object => "Record<string, any>"
+    .Array => "any[]"
+    .Identifier => {
+      let name = str_of(s.script.tree.text(node.a))
+      if name == "undefined" { return "any" }
+      untyped.values.push(name.clone())
+      "typeof $name"
+    }
+    _ => "any"
+  }
+}
+
+/// Looks for `@type` in the comments in front of `$props()`.
+fn Instance.read_props_comment(mut s: Instance, mut c: Conversion, pos: i64, statement: i64) fails { runes.draft.Broken } {
+  let found: Option<Remark> = .None
+  for remark in s.script.remarks(statement, false) { if has_type_tag(s.script.source_text(remark.start, remark.end)) { found = .Some(remark) } }
+  let near: Option<Remark> = .None
+  for remark in s.script.remarks(pos, false) { if has_type_tag(s.script.source_text(remark.start, remark.end)) { near = .Some(remark) } }
+  let .Some(remark) = if near is .Some(_) { near } else { found } else { return }
+  let text = s.script.source_text(remark.start, remark.end)
+  if is_object_comment(text) {
+    let at = c.find("@type", remark.start)
+    c.d.overwrite(at, at + 5, "@typedef")?
+    let end = c.find("*/", remark.start)
+    s.props_comment = "/** @type {$$$$ComponentProps} */"
+    c.d.overwrite(end, end + 2, " $$$$ComponentProps */${s.props_comment}")?
+  } else {
+    s.props_comment = text
+    s.props_start = remark.start
+  }
+}
+
+/// Whether a comment is `/** @type {{ ... }} */`.
+priv fn is_object_comment(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  let start = std.bytes.find(bytes, 0, bytes.len(), b"/**")
+  let at = std.bytes.find_byte(bytes, start, bytes.len(), '@')
+  if at >= bytes.len() || !bytes[at..].starts_with(b"@type") || !text.ends_with("*/") { return false }
+  let first = skip_space(bytes, at + 5)
+  if first >= bytes.len() || bytes[first] != '{' { return false }
+  let inner = skip_space(bytes, first + 1)
+  if inner >= bytes.len() || bytes[inner] != '{' { return false }
+  let end = bytes.len() - 2
+  for _ in 0..2 {
+    end = runes.js.before_white_space(bytes, inner, end)
+    if end <= inner + 1 || bytes[end - 1] != '}' { return false }
+    end -= 1
+  }
+  std.bytes.find_byte(bytes, inner, end, '\n') >= end
+}
+
+/// Gives the written-out type of the props its name.
+fn Instance.finish_inline_props(mut s: Instance, mut c: Conversion, with_generics: bool) fails { runes.draft.Broken } {
+  if s.inline_props == NONE { return }
+  let declared = if with_generics { s.generics.alias_definition() } else { "" }
+  if with_generics { s.props_arguments = s.generics.arguments() }
+  let target = s.script.tree.node(s.inline_props).a
+  let pos = s.script.type_pos(target)
+  let end = s.script.end(s.props_node)
+  c.prepend(pos, " type $$$$ComponentProps$declared = ")?
+  // Not a `;`, which TypeScript would take for the end of an import without one.
+  c.d.prepend_right(pos, "\n")?
+  c.d.append_left(end, ";")?
+  c.d.move_to(pos, end, s.insert_position(s.declaration_of(s.inline_props)))?
+  c.d.append_right(end, ignored("$$$$ComponentProps${s.props_arguments}"))?
+}
+
+fn Instance.finish_untyped_props(mut s: Instance, mut c: Conversion, top: i64) fails { runes.draft.Broken } {
+  let .Some(untyped) = s.untyped.clone() else { return }
+  let can_move = true
+  for name in untyped.values { if !s.hoisting.is_allowed(name) { can_move = false } }
+  for id in untyped.types { if !s.hoisting.can_name(s.script, id, []) { can_move = false } }
+  if can_move {
+    c.d.prepend_left(top, ignored("\n;type $$$$ComponentProps = ${untyped.text};"))?
+    s.hoisting.hoisted.push(COMPONENT_PROPS.clone())
+  } else { c.prepend(s.insert_position(s.declaration_of(untyped.declarator)), ignored(";type $$$$ComponentProps = ${untyped.text};"))? }
+  if untyped.is_annotated { c.prepend(s.script.name_end(s.script.tree.node(untyped.declarator).a), ": $$$$ComponentProps")? }
+}
+
+// What the function of the component returns
+
+fn Instance.uses_runes(s: Instance) -> bool { s.is_runes || s.props_type != "" || s.props_comment != "" }
+
+/// A comment without its `@import` tags, which would import twice.
+fn Instance.copied_comment(s: Instance, text: str, start: i64) -> str {
+  let out = ""
+  let at = start
+  for place in s.comment_imports {
+    if start < 0 || place.start < at || place.end > start + text.len().to_i64() { continue }
+    out.push(text[(at - start).to_u64()..(place.start - start).to_u64()])
+    at = place.end
+  }
+  out.push(text[(at - start).to_u64()..text.len()])
+  out
+}
+
+fn Export.public_name(e: Export) -> str { if e.public == "" { e.name.clone() } else { e.public.clone() } }
+
+fn Instance.document(s: Instance, entry: Export) -> str { if entry.documentation == "" { "" } else { "\n${s.copied_comment(entry.documentation, entry.documentation_start)}" } }
+
+fn Instance.elements_of(s: Instance, names: Vec<Export>, is_documented: bool, only_typed: bool) -> Vec<str> {
+  let out: Vec<str> = []
+  for entry in names {
+    if only_typed && entry.type_text == "" { continue }
+    // Not in the short form, so that a rename works.
+    out.push("${if is_documented { s.document(entry) } else { "" }}${entry.public_name()}: ${entry.name}")
+  }
+  out
+}
+
+fn Instance.element_types(s: Instance, names: Vec<Export>, is_documented: bool, is_required: bool) -> Vec<str> {
+  let out: Vec<str> = []
+  for entry in names {
+    let type_text = if entry.type_text == "" { "typeof ${entry.name}" } else { entry.type_text.clone() }
+    out.push("${if is_documented { s.document(entry) } else { "" }}${entry.public_name()}${if entry.is_required || is_required { "" } else { "?" }}: $type_text")
+  }
+  out
+}
+
+fn Instance.props_text(s: Instance, mut c: Conversion, uses_all: bool) -> str {
+  let none = if s.is_ts { "{} as Record<string, never>" } else { "/** @type {Record<string, never>} */ ({})" }
+  if s.uses_runes() {
+    if s.props_type != "" { return "{} as any as ${s.props_type}${s.props_arguments}" }
+    if s.props_comment != "" { return "${s.copied_comment(s.props_comment, s.props_start)}({})" }
+    return none
+  }
+  if s.props_name is .Some(place) {
+    let lets: Vec<Export> = []
+    let others: Vec<Export> = []
+    for entry in s.exports { if entry.is_let { lets.push(entry.clone()) } else { others.push(entry.clone()) } }
+    // The check finds props that `$$Props` does not have, or that it asks for without need.
+    let argument = c.spans.made("__sveltets_2_any(\"\") as $$$$Props", place.start, place.end, 0)
+    let extra = if others.is_empty() { "" } else { "{${joined(s.element_types(others, true, false), ",")}} & " }
+    return "{ ...__sveltets_2_ensureRightProps<{${joined(s.element_types(lets, true, false), ",")}}>($argument)} as $extra$$$$Props"
+  }
+  if s.exports.is_empty() && !uses_all { return none }
+  let is_plain = !s.is_ts || !std.slice.any(s.exports, { entry => entry.type_text != "" || !entry.is_required })
+  let elements = joined(s.elements_of(s.exports, is_plain, false), " , ")
+  if is_plain { "{$elements}" } else { "{$elements} as {${joined(s.element_types(s.exports, true, false), ", ")}}" }
+}
+
+/// The exports that are not props.
+fn Instance.outside(s: Instance) -> Vec<Export> {
+  let out: Vec<Export> = []
+  for entry in s.exports { if !entry.is_let || s.uses_runes() && entry.is_named { out.push(entry.clone()) } }
+  out
+}
+
+fn Instance.needs_accessors(s: Instance) -> bool { s.has_accessors && !s.exports.is_empty() && !s.uses_runes() }
+
+fn Instance.bindings_text(s: Instance) -> str { if s.uses_runes() { "__sveltets_$$$$bindings('${joined(s.bindings, "', '")}')" } else { "\"\"" } }
+
+fn Instance.exports_text(s: Instance) -> str {
+  let others = s.outside()
+  let all = if s.needs_accessors() { s.exports.clone() } else { others.clone() }
+  let out = if all.is_empty() { ", exports: {}" } else if s.is_ts {
+    // Imports in the types would count as unused if nothing else names them.
+    let typed = if s.uses_runes() { joined(s.elements_of(others, true, true), ",") } else { "" }
+    ", exports: {$typed} as any as { ${joined(s.element_types(all, true, true), ",")} }"
+  } else { ", exports: /** @type {{${joined(s.element_types(all, false, true), ",")}}} */ ({})" }
+  "$out, bindings: ${s.bindings_text()}"
+}
+
+fn Instance.has_no_props(s: Instance) -> bool { if s.uses_runes() { s.props_type == "" && s.props_comment == "" } else { s.exports.is_empty() } }
+
+fn Instance.has_exports(s: Instance) -> bool { if s.has_accessors { !s.exports.is_empty() } else { s.exports.any { entry => !entry.is_let } } }
+
+fn Instance.binding_types(s: Instance) -> str {
+  if !s.uses_runes() { return "string" }
+  if s.bindings.is_empty() { return "\"\"" }
+  let out: Vec<str> = []
+  for name in s.bindings { out.push(json_quoted(name)) }
+  joined(out, " | ")
+}

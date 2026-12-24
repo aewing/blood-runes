@@ -1,0 +1,599 @@
+namespace runes.tsx
+
+// Goes through the instance script, notes what the rest needs to know and turns it into the start of a
+// function.
+
+/// The variables of a script that may hold a store, and the stores that are read somewhere as `$name`.
+struct StoreValues {
+  /// Without the `$`.
+  used: Vec<str> = []
+  /// The names of a declaration and where its last one ends.
+  declared: Vec<(Vec<str>, i64)> = []
+  reactive: Vec<(Vec<str>, i64)> = []
+  imported: Vec<str> = []
+  /// `derived` is the one of `svelte/store`, so `$derived` is a rune.
+  has_derived: bool = false
+  /// Where declarations for imported stores go.
+  start: i64
+}
+
+fn StoreValues.read_import(mut v: StoreValues, s: Script, id: u32) {
+  let node = s.tree.node(id)
+  for specifier in s.tree.list(node.a) {
+    let part = s.tree.node(specifier)
+    let name = if part.kind == .ImportSpecifier { s.name(part.b) } else if part.kind == .ImportDefault { s.name(part.a) } else { continue }
+    if name == "derived" && part.kind == .ImportSpecifier && s.name(node.b) == "svelte/store" { v.has_derived = true }
+    v.imported.push(name)
+  }
+}
+
+fn StoreValues.read_variable(mut v: StoreValues, s: Script, declarator: u32, end: i64) {
+  let names: Vec<str> = []
+  s.assigned_names(s.tree.node(declarator).a, mut names)
+  v.declared.push((move names, end))
+}
+
+/// The stores among some names.
+fn StoreValues.stores_in(v: StoreValues, names: Vec<str>) -> Vec<str> {
+  let out: Vec<str> = []
+  for name in names { if v.used.contains(name) { out.push(name.clone()) } }
+  out
+}
+
+/// The names that are read as `$name` and declared nowhere, such as those of runes.
+fn StoreValues.unknown(v: StoreValues) -> Vec<str> {
+  let out: Vec<str> = []
+  for name in v.used {
+    if v.imported.contains(name) || std.slice.any(v.declared, { entry => entry.0.contains(name) }) || std.slice.any(v.reactive, { entry => entry.0.contains(name) }) { continue }
+    out.push(name.clone())
+  }
+  out
+}
+
+fn Conversion.store_declarations(mut c: Conversion, names: Vec<str>) -> str {
+  let out = ""
+  // What is wrong with a store is reported at its name.
+  for name in names { out.push(";let $$$name = __sveltets_2_store_get(${c.spans.kept(name)});") }
+  ignored(out)
+}
+
+/// Declares `$name` for each store, behind the store itself.
+fn Conversion.declare_stores(mut c: Conversion, v: StoreValues) fails { runes.draft.Broken } {
+  for (names, end) in v.declared {
+    let stores = v.stores_in(names)
+    if stores.is_empty() { continue }
+    let text = c.store_declarations(stores)
+    if c.prepends.lookup(end) is .Some(_) { c.prepend(end, text)? } else { c.d.append_right(end, text)? }
+  }
+  for (names, end) in v.reactive {
+    let stores = v.stores_in(names)
+    if stores.is_empty() { continue }
+    let text = c.store_declarations(stores)
+    if c.byte(end - 1) != ';' { c.prepend(end, text)? } else { c.d.append_right(end, text)? }
+  }
+  let stores = v.stores_in(v.imported)
+  if v.has_derived { stores.retain { name => name != "derived" } }
+  if !stores.is_empty() {
+    let text = c.store_declarations(stores)
+    c.d.append_right(v.start, text)?
+  }
+}
+
+priv fn is_signature(kind: runes.js.NodeKind) -> bool {
+  kind is .FunctionDeclaration | .FunctionExpression | .Arrow | .DeclareFunction | .DeclareMethod | .FunctionType | .ConstructorType
+    | .CallSignature | .ConstructSignature | .MethodSignature | .IndexSignature
+}
+
+fn Instance.parent(s: Instance, up: u64) -> u32 { if up < s.parents.len() { s.parents[s.parents.len() - 1 - up] } else { NONE } }
+
+/// Takes a name in a declaration, parameter or import.
+fn Instance.declare_name(mut s: Instance, mut c: Conversion, id: u32) {
+  let name = s.script.name(id)
+  c.spans.add(s.script.start(id), s.script.name_end(id))
+  if s.note_special(mut c, name) { return }
+  if name.starts_with("$$") || s.scope == 0 { s.scopes[s.scope.to_u64()].names.push(name) }
+}
+
+fn Instance.note_special(s: Instance, mut c: Conversion, name: str) -> bool {
+  match name {
+    "$$$$props" => c.uses_props = true
+    "$$$$restProps" => c.uses_rest = true
+    "$$$$slots" => c.uses_slots = true
+    _ => return false
+  }
+  true
+}
+
+/// Goes through a pattern that declares names.
+fn Instance.visit_pattern(mut s: Instance, mut c: Conversion, id: u32, is_parameter: bool) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  if id == NONE { return }
+  let node = s.script.tree.node(id)
+  match node.kind {
+    .Identifier => s.declare_name(mut c, id)
+    .ObjectPattern | .ArrayPattern => for part in s.script.tree.list(node.a).to_vec() { s.visit_pattern(mut c, part, false)? }
+    .Property => {
+      if node.a != node.b && !node.has(runes.js.FLAG_SHORTHAND) {
+        if node.has(runes.js.FLAG_COMPUTED) { s.visit(mut c, node.a)? } else { c.spans.add(s.script.start(node.a), s.script.end(node.a)) }
+      }
+      s.visit_pattern(mut c, node.b, false)?
+    }
+    .Rest | .ParameterProperty => s.visit_pattern(mut c, node.a, is_parameter)?
+    .AssignPattern => {
+      s.visit_pattern(mut c, node.a, is_parameter)?
+      // The original takes a plain name in this place for one that is declared.
+      if is_parameter && s.script.kind(node.b) == .Identifier { s.declare_name(mut c, node.b) } else { s.visit(mut c, node.b)? }
+    }
+    _ => s.visit(mut c, id)?
+  }
+  let annotation = s.script.tree.fact(id).annotation
+  if annotation != NONE { s.visit(mut c, annotation)? }
+}
+
+/// Whether a name with a `$` stands where a store can be read.
+fn Instance.can_be_store(s: Instance, id: u32) -> bool {
+  let parent = s.script.tree.node(s.parent(0))
+  match parent.kind {
+    .Member => id != parent.b
+    .Property => id != parent.a || parent.a == parent.b || parent.has(runes.js.FLAG_METHOD) || parent.has(runes.js.FLAG_SHORTHAND)
+    .PropertySignature | .Field | .TypeReference | .TypeAlias | .InterfaceDeclaration => false
+    .Heritage => s.script.kind(s.parent(1)) != .InterfaceDeclaration
+    _ => true
+  }
+}
+
+/// Takes a name that is not declared where it stands.
+fn Instance.use_name(mut s: Instance, mut c: Conversion, id: u32) {
+  let name = s.script.name(id)
+  c.spans.add(s.script.start(id), s.script.name_end(id))
+  if s.note_special(mut c, name) || !name.starts_with("$$") { return }
+  let parent = s.script.tree.node(s.parent(0))
+  if parent.kind == .Labeled && parent.a == id || !s.can_be_store(id) { return }
+  let outer = s.script.tree.node(s.parent(1))
+  if name is "$$props" | "$$derived" | "$$state" && parent.kind == .Call && outer.kind == .Declarator {
+    // `const { ...props } = $props()`
+    if s.script.source_text(s.script.start(outer.a), s.script.name_end(outer.a)).contains(name[1..name.len()]) { return }
+  }
+  let is_id = name == "$$props" && parent.kind == .Member && outer.kind == .Call && s.script.tree.list(outer.b).is_empty() && s.script.text(s.parent(0)) == "$$props.id"
+  s.pending.push((name, s.scope, is_id))
+}
+
+fn Instance.visit(mut s: Instance, mut c: Conversion, id: u32) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  if id == NONE { return }
+  let node = s.script.tree.node(id)
+  let has_scope = is_signature(node.kind) || node.kind is .Block | .StaticBlock
+  if has_scope {
+    s.scopes.push(NameScope { parent: s.scope })
+    s.scope = s.scopes.len().to_u32() - 1
+  }
+  // What was dealt with here and not with the other children.
+  let done: Vec<u32> = []
+  match node.kind {
+    .Identifier => s.use_name(mut c, id)
+    .Declarator => {
+      s.visit_declarator(mut c, id)?
+      done = [node.a]
+    }
+    .CatchClause => {
+      s.visit_pattern(mut c, node.a, false)?
+      done = [node.a]
+    }
+    .Call => s.events.read_call(c, s.script, id)
+    .TypeAlias | .InterfaceDeclaration => s.visit_type(mut c, id)?
+    .Await => if s.scope == 0 { s.has_await = true }
+    .ExportSpecifier => if node.a == node.b { done = [node.a] }
+    .Import => {
+      s.visit_import(mut c, id)
+      return
+    }
+    _ => {}
+  }
+  if is_signature(node.kind) {
+    done = if node.kind == .IndexSignature { [node.a] } else { s.script.tree.list(node.b).to_vec() }
+    for parameter in done.clone() { s.visit_pattern(mut c, parameter, true)? }
+  }
+  let children: Vec<u32> = []
+  s.script.tree.children(id, mut children)
+  s.parents.push(id)
+  for child in children { if !done.contains(child) { s.visit(mut c, child)? } }
+  let _ = s.parents.try_pop()
+  if has_scope { s.scope = s.scopes[s.scope.to_u64()].parent }
+}
+
+fn Instance.visit_import(mut s: Instance, mut c: Conversion, id: u32) {
+  s.events.read_import(s.script, id)
+  s.stores.read_import(s.script, id)
+  for specifier in s.script.tree.list(s.script.tree.node(id).a).to_vec() {
+    let part = s.script.tree.node(specifier)
+    let name = if part.kind == .ImportSpecifier { part.b } else { part.a }
+    if part.kind == .ImportSpecifier && part.a != part.b { c.spans.add(s.script.start(part.a), s.script.end(part.a)) }
+    s.declare_name(mut c, name)
+  }
+}
+
+fn Instance.visit_declarator(mut s: Instance, mut c: Conversion, id: u32) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  let node = s.script.tree.node(id)
+  s.events.read_variable(mut c, s.script, id)?
+  let list = s.script.tree.list(s.script.tree.node(s.parent(0)).a)
+  let outer = s.script.kind(s.parent(1))
+  let is_top = s.parents.len() == 1 || s.parents.len() == 2 && outer is .For | .ForIn | .ForOf
+  if is_top { s.stores.read_variable(s.script, id, if list.len() > 1 { s.script.end(list[list.len() - 1]) } else { s.script.end(id) }) }
+  if node.b != NONE && s.script.kind(node.b) == .Call && s.script.text(node.b) == "$$props()" {
+    for target in s.script.tree.identifiers(node.a) { if s.script.name(target) == "props" { s.is_props_variable = true } }
+  }
+  s.visit_pattern(mut c, node.a, false)?
+}
+
+fn Instance.visit_type(mut s: Instance, mut c: Conversion, id: u32) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  s.generics.read_type(mut c, s.script, id)?
+  let name = s.script.tree.node(id).a
+  match s.script.name(name) {
+    "$$$$Events" => s.events.read_type(s.script, id)?
+    "$$$$Slots" => s.has_slots_type = true
+    "$$$$Props" => s.props_name = .Some(Place { start: s.script.start(name), end: s.script.end(name) })
+    _ => {}
+  }
+  s.interfaces.push(id)
+}
+
+/// `$: ...`
+fn Instance.visit_reactive(mut s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken } {
+  let assignment = s.script.reactive_assignment(statement.node)
+  if assignment == NONE {
+    c.d.prepend_left(statement.start, ";() => {")?
+    return c.prepend(statement.end, "}")?
+  }
+  s.stores.reactive.push((s.script.reactive_names(statement.node), statement.end))
+  let value = s.script.tree.node(assignment).b
+  let start = s.script.start(value)
+  let end = s.script.end(value)
+  if s.script.kind(value) == .AsExpression || c.byte(start) == '{' {
+    c.d.append_left(start, "(")?
+    c.d.append_right(end, ")")?
+  }
+  c.d.prepend_left(start, "__sveltets_2_invalidate(() => ")?
+  c.prepend(end, ")")?
+}
+
+// Statements with `$:` in the output
+
+fn Script.has_effect(s: Script, id: u32) -> bool {
+  let node = s.tree.node(id)
+  if node.kind is .Call | .New | .ImportCall | .TaggedTemplate | .Await | .Assign | .Update || node.kind == .Unary && node.op == .Delete { return true }
+  if is_signature(node.kind) || node.kind is .ClassExpression | .Method { return false }
+  let children: Vec<u32> = []
+  s.tree.children(id, mut children)
+  for child in children { if s.has_effect(child) { return true } }
+  false
+}
+
+/// `$: a, b, update()` names what it depends on, which is nothing to complain about.
+fn Instance.fix_reactive(s: Instance, mut c: Conversion) fails { runes.draft.Broken } {
+  let lets: Vec<str> = []
+  let labeled: Vec<u32> = []
+  for statement in s.script.statements {
+    let node = s.script.tree.node(statement.node)
+    if node.kind == .VariableDeclaration && node.op == .Let { for id in s.script.tree.list(node.a) { s.script.assigned_names(s.script.tree.node(id).a, mut lets) } }
+    if s.is_reactive(statement) { labeled.push(statement.node) }
+  }
+  for id in labeled {
+    let body = s.script.tree.node(s.script.tree.node(id).b)
+    if body.kind != .ExpressionStatement { continue }
+    let node = s.script.tree.node(body.a)
+    if node.kind == .Assign && node.op is .None | .Init { s.script.assigned_names(node.a, mut lets) }
+  }
+  for id in labeled {
+    let node = s.script.tree.node(id)
+    c.spans.ignore(mut c.d, s.script.start(node.a), s.script.end(node.a))?
+    let expressions: Vec<u32> = []
+    let body = s.script.tree.node(node.b)
+    if body.kind == .ExpressionStatement { expressions.push(body.a) } else if body.kind == .Block {
+      for inner in s.script.tree.list(body.a) { if s.script.kind(inner) == .ExpressionStatement { expressions.push(s.script.tree.node(inner).a) } }
+    }
+    for expression in expressions {
+      if s.script.kind(expression) != .Sequence { continue }
+      let operands = s.script.tree.list(s.script.tree.node(expression).a).to_vec()
+      for operand in operands[0..operands.len() - 1] {
+        let name = s.script.name(operand)
+        let is_name = s.script.kind(operand) == .Identifier && (lets.contains(name) || name.starts_with("$$") && name != "$$")
+        if is_name {
+          c.d.prepend_right(s.script.start(operand), "__sveltets_2_any(")?
+          c.d.append_left(s.script.end(operand), ")")?
+        } else if !s.script.has_effect(operand) {
+          c.d.prepend_right(s.script.start(operand), "(")?
+          c.d.append_left(s.script.end(operand), ", __sveltets_2_any(0))")?
+        }
+      }
+    }
+  }
+}
+
+fn Instance.is_reactive(s: Instance, statement: Statement) -> bool {
+  let node = s.script.tree.node(statement.node)
+  node.kind == .Labeled && s.script.name(node.a) == "$$"
+}
+
+/// Declares the variables that only a `$: name = ...` sets, and gives their names.
+fn Instance.declare_reactive(s: Instance, mut c: Conversion) -> Vec<str> fails { runes.draft.Broken } {
+  let out: Vec<str> = []
+  for statement in s.script.statements {
+    if !s.is_reactive(statement) { continue }
+    let names = s.script.reactive_names(statement.node)
+    if names.is_empty() { continue }
+    let start = statement.start
+    let count: u64 = 0
+    for name in names { if !s.scopes[0].names.contains(name) { count += 1 } }
+    for name in names {
+      if s.scopes[0].names.contains(name) { continue }
+      out.push(name.clone())
+      if count != names.len() { c.d.prepend_right(start, "let $name;\n")? }
+    }
+    if count != names.len() { continue }
+    c.d.remove(start, start + 2)?
+    c.d.prepend_right(start, "let ")?
+    let wrapped = s.script.tree.node(s.script.tree.node(s.script.tree.node(statement.node).b).a)
+    if wrapped.kind != .Parenthesized || !(s.script.kind(s.script.tree.node(wrapped.a).a) is .ObjectPattern | .ArrayPattern) { continue }
+    // `let ({ a } = b)` would be wrong.
+    c.d.update(wrapped.span.start.to_i64(), s.script.start(wrapped.a), "")?
+    c.prepends.insert(s.script.end(wrapped.a), "")
+    c.replace(s.script.end(wrapped.a), wrapped.span.end.to_i64(), ")")?
+  }
+  out
+}
+
+// Imports
+
+/// Moves the imports to the top of the script, group by group.
+fn Instance.move_imports(s: Instance, mut c: Conversion, has_module: bool) fails { runes.draft.Broken } {
+  let top = s.script.tag.start + 1
+  let before = if has_module { "\n\n" } else { "\n" }
+  let last_end: i64 = -1
+  let list = s.script.statements.clone()
+  let first: Option<u64> = .None
+  for index in 0..list.len() + 1 {
+    if index < list.len() && s.script.kind(list[index].node) is .Import | .ImportEquals {
+      if first is .None { first = .Some(index) }
+      continue
+    }
+    let .Some(group) = first else { continue }
+    first = .None
+    // From its own line on, so that nothing that belongs to the start of the script moves too.
+    let start = s.script.next_line(list[group].pos)
+    c.d.append_right(start, before)?
+    // If something else ended right here, TypeScript could not add imports.
+    if start > s.script.tag.content_start && c.byte(start - 1) is '\r' | '\n' | ' ' | '\t' | ';' { c.spans.skip(start - 1) }
+    last_end = s.script.next_line(list[index - 1].end)
+    c.d.move_to(start, last_end, top)?
+    before = "\n"
+  }
+  if last_end < 0 { return }
+  let is_line = c.byte(last_end - 1) == '\n'
+  if !is_line {
+    c.d.append_left(last_end, "\n")?
+    return
+  }
+  // The place behind the last import has to be a place in the script as well.
+  if last_end < s.script.tag.content_end && c.byte(last_end) is ' ' | '\t' | '\r' | '\n' {
+    let length: i64 = if c.byte(last_end) == '\r' && c.byte(last_end + 1) == '\n' { 2 } else { 1 }
+    for i in 0..length { c.spans.skip(last_end + i) }
+    let text = c.spans.copied(c.d.original(last_end, last_end + length), last_end, 0)
+    return c.d.append_left(last_end, text)?
+  }
+  let length: i64 = if c.byte(last_end - 2) == '\r' { 2 } else { 1 }
+  let from = last_end - length
+  for i in 0..length { c.spans.skip(from + i) }
+  let text = c.spans.copied(c.d.original(from, last_end), from, 0)
+  c.d.append_left(last_end, text)?
+}
+
+/// Moves `@import` tags out of the function, where TypeScript does not take them.
+fn Instance.move_comment_imports(mut s: Instance, mut c: Conversion) fails { runes.draft.Broken } {
+  let has_imports = false
+  let positions: Vec<(i64, bool)> = []
+  let last = s.script.tag.content_start
+  for statement in s.script.statements {
+    last = statement.end
+    if s.script.kind(statement.node) is .Import | .ImportEquals {
+      has_imports = true
+      continue
+    }
+    positions.push((statement.pos, false))
+    if s.script.kind(statement.node) == .VariableDeclaration { for index in 0..s.script.tree.list(s.script.tree.node(statement.node).a).len() { positions.push((s.script.declarator_pos(statement.node, index), true)) } }
+  }
+  positions.push((last, false))
+  for (pos, all) in positions {
+    for remark in s.script.remarks(pos, all) { if remark.is_block { s.move_tags(mut c, remark)? } }
+  }
+  if !s.comment_imports.is_empty() && !has_imports {
+    let start = s.script.tag.content_start
+    let first = c.d.original(start, c.next(start))
+    let text = "/*${c.spans.copied(first, start, 0)}*/"
+    c.d.append_left(s.script.tag.start + 1, text)?
+  }
+}
+
+/// Where the tags of a comment such as `/** @type {A} */` start.
+priv fn tags_of(bytes: [u8]) -> Vec<u64> {
+  let out: Vec<u64> = []
+  if bytes.len() < 5 || !bytes.starts_with(b"/**") { return out }
+  let is_line_start = true
+  let depth: u64 = 0
+  for at in 3..bytes.len() - 2 {
+    match bytes[at] {
+      '\n' => is_line_start = true
+      ' ' | '\t' | '\r' | '*' => {}
+      '@' => {
+        if (is_line_start || depth == 0 && bytes[at - 1] is ' ' | '\t') && std.text.is_ascii_alpha(bytes[at + 1]) { out.push(at) }
+        is_line_start = false
+      }
+      byte => {
+        is_line_start = false
+        if byte == '{' { depth += 1 } else if byte == '}' && depth > 0 { depth -= 1 }
+      }
+    }
+  }
+  out
+}
+
+priv fn is_tag(bytes: [u8], at: u64, name: str) -> bool {
+  let end = at + 1 + name.len()
+  end < bytes.len() && bytes[at + 1..end].eq(std.bytes.of_str(name)) && !is_name_byte(bytes[end])
+}
+
+/// Where a tag ends: before the next one. The last one ends with its name if nothing else follows, and
+/// otherwise with the comment.
+priv fn end_of_note(bytes: [u8], tags: Vec<u64>, index: u64) -> u64 {
+  if index + 1 < tags.len() { return tags[index + 1] }
+  let end = bytes.len() - 2
+  let last = end
+  while last > tags[index] && bytes[last - 1] is ' ' | '\t' | '\r' | '\n' { last -= 1 }
+  if bytes[last - 1] is '"' | '\'' { return last }
+  // `@typedef {type} Name`
+  let at = last
+  while at > tags[index] && (is_name_byte(bytes[at - 1]) || bytes[at - 1] == 0x24) { at -= 1 }
+  let has_name = at < last
+  while at > tags[index] && bytes[at - 1] is ' ' | '\t' { at -= 1 }
+  if has_name && bytes[at - 1] == '}' && is_tag(bytes, tags[index], "typedef") { last } else { end }
+}
+
+fn Instance.move_tags(mut s: Instance, mut c: Conversion, remark: Remark) fails { runes.draft.Broken } {
+  let text = s.script.source_text(remark.start, remark.end)
+  let bytes = std.bytes.of_str(text)
+  let top = s.script.tag.start + 1
+  let tags = tags_of(bytes)
+  for i in 0..tags.len() {
+    if !is_tag(bytes, tags[i], "import") { continue }
+    let start = remark.start + tags[i].to_i64()
+    let end = remark.start + end_of_note(bytes, tags, i).to_i64()
+    s.comment_imports.push(Place { start, end })
+    let directive = if tags.len() == 1 { s.directive_before(start) } else { -1 }
+    if directive >= 0 {
+      // Snippets and stores go to the start of the script, so its first character stays.
+      let from = std.num.max(directive, s.script.tag.content_start + 1)
+      if from != directive { c.d.update(directive, from, " ")? }
+      c.d.append_right(from, "\n${c.d.original(directive, from)}")?
+      c.d.append_left(remark.end, "\n")?
+      c.d.move_to(from, remark.end, top)?
+    } else {
+      c.d.append_right(start, "\n/** ")?
+      c.d.append_left(end, " */\n")?
+      c.d.move_to(start, end, top)?
+    }
+  }
+}
+
+/// The start of a line with `@ts-ignore` or the like above a comment, or -1.
+fn Instance.directive_before(s: Instance, start: i64) -> i64 {
+  let source = s.script.tree.source.view_of()
+  let first = s.script.tag.content_start
+  let line = last_byte(source, '\n', start - 1)
+  if line < first || s.script.source_text(line + 1, start).trim() != "/**" { return -1 }
+  let before = std.num.max(first, last_byte(source, '\n', line - 1) + 1)
+  let text = s.script.source_text(before, line).trim()
+  let is_block = text.starts_with("/*")
+  if !is_block && !text.starts_with("//") || is_block && std.bytes.find(std.bytes.of_str(text), 0, text.len(), b"*/") + 2 != text.len() { return -1 }
+  let bytes = std.bytes.of_str(text)
+  let at: u64 = if is_block { 1 } else { 2 }
+  if is_block { while at < bytes.len() && bytes[at] == '*' { at += 1 } } else if at < bytes.len() && bytes[at] == '/' { at += 1 }
+  at = skip_space(bytes, at)
+  for word in ["@ts-expect-error", "@ts-ignore"] {
+    if bytes[at..].starts_with(std.bytes.of_str(word)) && (at + word.len() >= bytes.len() || !is_name_byte(bytes[at + word.len()])) { return before }
+  }
+  -1
+}
+
+/// Moves a type out of the function because a type parameter extends it.
+fn Instance.move_type(s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken } {
+  let top = s.script.tag.start + 1
+  let remarks = s.script.remarks(statement.pos, true)
+  if !std.slice.any(remarks, { remark => remark.ends_line }) {
+    let lines: u64 = 0
+    let at = statement.pos
+    for remark in remarks {
+      for i in at..remark.start { if c.byte(i) == '\n' { lines += 1 } }
+      at = remark.end
+    }
+    for i in at..statement.start { if c.byte(i) == '\n' { lines += 1 } }
+    if lines >= 2 { c.d.append_right(statement.start, "\n")? }
+  }
+  for remark in remarks {
+    c.d.move_to(remark.start, remark.end, top)?
+    if remark.ends_line { c.d.overwrite(c.previous(remark.end), remark.end, "${c.d.original(c.previous(remark.end), remark.end)}\n")? }
+  }
+  c.d.move_to(statement.start, statement.end, top)?
+  c.d.overwrite(c.previous(statement.end), statement.end, "${c.d.original(c.previous(statement.end), statement.end)}\n")?
+}
+
+/// Does all of the above.
+fn Instance.convert(mut s: Instance, mut c: Conversion, module: Option<Script>) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  if module is .Some(other) { s.hoisting.read_module(other) }
+  s.move_imports(mut c, module is .Some(_))?
+  if !s.is_ts { s.move_comment_imports(mut c)? }
+  s.parents = [s.script.tree.root]
+  for statement in s.script.statements.clone() {
+    s.hoisting.read_statement(s.script, statement)
+    let node = s.script.tree.node(statement.node)
+    match node.kind {
+      .VariableDeclaration => s.read_variables(mut c, statement)?
+      .FunctionDeclaration | .DeclareFunction | .ClassDeclaration => s.read_function(mut c, statement)?
+      .ExportNamed => s.read_export_list(mut c, statement)?
+      .Labeled => if s.is_reactive(statement) { s.visit_reactive(mut c, statement)? }
+      _ => {}
+    }
+    s.visit_top(mut c, statement)?
+  }
+  for (name, from, is_id) in s.pending {
+    if is_id && s.is_props_variable { continue }
+    let scope = from
+    let is_declared = false
+    loop {
+      if s.scopes[scope.to_u64()].names.contains(name) { is_declared = true }
+      if scope == 0 || is_declared { break }
+      scope = s.scopes[scope.to_u64()].parent
+    }
+    if !is_declared { add_once(mut s.stores.used, name[1..name.len()].clone()) }
+  }
+  s.fix_reactive(mut c)?
+  let reactive = s.declare_reactive(mut c)?
+  c.declare_stores(s.stores)?
+  let moved: Vec<u32> = []
+  let moved_names: Vec<str> = []
+  for statement in s.script.statements.clone() {
+    let name = s.script.name(s.script.tree.node(statement.node).a)
+    if !s.interfaces.contains(statement.node) || !s.generics.constraints.contains(name) { continue }
+    s.move_type(mut c, statement)?
+    moved.push(statement.node)
+    moved_names.push(name)
+  }
+  for name in s.stores.used { add_once(mut s.hoisting.fixed_values, name) }
+  for name in reactive { add_once(mut s.hoisting.fixed_values, name) }
+  s.add_public_types()
+  let (types, with_generics) = s.hoisting.compute(s.generics.names, moved_names)
+  s.finish_inline_props(mut c, with_generics)?
+  c.hoist_types(types, s.script.tag.start + 1, moved)?
+  s.finish_untyped_props(mut c, s.script.tag.start + 1)?
+}
+
+/// The children of a statement have the program for their parent's parent.
+fn Instance.visit_top(mut s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  s.parents = []
+  s.visit(mut c, statement.node)?
+}
+
+fn Instance.read_function(mut s: Instance, mut c: Conversion, statement: Statement) fails { runes.draft.Broken } {
+  let id = s.script.tree.node(statement.node).a
+  let name = if id == NONE { "" } else { s.script.name(id) }
+  if s.script.kind(statement.node) != .ClassDeclaration && name != "" {
+    let is_known = false
+    for i in 0..s.functions.len() {
+      if s.functions[i].0 == name {
+        s.functions[i].1.push(statement.node)
+        is_known = true
+      }
+    }
+    if !is_known { s.functions.push((name.clone(), [statement.node])) }
+  }
+  if !statement.is_exported { return }
+  let start = c.find("export", statement.start)
+  c.d.remove(start, start + 6)?
+  if name != "" && s.find_export(name) is .None { s.add_export(mut c, Export { name }, false)? }
+}

@@ -1,0 +1,136 @@
+namespace runes.check
+
+// `warningFilter` of the Svelte config, such as `(warning) => !warning.code.startsWith('a11y')`. The usual
+// ones only compare the code, so they can be told without running JavaScript.
+
+struct Filter {
+  /// The function, or nothing if there is none or it is too much for `value_of`.
+  tree: Option<runes.js.Tree> = .None
+  function: u32 = 0
+  is_unclear: bool = false
+}
+
+@derive(Eq)
+priv enum Value { Truth(bool), Text(str), Texts(Vec<str>), Unknown }
+
+priv fn read_filter(source: str) -> Filter {
+  if source == "" { return Filter {} }
+  // A method such as `warningFilter(warning) { … }` has the source of its function without the word.
+  let text = if source.starts_with("(") && !source.contains("=>") { "(function $source)" } else { "($source)" }
+  let tree = runes.js.parse_bytes(std.bytes.of_str(text), runes.js.Options { kind: .Module, typescript: true }).tree
+  let list = tree.list(root_list(tree))
+  if list.len != 1 { return Filter { is_unclear: true } }
+  let function = tree.node(list[0]).a
+  if !(tree.node(function).kind is .Arrow | .FunctionExpression) { return Filter { is_unclear: true } }
+  let filter = Filter { tree: .Some(tree), function }
+  if filter.keeps("some_code", "") is .None { return Filter { is_unclear: true } }
+  filter
+}
+
+/// Whether a warning is wanted, if that can be told.
+fn Filter.keeps(f: Filter, code: str, message: str) -> Option<bool> {
+  let tree = if f.tree is .Some(tree) { tree } else { return .Some(true) }
+  let function = tree.node(f.function)
+  let parameters = tree.list(function.b)
+  if parameters.is_empty() { return .None }
+  let w = Warning { code: code.clone(), message: message.clone() }
+  let first = tree.node(parameters[0])
+  if first.kind == .Identifier { w.name = text_of(tree, parameters[0]) }
+  if first.kind == .ObjectPattern { for part in tree.list(first.a) { if text_of(tree, tree.node(part).a) == "code" { w.code_name = text_of(tree, tree.node(part).b) } } }
+  if tree.node(function.c).kind != .Block { return truth_of(value_of(tree, function.c, w)) }
+  // `if (…) return false; …; return true;`
+  for id in tree.list(tree.node(function.c).a) {
+    let node = tree.node(id)
+    match node.kind {
+      .Return => return truth_of(value_of(tree, node.a, w))
+      .If => {
+        let holds = truth_of(value_of(tree, node.a, w)) ?? return .None
+        let branch = if holds { node.b } else { node.c }
+        if branch == runes.js.NONE { continue }
+        let end = tree.node(branch)
+        if end.kind == .Block && tree.list(end.a).len == 1 { end = tree.node(tree.list(end.a)[0]) }
+        if end.kind != .Return { return .None }
+        return truth_of(value_of(tree, end.a, w))
+      }
+      _ => return .None
+    }
+  }
+  .None
+}
+
+priv struct Warning {
+  code: str
+  message: str
+  /// The names of the parameter and of `code` taken out of it.
+  name: str = ""
+  code_name: str = ""
+}
+
+priv fn truth_of(value: Value) -> Option<bool> {
+  match value {
+    .Truth(is_true) => .Some(is_true)
+    .Text(text) => .Some(text != "")
+    .Texts(_) => .Some(true)
+    .Unknown => .None
+  }
+}
+
+priv fn value_of(tree: runes.js.Tree, id: u32, w: Warning) -> Value {
+  let node = tree.node(id)
+  match node.kind {
+    .Boolean => .Truth(node.has(runes.js.FLAG_TRUE))
+    .String => .Text(text_of(tree, id))
+    .Identifier => if w.code_name != "" && text_of(tree, id) == w.code_name { .Text(w.code.clone()) } else { .Unknown }
+    .Array => {
+      let texts: Vec<str> = []
+      for part in tree.list(node.a) { if tree.node(part).kind == .String { texts.push(text_of(tree, part)) } else { return .Unknown } }
+      .Texts(texts)
+    }
+    .Chain => value_of(tree, node.a, w)
+    .Member => {
+      if text_of(tree, node.a) != w.name || w.name == "" { return .Unknown }
+      match text_of(tree, node.b) {
+        "code" => .Text(w.code.clone())
+        "message" => .Text(w.message.clone())
+        _ => .Unknown
+      }
+    }
+    .Unary => if node.op == .Not && truth_of(value_of(tree, node.a, w)) is .Some(is_true) { .Truth(!is_true) } else { .Unknown }
+    .Logical => {
+      let left = value_of(tree, node.a, w)
+      let is_true = truth_of(left) ?? return .Unknown
+      if node.op == .And { if is_true { value_of(tree, node.b, w) } else { left } } else if node.op == .Or { if is_true { left } else { value_of(tree, node.b, w) } } else { .Unknown }
+    }
+    .Conditional => {
+      let is_true = truth_of(value_of(tree, node.a, w)) ?? return .Unknown
+      value_of(tree, if is_true { node.b } else { node.c }, w)
+    }
+    .Binary => {
+      let left = value_of(tree, node.a, w)
+      let right = value_of(tree, node.b, w)
+      if left is .Unknown || right is .Unknown { return .Unknown }
+      match node.op {
+        .StrictEqual | .Equal => .Truth(left == right)
+        .StrictNotEqual | .NotEqual => .Truth(left != right)
+        _ => .Unknown
+      }
+    }
+    .Call => {
+      let callee = tree.node(node.a)
+      let arguments = tree.list(node.b)
+      if callee.kind != .Member || arguments.len != 1 { return .Unknown }
+      let text = if value_of(tree, arguments[0], w) is .Text(text) { text } else { return .Unknown }
+      match value_of(tree, callee.a, w) {
+        .Text(subject) => match text_of(tree, callee.b) {
+          "startsWith" => .Truth(subject.starts_with(text))
+          "endsWith" => .Truth(subject.ends_with(text))
+          "includes" => .Truth(subject.contains(text))
+          _ => .Unknown
+        }
+        .Texts(list) => if text_of(tree, callee.b) == "includes" { .Truth(list.contains(text)) } else { .Unknown }
+        _ => .Unknown
+      }
+    }
+    _ => .Unknown
+  }
+}

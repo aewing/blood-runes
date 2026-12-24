@@ -95,7 +95,7 @@ priv fn check_member(mut p: Parser, id: u32, mut constructor: bool) fails { Bail
     .Set => if static_ { .StaticSetter } else { .Setter }
     _ => .Other
   }
-  if declare_private_name(mut p, key.a, kind) {
+  if declare_private_name(mut p, key.a, kind) && !p.is_checked {
     let name = atom_text(p, key.a)
     fail raise(mut p, key.span.start, "Identifier '#$name' has already been declared")
   }

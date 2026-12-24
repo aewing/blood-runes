@@ -1,0 +1,389 @@
+namespace runes.tsx
+
+// Goes through the template in the order of the original, because moves and insertions at the same place
+// depend on it, and notes what the script needs to know.
+
+/// Names that functions declare, for `$name` that is not a store.
+struct NameScope {
+  parent: u32
+  names: Vec<str> = []
+}
+
+/// An event that the component passes on, and where it is from.
+struct Bubbled {
+  name: str
+  from: Vec<str>
+}
+
+/// A snippet that is not inside of anything, and the names it uses from outside.
+struct RootSnippet {
+  item: u32
+  name: str
+  uses: Vec<str>
+}
+
+/// How a name is used by its parent.
+@derive(Copy, Eq)
+enum Role {
+  Any
+  Parameter
+  Declared
+  Key
+  Property
+  Callee
+}
+
+priv fn role_of(tree: runes.js.Tree, parent: u32, id: u32) -> Role {
+  let node = tree.node(parent)
+  match node.kind {
+    .FunctionDeclaration | .Arrow => if id != node.a && id != node.c && std.slice.any(tree.list(node.b), { other => other == id }) { .Parameter } else { .Any }
+    .Declarator => if id == node.a { .Declared } else { .Any }
+    .Property => if id == node.a && node.a != node.b { .Key } else { .Any }
+    .Member => if id == node.b { .Property } else { .Any }
+    .Call | .New => if id == node.a { .Callee } else { .Any }
+    _ => .Any
+  }
+}
+
+fn Conversion.enter_scope(mut c: Conversion) {
+  c.scopes.push(NameScope { parent: c.scope })
+  c.scope = c.scopes.len().to_u32() - 1
+}
+
+fn Conversion.leave_scope(mut c: Conversion) { c.scope = c.scopes[c.scope.to_u64()].parent }
+
+priv fn is_store_name(name: str) -> bool { name.starts_with("$$") && !(name is "$$$$props" | "$$$$restProps" | "$$$$slots") }
+
+fn Conversion.add_name(mut c: Conversion, id: u32, parent: u32, role: Role) {
+  let name = c.p.js_name(id)
+  match name {
+    "$$$$props" => c.uses_props = true
+    "$$$$restProps" => c.uses_rest = true
+    "$$$$slots" => c.uses_slots = true
+    _ => {}
+  }
+  if role == .Callee { c.callees.push((name.clone(), parent)) }
+  if !is_store_name(name) || role == .Key { return }
+  if c.is_declaring { c.scopes[c.scope.to_u64()].names.push(move name) } else if role != .Property { c.stores.push((move name, c.scope)) }
+}
+
+/// A directive such as `use:$action`.
+fn Conversion.add_directive_name(mut c: Conversion, item: u32) {
+  let name = c.p.items[item.to_u64()].name.clone()
+  if is_store_name(name) && !c.is_declaring { c.stores.push((move name, c.scope)) }
+}
+
+fn Conversion.walk_js(mut c: Conversion, id: u32, parent: u32, role: Role) {
+  if id == NONE { return }
+  if role is .Parameter | .Declared { c.is_declaring = true }
+  let kind = c.p.c.js.node(id).kind
+  let has_scope = kind is .Block | .FunctionDeclaration | .Arrow
+  if kind == .Declarator { c.is_declaring = true }
+  if kind == .Identifier { c.add_name(id, parent, role) }
+  if kind == .Await && c.functions == 0 { c.is_runes = true }
+  if has_scope { c.enter_scope() }
+  if kind.is_function() { c.functions += 1 }
+  let children: Vec<u32> = []
+  c.p.c.js.children(id, mut children)
+  for child in children { c.walk_js(child, id, role_of(c.p.c.js, id, child)) }
+  if kind.is_function() { c.functions -= 1 }
+  if role is .Parameter | .Declared { c.is_declaring = false }
+  if has_scope { c.leave_scope() }
+}
+
+fn Conversion.walk_all(mut c: Conversion, items: Vec<u32>) fails { runes.draft.Broken } {
+  for item in items { c.walk(item)? }
+}
+
+/// `accessors` and `runes` of `<svelte:options>`.
+fn Conversion.read_options(mut c: Conversion, item: u32) {
+  for id in c.p.items[item.to_u64()].attributes {
+    let i = id.to_u64()
+    let name = c.p.items[i].name.clone()
+    if !(name is "accessors" | "runes") { continue }
+    let value = true
+    if !c.p.items[i].is_true {
+      if only_value(c, id, .Mustache) is .Some(tag) {
+        let js = c.p.c.js.node(c.p.items[tag.to_u64()].expression)
+        value = js.kind == .Boolean && c.d.source[js.span.start.to_u64()] == 't'
+      } else { continue }
+    }
+    if name == "accessors" { c.has_accessors = value } else { c.is_runes = value }
+  }
+}
+
+fn Conversion.start_event(mut c: Conversion, item: u32) {
+  if c.p.items[item.to_u64()].expression != NONE { return }
+  let name = c.p.items[item.to_u64()].name.clone()
+  let parent = c.p.items[item.to_u64()].parent.to_u64()
+  let kind = c.p.items[parent].kind
+  let owner = c.p.items[parent].name.clone()
+  if owner == "svelte:self" { return }
+  let from = match kind {
+    .Component => "__sveltets_2_bubbleEventDef(__sveltets_2_instanceOf($owner).$$$$events_def, '$name')"
+    .Element => "__sveltets_2_mapElementEvent('$name')"
+    .Body => "__sveltets_2_mapBodyEvent('$name')"
+    .Window => "__sveltets_2_mapWindowEvent('$name')"
+    _ => "undefined"
+  }
+  for i in 0..c.bubbled.len() {
+    if c.bubbled[i].name != name { continue }
+    if kind != .Component { c.bubbled[i].from = [] }
+    c.bubbled[i].from.push(from)
+    return
+  }
+  c.bubbled.push(Bubbled { name, from: [from] })
+}
+
+fn Conversion.start_comment(mut c: Conversion, item: u32) {
+  let text = c.p.items[item.to_u64()].data.clone()
+  let at = std.bytes.find(std.bytes.of_str(text), 0, text.len(), b"@component")
+  if at >= text.len() { return }
+  let rest = "${text[0..at]}${text[at + 10..text.len()]}"
+  if !rest.contains("*/") { c.documentation = str_of(runes.js.trim_white_space(std.bytes.of_str(rest))) }
+}
+
+/// Goes through a thing of the template with everything inside of it.
+fn Conversion.walk(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let kind = c.p.items[i].kind
+  let expression = c.p.items[i].expression
+  let builder = c.builder
+  match kind {
+    .None | .Script | .Pending | .Then | .Catch => c.walk_all(c.p.items[i].children.clone())?
+    .Fragment => c.walk_all(c.p.items[i].children.clone())?
+    .Style => {
+      let place = c.place_of(item)
+      c.d.remove(place.start, place.end)?
+    }
+    .Text => if c.p.items[c.p.items[i].parent.to_u64()].kind != .Attribute { c.convert_text(item)? }
+    .Comment => {
+      c.start_comment(item)
+      c.convert_comment(item)?
+    }
+    .Mustache | .Shorthand => {
+      if kind == .Mustache { c.convert_mustache(item)? }
+      c.walk_js(expression, NONE, .Any)
+    }
+    .RawMustache | .Render | .Declaration | .Const => {
+      if kind == .RawMustache { c.nested_scripts.push(c.place_of(item)) }
+      c.convert_tag(item)?
+      if kind == .Const {
+        // This is an assignment in the tree of Svelte 4.
+        for declarator in c.p.c.js.list(c.p.c.js.node(expression).a) {
+          c.walk_js(c.p.c.js.node(declarator).a, NONE, .Any)
+          c.walk_js(c.p.c.js.node(declarator).b, NONE, .Any)
+        }
+      } else { c.walk_js(expression, NONE, .Any) }
+    }
+    .Debug => {
+      c.convert_debug(item)?
+      for name in c.p.items[i].names { c.walk_js(name, NONE, .Any) }
+    }
+    .If => {
+      c.convert_if(item)?
+      c.walk_js(expression, NONE, .Any)
+      c.walk_all(c.p.items[i].children.clone())?
+      if c.p.items[i].otherwise != NONE { c.walk(c.p.items[i].otherwise)? }
+    }
+    .Else => {
+      c.convert_else(item)?
+      c.walk_all(c.p.items[i].children.clone())?
+    }
+    .Key => {
+      c.convert_key(item)?
+      c.walk_js(expression, NONE, .Any)
+      c.walk_all(c.p.items[i].children.clone())?
+    }
+    .Each => {
+      let limit = c.bindings.len()
+      if c.has_slots && c.p.items[i].context != NONE { c.bind_pattern(c.p.items[i].context, "__sveltets_2_unwrapArr(${c.resolve(expression, limit)})") }
+      c.convert_each(item)?
+      c.walk_all(c.p.items[i].children.clone())?
+      for js in [c.p.items[i].context, expression, c.p.items[i].key] { c.walk_js(js, NONE, .Any) }
+      if c.p.items[i].otherwise != NONE { c.walk(c.p.items[i].otherwise)? }
+      c.bindings.truncate(limit)
+    }
+    .Await => {
+      let limit = c.bindings.len()
+      if c.has_slots && c.p.items[i].context != NONE { c.bind_pattern(c.p.items[i].context, "__sveltets_2_unwrapPromiseLike(${c.resolve(expression, limit)})") }
+      if c.has_slots && c.p.items[i].key != NONE { c.bind_pattern(c.p.items[i].key, "__sveltets_2_any({})") }
+      for js in [expression, c.p.items[i].context, c.p.items[i].key] { c.walk_js(js, NONE, .Any) }
+      for part in [c.p.items[i].pending, c.p.items[i].fulfilled, c.p.items[i].rejected] { c.walk(part)? }
+      c.bindings.truncate(limit)
+      c.convert_await(item)?
+    }
+    .Snippet => {
+      let parent = c.p.items[i].parent
+      let is_prop = builder != NONE && (if c.builders[builder.to_u64()].is_component { c.p.items[parent.to_u64()].kind == .Component } else {
+        c.builders[builder.to_u64()].tag_name == "svelte:boundary"
+      })
+      c.enter_scope()
+      c.convert_snippet(item, if is_prop { builder } else { NONE })?
+      c.builder = NONE
+      if parent == ROOT { c.root_snippets.push(RootSnippet { item, name: c.p.js_name(expression), uses: c.outer_names(item) }) } else if !c.hoists.contains(parent) { c.hoists.push(parent) }
+      c.walk_js(expression, NONE, .Any)
+      for js in c.p.items[i].names { c.walk_js(js, NONE, .Any) }
+      c.walk_all(c.p.items[i].children.clone())?
+      c.leave_scope()
+      c.builder = builder
+    }
+    .Element | .Component | .Slot | .SlotTemplate | .Boundary | .Head | .Options | .Window | .Document | .Body | .Title => c.walk_element(item)?
+    .Attribute | .StyleDirective => {
+      if kind == .Attribute { c.find_comments(item) }
+      if builder != NONE { if kind == .Attribute { c.convert_attribute(item, builder, true)? } else { c.convert_style(item, builder)? } }
+      c.walk_all(c.p.items[i].values.clone())?
+    }
+    .Class => {
+      c.convert_class(item, builder)
+      c.walk_js(expression, NONE, .Any)
+    }
+    .Attach | .Spread | .Binding | .Let | .Event | .Transition | .Animation | .Action => {
+      c.find_comments(item)
+      match kind {
+        .Attach => c.convert_attach(item, builder)
+        .Spread => c.convert_spread(item, builder)
+        .Binding => c.convert_binding(item, builder)?
+        .Let => c.convert_let(item, builder)?
+        .Event => {
+          c.start_event(item)
+          c.convert_event(item, builder)?
+        }
+        _ => {
+          c.add_directive_name(item)
+          if kind == .Action { c.convert_action(item, builder) } else { c.convert_motion(item, builder, kind == .Transition) }
+        }
+      }
+      c.walk_js(expression, NONE, .Any)
+    }
+  }
+}
+
+fn Conversion.walk_element(mut c: Conversion, item: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let kind = c.p.items[i].kind
+  let name = c.p.items[i].name.clone()
+  let outer = c.builder
+  let limit = c.bindings.len()
+  if kind == .Element && name == "script" && c.p.items[i].parent != ROOT { c.nested_scripts.push(c.place_of(item)) }
+  if kind == .Options { c.read_options(item) }
+  if kind == .Slot { c.define_slot(item) }
+  let is_doctype = name == "!DOCTYPE"
+  if is_doctype {
+    let place = c.place_of(item)
+    c.d.remove(place.start, place.end)?
+    c.builder = NONE
+  } else { c.builder = c.start_element(item, outer)? }
+  if kind == .Component {
+    c.add_children(item, c.builder)
+    c.bind_component(item)
+  }
+  c.walk_js(c.p.items[i].expression, NONE, .Any)
+  c.walk_all(c.p.items[i].attributes.clone())?
+  c.walk_all(c.p.items[i].children.clone())?
+  c.bindings.truncate(limit)
+  if !is_doctype { c.finish_element(c.builder)? }
+  c.builder = outer
+}
+
+/// Names that a snippet uses and does not declare, by the rules of the `periscopic` package, for which the
+/// blocks of the template declare nothing.
+struct Uses {
+  scopes: Vec<UseScope>
+  names: Vec<(str, u32)> = []
+}
+
+struct UseScope {
+  parent: u32
+  is_block: bool
+  names: Vec<str> = []
+}
+
+fn Uses.enter(mut u: Uses, parent: u32, is_block: bool) -> u32 {
+  u.scopes.push(UseScope { parent, is_block })
+  u.scopes.len().to_u32() - 1
+}
+
+fn Conversion.declare_pattern(c: Conversion, mut u: Uses, pattern: u32, scope: u32) {
+  if pattern == NONE { return }
+  for id in c.p.c.js.targets(pattern) { u.scopes[scope.to_u64()].names.push(c.p.js_name(c.p.c.js.object(id))) }
+}
+
+fn Conversion.outer_names(c: Conversion, snippet: u32) -> Vec<str> {
+  let u = Uses { scopes: [UseScope { parent: 0, is_block: false }] }
+  let i = snippet.to_u64()
+  u.scopes[0].names.push(c.p.js_name(c.p.items[i].expression))
+  let function = u.enter(0, false)
+  for id in c.p.items[i].names { c.declare_pattern(mut u, id, function) }
+  for id in c.p.items[i].names { c.find_uses(mut u, id, NONE, function) }
+  let body = u.enter(function, true)
+  let out: Vec<str> = []
+  for child in c.p.items[i].children { c.find_uses_in(mut u, child, body, mut out) }
+  for (name, from) in u.names {
+    let scope = from
+    let is_own = false
+    loop {
+      if u.scopes[scope.to_u64()].names.contains(name) { is_own = true }
+      if scope == 0 || is_own { break }
+      scope = u.scopes[scope.to_u64()].parent
+    }
+    if !is_own && !out.contains(name) { out.push(name.clone()) }
+  }
+  out
+}
+
+fn Conversion.find_uses_in(c: Conversion, mut u: Uses, item: u32, scope: u32, mut components: Vec<str>) {
+  if item == NONE { return }
+  let i = item.to_u64()
+  if c.p.items[i].kind == .Component {
+    let name = c.p.items[i].name.clone()
+    if !name.starts_with("svelte:") && !components.contains(name) { components.push(name) }
+  }
+  for js in [c.p.items[i].expression, c.p.items[i].context, c.p.items[i].key] {
+    if js == NONE { continue }
+    if c.p.items[i].kind == .Const {
+      for declarator in c.p.c.js.list(c.p.c.js.node(js).a) {
+        c.find_uses(mut u, c.p.c.js.node(declarator).a, NONE, scope)
+        c.find_uses(mut u, c.p.c.js.node(declarator).b, NONE, scope)
+      }
+    } else { c.find_uses(mut u, js, NONE, scope) }
+  }
+  for js in c.p.items[i].names { c.find_uses(mut u, js, NONE, scope) }
+  for id in c.p.items[i].attributes { c.find_uses_in(mut u, id, scope, mut components) }
+  for id in c.p.items[i].values { c.find_uses_in(mut u, id, scope, mut components) }
+  for id in c.p.items[i].children { c.find_uses_in(mut u, id, scope, mut components) }
+  for id in [c.p.items[i].otherwise, c.p.items[i].pending, c.p.items[i].fulfilled, c.p.items[i].rejected] { c.find_uses_in(mut u, id, scope, mut components) }
+}
+
+fn Conversion.find_uses(c: Conversion, mut u: Uses, id: u32, parent: u32, scope: u32) {
+  let node = c.p.c.js.node(id)
+  let inner = scope
+  match node.kind {
+    .Identifier => {
+      let outer = c.p.c.js.node(parent)
+      // A field's name counts here, unlike that of a method.
+      if parent == NONE || outer.kind == .Field || c.p.c.js.is_reference(id, parent) { u.names.push((c.p.js_name(id), scope)) }
+    }
+    .FunctionDeclaration | .FunctionExpression | .Arrow => {
+      if node.kind == .FunctionDeclaration { c.declare_pattern(mut u, node.a, scope) }
+      inner = u.enter(scope, false)
+      if node.kind == .FunctionExpression { c.declare_pattern(mut u, node.a, inner) }
+      for parameter in c.p.c.js.list(node.b) { c.declare_pattern(mut u, parameter, inner) }
+    }
+    .For | .ForIn | .ForOf | .Block => { inner = u.enter(scope, true) }
+    .CatchClause => {
+      inner = u.enter(scope, true)
+      c.declare_pattern(mut u, node.a, inner)
+    }
+    .ClassDeclaration => c.declare_pattern(mut u, node.a, scope)
+    .VariableDeclaration => {
+      let owner = scope
+      if node.op == .Var { while u.scopes[owner.to_u64()].is_block { owner = u.scopes[owner.to_u64()].parent } }
+      for declarator in c.p.c.js.list(node.a) { c.declare_pattern(mut u, c.p.c.js.node(declarator).a, owner) }
+    }
+    _ => {}
+  }
+  let children: Vec<u32> = []
+  c.p.c.js.children(id, mut children)
+  for child in children { c.find_uses(mut u, child, id, inner) }
+}

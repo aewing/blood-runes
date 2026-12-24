@@ -5,6 +5,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "runes.js" }
+        Dep { name: "runes.draft" }
         Dep { name: "runes.css" }
         Dep { name: "runes.template" }
         Dep { name: "runes.analyze" }

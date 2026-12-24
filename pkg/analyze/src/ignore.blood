@@ -154,7 +154,7 @@ priv fn ignores_at(a: Analysis, node: Ref) -> u32 {
 /// Whether a warning is turned off at a node.
 pub fn Analysis.is_ignored(a: Analysis, node: Ref, code: str) -> bool {
   let set = a.ignores.sets.get_view(ignores_at(a, node).to_u64()) ?? return false
-  std.slice.any(set) { ignored => ignored == code }
+  set.any() { ignored => ignored == code }
 }
 
 /// Adds a warning about a node, unless a comment turns it off.

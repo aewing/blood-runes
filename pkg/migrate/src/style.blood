@@ -63,7 +63,7 @@ priv fn byte_of_unit(text: [u8], unit: u64) -> i64 {
   (i + left).to_i64()
 }
 
-priv fn migrate_style(mut m: Migration) fails { Stop } {
+priv fn migrate_style(mut m: Migration) fails { runes.draft.Broken } {
   let style = m.a.component.style
   if style == NONE { return }
   let start = m.a.component.node(style).start.to_i64()
@@ -74,9 +74,9 @@ priv fn migrate_style(mut m: Migration) fails { Stop } {
 }
 
 /// Wraps the selectors in `:has(...)` and the like in `:global(...)`, unless they are in one already.
-priv fn globalize(text: str) -> str fails { Stop } {
+priv fn globalize(text: str) -> str fails { runes.draft.Broken } {
   let source = std.bytes.of_str(text)
-  let draft = Draft.new(source)
+  let draft = runes.draft.Draft.new(source)
   let at = 0u64
   while at < source.len() {
     let rest = source[at..]

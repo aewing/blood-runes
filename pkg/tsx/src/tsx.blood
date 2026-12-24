@@ -1,0 +1,200 @@
+namespace runes.tsx
+
+pub struct Options {
+  /// The name of the file, without folders.
+  pub filename: str = ""
+  /// The namespace that has the types of the elements.
+  pub typings: str = "svelteHTML"
+  /// Keep going after unfinished code, for editors.
+  pub loose: bool = false
+  /// The component has accessors.
+  pub accessors: bool = false
+  /// Elements are not HTML, so their attributes keep their case.
+  pub foreign: bool = false
+  /// TypeScript's `isolatedDeclarations`.
+  pub isolated: bool = false
+  /// Only the types count, as for components of other packages. TypeScript finds no errors in them.
+  pub is_unchecked: bool = false
+  /// Type definitions that the output refers to.
+  pub shims: Vec<str> = []
+}
+
+/// What a component becomes.
+pub struct Output {
+  pub code: Vec<u8>
+  /// The scripts are TypeScript, so the output is too.
+  pub is_ts: bool
+  pub mappings: Vec<Mapping>
+  pub ignored: Vec<Ignored>
+}
+
+/// Turns a component into TypeScript.
+pub fn convert(source: [u8], options: Options) -> Output fails { runes.diagnostics.Diagnostic, runes.draft.Broken } {
+  let tags = find_verbatim(source)
+  let page = read_page(source, options.loose, tags)?
+  let c = Conversion { d: runes.draft.Draft.new(source), spans: Spans.new(source), p: move page, options: options.clone(), prepends: Map.new(), scopes: [NameScope { parent: 0 }], has_accessors: options.accessors }
+  c.is_ts = are_scripts_typed(c.p, tags, options.isolated)
+  c.has_slots = std.slice.any(c.p.items, { item => item.kind == .Slot })
+  c.walk(ROOT)?
+  for item in c.hoists.clone() { c.hoist_snippets(item)? }
+  let (instance_tag, module_tag) = c.find_scripts(tags)
+  let used: Vec<str> = []
+  for (name, from) in c.stores {
+    let scope = from
+    let is_declared = false
+    loop {
+      if c.scopes[scope.to_u64()].names.contains(name) { is_declared = true }
+      if scope == 0 || is_declared { break }
+      scope = c.scopes[scope.to_u64()].parent
+    }
+    if !is_declared { add_once(mut used, name[1..name.len()].clone()) }
+  }
+
+  // The module script comes first, then the instance script, then the template.
+  let target: i64 = 0
+  let module: Option<Script> = .None
+  if module_tag is .Some(tag) {
+    module = .Some(script_of(source, tag)?)
+    if tag.start != 0 { c.d.move_to(tag.start, tag.end, 0)? } else { target = tag.end }
+  }
+  let render_start = target
+  let script = Script.empty()
+  if instance_tag is .Some(tag) {
+    render_start = c.rfind(">", tag.content_start) + 1
+    script = script_of(source, tag)?
+    if tag.start != target { c.d.move_to(tag.start, tag.end, target)? }
+  }
+  let has_script = instance_tag is .Some(_)
+  let s = Instance {
+    generics: read_generics(script.tag), script: move script, is_ts: c.is_ts, route: route_of(options.filename), hoisting: Hoisting {},
+    events: Events { is_strict: std.slice.any(tags, { tag => tag.attribute("strictEvents") is .Some(_) }) }, stores: StoreValues { used, start: render_start },
+    scopes: [NameScope { parent: 0 }], has_accessors: c.has_accessors, is_runes: c.is_runes,
+  }
+  if has_script { s.convert(mut c, module)? }
+  for name in s.stores.unknown() { if name is "state" | "derived" | "effect" { s.is_runes = true } }
+  if s.has_await { s.is_runes = true }
+  c.open_function(s, has_script, target)?
+  c.close_function(s)
+  if module is .Some(outer) {
+    c.convert_module(outer, StoreValues { used: s.stores.used.clone(), start: render_start })?
+    if !has_script { s.hoisting.read_module(outer) }
+    s.hoisting.keep_snippets(c.root_snippets)
+  }
+  if has_script || module is .Some(_) { c.move_snippets(s, module, has_script, render_start)? }
+  c.export_component(s)
+  for i in 0..options.shims.len() { c.d.prepend("///<reference path=\"${options.shims[options.shims.len() - 1 - i]}\" />\n") }
+  c.d.prepend("///<reference types=\"svelte\" />\n")
+  let checked: Option<Verbatim> = if instance_tag is .Some(tag) { .Some(tag.clone()) } else { module_tag.clone() }
+  if checked is .Some(tag) { c.d.prepend(check_comments(source[tag.content_start.to_u64()..tag.content_end.to_u64()])) }
+  if options.is_unchecked { c.d.prepend("// @ts-nocheck\n") }
+  let Mapped { code, mappings, ignored } = c.spans.finish(c.d)
+  Output { code, is_ts: c.is_ts, mappings, ignored }
+}
+
+priv fn script_of(source: [u8], tag: Verbatim) -> Script fails { runes.diagnostics.Diagnostic } {
+  try { read_script(source, tag)? } catch {
+    runes.js.Error { message, span, .. } => fail runes.diagnostics.Diagnostic { code: "js_parse_error", message, start: span.start, end: span.end }
+  }
+}
+
+/// Whether the scripts that are not inside of anything are TypeScript.
+priv fn are_scripts_typed(p: Page, tags: Vec<Verbatim>, fallback: bool) -> bool {
+  let has_script = false
+  for tag in tags {
+    if !tag.is_script { continue }
+    let is_inside = false
+    for id in p.items[ROOT.to_u64()].children {
+      let i = id.to_u64()
+      if !(p.items[i].kind is .Script | .Style) && p.items[i].start < tag.start && p.items[i].end > tag.start { is_inside = true }
+    }
+    if is_inside { continue }
+    has_script = true
+    if tag.has_value("lang", "ts") || tag.has_value("lang", "typescript") { return true }
+  }
+  !has_script && fallback
+}
+
+/// The instance script and the module script: the last ones that are not part of the template.
+fn Conversion.find_scripts(c: Conversion, tags: Vec<Verbatim>) -> (Option<Verbatim>, Option<Verbatim>) {
+  let instance: Option<Verbatim> = .None
+  let module: Option<Verbatim> = .None
+  for tag in tags {
+    if !tag.is_script || std.slice.any(c.nested_scripts, { place => place.start <= tag.start && place.end >= tag.end }) { continue }
+    if tag.has_value("context", "module") || tag.attribute("module") is .Some(_) { module = .Some(tag.clone()) } else { instance = .Some(tag.clone()) }
+  }
+  (instance, module)
+}
+
+/// Notes the snippets that need something of the instance. One can need another.
+fn Hoisting.keep_snippets(mut h: Hoisting, snippets: Vec<RootSnippet>) {
+  loop {
+    let before = h.fixed_values.len()
+    for snippet in snippets { if std.slice.any(snippet.uses, { name => !h.is_allowed(name) }) { add_once(mut h.fixed_values, snippet.name) } }
+    if h.fixed_values.len() == before { return }
+  }
+}
+
+/// Moves the snippets of the root out of the template: to the module if they can be there.
+fn Conversion.move_snippets(mut c: Conversion, s: Instance, module: Option<Script>, has_script: bool, render_start: i64) fails { runes.draft.Broken } {
+  if c.root_snippets.is_empty() { return }
+  let top = s.script.tag.start + 1
+  if !has_script && module is .Some(outer) {
+    top = outer.tag.content_start
+    for statement in outer.statements { if outer.kind(statement.node) == .Import { top = statement.end } }
+    c.d.append_left(top, "\n")?
+  }
+  for i in 0..c.root_snippets.len() {
+    let place = c.place_of(c.root_snippets[i].item)
+    let can_move = module is .Some(_) && !std.slice.any(c.root_snippets[i].uses, { name => !s.hoisting.is_allowed(name) })
+    if can_move { c.d.move_to(place.start, place.end, top)? } else if has_script { c.d.move_to(place.start, place.end, render_start)? }
+  }
+}
+
+/// `// @ts-check` and `// @ts-nocheck` at the start of a script, which only count at the start of a file.
+priv fn check_comments(text: [u8]) -> str {
+  let out = ""
+  let at: u64 = 0
+  loop {
+    at = skip_space(text, at)
+    if text[at..].starts_with(b"/*") {
+      at = std.num.min(std.bytes.find(text, at + 2, text.len(), b"*/") + 2, text.len())
+      continue
+    }
+    if !text[at..].starts_with(b"//") { return out }
+    let end = std.bytes.find_byte(text, at, text.len(), '\n')
+    let start = skip_space(text, at + 2)
+    for name in ["ts-check", "ts-nocheck"] {
+      let last = start + 1 + name.len()
+      if start < end && text[start] == '@' && last <= end && text[start + 1..last].eq(std.bytes.of_str(name)) {
+        if last < end && (text[last] >= 'a' && text[last] <= 'z' || text[last] == '-') { continue }
+        out.push("// @$name\n")
+      }
+    }
+    at = end
+  }
+}
+
+/// Only the script of a component, for one that can't be read. Its problems are ignored, because without
+/// the template they would be guesses: everything that only the template uses looks unused.
+pub fn convert_script(source: [u8]) -> Output {
+  let script: Option<Verbatim> = .None
+  let is_module = true
+  let is_ts = false
+  for tag in find_verbatim(source) {
+    if !tag.is_script { continue }
+    if tag.has_value("lang", "ts") || tag.has_value("lang", "typescript") { is_ts = true }
+    let is_outer = tag.has_value("context", "module") || tag.attribute("module") is .Some(_)
+    if !is_outer || is_module { script = .Some(tag.clone()) }
+    if !is_outer { is_module = false }
+  }
+  let output = Output { code: [], is_ts, mappings: [], ignored: [] }
+  if script is .Some(tag) {
+    let length = tag.content_end - tag.content_start
+    output.code.push_bytes(source[tag.content_start.to_u64()..tag.content_end.to_u64()])
+    if length > 0 {
+      output.mappings.push(Mapping { at: 0, length: length.to_u32(), from: tag.content_start.to_u32(), original: length.to_u32(), atom: false, features: FEATURE_ALL })
+      output.ignored.push(Ignored { from: tag.content_start.to_u32(), start: 0, end: length.to_u32() })
+    }
+  }
+  output
+}

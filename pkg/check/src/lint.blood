@@ -1,0 +1,127 @@
+namespace runes.check
+
+/// A component and what the compiler says about it.
+priv struct Component {
+  path: str
+  text: str
+  is_ts: bool = false
+  script_language: str = ""
+  is_pug: bool = false
+  findings: Vec<Finding> = []
+}
+
+/// What the options say about warnings of the compiler.
+struct Lints {
+  config: SvelteConfig
+  filter: Filter
+  ignored: Vec<str> = []
+  raised: Vec<str> = []
+  is_wanted: bool = true
+  /// The version of the project's Svelte, after the 5.
+  version: (u32, u32)
+}
+
+/// Whether the project's Svelte has this message. An older one doesn't deprecate what a newer one does.
+fn Lints.knows(l: Lints, code: str, message: str) -> bool {
+  let (minor, patch) = runes.diagnostics.first_version(code)
+  // Until then, `on:` was only deprecated for listeners on elements.
+  if code == "event_directive_deprecated" && (message.contains("` to forward events") || message.contains("to listen to component events")) { minor = 62 }
+  minor < l.version.0 || minor == l.version.0 && patch <= l.version.1
+}
+
+/// `css_unused_selector:ignore,a11y_autofocus:error`. Older names have a `-` for the `_`.
+fn Lints.read_levels(mut l: Lints, list: str) {
+  for part in list.split(",") {
+    let words = part.trim().split(":")
+    if words.len() != 2 { continue }
+    let code = words[0].replace("-", "_")
+    if words[1] == "ignore" { l.ignored.push(code) } else if words[1] == "error" { l.raised.push(code) }
+  }
+}
+
+priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } {
+  let component = Component { path: path.clone(), text: "" }
+  let bytes = try { std.sys.Fs.read(path)? } catch {
+    std.sys.IoError { kind, .. } => {
+      component.findings.push(Finding { message: "The file can't be read: ${kind.message()}", code: "", source: "svelte", is_nowhere: true })
+      return component
+    }
+  }
+  component.text = std.text.from_utf8_lossy(bytes)
+  let tags = runes.tsx.find_tags(bytes)
+  let has_foreign_script = false
+  for tag in tags {
+    if tag.name == "script" {
+      if tag.language is "ts" | "typescript" { component.is_ts = true }
+      if !tag.is_module { component.script_language = tag.language.clone() }
+      if !(tag.language is "" | "blood" | "ts" | "typescript" | "js" | "javascript") { has_foreign_script = true }
+    }
+  }
+  component.is_pug = runes.tsx.has_pug(bytes)
+  if !l.is_wanted || has_foreign_script || component.is_pug { return component }
+  // Sass and the like are not CSS. The compiler gets an empty `<style>`, and says nothing about it.
+  let source = bytes.clone()
+  for tag in tags { if tag.name == "style" && !(tag.language is "" | "css" | "postcss") { blank(mut source, tag.start, tag.end) } }
+  let result = compile_for_lints(source, path, l.config)
+  if result.error is .Some(error) && error.code.starts_with("css_") && std.slice.any(tags, { tag => tag.name == "style" && tag.language == "postcss" }) {
+    // Plugins of PostCSS can have a syntax of their own.
+    for tag in tags { if tag.name == "style" { blank(mut source, tag.start, tag.end) } }
+    result = compile_for_lints(source, path, l.config)
+  }
+  let has_global_style = l.config.has_preprocess && std.slice.any(tags, { tag => tag.is_global })
+  for warning in result.warnings {
+    // What preprocessors take care of. Running them would take longer than everything else.
+    if has_global_style && warning.code == "css_unused_selector" { continue }
+    if l.config.has_preprocess && warning.code.starts_with("a11y_") && warning.place is .Some(place) && is_melted(source, offset_at(source, place.start.line.saturating_sub(1), place.start.column)) { continue }
+    if !l.knows(warning.code, warning.message) || l.ignored.contains(warning.code) || !(l.filter.keeps(warning.code, warning.message) ?? true) { continue }
+    component.findings.push(finding_of(warning, l.raised.contains(warning.code)))
+  }
+  if result.error is .Some(error) && l.knows(error.code, error.message) {
+    // A preprocessor takes these out before the compiler sees them.
+    if !(l.config.has_preprocess && error.code == "typescript_invalid_feature") { component.findings.push(finding_of(error, true)) }
+  }
+  component
+}
+
+priv fn blank(mut source: Vec<u8>, start: u64, end: u64) { for i in start..end { if source[i] != '\n' { source[i] = ' ' } } }
+
+priv fn finding_of(problem: runes.compiler.Problem, is_error: bool) -> Finding {
+  let finding = Finding { is_error, message: problem.message.clone(), code: problem.code.clone(), source: "svelte" }
+  if problem.place is .Some(place) {
+    finding.line = place.start.line.saturating_sub(1)
+    finding.column = place.start.column
+    finding.end_line = place.end.line.saturating_sub(1)
+    finding.end_column = place.end.column
+  }
+  finding
+}
+
+priv fn compile_for_lints(source: [u8], path: str, config: SvelteConfig) -> runes.compiler.Compiled {
+  let request = runes.compiler.Request {
+    filename: .Some(path.clone()), generate: "none", is_async: config.is_async is .Yes, custom_element: config.custom_element is .Yes,
+    accessors: config.accessors is .Yes, runes: if config.runes is .Yes { .Some(true) } else if config.runes is .No { .Some(false) } else { .None },
+    namespace_name: if config.namespace_name is "svg" | "mathml" { .Some(config.namespace_name.clone()) } else { .None },
+  }
+  match runes.compiler.compile(source, move request) {
+    .Done(result) => result
+    .Asking(pending) => runes.compiler.resume(move pending, "")
+  }
+}
+
+/// Whether an element gets attributes from Melt UI, whose preprocessor makes `{...builder}` out of
+/// `use:melt={builder}`. The compiler can't tell what is missing on an element with a spread.
+priv fn is_melted(source: [u8], start: u64) -> bool {
+  let depth: u64 = 0
+  let i = start
+  while i < source.len {
+    match source[i] {
+      '{' => depth += 1
+      '}' => depth = depth.saturating_sub(1)
+      '>' => if depth == 0 { return false }
+      'u' => if depth == 0 && source[i..].starts_with(b"use:melt=") { return true }
+      _ => {}
+    }
+    i += 1
+  }
+  false
+}

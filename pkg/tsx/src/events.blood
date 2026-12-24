@@ -1,0 +1,180 @@
+namespace runes.tsx
+
+// The events of a component with a dispatcher or with `on:event` on an element.
+
+struct Dispatcher {
+  name: str
+  type_text: str
+  type_node: u32
+}
+
+struct Events {
+  /// The script declares `$$Events`.
+  has_type: bool = false
+  /// The script tag has the attribute `strictEvents`.
+  is_strict: bool = false
+  /// What `createEventDispatcher` is called in the script.
+  creator: str = ""
+  dispatchers: Vec<Dispatcher> = []
+  names: Vec<str> = []
+  dispatched: Vec<str> = []
+  /// Variables with a text, which may be the name of an event.
+  texts: Vec<(str, str)> = []
+}
+
+fn Events.read_import(mut e: Events, s: Script, id: u32) {
+  let node = s.tree.node(id)
+  if e.creator != "" || s.name(node.b) != "svelte" { return }
+  for specifier in s.tree.list(node.a) {
+    let part = s.tree.node(specifier)
+    if part.kind == .ImportSpecifier && s.name(part.a) == "createEventDispatcher" {
+      e.creator = s.name(part.b)
+      return
+    }
+  }
+}
+
+fn Events.add(mut e: Events, bubbled: Vec<Bubbled>, name: str) {
+  // An event from two places can have any value.
+  if e.names.contains(name) || std.slice.any(bubbled, { event => event.name == name }) { add_once(mut e.dispatched, name) } else { e.names.push(name.clone()) }
+}
+
+/// The name of a property in a type of events.
+fn Script.event_name(s: Script, member: u32) -> str fails { runes.diagnostics.Diagnostic } {
+  let node = s.tree.node(member)
+  let key = s.tree.node(node.a)
+  if !node.has(runes.js.FLAG_COMPUTED) && key.kind is .Identifier | .String { return s.name(node.a) }
+  if node.has(runes.js.FLAG_COMPUTED) && key.kind == .Identifier {
+    let name = s.name(node.a)
+    for statement in s.statements {
+      let declaration = s.tree.node(statement.node)
+      if declaration.kind != .VariableDeclaration { continue }
+      for id in s.tree.list(declaration.a) {
+        let declarator = s.tree.node(id)
+        if s.name(declarator.a) == name && declarator.b != NONE && s.kind(declarator.b) == .String { return s.name(declarator.b) }
+      }
+    }
+  }
+  fail refusal(s.start(node.a), s.end(node.a), "The ComponentEvents interface can only have properties of type Identifier, StringLiteral or ComputedPropertyName. In case of ComputedPropertyName, it must be a const declared within the component and initialized with a string.")
+}
+
+priv fn refusal(start: i64, end: i64, message: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.Diagnostic { code: "", message: message.clone(), start: start.to_u32(), end: end.to_u32() }
+}
+
+/// Reads `$$Events`.
+fn Events.read_type(mut e: Events, s: Script, id: u32) fails { runes.diagnostics.Diagnostic } {
+  e.has_type = true
+  e.names = []
+  let body = s.tree.node(id).b
+  let parts: Vec<u32> = if s.kind(body) == .IntersectionType { s.tree.list(s.tree.node(body).a).to_vec() } else { [body] }
+  for part in parts {
+    if !(s.kind(part) is .InterfaceBody | .TypeLiteral) { continue }
+    for member in s.tree.list(s.tree.node(part).a) { if s.kind(member) == .PropertySignature { add_once(mut e.names, s.event_name(member)?) } }
+  }
+}
+
+/// Looks for `const text = 'name'` and `const dispatch = createEventDispatcher()`.
+fn Events.read_variable(mut e: Events, mut c: Conversion, s: Script, id: u32) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  let declarator = s.tree.node(id)
+  if s.kind(declarator.a) != .Identifier || declarator.b == NONE { return }
+  let name = s.name(declarator.a)
+  let value = s.tree.node(declarator.b)
+  if value.kind == .String {
+    e.texts.push((name, s.name(declarator.b)))
+    return
+  }
+  if value.kind != .Call || e.creator == "" || s.name(value.a) != e.creator { return }
+  let arguments = s.tree.fact(declarator.b).type_arguments
+  if arguments != NONE {
+    let type_node = s.tree.list(s.tree.node(arguments).a)[0]
+    e.dispatchers.push(Dispatcher { name, type_text: s.text(type_node), type_node })
+    if s.kind(type_node) == .TypeLiteral && !e.has_type {
+      for member in s.tree.list(s.tree.node(type_node).a) { if s.kind(member) == .PropertySignature { e.add(c.bubbled, s.event_name(member)?) } }
+    }
+    return
+  }
+  e.dispatchers.push(Dispatcher { name: name.clone(), type_text: "", type_node: NONE })
+  if e.has_type { c.d.prepend_left(s.end(value.a), "<__sveltets_2_CustomEvents<$$$$Events>>")? }
+  let found: Vec<str> = []
+  for (callee, call) in c.callees {
+    if callee != name { continue }
+    let arguments = c.p.c.js.list(c.p.c.js.node(call).b)
+    if !arguments.is_empty() && c.p.c.js.node(arguments[0]).kind == .String { add_once(mut found, str_of(c.p.c.js.text(c.p.c.js.node(arguments[0]).a))) }
+  }
+  for event in found { e.dispatch(c.bubbled, event) }
+}
+
+fn Events.dispatch(mut e: Events, bubbled: Vec<Bubbled>, name: str) {
+  if !e.has_type { e.add(bubbled, name) }
+  add_once(mut e.dispatched, name)
+}
+
+fn Events.read_call(mut e: Events, c: Conversion, s: Script, id: u32) {
+  let call = s.tree.node(id)
+  if e.dispatchers.is_empty() || s.kind(call.a) != .Identifier { return }
+  let name = s.name(call.a)
+  if !std.slice.any(e.dispatchers, { dispatcher => dispatcher.type_text == "" && dispatcher.name == name }) { return }
+  let arguments = s.tree.list(call.b)
+  if arguments.is_empty() { return }
+  let event = s.name(arguments[0])
+  if s.kind(arguments[0]) == .String { e.dispatch(c.bubbled, event) } else if s.kind(arguments[0]) == .Identifier {
+    let value: Option<str> = .None
+    for (variable, text) in e.texts { if variable == event { value = .Some(text.clone()) } }
+    if value is .Some(text) && text != "" { e.dispatch(c.bubbled, text) }
+  }
+}
+
+fn Events.has_any(e: Events, bubbled: Vec<Bubbled>) -> bool { !e.names.is_empty() || !e.has_type && !bubbled.is_empty() }
+
+fn Events.are_strict(e: Events) -> bool { e.has_type || e.is_strict }
+
+/// The events, as a value with their type.
+fn Events.text(e: Events, bubbled: Vec<Bubbled>) -> str {
+  if e.has_type { return "{} as unknown as $$$$Events" }
+  let out: Vec<str> = []
+  for dispatcher in e.dispatchers { if dispatcher.type_text != "" { out.push("...__sveltets_2_toEventTypings<${dispatcher.type_text}>()") } }
+  for event in bubbled {
+    let from = joined(event.from, ",")
+    out.push("'${event.name}':${if event.from.len() > 1 { "__sveltets_2_unionType($from)" } else { from }}")
+  }
+  for name in e.dispatched { out.push("'$name': __sveltets_2_customEvent") }
+  "{${joined(out, ", ")}}"
+}
+
+/// The type of an event that an element passes on.
+priv fn dom_event_type(from: str) -> Option<str> {
+  for (prefix, map) in [("__sveltets_2_mapElementEvent(", "HTMLElementEventMap"), ("__sveltets_2_mapBodyEvent(", "WindowEventMap"), ("__sveltets_2_mapWindowEvent(", "HTMLBodyElementEventMap")] {
+    if from.starts_with(prefix) { return .Some("$map[${from[prefix.len()..from.len() - 1]}]") }
+  }
+  .None
+}
+
+/// The type of the events, if it can stand outside of the component.
+fn Events.outer_type(e: Events, h: Hoisting, s: Script, bubbled: Vec<Bubbled>, is_strict: bool, generics: Vec<str>) -> Option<str> {
+  if e.has_type { return .None }
+  let base = ""
+  let typed: Vec<u64> = []
+  for i in 0..e.dispatchers.len() { if e.dispatchers[i].type_text != "" { typed.push(i) } }
+  if !typed.is_empty() {
+    if typed.len() > 1 || !bubbled.is_empty() || !e.dispatched.is_empty() { return .None }
+    let dispatcher = e.dispatchers[typed[0]].clone()
+    if !h.can_name(s, dispatcher.type_node, generics) { return .None }
+    base = "{ [Key in keyof (${dispatcher.type_text})]: CustomEvent<(${dispatcher.type_text})[Key]> }"
+  } else {
+    let parts: Vec<str> = []
+    for event in bubbled {
+      if e.dispatched.contains(event.name) { return .None }
+      let types: Vec<str> = []
+      for from in event.from {
+        let .Some(text) = dom_event_type(from) else { return .None }
+        types.push(text)
+      }
+      parts.push("'${event.name}': ${joined(types, " | ")}")
+    }
+    for name in e.dispatched { parts.push("'$name': CustomEvent<any>") }
+    if !parts.is_empty() { base = "{ ${joined(parts, ", ")} }" }
+  }
+  let any = "{ [evt: string]: CustomEvent<any> }"
+  .Some(if is_strict { if base == "" { "{}" } else { base } } else if base == "" { any } else { "$base & $any" })
+}

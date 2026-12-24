@@ -1,6 +1,6 @@
 # The `runes` command
 
-`runes` is a native program that compiles whole folders of components. It uses every CPU thread and doesn't need Node. If your app uses Vite or SvelteKit, you don't need it.
+`runes` is a native program that compiles whole folders of components. It uses every CPU thread and doesn't need Node. If your app uses Vite or SvelteKit, you don't need it to build. It also [checks types](type-checking.md), many times as fast as `svelte-check`.
 
 ## Download it
 

@@ -1,0 +1,350 @@
+namespace runes.tsx
+
+// What an element or a component becomes: a block with a call that has its attributes as an object.
+//
+//     <div class={foo} />    { svelteHTML.createElement("div", {"class": foo,}); }
+//     <Comp prop={foo} />    { const $$_pmoC0C = __sveltets_2_ensureComponent(Comp); new $$_pmoC0C({ target: …, props: {"prop": foo,}}); }
+
+priv const VOID_TAGS: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+
+/// Collects what the things in a start tag become, until its element ends.
+struct Builder {
+  item: u32
+  /// The element around it, or `NONE`.
+  parent: u32
+  is_component: bool
+  tag_name: str
+  name: str
+  /// Something uses the variable, so it has to be there. Otherwise TypeScript has a hint that it is not used.
+  is_named: bool = false
+  start_tag_end: i64
+  name_end: i64
+  is_self_closing: bool
+  /// The `props` of a component's constructor, marked.
+  props_key: str = ""
+  attributes: Vec<Piece> = []
+  after: Vec<Piece> = []
+  events: Vec<Piece> = []
+  /// Attributes that the element has already.
+  repeated: Vec<Piece> = []
+  keys: Vec<str> = []
+  actions: Vec<Piece> = []
+  action_count: u64 = 0
+  /// `slot=".."` or `let:` is there.
+  has_slot: bool = false
+  slot_name: Option<Place> = .None
+  lets: Vec<Piece> = []
+  snippets: Vec<str> = []
+}
+
+/// Characters that a variable can't have become `_`.
+priv fn sanitize(name: str) -> str {
+  let out = ""
+  for scalar in name.chars() {
+    if scalar < 128 && (is_name_byte(scalar.to_u8()) || scalar == 0x24) { out.push(std.text.from_scalar(scalar)) } else { out.push(if scalar > 0xffff { "__" } else { "_" }) }
+  }
+  out
+}
+
+priv fn reversed(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let out: Vec<u8> = []
+  for i in 0..bytes.len() { out.push(bytes[bytes.len() - 1 - i]) }
+  str_of(out)
+}
+
+fn Conversion.start_element(mut c: Conversion, item: u32, parent: u32) -> u32 fails { runes.draft.Broken } {
+  let start = c.p.items[item.to_u64()].start
+  let end = c.p.items[item.to_u64()].end
+  let name = c.p.items[item.to_u64()].name.clone()
+  let is_component = c.p.items[item.to_u64()].kind == .Component
+  let children = c.p.items[item.to_u64()].children.len()
+  let is_self_closing = c.byte(end - 2) == '/'
+  if !is_component && !is_self_closing {
+    is_self_closing = std.slice.any(VOID_TAGS) { tag => tag == name }
+    if !is_self_closing && children == 0 { is_self_closing = !c.has_end_tag(start, end, name) }
+  }
+  let start_tag_end = if children > 0 { c.p.items[c.p.items[item.to_u64()].children[0].to_u64()].start } else if is_self_closing { end } else {
+    last_byte(c.d.source, '>', end - 2) + 1
+  }
+  let name_end = start + name.len().to_i64() + 1
+  let depth: u64 = 0
+  let outer = parent
+  while outer != NONE {
+    depth += 1
+    outer = c.builders[outer.to_u64()].parent
+  }
+  let made = if is_component && name != "svelte:self" { reversed(sanitize(name)) } else {
+    match name {
+      "svelte:options" | "svelte:head" | "svelte:window" | "svelte:body" | "svelte:fragment" | "svelte:element" | "svelte:self" => "svelte${name[7..name.len()]}"
+      _ => sanitize(name)
+    }
+  }
+  let b = Builder {
+    item, parent, is_component, tag_name: if name == "svelte:body" { "body" } else { name.clone() }, name: "$$$$_$made$depth", start_tag_end, name_end, is_self_closing,
+  }
+  if c.has_space(name_end) {
+    // What is gone from the start tag maps to the attributes, which an editor can offer more of there.
+    let after = c.next(name_end)
+    b.attributes.push(.Rest(name_end))
+    b.attributes.push(.Range(name_end, after))
+    c.d.update(name_end, after, "")?
+  }
+  if is_component && name != "svelte:self" {
+    let place = c.component_place(item)
+    b.props_key = c.spans.made("props", start + 1, name_end, 0)
+    c.spans.add_for(place.start, place.end, COMPONENT_NAME_FEATURES)
+  }
+  add_text(mut b.after, if !is_component { "});" } else if name == "svelte:self" { "});" } else { "}});" })
+  // The first is only there because `NONE` is 0.
+  if c.builders.is_empty() { c.builders.push(Builder { item: NONE, parent: NONE, is_component: false, tag_name: "", name: "", start_tag_end: 0, name_end: 0, is_self_closing: false }) }
+  c.builders.push(move b)
+  c.builders.len().to_u32() - 1
+}
+
+priv const COMPONENT_NAME_FEATURES: u32 = FEATURE_HOVER | FEATURE_COMPLETION | FEATURE_DEFINITION | FEATURE_IMPLEMENTATION | FEATURE_REFERENCES | FEATURE_HIGHLIGHTS
+  | FEATURE_RENAME | FEATURE_CALLS | FEATURE_ACTIONS | FEATURE_SELECTION | FEATURE_SYMBOLS
+
+/// Where the expression is that gives the component.
+fn Conversion.component_place(c: Conversion, item: u32) -> Place {
+  if c.p.items[item.to_u64()].name == "svelte:component" {
+    let expression = c.p.items[item.to_u64()].expression
+    return Place { start: c.p.start_of(expression), end: c.p.end_of(expression) }
+  }
+  let start = c.find(c.p.items[item.to_u64()].name, c.p.items[item.to_u64()].start)
+  Place { start, end: start + c.p.items[item.to_u64()].name.len().to_i64() }
+}
+
+/// Whether the text of an element ends with its end tag.
+fn Conversion.has_end_tag(c: Conversion, start: i64, end: i64, name: str) -> bool {
+  if c.byte(end - 1) != '>' { return false }
+  let at = end - 1
+  while at > start && c.has_space(c.previous(at)) { at = c.previous(at) }
+  let first = at - name.len().to_i64() - 2
+  first >= start && c.d.original(first, at) == "</$name"
+}
+
+/// The variable that an element is in. From now on, it has to be there.
+fn Conversion.name_of(mut c: Conversion, builder: u32) -> str {
+  c.builders[builder.to_u64()].is_named = true
+  c.builders[builder.to_u64()].name.clone()
+}
+
+/// Adds an attribute or a prop. Without a value, the name is all there is.
+fn Conversion.add_attribute(mut c: Conversion, builder: u32, move name: Vec<Piece>, move value: Option<Vec<Piece>>, key: str) {
+  let i = builder.to_u64()
+  let pieces = name
+  if value is .Some(_) { add_text(mut pieces, ":") }
+  if move value is .Some(parts) { add_pieces(mut pieces, move parts) }
+  add_text(mut pieces, ",")
+  if !c.builders[i].is_component && !key.is_empty() && c.builders[i].tag_name != "slot" {
+    if c.builders[i].keys.contains(key) {
+      // An object can't have it twice, so it gets a call of its own.
+      let name = c.p.items[c.builders[i].item.to_u64()].name.clone()
+      let tag = if name == "svelte:element" { "" } else { name }
+      add_text(mut c.builders[i].repeated, "${c.options.typings}.createElement(\"$tag\", {")
+      add_pieces(mut c.builders[i].repeated, move pieces)
+      add_text(mut c.builders[i].repeated, "});")
+      return
+    }
+    c.builders[i].keys.push(key.clone())
+  }
+  add_pieces(mut c.builders[i].attributes, move pieces)
+}
+
+fn Conversion.add_after(mut c: Conversion, builder: u32, move pieces: Vec<Piece>) { add_pieces(mut c.builders[builder.to_u64()].after, move pieces) }
+
+/// The part that takes the values of `let:` out of the slot of a component.
+fn Conversion.slot_lets(mut c: Conversion, builder: u32) -> Vec<Piece> {
+  let out: Vec<Piece> = []
+  let i = builder.to_u64()
+  if !c.builders[i].has_slot { return out }
+  let place = c.builders[i].slot_name
+  // The default slot of a component is its own, and any other slot is the parent's.
+  let owner = if c.builders[i].is_component && place is .None { builder } else { c.builders[i].parent }
+  let name = c.name_of(owner)
+  add_text(mut out, "{const {")
+  let lets: Vec<Piece> = []
+  for piece in c.builders[i].lets { lets.push(piece.clone_of()) }
+  add_pieces(mut out, move lets)
+  if place is .Some(slot) {
+    add_text(mut out, "} = $name.$$$$slot_def[\"")
+    add_range(mut out, slot.start, slot.end)
+    add_text(mut out, "\"];;")
+  } else { add_text(mut out, "} = $name.$$$$slot_def.default;;") }
+  out
+}
+
+priv fn json_quoted(text: str) -> str { std.json.encode(text) }
+
+/// What is in front of the attributes of an element.
+fn Conversion.element_start(mut c: Conversion, builder: u32) -> Vec<Piece> fails { runes.draft.Broken } {
+  let i = builder.to_u64()
+  let item = c.builders[i].item
+  let name = c.p.items[item.to_u64()].name.clone()
+  let create = "${c.options.typings}.createElement"
+  let actions = ""
+  if c.builders[i].action_count > 0 {
+    let names: Vec<str> = []
+    for n in 0..c.builders[i].action_count { names.push("$$$$action_$n") }
+    actions = ", __sveltets_2_union(${std.text.join(names, ",")})"
+  }
+  let first = if c.builders[i].is_named { "{ const ${c.builders[i].name} = " } else { "{ " }
+  let out: Vec<Piece> = []
+  match name {
+    "svelte:options" | "svelte:head" | "svelte:window" | "svelte:body" | "svelte:fragment" => add_text(mut out, "$first$create(\"$name\"$actions, {")
+    "svelte:element" => {
+      add_text(mut out, "$first$create(")
+      let expression = c.p.items[item.to_u64()].expression
+      if expression != NONE { add_range(mut out, c.p.start_of(expression), c.p.end_of(expression)) } else {
+        add_text(mut out, "\"${c.p.items[item.to_u64()].tag ?? ""}\"")
+      }
+      add_text(mut out, "$actions, {")
+    }
+    "slot" => {
+      add_text(mut out, "${first}__sveltets_createSlot(")
+      let value: u32 = NONE
+      for id in c.p.items[item.to_u64()].attributes {
+        if c.p.items[id.to_u64()].name != "name" { continue }
+        if !c.p.items[id.to_u64()].values.is_empty() { value = c.p.items[id.to_u64()].values[0] }
+        break
+      }
+      if value == NONE { add_text(mut out, "\"default\"") } else {
+        let start = c.p.items[value.to_u64()].start
+        let end = c.p.items[value.to_u64()].end
+        out.push(c.surround(start, end, "\"", "\"")?)
+      }
+      add_text(mut out, ", {")
+    }
+    _ => {
+      add_text(mut out, "$first$create(\"")
+      add_range(mut out, c.p.items[item.to_u64()].start + 1, c.builders[i].name_end)
+      add_text(mut out, "\"$actions, {")
+    }
+  }
+  out
+}
+
+priv fn take(mut pieces: Vec<Piece>) -> Vec<Piece> {
+  let out = move pieces
+  pieces = []
+  out
+}
+
+fn Conversion.finish_element(mut c: Conversion, builder: u32) fails { runes.draft.Broken } {
+  if c.builders[builder.to_u64()].is_component { return c.finish_component(builder)? }
+  let i = builder.to_u64()
+  let item = c.builders[i].item
+  let start = c.p.items[item.to_u64()].start
+  let end = c.p.items[item.to_u64()].end
+  let name = c.p.items[item.to_u64()].name.clone()
+  let ends = 1u64
+  let pieces = c.slot_lets(builder)
+  if !pieces.is_empty() { ends += 1 }
+  if c.builders[i].action_count > 0 { ends += 1 }
+  let closing = std.text.repeat("}", ends)
+  let expression = c.p.items[item.to_u64()].expression
+  let tag_end = c.builders[i].start_tag_end
+  let name_end = c.builders[i].name_end
+  let is_self_closing = c.builders[i].is_self_closing
+  let space = c.map_start_tag_space(name_end, tag_end, is_self_closing, item, if expression == NONE { -1 } else { c.p.end_of(expression) })
+  add_pieces(mut pieces, take(mut c.builders[i].actions))
+  let opening = c.element_start(builder)?
+  add_pieces(mut pieces, move opening)
+  add_pieces(mut pieces, take(mut c.builders[i].attributes))
+  add_pieces(mut pieces, move space)
+  let after = take(mut c.builders[i].after)
+  let repeated = take(mut c.builders[i].repeated)
+  let is_first = true
+  for piece in move after {
+    pieces.push(piece)
+    if is_first { add_pieces(mut pieces, take(mut repeated)) }
+    is_first = false
+  }
+  if is_self_closing {
+    for _ in 0..ends { add_text(mut pieces, "}") }
+    let last = tag_end
+    if c.byte(last - 1) != '>' && (last == name_end || last == name_end + 1) {
+      // The end tag must not come before the name, so the start goes away by hand.
+      last = start
+      c.d.remove(start, start + 1)?
+    }
+    return c.transform(start, last, move pieces)?
+  }
+  c.transform(start, tag_end, move pieces)?
+  // The end tag is not there in `<p>one <p>two</p>`.
+  let closing_start = c.rfind("</", end - 1)
+  let is_own = closing_start >= start && std.text.trim(c.d.original(closing_start + 2, end - 1)) == name
+  let from = if is_own { closing_start } else { end }
+  c.transform(from, end, [.Text(closing)])?
+}
+
+fn Conversion.finish_component(mut c: Conversion, builder: u32) fails { runes.draft.Broken } {
+  let i = builder.to_u64()
+  let item = c.builders[i].item
+  let start = c.p.items[item.to_u64()].start
+  let end = c.p.items[item.to_u64()].end
+  let name = c.p.items[item.to_u64()].name.clone()
+  let named = c.slot_lets(builder)
+  let defaults: Vec<Piece> = []
+  let has_lets = !named.is_empty()
+  if c.builders[i].slot_name is .None { defaults = take(mut named) }
+  let snippets = if c.builders[i].snippets.is_empty() { "" } else {
+    ignored("const {${std.text.join(c.builders[i].snippets, ", ")}} = ${c.name_of(builder)}.$$$$prop_def;")
+  }
+  let pieces = named
+  let variable = c.builders[i].name.clone()
+  let is_named = c.builders[i].is_named
+  if name == "svelte:self" {
+    add_text(mut pieces, if is_named { "{ const $variable = __sveltets_2_createComponentAny({" } else { "{ __sveltets_2_createComponentAny({" })
+  } else {
+    let place = c.component_place(item)
+    add_text(mut pieces, "{ const ${variable}C = __sveltets_2_ensureComponent(")
+    add_range(mut pieces, place.start, place.end)
+    let declaration = if is_named { "const $variable = " } else { "" }
+    add_text(mut pieces, "); ${declaration}new ${variable}C({ target: __sveltets_2_any(), ${c.builders[i].props_key}: {")
+  }
+  add_pieces(mut pieces, take(mut c.builders[i].attributes))
+  let expression = c.p.items[item.to_u64()].expression
+  let expression_end: i64 = if expression == NONE { -1 } else { c.p.end_of(expression) }
+  let name_end = c.builders[i].name_end
+  let tag_end = c.builders[i].start_tag_end
+  if c.builders[i].is_self_closing {
+    let space = c.map_start_tag_space(name_end, tag_end, true, item, expression_end)
+    add_pieces(mut pieces, move space)
+    add_pieces(mut pieces, take(mut c.builders[i].after))
+    add_pieces(mut pieces, take(mut c.builders[i].events))
+    add_pieces(mut pieces, move defaults)
+    add_text(mut pieces, snippets)
+    if has_lets { add_text(mut pieces, "}") }
+    add_text(mut pieces, "}")
+    return c.transform(start, tag_end, move pieces)?
+  }
+  let ending: Vec<Piece> = []
+  if has_lets { add_text(mut ending, "}") }
+  let closing = c.rfind("</$name", end - name.len().to_i64() - 2)
+  if closing < start {
+    // Loose parsing allows that.
+    closing = end
+    tag_end = std.num.max(end - 1, name_end)
+  }
+  if !name.starts_with("svelte:") && closing != end { add_range(mut ending, closing + 2, closing + name.len().to_i64() + 2) }
+  add_text(mut ending, "}")
+  let last = tag_end
+  let space_end = if closing == end { end } else { tag_end }
+  if closing == end && c.byte(space_end - 1) != '>' {
+    while c.byte(space_end) is ' ' | '\t' { space_end += 1 }
+  }
+  let space = c.map_start_tag_space(name_end, space_end, false, item, expression_end)
+  if last == name_end {
+    last = start
+    c.d.remove(start, start + 1)?
+  }
+  add_pieces(mut pieces, move space)
+  add_pieces(mut pieces, take(mut c.builders[i].after))
+  add_pieces(mut pieces, take(mut c.builders[i].events))
+  add_text(mut pieces, snippets)
+  add_pieces(mut pieces, move defaults)
+  c.transform(start, last, move pieces)?
+  c.transform(closing, end, move ending)?
+}

@@ -10,7 +10,7 @@ To make Svelte apps build faster. A compiler is a good match for Blood: it works
 
 That depends on how many components you have. In [our benchmark](benchmarks.md), a build with 695 components takes 4.5 seconds, and Svelte's compiler accounts for 3.5 of them. Blood Runes brings the build down to 2.3 seconds. The more of your build is components, the closer you get to that. A small app with 30 components already compiles in a fraction of a second, so there is little left to gain.
 
-Type checking stays as it is, because `svelte-check` is a separate program.
+Type checking gets faster as well, with [a command of its own](type-checking.md). It takes under 5 seconds for an app with 2,239 components, where `svelte-check` takes more than three minutes.
 
 ## Does it work for real apps?
 
@@ -37,12 +37,12 @@ To see it for your own app, build it with each compiler and compare the output f
 
 ## Why not one of the ports in Rust?
 
-One of them may suit you better, because both do more than compile:
+One of them may suit you better:
 
-- [rusvelte](https://github.com/nihilist-narwhal/rusvelte) includes a faster `svelte-check`. Its compiler follows an older version of Svelte 5, and calls Svelte's own compiler for anything it can't handle.
+- [rusvelte](https://github.com/nihilist-narwhal/rusvelte) includes a type checker. Its compiler follows an older version of Svelte 5, and calls Svelte's own compiler for anything it can't handle.
 - [rsvelte](https://github.com/baseballyama/rsvelte) also formats, lints and checks types.
 
-Blood Runes is only a compiler. It has every function of `svelte/compiler`, and one WebAssembly file that works on every platform.
+Blood Runes compiles, and [checks types](type-checking.md) with a native command. Its compiler has every function of `svelte/compiler`, and one WebAssembly file that works on every platform.
 
 It was also the fastest of the three when we compiled the 1,213 components of [our benchmark](benchmarks.md) one after the other, as a Vite build does:
 

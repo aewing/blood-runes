@@ -1,0 +1,206 @@
+namespace runes.tsx
+
+// The `<script>` and `<style>` elements as they are found before anything is parsed. What is inside
+// them can need a preprocessor, so the template is parsed without it.
+
+struct VerbatimAttribute {
+  name: str
+  /// `None` without a value, or with an empty one.
+  value: Option<str>
+  start: i64
+  end: i64
+  value_start: i64
+}
+
+struct Verbatim {
+  is_script: bool
+  start: i64
+  end: i64
+  content_start: i64
+  content_end: i64
+  attributes: Vec<VerbatimAttribute>
+}
+
+fn Verbatim.attribute(v: Verbatim, name: str) -> Option<VerbatimAttribute> {
+  for attribute in v.attributes { if attribute.name == name { return .Some(attribute.clone()) } }
+  .None
+}
+
+fn Verbatim.has_value(v: Verbatim, name: str, value: str) -> bool {
+  if v.attribute(name) is .Some(attribute) && attribute.value is .Some(text) { text == value } else { false }
+}
+
+priv fn skip_space(source: [u8], from: u64) -> u64 { runes.js.after_white_space(source, from) }
+
+/// The end of a start tag whose attributes begin at a position, if nothing in it is out of place.
+priv fn end_of_tag(source: [u8], from: u64) -> Option<u64> {
+  let at = from
+  loop {
+    let next = skip_space(source, at)
+    if next >= source.len() { return .None }
+    if source[next] == '>' { return .Some(next + 1) }
+    if next == at { return .None }
+    at = next
+    while at < source.len() && !(source[at] is '=' | '>' | '\'' | '"' | '/') && runes.js.white_space_at(source, at) == 0 { at += 1 }
+    if at == next || at >= source.len() { return .None }
+    if source[at] != '=' { continue }
+    at += 1
+    if at >= source.len() { return .None }
+    if source[at] is '"' | '\'' && std.bytes.find_byte_opt(source[at + 1..], source[at]) is .Some(distance) {
+      let end = at + distance + 2
+      if end < source.len() && (source[end] == '>' || runes.js.white_space_at(source, end) > 0) {
+        at = end
+        continue
+      }
+    }
+    let start = at
+    while at < source.len() && source[at] != '>' && runes.js.white_space_at(source, at) == 0 { at += 1 }
+    if at == start { return .None }
+  }
+}
+
+priv fn is_name_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+/// The attributes between two positions. The rules are those of a regular expression.
+priv fn read_attributes(source: [u8], start: u64, end: u64) -> Vec<VerbatimAttribute> {
+  let out: Vec<VerbatimAttribute> = []
+  let text = source[start..end]
+  let at: u64 = 0
+  while at < text.len() {
+    let from = at
+    while at < text.len() && (is_name_byte(text[at]) || text[at] is '-' | '$') { at += 1 }
+    while at > from && !is_name_byte(text[at - 1]) { at -= 1 }
+    if at == from {
+      at += 1
+      continue
+    }
+    let name = std.text.from_utf8_lossy(text[from..at])
+    let value: Option<str> = .None
+    let equals = at
+    if at + 1 < text.len() && text[at] == '=' {
+      let quote = text[at + 1]
+      let closing: Option<u64> = if quote is '"' | '\'' { std.bytes.find_byte_opt(text[at + 2..], quote) } else { .None }
+      if closing is .Some(length) {
+        if length > 0 { value = .Some(std.text.from_utf8_lossy(text[at + 2..at + 2 + length])) }
+        at += length + 3
+      } else {
+        let first = at + 1
+        let last = first
+        while last < text.len() && runes.js.white_space_at(text, last) == 0 { last += 1 }
+        if last > first {
+          value = .Some(std.text.from_utf8_lossy(text[first..last]))
+          at = last
+        }
+      }
+    }
+    // The first place with the same text, which is where the original looks.
+    let place = std.bytes.find(text, 0, text.len(), text[from..at])
+    let first = (start + place).to_i64()
+    out.push(VerbatimAttribute { name, value, start: first, end: first + (at - from).to_i64(), value_start: first + (equals - from).to_i64() + 1 })
+  }
+  out
+}
+
+/// The next element of one kind that is not in a comment.
+priv fn find_element(source: [u8], from: u64, is_script: bool) -> Option<Verbatim> {
+  let open: [u8] = if is_script { b"<script" } else { b"<style" }
+  let close: [u8] = if is_script { b"</script>" } else { b"</style>" }
+  let at = from
+  loop {
+    at = std.bytes.find_byte(source, at, source.len(), '<')
+    if at >= source.len() { return .None }
+    if source[at..].starts_with(b"<!--") {
+      let end = std.bytes.find(source, at + 4, source.len(), b"-->")
+      at = if end < source.len() { end + 3 } else { at + 1 }
+      continue
+    }
+    if source[at..].starts_with(open) {
+      let first = at + open.len()
+      if end_of_tag(source, first) is .Some(content) {
+        let last = std.bytes.find(source, content, source.len(), close)
+        if last < source.len() {
+          return .Some(Verbatim {
+            is_script, start: at.to_i64(), end: (last + close.len()).to_i64(), content_start: content.to_i64(), content_end: last.to_i64(),
+            attributes: read_attributes(source, first, content - 1),
+          })
+        }
+      }
+    }
+    at += 1
+  }
+}
+
+/// All of them, in order. What looks like one inside of another does not count.
+priv fn find_verbatim(source: [u8]) -> Vec<Verbatim> {
+  let out: Vec<Verbatim> = []
+  let from: u64 = 0
+  let script = find_element(source, from, true)
+  let style = find_element(source, from, false)
+  loop {
+    let is_script = if script is .Some(a) { if style is .Some(b) { a.start < b.start } else { true } } else { false }
+    let found = if is_script { script.clone() } else { style.clone() }
+    let .Some(element) = found else { return out }
+    let end = element.end
+    from = end.to_u64()
+    out.push(move element)
+    if if script is .Some(a) { a.start < end } else { false } { script = find_element(source, from, true) }
+    if if style is .Some(b) { b.start < end } else { false } { style = find_element(source, from, false) }
+  }
+}
+
+/// The source with spaces in place of what is inside the elements. Lines stay lines.
+priv fn blank_verbatim(source: [u8], elements: Vec<Verbatim>) -> Vec<u8> {
+  let out = source.to_vec()
+  for element in elements {
+    let line: u64 = 0
+    for i in element.content_start.to_u64()..element.content_end.to_u64() {
+      if source[i] != '\n' {
+        out[i] = ' '
+        line += 1
+        continue
+      }
+      // Much white space can make Svelte's parser slow. The original breaks it up, and what it puts there
+      // is in the tree as a comment.
+      if line >= 4 {
+        out[i - 4] = '/'
+        out[i - 3] = '*'
+        out[i - 2] = '*'
+        out[i - 1] = '/'
+      }
+      line = 0
+    }
+  }
+  out
+}
+
+/// A `<script>` or `<style>`, for tools that need to know its language.
+pub struct Tag {
+  /// `script` or `style`.
+  pub name: str
+  /// The value of `lang`, or "".
+  pub language: str
+  pub is_module: bool
+  /// `<style global>`, which `svelte-preprocess` has.
+  pub is_global: bool
+  /// Where the content is.
+  pub start: u64
+  pub end: u64
+}
+
+pub fn find_tags(source: [u8]) -> Vec<Tag> {
+  let result: Vec<Tag> = []
+  for tag in find_verbatim(source) {
+    let language = if tag.attribute("lang") is .Some(attribute) { attribute.value ?? "" } else { "" }
+    let is_module = tag.has_value("context", "module") || tag.attribute("module") is .Some(_)
+    result.push(Tag { name: if tag.is_script { "script" } else { "style" }, language, is_module, is_global: !tag.is_script && tag.attribute("global") is .Some(_), start: tag.content_start.to_u64(), end: tag.content_end.to_u64() })
+  }
+  result
+}
+
+/// Whether the markup is in a `<template lang="pug">`, which only a preprocessor can read.
+pub fn has_pug(source: [u8]) -> bool {
+  let at = std.bytes.find(source, 0, source.len, b"<template")
+  if at >= source.len { return false }
+  let end = std.bytes.find_byte(source, at, source.len, '>')
+  std.bytes.find(source, at, end, b"pug") < end
+}

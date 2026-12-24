@@ -1,0 +1,221 @@
+namespace runes.check
+
+// Reads what `tsc --pretty --listFiles` prints. Its other output has no ends of ranges.
+
+/// A problem that TypeScript found.
+priv struct TypeProblem {
+  /// The path, or "" for a problem of the project.
+  path: str
+  finding: Finding
+  /// The position is one in the converted component, which has no counterpart in the component.
+  is_virtual: bool = false
+  /// The code around it, from the converted component if `is_virtual`.
+  excerpt: str = ""
+}
+
+priv struct TypeReport {
+  problems: Vec<TypeProblem> = []
+  /// The files of the program, in its order.
+  files: Vec<str> = []
+}
+
+priv const VIRTUAL_NOTE: str = "This location is in virtual code produced by the content mapper"
+
+priv fn read_types(output: [u8], folder: str) -> TypeReport {
+  let report = TypeReport {}
+  let text = without_colors(output)
+  let lines: Vec<str> = []
+  let at: u64 = 0
+  while at < text.len() { lines.push(std.text.from_utf8_lossy(without_return(text[at..std.bytes.next_line(text, mut at)]))) }
+  let current: Option<TypeProblem> = .None
+  let body: Vec<str> = []
+  for line in lines {
+    if read_header(line, folder) is .Some(next) {
+      if move current is .Some(problem) { report.problems.push(finish_problem(move problem, body)) }
+      current = .Some(move next)
+      body = []
+      continue
+    }
+    if current is .Some(_) && belongs_to_message(line) {
+      body.push(line.clone())
+      continue
+    }
+    if move current is .Some(problem) { report.problems.push(finish_problem(move problem, body)) }
+    current = .None
+    body = []
+    if is_absolute(line) { report.files.push(line.clone()) }
+  }
+  if move current is .Some(problem) { report.problems.push(finish_problem(move problem, body)) }
+  report
+}
+
+priv fn without_return(line: [u8]) -> [u8] {
+  let end = line.len
+  while end > 0 && line[end - 1] is '\n' | '\r' { end -= 1 }
+  line[0..end]
+}
+
+/// Takes out colors and links for terminals.
+priv fn without_colors(output: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = Vec.with_capacity(output.len)
+  let i: u64 = 0
+  while i < output.len {
+    if output[i] != 27 || i + 1 >= output.len {
+      let next = std.bytes.find_byte(output, i + 1, output.len, 27)
+      out.push_bytes(output[i..next])
+      i = next
+    } else if output[i + 1] == '[' {
+      i += 2
+      while i < output.len && !(output[i] >= '@' && output[i] <= '~') { i += 1 }
+      i += 1
+    } else if output[i + 1] == ']' {
+      i += 2
+      while i < output.len && output[i] != 7 && output[i] != 27 { i += 1 }
+      i += if i < output.len && output[i] == 27 { 2 } else { 1 }
+    } else {
+      i += 1
+    }
+  }
+  out
+}
+
+/// Messages go on in lines with a space in front, and in the lines of the code that they show.
+priv fn belongs_to_message(line: str) -> bool {
+  if line == "" || line.starts_with("https://") || line.starts_with("http://") || line.trim_end() == "..." { return true }
+  let bytes = std.bytes.of_str(line)
+  if bytes[0] == ' ' || bytes[0] == '\t' { return true }
+  let digits = count_digits(bytes, 0)
+  digits > 0 && digits < bytes.len() && bytes[digits] == ' '
+}
+
+priv fn count_digits(bytes: [u8], from: u64) -> u64 {
+  let i = from
+  while i < bytes.len() && bytes[i] >= '0' && bytes[i] <= '9' { i += 1 }
+  i - from
+}
+
+/// Lines like `src/a.ts:3:5 - error TS2322: …` and `error TS18003: …`.
+priv fn read_header(line: str, folder: str) -> Option<TypeProblem> {
+  let bytes = std.bytes.of_str(line)
+  if bytes.is_empty() || bytes[0] is ' ' | '\t' { return .None }
+  for kind in ["error ", "warning ", "suggestion ", "message "] {
+    let at: u64 = 0
+    while at < bytes.len() {
+      at = std.bytes.find(bytes, at, bytes.len(), std.bytes.of_str(kind))
+      if at >= bytes.len() { break }
+      let start = at
+      at += kind.len()
+      if start > 0 && bytes[start - 1] != ' ' { continue }
+      let head = line[0..start].trim_end()
+      let place = if head == "" { Place {} } else if head.ends_with(" -") { read_place(head[0..head.len() - 2]) ?? continue } else if head.ends_with(":") { Place { path: head[0..head.len() - 1].clone() } } else { continue }
+      // The code is a source and a number, as in `TS2322` or `svelte-1`.
+      let colon = std.bytes.find_byte(bytes, at, bytes.len(), ':')
+      if colon >= bytes.len() { continue }
+      let digits = colon
+      while digits > at && bytes[digits - 1] >= '0' && bytes[digits - 1] <= '9' { digits -= 1 }
+      if digits == colon || digits == at { continue }
+      if bytes[digits - 1] == '-' { digits -= 1 }
+      let source = line[at..digits]
+      if source.contains(" ") { continue }
+      let message = line[colon + 1..line.len()]
+      let finding = Finding {
+        is_error: kind == "error ", line: place.line, column: place.column, end_line: place.line, end_column: place.column + (if place.is_known { 1 } else { 0 }),
+        message: (message.strip_prefix(" ") ?? message).clone(), code: line[digits..colon].clone(), source: if source == "TS" { "" } else { source.clone() }, is_nowhere: !place.is_known,
+      }
+      if kind is "suggestion " | "message " { finding.source = "hint" }
+      let path = if place.path == "" || is_absolute(place.path) { place.path.clone() } else { std.path.normalize(std.path.join(folder, place.path)) }
+      return .Some(TypeProblem { path, finding })
+    }
+  }
+  .None
+}
+
+priv struct Place {
+  path: str = ""
+  line: u32 = 0
+  column: u32 = 0
+  is_known: bool = false
+}
+
+/// `path:3:5`.
+priv fn read_place(text: str) -> Option<Place> {
+  let bytes = std.bytes.of_str(text)
+  let second = std.bytes.rfind_byte(bytes, ':') ?? return .None
+  let first = std.bytes.rfind_byte(bytes[0..second], ':') ?? return .None
+  try {
+    let line = std.num.parse_u32(text[first + 1..second])?
+    let column = std.num.parse_u32(text[second + 1..text.len()])?
+    .Some(Place { path: text[0..first].clone(), line: line.saturating_sub(1), column: column.saturating_sub(1), is_known: true })
+  } catch {
+    std.Malformed { .. } => .None
+    std.Overflow { .. } => .None
+  }
+}
+
+/// Adds the lines after the first one: more of the message, code, and other places.
+priv fn finish_problem(move problem: TypeProblem, body: [str]) -> TypeProblem {
+  let is_related = false
+  let is_code = false
+  let i: u64 = 0
+  while i < body.len {
+    let line = body[i]
+    i += 1
+    if line.contains(VIRTUAL_NOTE) {
+      // A note about another place says nothing about this one.
+      if !is_related { problem.is_virtual = true }
+      continue
+    }
+    let bytes = std.bytes.of_str(line)
+    if bytes.len() > 0 && bytes[0] == ' ' && is_other_place(line) {
+      is_related = true
+      continue
+    }
+    let gutter: u64 = 0
+    while gutter < bytes.len() && bytes[gutter] == ' ' { gutter += 1 }
+    let digits = count_digits(bytes, gutter)
+    if digits > 0 && gutter + digits < bytes.len() && bytes[gutter + digits] == ' ' && i < body.len && is_marker(body[i]) {
+      let marker = std.bytes.of_str(body[i])
+      i += 1
+      is_code = true
+      if is_related { continue }
+      let start = gutter + digits + 1
+      if problem.excerpt != "" { problem.excerpt.push("\n") }
+      problem.excerpt.push(line[start..line.len()])
+      let last = marker.len()
+      while last > start && !(marker[last - 1] is '~' | '^') { last -= 1 }
+      let number = number_in(line[gutter..gutter + digits]).to_u32()
+      let end_line = number.saturating_sub(1)
+      let end_column = (last - std.num.min(start, last)).to_u32()
+      let f = problem.finding
+      if last > start && (end_line > f.line || end_line == f.line && end_column > f.column) {
+        problem.finding.end_line = end_line
+        problem.finding.end_column = end_column
+      }
+      continue
+    }
+    if !is_related && !is_code {
+      problem.finding.message.push("\n")
+      problem.finding.message.push(line)
+    }
+  }
+  problem.finding.message = problem.finding.message.trim_end().clone()
+  problem
+}
+
+/// `  src/a.ts:3:5 - …`, which comes before the code of a related place.
+priv fn is_other_place(line: str) -> bool {
+  let bytes = std.bytes.of_str(line)
+  let at = std.bytes.find(bytes, 0, bytes.len(), b" - ")
+  if at >= bytes.len() { at = std.bytes.of_str(line.trim_end()).len() }
+  read_place(line[0..at]) is .Some(_)
+}
+
+priv fn is_marker(line: str) -> bool {
+  let has_mark = false
+  for byte in std.bytes.of_str(line) {
+    if byte is '~' | '^' { has_mark = true } else if !(byte is ' ' | '\t' | '|') { return false }
+  }
+  has_mark
+}
+
+priv fn is_absolute(path: str) -> bool { std.path.is_abs_in(std.path.host_flavor(), path) }

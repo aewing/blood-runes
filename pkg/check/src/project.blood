@@ -1,0 +1,260 @@
+namespace runes.check
+
+// The project as TypeScript gets to see it.
+
+/// Why the project can't be checked.
+priv struct Refusal { message: str }
+
+/// A program of the project: its tsconfig, or one that this references.
+priv struct Program {
+  tsconfig: str
+  /// The tsconfig that TypeScript gets. It adds the content mapper to the project's own.
+  overlay: str
+}
+
+/// The nearest `tsconfig.json` or `jsconfig.json`.
+priv fn find_tsconfig(workspace: str) -> str needs { std.sys.Fs } fails { Refusal } {
+  let ts = nearest(workspace, "tsconfig.json")
+  let js = nearest(workspace, "jsconfig.json")
+  if ts is .Some(path) && (js is .None || path.len() >= (js ?? "").len()) { return path }
+  js ?? fail Refusal { message: "There is no tsconfig.json or jsconfig.json in $workspace or above it. TypeScript needs one to know which files belong to the project." }
+}
+
+priv const INSTALL: str = "The types need a TypeScript 7.1 that is a native program. It can be next to the TypeScript that the project has:\n    npm install --save-dev tsrs"
+
+/// The packages that have a compiler, the fastest first. `tsrs` is a port to Rust with the same answers.
+priv const TYPESCRIPTS: [str; 4] = ["tsrs", "typescript", "@typescript/native", "@typescript/native-preview"]
+
+/// The program of the project's TypeScript 7. Starting it without Node saves some time.
+priv fn find_typescript(folder: str, wanted: str) -> str needs { std.sys.Fs } fails { Refusal } {
+  let seen: Vec<str> = []
+  for name in TYPESCRIPTS {
+    if wanted != "" && name != wanted { continue }
+    let path = nearest(folder, "node_modules/$name/package.json") ?? continue
+    let version = version_of(path)
+    if !is_new_enough(version) {
+      seen.push("$name $version")
+      continue
+    }
+    let real = try { std.path.parent(std.sys.Fs.resolve(path)?) ?? "" } catch { std.sys.IoError { .. } => continue }
+    // The package for this machine is next to it or inside of it. Others aren't installed.
+    let current = real.clone()
+    loop {
+      if find_binary(std.path.join(current, "node_modules"), name) is .Some(binary) { return binary }
+      let above = std.path.parent(current) ?? current
+      if above == current { break }
+      current = above
+    }
+    fail Refusal { message: "TypeScript $version ($real) has no program for this machine. Installing the packages again, with optional dependencies, should bring it." }
+  }
+  fail Refusal { message: if seen.is_empty() { "There is no TypeScript in $folder. $INSTALL" } else { "Found ${std.text.join(seen, " and ")}. $INSTALL" } }
+}
+
+priv fn find_binary(modules: str, name: str) -> Option<str> needs { std.sys.Fs } {
+  let (scope, prefix) = match name {
+    "tsrs" => ("@tsrs", "")
+    "@typescript/native-preview" => ("@typescript", "native-preview-")
+    _ => ("@typescript", "typescript-")
+  }
+  let folder = std.path.join(modules, scope)
+  let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return .None }
+  for entry in entries {
+    if !entry.name.starts_with(prefix) { continue }
+    for program in ["tsrs", "tsrs.exe", "lib/tsc", "lib/tsc.exe", "lib/tsgo", "lib/tsgo.exe"] {
+      let binary = std.path.join(folder, "${entry.name}/$program")
+      if exists(binary) { return .Some(binary) }
+    }
+  }
+  .None
+}
+
+/// The text of a file, if it can be read.
+priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+  try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The version of the project's Svelte, without the 5.
+priv fn find_svelte(folder: str) -> (u32, u32) needs { std.sys.Fs } fails { Refusal } {
+  let path = nearest(folder, "node_modules/svelte/package.json") ?? fail Refusal { message: "There is no Svelte in $folder. Are the packages installed?" }
+  let version = version_of(path)
+  let parts = version.split(".")
+  if parts.len() < 3 { return (999, 0) }
+  if parts[0] != "5" { fail Refusal { message: "The project has Svelte $version. This checks projects with Svelte 5, also components in legacy mode." } }
+  // The patch of a prerelease has more to it, as in `0-next.3`.
+  (number_in(parts[1]).to_u32(), number_in(parts[2].split("-")[0]).to_u32())
+}
+
+priv fn version_of(path: str) -> str needs { std.sys.Fs } {
+  let text = read_text(path) ?? return ""
+  try { std.json.Cursor.new(std.bytes.of_str(text)).str_or("version", "")? } catch { std.json.Bad { .. } => text }
+}
+
+priv fn is_new_enough(version: str) -> bool {
+  let parts = version.split(".")
+  if parts.len() < 2 { return false }
+  let major = number_in(parts[0])
+  major > 7 || major == 7 && number_in(parts[1]) >= 1
+}
+
+/// The program of a tsconfig, and those of the tsconfigs that it references.
+priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+  let programs: Vec<Program> = []
+  let queue = [tsconfig.clone()].to_vec()
+  let next: u64 = 0
+  while next < queue.len() {
+    let path = queue[next].clone()
+    next += 1
+    let references: Vec<str> = []
+    let overlay = make_overlay(path, typescript, mut references)?
+    programs.push(Program { tsconfig: path, overlay })
+    for reference in references { if !queue.contains(reference) { queue.push(reference.clone()) } }
+  }
+  programs
+}
+
+/// Writes a tsconfig that extends another one and has our content mapper. It is in `node_modules/.runes`,
+/// so the project stays as it is and no setup is needed.
+priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+  let folder = std.path.parent(tsconfig) ?? "/"
+  let json = try { plain_json(std.sys.Fs.read(tsconfig)?) } catch { std.sys.IoError { kind, .. } => fail Refusal { message: "$tsconfig can't be read: ${kind.message()}" } }
+  let home = std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes")
+  let program = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail Refusal { message: "This program can't find its own file, which TypeScript has to start." } }
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    w.field_str("name", "runes")
+    w.field_str("version", "0.0.0")
+    w.field_object("typescript") { mut w =>
+      w.field_object("contentMapper") { mut w =>
+        w.field_array("exec") { mut w =>
+          w.str(program)
+          w.str("mapper")
+        }
+        w.field_array("compilerOptions") { mut w => w.str("isolatedDeclarations") }
+        w.field_array("extensions") { mut w => w.str(".svelte") }
+        w.field_bool("dynamicConfig", true)
+      }
+    }
+  }
+  let mapper = std.path.join(home, "mapper")
+  let is_written = keep_file(std.path.join(mapper, "package.json"), w.finish())
+  let overlay = try { overlay_of(json, Origin { tsconfig: tsconfig.clone(), folder, mapper, typescript: typescript.clone() }, mut references)? } catch {
+    // TypeScript says what is wrong with the file.
+    std.json.Bad { .. } => return tsconfig.clone()
+  }
+  let hash: u64 = 0
+  for byte in std.bytes.of_str(tsconfig) { hash = mix(hash, byte) }
+  let path = std.path.join(home, "tsconfig.$hash.json")
+  if !is_written || !keep_file(path, overlay) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
+  path
+}
+
+/// What an overlay is made for.
+priv struct Origin {
+  tsconfig: str
+  folder: str
+  /// The folder of the content mapper's package.
+  mapper: str
+  typescript: str
+}
+
+priv fn overlay_of(json: [u8], origin: Origin, mut references: Vec<str>) -> str needs { std.sys.Process } fails { std.json.Bad } {
+  let Origin { tsconfig, folder, mapper, typescript } = origin.clone()
+  let config = std.json.Cursor.new(json)
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_str("extends", tsconfig)
+  w.key("contentMappers")
+  w.begin_array()
+  w.begin_object()
+  w.field_str("package", mapper)
+  w.end_object()
+  if config.get_field("contentMappers")? is .Some(found) {
+    let list = found
+    while list.next_elem()? is .Some(item) { if item.str_or("package", "")? != "@sveltejs/ts-content-mapper" { w.raw(std.text.from_utf8_lossy(item.raw()?))? } }
+  }
+  w.end_array()
+  if config.get_field("references")? is .Some(found) {
+    let list = found
+    w.key("references")
+    w.begin_array()
+    while list.next_elem()? is .Some(item) {
+      let path = std.path.normalize(std.path.join(folder, item.str_or("path", "")?))
+      if !path.ends_with(".json") { path = std.path.join(path, "tsconfig.json") }
+      references.push(path.clone())
+      w.begin_object()
+      w.field_str("path", path)
+      w.end_object()
+    }
+    w.end_array()
+  }
+  // Without these, all files are meant, but of the folder of the tsconfig and not of this one.
+  let has_files = config.get_field("include")? is .Some(_) || config.get_field("files")? is .Some(_)
+  let has_exclude = config.get_field("exclude")? is .Some(_)
+  let output = if config.get_field("compilerOptions")? is .Some(options) { options.str_or("outDir", "")? } else { "" }
+  if config.get_field("extends")? is .Some(_) && (!has_files || !has_exclude) {
+    // Only TypeScript knows what comes from other tsconfigs.
+    let whole = whole_config(tsconfig, folder, typescript)
+    let all = std.json.Cursor.new(std.bytes.of_str(whole))
+    if all.get_field("include")? is .Some(_) { has_files = true }
+    if all.get_field("exclude")? is .Some(_) { has_exclude = true }
+    if all.get_field("compilerOptions")? is .Some(options) { output = options.str_or("outDir", "")? }
+  }
+  if !has_files {
+    w.key("include")
+    w.begin_array()
+    w.str(std.path.join(folder, "**/*"))
+    w.end_array()
+  }
+  if !has_exclude && output != "" {
+    w.key("exclude")
+    w.begin_array()
+    for name in ["node_modules", "bower_components", "jspm_packages", output] { w.str(std.path.normalize(std.path.join(folder, name))) }
+    w.end_array()
+  }
+  // Nothing is written, and TypeScript would compare the folder for the output with this one.
+  w.key("compilerOptions")
+  w.begin_object()
+  w.key("outDir")
+  w.null()
+  w.key("declarationDir")
+  w.null()
+  w.end_object()
+  w.end_object()
+  w.finish()
+}
+
+/// A tsconfig together with what it extends, or an empty one.
+priv fn whole_config(tsconfig: str, folder: str, typescript: str) -> str needs { std.sys.Process } {
+  let command = std.sys.command(typescript)
+  for argument in ["--project", tsconfig.clone(), "--showConfig"] { std.sys.arg(mut command, argument) }
+  std.sys.in_dir(mut command, folder)
+  let output = try { std.sys.Process.run_status(command)? } catch { std.sys.IoError { .. } => return "{}" }
+  if output.stdout.starts_with("{") { output.stdout } else { "{}" }
+}
+
+/// Svelte's `*.svelte` module would hide imports of components that don't exist. This blanks it, as
+/// `svelte-check` does.
+priv fn blank_ambient_module(folder: str) needs { std.sys.Fs, std.sys.Stdio } {
+  let path = nearest(folder, "node_modules/svelte/types/index.d.ts") ?? return
+  try {
+    let real = std.sys.Fs.resolve(path)?
+    let text = std.sys.Fs.read(real)?
+    let start = std.bytes.find(text, 0, text.len(), b"declare module '*.svelte' {")
+    if start >= text.len() { return }
+    let end = std.num.min(std.bytes.find(text, start, text.len(), b"\n}") + 2, text.len())
+    for i in start..end { if !(text[i] is '\n' | '\r') { text[i] = ' ' } }
+    std.sys.Fs.write_atomic(real, text)?
+  } catch {
+    // Imports of components that don't exist go unnoticed then.
+    std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: $path can't be changed: ${kind.message()}")
+  }
+}
+
+/// All components in a folder, but not those of packages or in hidden folders.
+priv fn list_components(folder: str, mut paths: Vec<str>) needs { std.sys.Fs } {
+  let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return }
+  for entry in entries {
+    if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+    if entry.kind == .Dir { list_components(std.path.join(folder, entry.name), mut paths) } else if entry.name.ends_with(".svelte") { paths.push(std.path.join(folder, entry.name)) }
+  }
+}

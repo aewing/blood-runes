@@ -1,0 +1,46 @@
+namespace runes.tsx
+
+// The module script stays at the top of the output as it is, except for what declares the values of its
+// stores.
+
+fn Script.collect_stores(s: Script, mut v: StoreValues, mut c: Conversion, id: u32) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  let node = s.tree.node(id)
+  let children: Vec<u32> = []
+  s.tree.children(id, mut children)
+  match node.kind {
+    .Import => v.read_import(s, id)
+    .VariableDeclaration => {
+      let list = s.tree.list(node.a)
+      for declarator in list { v.read_variable(s, declarator, s.end(list[list.len() - 1])) }
+    }
+    .TypeAssertion => {
+      // `<T>a` is markup in the output, and `a as T` is not.
+      let start = s.start(id)
+      let type_end = s.end(node.b)
+      let value = s.start(node.a)
+      let end = s.end(node.a)
+      c.d.append_left(end, " as ")?
+      c.d.move_to(start, type_end, end)?
+      c.d.remove(start, s.start(node.b))?
+      c.d.remove(type_end, value)?
+    }
+    .TypeAlias | .InterfaceDeclaration => {
+      if s.is_generic(id) { fail refusal(s.start(id), s.end(id), "$$$$Generic declarations are only allowed in the instance script") }
+      let name = s.name(node.a)
+      if name is "$$$$Events" | "$$$$Slots" | "$$$$Props" { fail refusal(s.start(id), s.end(id), "$name can only be declared in the instance script") }
+    }
+    _ => {}
+  }
+  for child in children { s.collect_stores(mut v, mut c, child)? }
+}
+
+fn Conversion.convert_module(mut c: Conversion, s: Script, move v: StoreValues) fails { runes.draft.Broken, runes.diagnostics.Diagnostic } {
+  if s.tag.attribute("generics") is .Some(attribute) && attribute.value is .Some(_) {
+    let start = c.find("generics", s.tag.start)
+    fail refusal(start, start + 8, "The generics attribute is only allowed on the instance script")
+  }
+  for statement in s.statements { s.collect_stores(mut v, mut c, statement.node)? }
+  c.declare_stores(v)?
+  c.d.update(s.tag.start, c.find(">", s.tag.start) + 1, ";")?
+  c.d.update(c.rfind("<", s.tag.end - 1), s.tag.end, ";")?
+}
