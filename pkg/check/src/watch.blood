@@ -1,0 +1,257 @@
+namespace runes.check
+
+// `--watch`: TypeScript stays with its own `--watch`, so it only checks again what a change can reach. We
+// read a report at each of its rounds, and compile the components that changed since the last one.
+
+/// What tells whether a file changed. A file that isn't there has the one with zeros.
+@derive(Copy, Eq)
+priv struct Stamp { modified: i64 = 0, len: u64 = 0, inode: u64 = 0 }
+
+/// TypeScript at work on a program.
+priv struct Watcher {
+  child: std.sys.IoChild
+  output: std.bytes.Bytes
+  /// Where to look for the end of the round.
+  at: u64 = 0
+  is_busy: bool = true
+  report: TypeReport
+  /// Why its answers can't be trusted, or "".
+  failure: str = ""
+}
+
+/// Why watching a project ended.
+priv enum Ending {
+  Stopped(std.sys.Signal)
+  /// A config is different, so everything starts again.
+  Changed
+  Failed(str)
+}
+
+priv const MILLISECOND: u64 = 1000000
+/// Programs that see the same change don't end their rounds at the same time.
+priv const SETTLING: u64 = 150 * MILLISECOND
+/// How often the configs are looked at.
+priv const CONFIGS_EVERY: u64 = 500 * MILLISECOND
+
+priv const ROUND_ENDS: str = "Watching for file changes."
+priv const ROUND_STARTS: str = "Starting incremental compilation..."
+
+/// Checks until a signal comes. Gives what a program ended by it gives, as shells expect.
+fn watch(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
+  printer.is_watching = true
+  printer.clears_screen = !a.preserve_watch_output && std.sys.Stdio.is_tty(1)
+  // Without this, a signal would leave TypeScript behind.
+  let signals = try { std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup].to_vec())? } catch { std.sys.IoError { kind, .. } => return refuse("signals can't be watched: ${kind.message()}") }
+  defer { try { signals.close()? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: the signals stay blocked: ${kind.message()}") } }
+  let is_first = true
+  loop {
+    let configs = config_files(a, printer.workspace)
+    let before = stamps_of(configs)
+    let ending = try { watch_project(a, mut printer, signals, configs, before)? } catch { Refusal { message } => .Failed(message) }
+    match ending {
+      .Stopped(signal) => return 128 + std.sys.Signal.number(signal).to_u8()
+      .Changed => {}
+      .Failed(message) => {
+        printer.now = std.sys.Clock.wall().ns / 1000000
+        write_failure(printer, message)
+        if is_first { return 1 }
+        // The next change of a config may repair it.
+        while stamps_of(configs) == before { if next_signal(signals, CONFIGS_EVERY) is .Some(signal) { return 128 + std.sys.Signal.number(signal).to_u8() } }
+      }
+    }
+    is_first = false
+  }
+}
+
+priv fn next_signal(signals: std.sys.SignalWatcher, nanoseconds: u64) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+  try { std.sys.Signals.wait(signals, .Some(nanoseconds))? } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The files that decide how a project is checked, whether they are there or not. TypeScript watches the
+/// tsconfigs that these extend.
+priv fn config_files(a: Arguments, workspace: str) -> Vec<str> needs { std.sys.Fs } {
+  let files: Vec<str> = []
+  let tsconfig = if a.tsconfig is .Some(path) { std.path.normalize(std.path.join(workspace, path)) } else {
+    try { find_tsconfig(workspace)? } catch { Refusal { .. } => std.path.join(workspace, "tsconfig.json") }
+  }
+  let folder = std.path.parent(tsconfig) ?? "/"
+  files.push(tsconfig)
+  if a.config is .Some(path) { files.push(std.path.normalize(std.path.join(workspace, path))) } else {
+    let found = find_config(folder).path
+    if found != "" { files.push(found) }
+    for name in SVELTE_FILES { files.push(std.path.join(folder, name)) }
+    for name in VITE_FILES { files.push(std.path.join(folder, name)) }
+  }
+  if nearest(folder, "node_modules/svelte/package.json") is .Some(path) { files.push(path) }
+  files
+}
+
+priv fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
+  try {
+    let found = std.sys.Fs.stat(path)?
+    Stamp { modified: found.modified.ns, len: found.len, inode: found.inode }
+  } catch { std.sys.IoError { .. } => Stamp {} }
+}
+
+priv fn stamps_of(paths: [str]) -> Vec<Stamp> needs { std.sys.Fs } {
+  let stamps: Vec<Stamp> = []
+  for path in paths { stamps.push(stamp_of(path)) }
+  stamps
+}
+
+priv fn watch_project(a: Arguments, mut printer: Printer, signals: std.sys.SignalWatcher, roots: [str], known: [Stamp]) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } fails { Refusal } {
+  let plan = make_plan(a, printer.workspace, true)?
+  // References have tsconfigs of their own.
+  let configs = roots.to_vec()
+  let before = known.to_vec()
+  for program in plan.launch.programs { if !configs.contains(program.tsconfig) {
+    configs.push(program.tsconfig.clone())
+    before.push(stamp_of(program.tsconfig))
+  } }
+  let watchers: Vec<Watcher> = []
+  let failure = ""
+  for program in plan.launch.programs {
+    let command = typescript_command(plan.launch, program)
+    for argument in ["--watch", "--preserveWatchOutput"] { std.sys.arg(mut command, argument) }
+    try { watchers.push(Watcher { child: std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?, output: std.bytes.Bytes.new(), report: TypeReport {} }) } catch {
+      std.sys.IoError { kind, .. } => failure = "${plan.launch.typescript} can't be started: ${kind.message()}"
+    }
+    if failure != "" { break }
+  }
+  let ending = if failure != "" { .Failed(failure) } else { follow(mut printer, plan, mut watchers, signals, configs, before) }
+  for watcher in move watchers { std.sys.IoChild.abort(move watcher.child) }
+  ending
+}
+
+/// Reports after each round, until something ends it.
+priv fn follow(mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
+  let components = std.Map<str, Component>.new()
+  let stamps = std.Map<str, Stamp>.new()
+  let last = ""
+  let paths: Vec<str> = []
+  list_components(plan.folder, mut paths)
+  compile_changed(paths, plan.lints, mut components, mut stamps)
+
+  let is_first = true
+  let is_new = false
+  let ended = std.sys.Clock.now()
+  let looked = ended
+  loop {
+    if next_signal(signals, 0) is .Some(signal) { return .Stopped(signal) }
+    for i in 0..watchers.len() {
+      let has_ended = try { listen(mut watchers[i], plan.launch.programs[i], 100 * MILLISECOND / watchers.len())? } catch {
+        // Ctrl+C can reach TypeScript first.
+        Refusal { message } => {
+          if next_signal(signals, 50 * MILLISECOND) is .Some(signal) { return .Stopped(signal) }
+          return .Failed(message)
+        }
+      }
+      if has_ended {
+        is_new = true
+        ended = std.sys.Clock.now()
+      }
+    }
+    let now = std.sys.Clock.now()
+    if now - looked > CONFIGS_EVERY {
+      looked = now
+      if stamps_of(configs) != before { return .Changed }
+    }
+    if !is_new || std.slice.any(watchers, { watcher => watcher.is_busy }) || watchers.len() > 1 && now - ended < SETTLING { continue }
+    is_new = false
+    // A tsconfig that changed starts a round as well, and everything after it.
+    if stamps_of(configs) != before { return .Changed }
+
+    printer.now = std.sys.Clock.wall().ns / 1000000
+    let failure = ""
+    let reports: Vec<TypeReport> = []
+    for watcher in watchers {
+      if failure == "" { failure = watcher.failure.clone() }
+      reports.push(watcher.report.clone())
+    }
+    if failure != "" {
+      if is_first { return .Failed(failure) }
+      if failure != last { write_failure(printer, failure) }
+      last = failure
+      continue
+    }
+    let own: Vec<str> = []
+    for report in reports { for path in report.files { if !path.contains("/node_modules/") { own.push(path.clone()) } } }
+    let has_changes = compile_changed(own, plan.lints, mut components, mut stamps)
+    printer.out = ""
+    let time = printer.now
+    printer.now = 0
+    write_report(mut printer, plan, reports, components)
+    // TypeScript also starts a round for files that don't matter, such as those that a build writes.
+    if is_first || has_changes || printer.out != last {
+      last = printer.out.clone()
+      printer.now = time
+      printer.out = ""
+      write_report(mut printer, plan, reports, components)
+      write_all(printer.out)
+    }
+    is_first = false
+  }
+}
+
+/// Compiles the components among `paths` that are new or changed. Gives whether any file did.
+priv fn compile_changed(paths: [str], lints: Lints, mut components: std.Map<str, Component>, mut stamps: std.Map<str, Stamp>) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+  let has_changes = false
+  let changed: Vec<str> = []
+  for path in paths {
+    let stamp = stamp_of(path)
+    if (stamps.lookup(path) ?? Stamp {}) == stamp { continue }
+    stamps.insert(path.clone(), stamp)
+    has_changes = true
+    if path.ends_with(".svelte") { changed.push(path.clone()) }
+  }
+  for component in std.tasks.par_map_dynamic(changed, COMPONENTS_AT_ONCE, { path => lint(path, lints) }) { components.insert(component.path.clone(), component.clone()) }
+  has_changes
+}
+
+/// Waits for output of TypeScript for a while. Gives whether a round ended.
+priv fn listen(mut w: Watcher, program: Program, nanoseconds: u64) -> bool fails { Refusal } {
+  let count = try { w.child.read_stdout_within(mut w.output, nanoseconds)? } catch {
+    std.sys.IoError { kind: .TimedOut, .. } => return false
+    std.sys.IoError { kind, .. } => fail Refusal { message: "The output of TypeScript can't be read: ${kind.message()}" }
+  }
+  if count == 0 {
+    let rest = std.bytes.Bytes.new()
+    while (try { w.child.read_stderr_within(mut rest, 100 * MILLISECOND)? } catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    let text = std.text.from_utf8_lossy(if rest.is_empty() { w.output.view_of() } else { rest.view_of() })
+    fail Refusal { message: "TypeScript ended for ${program.tsconfig}:\n${text.trim_end()}" }
+  }
+  let has_ended = false
+  while next_mark(w.output.view_of(), mut w.at) is .Some((end, is_end)) {
+    w.is_busy = !is_end
+    if is_end {
+      has_ended = true
+      let round = w.output.view_range(0, end).to_vec()
+      w.report = read_types(round, std.path.parent(program.tsconfig) ?? "/")
+      w.failure = mapper_failure(w.report)
+      let text = std.text.from_utf8_lossy(without_colors(round)).trim_end().clone()
+      // A tsconfig that only has references has no files, and that's fine.
+      if w.failure == "" && w.report.problems.is_empty() && !text.contains("Found 0 errors. $ROUND_ENDS") { w.failure = "TypeScript failed for ${program.tsconfig}:\n$text" }
+    }
+    let rest = w.output.view_range(end, w.output.len()).to_vec()
+    w.output = std.bytes.Bytes.new()
+    w.output.push_bytes(rest)
+    w.at = 0
+  }
+  has_ended
+}
+
+/// The end of the next line that starts or ends a round, and whether it ends one. These lines start with a
+/// time in brackets, unlike code that has the same words. `at` is where the search goes on with more output.
+priv fn next_mark(output: [u8], mut at: u64) -> Option<(u64, bool)> {
+  while at < output.len {
+    let end = std.bytes.find_byte(output, at, output.len, '\n')
+    if end >= output.len { return .None }
+    let line = output[at..end]
+    at = end + 1
+    if line.len == 0 || line[0] != '[' { continue }
+    let text = std.text.from_utf8_lossy(without_return(line))
+    if text.ends_with(ROUND_ENDS) { return .Some((at, true)) }
+    if text.ends_with(ROUND_STARTS) { return .Some((at, false)) }
+  }
+  .None
+}

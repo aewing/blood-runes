@@ -399,9 +399,10 @@ As with runes mode, there is no list of known failures.
 | Workers that take requests in turn | A batch at a time | TypeScript sends its next requests while it waits for others, so a batch leaves threads idle |
 | Read configs without running them | A helper in Node | Starting Node and loading Vite takes longer than the whole check. What can't be told is reported. |
 | Leave out warnings that the project's Svelte lacks | All that 5.63.0 has | A check shouldn't ask for changes that the installed version doesn't know. `tools/since.mjs` finds the versions. |
-| Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. |
+| Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. With `--watch` it stays on, because the process does. |
+| Watch with TypeScript's own `--watch` | Watch files and start again | It checks only what a change can reach, and already knows which files matter. That is half the time of a new check. We read its report when a round ends, and start over when a config changes. |
 
-In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed.
+In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
 A component with Blood becomes the declaration of a component with the types of its props.
 

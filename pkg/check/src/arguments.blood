@@ -21,6 +21,10 @@ pub struct Arguments {
   compiler_warnings: Option<str>,
   @cli.Command(value_name: "LIST", help: "What to check, out of js, svelte and css", default: "js,svelte,css")
   diagnostic_sources: str,
+  @cli.Command(help: "Stay, and check again after each change")
+  watch: bool,
+  @cli.Command(long: "preserveWatchOutput", help: "Don't clear the screen between checks")
+  preserve_watch_output: bool,
   @cli.Command(help: "Use colors, also if the output goes to a file")
   color: bool,
   @cli.Command(help: "Don't use colors")

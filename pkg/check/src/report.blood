@@ -12,6 +12,10 @@ struct Printer {
   workspace: str
   /// Milliseconds since 1970, for the machine formats.
   now: i64
+  /// It goes on after a change.
+  is_watching: bool = false
+  /// The output is a screen, which each check gets for itself.
+  clears_screen: bool = false
   out: str = ""
 }
 
@@ -30,6 +34,7 @@ fn Printer.is_machine(p: Printer) -> bool { p.format is .Machine | .MachineVerbo
 fn Printer.colored(p: Printer, code: u32, text: str) -> str { if p.has_colors && text != "" { "\x1b[${code}m$text\x1b[39m" } else { text.clone() } }
 
 fn Printer.start(mut p: Printer) {
+  if p.clears_screen && !p.is_machine() { p.out.push("\x1b[2J\x1b[H") }
   if p.is_machine() { p.out.push("${p.now} START ${quoted(p.workspace)}\n") } else if p.format == .HumanVerbose {
     p.out.push("Loading svelte-check in workspace: ${p.workspace}\nGetting Svelte diagnostics...\n\n")
   }
@@ -111,4 +116,5 @@ fn Printer.finish(mut p: Printer, files: u64, errors: u64, warnings: u64, bad_fi
   let place = if bad_files > 0 { " in $bad_files ${if bad_files == 1 { "file" } else { "files" }}" } else { "" }
   let line = "svelte-check found $errors ${if errors == 1 { "error" } else { "errors" }} and $warnings ${if warnings == 1 { "warning" } else { "warnings" }}$place\n"
   p.out.push("${p.colored(if errors > 0 { 31 } else if warnings > 0 { 33 } else { 32 }, line)}")
+  if p.is_watching { p.out.push("Watching for file changes...\n") }
 }
