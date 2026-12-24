@@ -1,4 +1,5 @@
 <script>
+	import Duel from '#lib/Duel.svelte';
 	import Live from '#lib/Live.svelte';
 	import Meta from '#lib/Meta.svelte';
 	import { resolve } from '$app/paths';
@@ -50,8 +51,8 @@
 		{/key}
 		<div>
 			<article {@attach copy_buttons}>
-				{#each data.parts as { example, benchmark, html }, i (`${data.page.slug} ${i}`)}
-					{#if example}<Live name={example} source={html} component={data.examples[example]} />{:else if benchmark}<Results {benchmark} />{:else}{@html html}{/if}
+				{#each data.parts as { example, benchmark, duel, html }, i (`${data.page.slug} ${i}`)}
+					{#if example}<Live name={example} source={html} component={data.examples[example]} />{:else if benchmark}<Results {benchmark} />{:else if duel}<Duel recorded={duel} />{:else}{@html html}{/if}
 				{/each}
 			</article>
 			<div class="after">

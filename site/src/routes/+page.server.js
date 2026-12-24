@@ -8,6 +8,7 @@ import numbers from '../../../docs/examples/Numbers.svelte?raw';
 import { copyable, highlight } from '#lib/highlight.server.js';
 import { peerDependencies } from '../../../npm/package.json';
 import benchmark from '../../../bench/results.json';
+import duel from '../../../bench/blood.json';
 
 const config = (plugin, from) => copyable(`// vite.config.js
 import { ${plugin} } from '${from}';
@@ -32,6 +33,8 @@ export function load() {
 		install: copyable(`npm install -D blood-runes svelte@${peerDependencies.svelte}`, 'bash'),
 		configs: { sveltekit: config('sveltekit', '@sveltejs/kit/vite'), vite: config('svelte', '@sveltejs/vite-plugin-svelte') },
 		numbers: highlight(numbers.trim(), 'svelte').replace(' tabindex="0"', ''),
+		// how many times as fast that one is in Blood
+		numbers_speed: duel.results.numbers.plain / duel.results.numbers.blood,
 		version: peerDependencies.svelte,
 		benchmark
 	};

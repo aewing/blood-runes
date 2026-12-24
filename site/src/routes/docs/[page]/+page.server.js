@@ -4,6 +4,7 @@ import { Marked } from 'marked';
 import { copyable, highlight } from '#lib/highlight.server.js';
 import { pages } from '#lib/pages.js';
 import benchmark from '../../../../../bench/results.json';
+import duel from '../../../../../bench/blood.json';
 
 const documents = import.meta.glob('../../../../../docs/*.md', { query: '?raw', import: 'default', eager: true });
 
@@ -14,6 +15,7 @@ const sources = import.meta.glob('../../../../../docs/examples/*.svelte', { quer
 const EXAMPLE = /^examples\/(\w+)\.svelte$/;
 // The numbers of the benchmark are a table here.
 const RESULTS = '../bench/results.json';
+const DUEL = '../bench/blood.json';
 
 const marked = new Marked({
 	walkTokens(token) {
@@ -23,6 +25,7 @@ const marked = new Marked({
 		paragraph({ tokens }) {
 			const link = tokens.length === 1 && tokens[0].type === 'link' ? tokens[0].href : '';
 			if (link === RESULTS) return '<!--results-->';
+			if (link === DUEL) return '<!--duel-->';
 			const name = link.match(EXAMPLE)?.[1];
 			return name ? `<!--example ${name}-->` : `<p>${this.parser.parseInline(tokens)}</p>\n`;
 		},
@@ -53,6 +56,7 @@ const parts_of = (/** @type {string} */ html) =>
 	html.split(/<!--(?:example )?(\w+)-->/).map((text, i) => {
 		if (i % 2 === 0) return { html: text };
 		if (text === 'results') return { benchmark };
+		if (text === 'duel') return { duel };
 		const source = sources[`../../../../../docs/examples/${text}.svelte`];
 		if (!source) throw new Error(`there is no example ${text}`);
 		return { example: text, html: highlight(source.trim(), 'svelte') };

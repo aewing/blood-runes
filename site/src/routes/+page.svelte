@@ -126,8 +126,8 @@
 		<div class="side">
 			<h2>Scripts in Blood</h2>
 			<p>write <code>lang="blood"</code> and the script of your component becomes typed WebAssembly. runes, bindings and hot reload still work.</p>
-			<p>this one sorts up to a million numbers as you drag, at <span class="stamp">4.3×</span> the speed of the same component in JavaScript.</p>
-			<p><a href={resolve('/docs/blood-components/')}>Blood components</a></p>
+			<p>this one sorts up to a million numbers as you drag, at <span class="stamp">{data.numbers_speed.toFixed(1)}×</span> the speed of the same component in JavaScript.</p>
+			<p><a href="{resolve('/docs/blood-components/')}#speed">see where Blood wins, and where it loses</a></p>
 		</div>
 		<div>
 			<p class="try">a component in Blood, live. <span>drag a slider.</span></p>

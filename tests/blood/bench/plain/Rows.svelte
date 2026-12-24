@@ -29,11 +29,11 @@
 	}
 </script>
 
-<button id="create" onclick={create}>create</button>
-<button id="append" onclick={append}>append</button>
-<button id="update" onclick={update}>update</button>
-<button id="swap" onclick={swap}>swap</button>
-<button id="clear" onclick={() => (rows = [])}>clear</button>
+<button class="create" onclick={create}>create</button>
+<button class="append" onclick={append}>append</button>
+<button class="update" onclick={update}>update</button>
+<button class="swap" onclick={swap}>swap</button>
+<button class="clear" onclick={() => (rows = [])}>clear</button>
 <table>
 	<tbody>
 		{#each rows as row (row.id)}
