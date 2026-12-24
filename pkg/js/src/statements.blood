@@ -266,7 +266,7 @@ priv fn parse_declarators(mut p: Parser, kind: Op, in_for: bool, uninitialized: 
       b = parse_assign(mut p, if in_for { .Yes } else { .No })?
     } else if !uninitialized {
       let loops = at(p, .In) || at_name(p, ATOM_OF)
-      if kind == .Const && !loops { fail unexpected(mut p) }
+      if kind == .Const && !loops && !p.is_checked { fail unexpected(mut p) }
       if resource && !loops {
         let word = if kind == .Using { "using" } else { "await using" }
         fail raise(mut p, p.state.last_end, "Missing initializer in $word declaration")

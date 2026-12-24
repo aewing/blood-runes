@@ -1,0 +1,264 @@
+namespace runes.tsx
+
+// The edits that turn the start tags of elements and blocks into code. They keep the places of things
+// such that a cursor after a name in the component is after the same name in the output.
+
+/// A part of what a start tag becomes.
+enum Piece {
+  Text(str)
+  /// Text of the component, as it is.
+  Range(i64, i64)
+  /// From here on, what is left over moves to the end before it goes away.
+  Rest(i64)
+}
+
+fn Piece.clone_of(piece: Piece) -> Piece {
+  match piece {
+    .Text(text) => .Text(text.clone())
+    .Range(start, end) => .Range(start, end)
+    .Rest(at) => .Rest(at)
+  }
+}
+
+priv fn add_text(mut pieces: Vec<Piece>, text: str) { pieces.push(.Text(text.clone())) }
+
+priv fn add_range(mut pieces: Vec<Piece>, start: i64, end: i64) { pieces.push(.Range(start, end)) }
+
+priv fn add_pieces(mut pieces: Vec<Piece>, move more: Vec<Piece>) { for piece in move more { pieces.push(piece) } }
+
+@derive(Copy)
+struct Place {
+  start: i64
+  end: i64
+}
+
+struct Conversion {
+  d: runes.draft.Draft
+  spans: Spans
+  p: Page
+  options: Options
+  /// The scripts are TypeScript.
+  is_ts: bool = false
+  builders: Vec<Builder> = []
+  /// What was put in front of a position, for edits that replace each other.
+  prepends: Map<i64, str>
+  /// The element that the walk is in, or `NONE`.
+  builder: u32 = NONE
+  scopes: Vec<NameScope>
+  scope: u32 = 0
+  is_declaring: bool = false
+  /// How many functions the walk is in.
+  functions: u64 = 0
+  /// Names that begin with `$`, each with its scope.
+  stores: Vec<(str, u32)> = []
+  callees: Vec<(str, u32)> = []
+  bubbled: Vec<Bubbled> = []
+  /// The template has a slot, so it matters where its variables are from.
+  has_slots: bool = false
+  bindings: Vec<Binding> = []
+  slots: Vec<SlotDefinition> = []
+  root_snippets: Vec<RootSnippet> = []
+  /// Items with snippets to move.
+  hoists: Vec<u32> = []
+  /// Places where a script is not one of the component's own.
+  nested_scripts: Vec<Place> = []
+  uses_props: bool = false
+  uses_rest: bool = false
+  uses_slots: bool = false
+  has_accessors: bool = false
+  is_runes: bool = false
+  /// The text of a comment with `@component`.
+  documentation: str = ""
+}
+
+fn Conversion.byte(c: Conversion, at: i64) -> u8 { if at < 0 || at >= c.d.source.len().to_i64() { 0 } else { c.d.source[at.to_u64()] } }
+
+fn Conversion.has_space(c: Conversion, at: i64) -> bool { at >= 0 && at < c.d.len() && runes.js.white_space_at(c.d.source, at.to_u64()) > 0 }
+
+/// The position after the character at a position.
+fn Conversion.next(c: Conversion, at: i64) -> i64 { if at < 0 { at + 1 } else { at + width_at(c.d.source, at.to_u64()).to_i64() } }
+
+/// The position before the character that ends at a position.
+fn Conversion.previous(c: Conversion, at: i64) -> i64 {
+  let start = at - 1
+  while start > 0 && c.byte(start) & 0xc0 == 0x80 { start -= 1 }
+  start
+}
+
+/// The first place of a text from a position on, or -1.
+fn Conversion.find(c: Conversion, text: str, from: i64) -> i64 {
+  let start = std.num.clamp(from, 0, c.d.len()).to_u64()
+  let at = std.bytes.find(c.d.source, start, c.d.source.len(), std.bytes.of_str(text))
+  if at < c.d.source.len() { at.to_i64() } else { -1 }
+}
+
+/// The last place of a text that starts at `from` or before, or -1.
+fn Conversion.rfind(c: Conversion, text: str, from: i64) -> i64 {
+  if from < 0 { return -1 }
+  let end = std.num.min(from + text.len().to_i64(), c.d.len()).to_u64()
+  if std.bytes.rfind(c.d.source[0..end], std.bytes.of_str(text)) is .Some(at) { at.to_i64() } else { -1 }
+}
+
+/// The position after a `.` or `?.` that follows, or the position itself.
+fn Conversion.after_access(c: Conversion, position: i64) -> i64 {
+  let at = skip_space(c.d.source, position.to_u64()).to_i64()
+  if c.byte(at) == '.' { return at + 1 }
+  if c.byte(at) == '?' && c.byte(at + 1) == '.' { at + 2 } else { position }
+}
+
+fn Conversion.expression_place(c: Conversion, js: u32) -> Place { Place { start: c.p.start_of(js), end: c.after_access(c.p.end_of(js)) } }
+
+/// Whether something ends a block that has no end of its own.
+fn Conversion.is_unclosed(c: Conversion, end: i64, block: u32) -> bool {
+  let item = c.p.items[block.to_u64()].children.len()
+  if item > 0 { return end < c.p.items[c.p.items[block.to_u64()].children[item - 1].to_u64()].end }
+  end < c.p.end_of(c.p.items[block.to_u64()].expression)
+}
+
+/// Moves and inserts the pieces, in order, so that they end up at `end`. What is between `start` and
+/// `end` and not among them goes away.
+fn Conversion.transform(mut c: Conversion, start: i64, end: i64, move pieces: Vec<Piece>) fails { runes.draft.Broken } {
+  let moves: Vec<Place> = []
+  let append = end
+  let is_used = false
+  let delete_from: Option<u64> = .None
+  let destination: i64 = 0
+  for i in 0..pieces.len() {
+    match pieces[i] {
+      .Rest(at) => {
+        delete_from = .Some(moves.len())
+        destination = at
+      }
+      .Text(text) => {
+        if !is_used { c.d.append_left(append, text)? }
+        is_used = false
+      }
+      .Range(from, to) => {
+        // Nothing to move, and moving it would be an error.
+        if from == to { continue }
+        let after = c.next(to)
+        let is_followed = false
+        for piece in pieces { if piece is .Range(other, _) && other == to { is_followed = true } }
+        let last = to
+        if after < end && !is_followed {
+          // The text that follows goes in place of the next character, so that it does not map to the one
+          // before. Without this, a range would seem to end a character too early.
+          let text = ""
+          if i + 1 < pieces.len() && pieces[i + 1] is .Text(next) {
+            text = next.clone()
+            is_used = true
+          } else { is_used = false }
+          c.d.update(to, after, text)?
+          c.spans.skip(to)
+          last = after
+        }
+        append = last
+        moves.push(Place { start: from, end: last })
+      }
+    }
+  }
+  let first_deleted = delete_from ?? moves.len()
+  let has_rest = first_deleted != moves.len()
+  for i in 0..first_deleted { c.d.move_to(moves[i].start, moves[i].end, end)? }
+  let remove = start
+  let sorted = moves.clone()
+  sorted.sort_by { (a: Place, b: Place) -> Ordering => a.start.cmp(b.start) }
+  for place in sorted {
+    if remove < place.start {
+      if has_rest && remove > destination && remove < end && place.start < end { c.d.move_to(remove, place.start, end)? }
+      // One space, so that what is gone maps to white space.
+      if place.start < end { c.d.update(remove, place.start, " ")? }
+    }
+    remove = place.end
+  }
+  if remove > end {
+    remove = end
+    for i in 1..sorted.len() {
+      if sorted[i].start > end {
+        remove = sorted[i - 1].end
+        break
+      }
+    }
+  }
+  if remove < end {
+    // Without the first character, a cursor after the last one that stays is in the right place.
+    let after = c.next(remove)
+    c.d.update(remove, after, "")?
+    remove = after
+  }
+  if remove < end {
+    let last = c.previous(end)
+    if has_rest && remove > destination && remove < last {
+      c.d.move_to(remove, last, end)?
+      c.d.update(remove, last, " ")?
+      c.d.update(last, end, "")?
+    } else { c.d.update(remove, end, " ")? }
+  }
+  for i in first_deleted..moves.len() {
+    // There may be no room left at the end of an unfinished tag.
+    if moves[i].end >= end && moves[i].start <= end { break }
+    c.d.move_to(moves[i].start, moves[i].end, end)?
+  }
+}
+
+/// Puts text around a range as a part of its first and last character, so that errors about the whole
+/// have the right place.
+fn Conversion.surround(mut c: Conversion, start: i64, end: i64, prefix: str, suffix: str) -> Piece fails { runes.draft.Broken } {
+  let second = c.next(start)
+  if second == end {
+    c.d.update(start, end, "$prefix${c.d.original(start, end)}$suffix")?
+  } else {
+    c.d.update(start, second, "$prefix${c.d.original(start, second)}")?
+    let last = c.previous(end)
+    c.d.update(last, end, "${c.d.original(last, end)}$suffix")?
+  }
+  .Range(start, end)
+}
+
+/// Puts text in front of a character, after what was put there this way before.
+fn Conversion.prepend(mut c: Conversion, at: i64, text: str) fails { runes.draft.Broken } {
+  let all = "${c.prepends.lookup(at) ?? ""}$text"
+  c.prepends.insert(at, all.clone())
+  c.d.update(at, c.next(at), "$all${c.d.original(at, c.next(at))}")?
+}
+
+/// Replaces a range, but keeps what was put in front of it.
+fn Conversion.replace(mut c: Conversion, start: i64, end: i64, text: str) fails { runes.draft.Broken } {
+  let all = "${c.prepends.lookup(start) ?? ""}$text"
+  c.prepends.insert(start, all.clone())
+  c.d.update(start, end, all)?
+}
+
+/// Copies the white space between attributes into the object that they become, because an editor offers
+/// more of them there.
+fn Conversion.map_start_tag_space(mut c: Conversion, name_end: i64, tag_end: i64, is_self_closing: bool, item: u32, expression_end: i64) -> Vec<Piece> {
+  let out: Vec<Piece> = []
+  let content_end = tag_end
+  if is_self_closing && c.byte(content_end - 2) == '/' && c.byte(content_end - 1) == '>' { content_end -= 2 } else if c.byte(content_end - 1) == '>' { content_end -= 1 }
+  if content_end <= name_end { return out }
+  let cursor = name_end
+  if expression_end > cursor && expression_end <= content_end {
+    cursor = expression_end
+    while cursor < content_end && !c.has_space(cursor) { cursor += 1 }
+  }
+  let from = cursor
+  let is_mapped = false
+  let gaps: Vec<Place> = []
+  for id in c.p.items[item.to_u64()].attributes {
+    let attribute = Place { start: c.p.items[id.to_u64()].start, end: c.p.items[id.to_u64()].end }
+    if attribute.start < from || attribute.end > content_end { continue }
+    gaps.push(Place { start: cursor, end: attribute.start })
+    cursor = std.num.max(cursor, attribute.end)
+  }
+  gaps.push(Place { start: cursor, end: content_end })
+  for i in 0..gaps.len() {
+    let Place { start, end } = gaps[i]
+    if end <= start || skip_space(c.d.source, start.to_u64()) < end.to_u64() { continue }
+    for at in start..end { c.spans.skip(at) }
+    out.push(.Text(c.spans.copied(c.d.original(start, end), start, FEATURE_COMPLETION)))
+    if i + 1 == gaps.len() { is_mapped = true }
+  }
+  // Otherwise the `/` or `>` would take the requests at the end of the white space.
+  if is_mapped && content_end < tag_end { c.spans.skip(content_end) }
+  out
+}

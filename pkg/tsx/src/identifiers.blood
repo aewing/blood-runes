@@ -1,0 +1,143 @@
+namespace runes.tsx
+
+// Looks for a name in code, to know whether the component can have it.
+
+priv fn is_word_byte(byte: u8) -> bool { is_name_byte(byte) || byte == 0x24 || byte >= 0x80 }
+
+priv fn has_word(text: [u8], name: [u8]) -> bool {
+  let at = std.bytes.find(text, 0, text.len(), name)
+  while at < text.len() {
+    let end = at + name.len()
+    if (at == 0 || !is_name_byte(text[at - 1])) && (end >= text.len() || !is_name_byte(text[end])) { return true }
+    at = std.bytes.find(text, at + 1, text.len(), name)
+  }
+  false
+}
+
+@derive(Copy, Eq)
+enum Before {
+  /// An operator, or a word after which an expression begins.
+  Open
+  /// The end of an expression, so that a `/` divides.
+  Value
+  Dot
+  As
+}
+
+/// Whether a name is used in code as a name, or in a documentation comment. The name of a property or of an
+/// import that gets another name does not count.
+priv fn has_identifier(code: [u8], name: [u8]) -> bool {
+  if !has_word(code, name) { return false }
+  let before: Before = .Open
+  // For each template string, how many braces are open in its current expression.
+  let templates: Vec<u64> = []
+  let is_import = false
+  let is_import_list = false
+  let is_waiting = false
+  let at: u64 = 0
+  while at < code.len() {
+    let byte = code[at]
+    if runes.js.white_space_at(code, at) > 0 {
+      at += runes.js.white_space_at(code, at)
+      continue
+    }
+    if code[at..].starts_with(b"//") {
+      at = std.bytes.find_byte(code, at, code.len(), '\n')
+      continue
+    }
+    if code[at..].starts_with(b"/*") {
+      let end = std.num.min(std.bytes.find(code, at + 2, code.len(), b"*/") + 2, code.len())
+      if code[at..].starts_with(b"/**") && has_word(code[at..end], name) { return true }
+      at = end
+      continue
+    }
+    let start = at
+    if is_word_byte(byte) && !std.text.is_ascii_digit(byte) {
+      while at < code.len() && is_word_byte(code[at]) { at += 1 }
+      let word = code[start..at]
+      if is_waiting {
+        if !word.eq(b"as") { return true }
+        is_waiting = false
+      }
+      if word.eq(name) && before != .Dot { if is_import_list && before != .As { is_waiting = true } else { return true } }
+      if templates.is_empty() && before != .Dot {
+        if word.eq(b"import") {
+          is_import = true
+          is_import_list = false
+        } else if word.eq(b"from") { is_import = false }
+      }
+      before = if word.eq(b"as") { .As } else if before != .Dot && is_operator_word(str_of(word)) { .Open } else { .Value }
+      continue
+    }
+    if is_waiting { return true }
+    if std.text.is_ascii_digit(byte) {
+      while at < code.len() && (is_word_byte(code[at]) || code[at] == '.') { at += 1 }
+      before = .Value
+      continue
+    }
+    if byte is '"' | '\'' {
+      at += 1
+      while at < code.len() && code[at] != byte && code[at] != '\n' { at += if code[at] == '\\' { 2 } else { 1 } }
+      at += 1
+      before = .Value
+      if is_import && !is_import_list { is_import = false }
+      continue
+    }
+    let is_end = byte == '}' && !templates.is_empty() && templates[templates.len() - 1] == 0
+    if byte == '`' || is_end {
+      at += 1
+      if is_end { let _ = templates.try_pop() }
+      while at < code.len() && code[at] != '`' && !code[at..].starts_with(b"$${") { at += if code[at] == '\\' { 2 } else { 1 } }
+      if at >= code.len() { return true }
+      if code[at] == '`' {
+        at += 1
+        before = .Value
+      } else {
+        at += 2
+        templates.push(0)
+        before = .Open
+      }
+      continue
+    }
+    if byte == '/' && before != .Value {
+      let is_class = false
+      at += 1
+      while at < code.len() && code[at] != '\n' && (code[at] != '/' || is_class) {
+        if code[at] == '[' { is_class = true } else if code[at] == ']' { is_class = false }
+        at += if code[at] == '\\' { 2 } else { 1 }
+      }
+      at += 1
+      before = .Value
+      continue
+    }
+    at += 1
+    if !templates.is_empty() {
+      let last = templates.len() - 1
+      if byte == '{' { templates[last] += 1 } else if byte == '}' { templates[last] -= 1 }
+    } else if is_import {
+      if byte == '{' { is_import_list = true } else if byte == '}' {
+        is_import = false
+        is_import_list = false
+      } else if !is_import_list && byte != ',' { is_import = false }
+    }
+    before = match byte {
+      ')' | ']' => .Value
+      '.' => if code[at..].starts_with(b"..") {
+        at += 2
+        .Open
+      } else { .Dot }
+      '+' | '-' => if at < code.len() && code[at] == byte {
+        at += 1
+        .Value
+      } else { .Open }
+      _ => .Open
+    }
+  }
+  is_waiting
+}
+
+/// Words that no value ends with.
+priv fn is_operator_word(word: str) -> bool {
+  word is "return" | "typeof" | "case" | "in" | "of" | "instanceof" | "new" | "delete" | "void" | "throw" | "await" | "yield" | "else" | "do" | "if" | "while" | "for"
+    | "const" | "let" | "var" | "extends" | "default" | "export" | "import" | "function" | "class" | "interface"
+}

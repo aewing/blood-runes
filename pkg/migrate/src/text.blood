@@ -33,7 +33,7 @@ priv fn before_space(source: [u8], position: i64) -> i64 {
 }
 
 /// What `text.repeat(count)` gives, or throws.
-priv fn repeat(text: str, count: i64) -> str fails { Stop } {
+priv fn repeat(text: str, count: i64) -> str fails { Stop, runes.draft.Broken } {
   if count < 0 { fail .Broken { kind: "RangeError", message: "Invalid count value: $count" } }
   text.repeat(count.to_u64())
 }

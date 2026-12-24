@@ -1,0 +1,564 @@
+namespace runes.tsx
+
+// What is in the start tag of an element or component.
+
+/// Attributes of SVG with capitals, which stay. Any other name becomes lower case.
+priv const CAPITALS: [str; 64] = [
+  "allowReorder", "attributeName", "attributeType", "autoReverse", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits", "contentScriptType",
+  "contentStyleType", "diffuseConstant", "edgeMode", "externalResourcesRequired", "filterRes", "filterUnits", "glyphRef", "gradientTransform",
+  "gradientUnits", "kernelMatrix", "kernelUnitLength", "keyPoints", "keySplines", "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight",
+  "markerUnits", "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength", "patternContentUnits", "patternTransform",
+  "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY", "repeatCount",
+  "repeatDur", "requiredExtensions", "requiredFeatures", "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation",
+  "stitchTiles", "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget", "xChannelSelector",
+  "yChannelSelector", "zoomAndPan",
+]
+
+/// Attributes that are numbers in the types of the elements.
+priv const NUMBERS: [str; 32] = [
+  "aria-colcount", "aria-colindex", "aria-colspan", "aria-level", "aria-posinset", "aria-rowcount", "aria-rowindex", "aria-rowspan",
+  "aria-setsize", "aria-valuemax", "aria-valuemin", "aria-valuenow", "results", "span", "marginheight", "marginwidth", "maxlength", "minlength",
+  "currenttime", "defaultplaybackrate", "volume", "high", "low", "optimum", "start", "size", "border", "cols", "rows", "colspan",
+  "rowspan", "tabindex",
+]
+
+/// Whether the parts of a value are one of this kind.
+priv fn only_value(c: Conversion, attribute: u32, kind: Kind) -> Option<u32> {
+  let item = attribute.to_u64()
+  if c.p.items[item].values.len() != 1 { return .None }
+  let value = c.p.items[item].values[0]
+  if c.p.items[value.to_u64()].kind == kind { .Some(value) } else { .None }
+}
+
+fn Conversion.place_of(c: Conversion, item: u32) -> Place { Place { start: c.p.items[item.to_u64()].start, end: c.p.items[item.to_u64()].end } }
+
+/// `Number(text)` is a number.
+priv fn is_number(text: [u8]) -> bool {
+  let s = runes.js.trim_white_space(text)
+  if s.is_empty() { return true }
+  if s.len() > 2 && s[0] == '0' && s[1] is 'x' | 'X' | 'o' | 'O' | 'b' | 'B' {
+    for byte in s[2..] {
+      let is_digit = match s[1] | 0x20 {
+        'x' => std.text.is_ascii_hexdigit(byte)
+        'o' => byte >= '0' && byte <= '7'
+        _ => byte is '0' | '1'
+      }
+      if !is_digit { return false }
+    }
+    return true
+  }
+  let at: u64 = if s[0] is '+' | '-' { 1 } else { 0 }
+  if s[at..].eq("Infinity") { return true }
+  let digits: u64 = 0
+  while at < s.len() && std.text.is_ascii_digit(s[at]) { at += 1; digits += 1 }
+  if at < s.len() && s[at] == '.' {
+    at += 1
+    while at < s.len() && std.text.is_ascii_digit(s[at]) { at += 1; digits += 1 }
+  }
+  if digits == 0 { return false }
+  if at < s.len() && s[at] is 'e' | 'E' {
+    at += 1
+    if at < s.len() && s[at] is '+' | '-' { at += 1 }
+    let first = at
+    while at < s.len() && std.text.is_ascii_digit(s[at]) { at += 1 }
+    if at == first { return false }
+  }
+  at == s.len()
+}
+
+/// Whether only white space without a line break is between the start of the line and a position.
+fn Conversion.starts_line(c: Conversion, position: i64) -> bool {
+  let at = position
+  while at > 0 && position - at < 100 {
+    at -= 1
+    if c.byte(at) == '\n' { return true }
+    if !(c.byte(at) is ' ' | '\t') { return false }
+  }
+  false
+}
+
+fn Conversion.is_blank(c: Conversion, start: i64, end: i64) -> bool { runes.js.trim_white_space(c.d.source[start.to_u64()..end.to_u64()]).is_empty() }
+
+/// Finds the comments around something in a start tag.
+fn Conversion.find_comments(mut c: Conversion, item: u32) {
+  let count = c.p.c.js.comments.len()
+  if count == 0 { return }
+  let Place { start, end } = c.place_of(item)
+  let before: Vec<u32> = []
+  let limit = start
+  for n in 0..count {
+    let i = count - 1 - n
+    let comment = c.p.c.js.comments[i].span
+    if comment.end.to_i64() > limit { continue }
+    if !c.is_blank(comment.end.to_i64(), limit) { break }
+    before.push(i.to_u32())
+    limit = comment.start.to_i64()
+  }
+  before.reverse()
+  c.p.items[item.to_u64()].before = move before
+  // After it only if it is the last one.
+  let parent = c.p.items[item.to_u64()].parent.to_u64()
+  let siblings = c.p.items[parent].attributes.len()
+  if siblings == 0 || c.p.items[parent].attributes[siblings - 1] != item { return }
+  let tag_end = first_byte(c.d.source, '>', end)
+  if tag_end < 0 { return }
+  let after: Vec<u32> = []
+  let from = end
+  for i in 0..count {
+    let comment = c.p.c.js.comments[i].span
+    if comment.start.to_i64() < from { continue }
+    if comment.end.to_i64() > tag_end || !c.is_blank(from, comment.start.to_i64()) { break }
+    after.push(i.to_u32())
+    from = comment.end.to_i64()
+  }
+  let rest = runes.js.trim_white_space(c.d.source[from.to_u64()..tag_end.to_u64()])
+  if rest.is_empty() || rest.eq("/") { c.p.items[item.to_u64()].after = move after }
+}
+
+fn Conversion.comments_before(c: Conversion, item: u32) -> Vec<Piece> {
+  let out: Vec<Piece> = []
+  for i in c.p.items[item.to_u64()].before {
+    let span = c.p.c.js.comments[i.to_u64()].span
+    if c.starts_line(span.start.to_i64()) { add_text(mut out, "\n") }
+    add_range(mut out, span.start.to_i64(), span.end.to_i64())
+  }
+  if !out.is_empty() { add_text(mut out, "\n") }
+  out
+}
+
+fn Conversion.comments_after(c: Conversion, item: u32) -> Vec<Piece> {
+  let out: Vec<Piece> = []
+  for i in c.p.items[item.to_u64()].after {
+    let span = c.p.c.js.comments[i.to_u64()].span
+    add_text(mut out, if c.starts_line(span.start.to_i64()) { "\n" } else { " " })
+    add_range(mut out, span.start.to_i64(), span.end.to_i64())
+  }
+  if !out.is_empty() { add_text(mut out, "\n") }
+  out
+}
+
+fn Conversion.is_custom_element(c: Conversion, builder: u32) -> bool {
+  if c.builders[builder.to_u64()].tag_name.contains("-") { return true }
+  for id in c.p.items[c.builders[builder.to_u64()].item.to_u64()].attributes {
+    if c.p.items[id.to_u64()].name != "is" { continue }
+    if c.p.items[id.to_u64()].values.is_empty() { return false }
+    return c.p.items[c.p.items[id.to_u64()].values[0].to_u64()].data.contains("-")
+  }
+  false
+}
+
+/// The name that an attribute has in the types of the elements.
+fn Conversion.attribute_name(c: Conversion, builder: u32, name: str) -> str {
+  if c.options.foreign || name.starts_with("on") || std.slice.any(CAPITALS, { known => known == name }) { return name.clone() }
+  if !c.builders[builder.to_u64()].is_component && c.is_custom_element(builder) { return name.clone() }
+  std.text.lower(name)
+}
+
+/// Adds an attribute, in a wrapper if no type can know its name.
+fn Conversion.add_named(mut c: Conversion, item: u32, builder: u32, move name: Vec<Piece>, move value: Option<Vec<Piece>>) {
+  let text = c.p.items[item.to_u64()].name.clone()
+  let is_component = c.builders[builder.to_u64()].is_component
+  let wrapper = if !is_component && text.starts_with("data-") && !text.starts_with("data-sveltekit-") { "...__sveltets_2_empty({" } else if is_component && text.starts_with("--") { "...__sveltets_2_cssProp({" } else { "" }
+  if wrapper.is_empty() {
+    let is_element = c.p.items[c.p.items[item.to_u64()].parent.to_u64()].kind == .Element
+    let key = if is_component { "" } else if is_element { c.attribute_name(builder, text) } else { text }
+    c.add_attribute(builder, move name, move value, key)
+    return
+  }
+  let pieces: Vec<Piece> = [.Text(wrapper)]
+  add_pieces(mut pieces, move name)
+  let parts = move value ?? [.Text(if is_component { "\"\"" } else { "__sveltets_2_any()" })]
+  add_text(mut parts, "})")
+  c.add_attribute(builder, move pieces, .Some(move parts), "")
+}
+
+/// What replaces the text of an attribute so that it can be in a string, if it has to change.
+priv fn escaped_value(text: str, is_template: bool) -> Option<str> {
+  if !text.contains("\\") && (is_template || !text.contains("\n")) { return .None }
+  let quoted = json_quoted(text)
+  .Some(quoted[1..quoted.len() - 1].clone())
+}
+
+/// `{x}` becomes `x`, and `a="{x}"` becomes `"a":x`.
+fn Conversion.convert_attribute(mut c: Conversion, item: u32, builder: u32, is_mapped: bool) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let parent = c.p.items[i].parent
+  let parent_kind = c.p.items[parent.to_u64()].kind
+  let name = c.p.items[i].name.clone()
+  if parent_kind == .Slot && name == "name" { return }
+  let outer = c.builders[builder.to_u64()].parent
+  if name == "slot" && outer != NONE && c.builders[outer.to_u64()].is_component && only_value(c, item, .Text) is .Some(value) {
+    c.builders[builder.to_u64()].has_slot = true
+    c.builders[builder.to_u64()].slot_name = .Some(c.place_of(value))
+    return
+  }
+  let Place { start: attribute_start, end: attribute_end } = c.place_of(item)
+  let trailing = c.comments_after(item)
+  if only_value(c, item, .Shorthand) is .Some(value) {
+    let Place { start, end } = c.place_of(value)
+    if start == end {
+      // `{}`, while something is being typed.
+      start -= 1
+      c.d.update(start, end, " ")?
+    }
+    if is_mapped { c.spans.add(attribute_start, attribute_end) }
+    let pieces: Vec<Piece> = [.Range(start, end)]
+    add_pieces(mut pieces, move trailing)
+    c.add_named(item, builder, move pieces, .None)
+    return
+  }
+  let name_end = attribute_start + name.len().to_i64()
+  let known = if !c.builders[builder.to_u64()].is_component && parent_kind == .Element { c.attribute_name(builder, name) } else { name.clone() }
+  if known != name { c.d.overwrite(attribute_start, name_end, "\"$known")? } else {
+    // The quote is a part of the first character, because TypeScript underlines it with the name.
+    let second = c.next(attribute_start)
+    c.d.update(attribute_start, second, "\"${c.d.original(attribute_start, second)}")?
+  }
+  if is_mapped { c.spans.add(attribute_start, name_end) }
+  let pieces = c.comments_before(item)
+  add_range(mut pieces, attribute_start, name_end)
+  add_text(mut pieces, "\"")
+  let count = c.p.items[i].values.len()
+  let value: Vec<Piece> = []
+  if c.p.items[i].is_true || count == 0 {
+    add_text(mut value, if count == 0 && !c.p.items[i].is_true || name == "popover" { "\"\"" } else { "true" })
+    add_pieces(mut value, move trailing)
+    c.add_named(item, builder, move pieces, .Some(move value))
+    return
+  }
+  if only_value(c, item, .Text) is .Some(text) {
+    let Place { start, end } = c.place_of(text)
+    if start == end {
+      add_range(mut value, start - 1, end + 1)
+      c.add_named(item, builder, move pieces, .Some(move value))
+      return
+    }
+    let data = c.p.items[text.to_u64()].data.clone()
+    let has_brackets = c.byte(end - 1) == '}' || c.byte(end - 1) is '"' | '\'' && c.byte(end - 2) == '}'
+    let lower = std.text.lower(name)
+    let is_numeric = !has_brackets && parent_kind == .Element && std.slice.any(NUMBERS, { known => known == lower }) && is_number(std.bytes.of_str(data))
+    let has_tick = data.contains("`")
+    let quote = if !has_tick { "`" } else if c.byte(start - 1) == '\'' { "'" } else { "\"" }
+    if !is_numeric { add_text(mut value, quote) }
+    if escaped_value(data, !has_tick) is .Some(escaped) { c.d.update(start, end, escaped)? }
+    if is_mapped { c.spans.add(start, end) }
+    add_range(mut value, start, end)
+    if !is_numeric { add_text(mut value, quote) }
+  } else if only_value(c, item, .Mustache) is .Some(tag) {
+    let Place { start, end } = c.expression_place(c.p.items[tag.to_u64()].expression)
+    if start == end {
+      start -= 1
+      c.d.update(start, end, " ")?
+    }
+    add_range(mut value, start, end)
+  } else {
+    let text = c.template_of(item)?
+    add_text(mut value, "`")
+    add_range(mut value, text.start, text.end)
+    add_text(mut value, "`")
+  }
+  add_pieces(mut value, move trailing)
+  c.add_named(item, builder, move pieces, .Some(move value))
+}
+
+/// Makes the parts of a value into what a template string has inside.
+fn Conversion.template_of(mut c: Conversion, item: u32) -> Place fails { runes.draft.Broken } {
+  let values = c.p.items[item.to_u64()].values.clone()
+  for value in values {
+    if c.p.items[value.to_u64()].kind == .Mustache { c.d.append_right(c.p.items[value.to_u64()].start, "$$")? }
+  }
+  Place { start: c.place_of(values[0]).start, end: c.place_of(values[values.len() - 1]).end }
+}
+
+priv fn is_type_wrapper(kind: runes.js.NodeKind) -> bool { kind is .AsExpression | .SatisfiesExpression | .NonNull }
+
+fn Conversion.unwrap(c: Conversion, js: u32) -> u32 {
+  let id = js
+  while is_type_wrapper(c.p.c.js.node(id).kind) { id = c.p.c.js.node(id).a }
+  id
+}
+
+/// Where an expression or pattern ends without its type.
+fn Conversion.end_without_type(c: Conversion, js: u32) -> i64 {
+  let id = c.unwrap(js)
+  let annotation = c.p.annotation(id)
+  if annotation == NONE { c.p.end_of(id) } else { c.p.start_of(annotation) }
+}
+
+/// `variable = element` after the element.
+fn Conversion.bind_one_way(mut c: Conversion, item: u32, builder: u32, equals: str, value: str) {
+  let expression = c.p.items[item.to_u64()].expression
+  let inner = c.unwrap(expression)
+  let start = c.p.start_of(inner)
+  let end = c.end_without_type(inner)
+  let is_typed = inner != expression || c.p.annotation(expression) != NONE
+  let pieces = c.comments_before(item)
+  add_range(mut pieces, start, end)
+  if is_typed && start > c.p.start_of(expression) {
+    add_text(mut pieces, equals)
+    add_range(mut pieces, c.p.start_of(expression), start)
+    add_text(mut pieces, value)
+  } else { add_text(mut pieces, if is_typed { "$equals$value" } else { "$equals$value;" }) }
+  add_pieces(mut pieces, c.comments_after(item))
+  if is_typed {
+    add_range(mut pieces, end, c.p.end_of(expression))
+    add_text(mut pieces, ";")
+  }
+  c.add_after(builder, move pieces)
+}
+
+/// The type of a binding that the element itself has not, or has with another type.
+priv fn type_of_binding(name: str) -> str {
+  match name {
+    "contentRect" => "DOMRectReadOnly"
+    "contentBoxSize" | "borderBoxSize" | "devicePixelContentBoxSize" => "ResizeObserverSize[]"
+    "buffered" | "played" | "seekable" => "import('svelte/elements').SvelteMediaTimeRange[]"
+    _ => ""
+  }
+}
+
+fn Conversion.convert_binding(mut c: Conversion, item: u32, builder: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let expression = c.p.items[i].expression
+  if expression == NONE { return }
+  let name = c.p.items[i].name.clone()
+  let start = c.p.items[i].start
+  let end = c.p.items[i].end
+  let parent = c.p.items[i].parent.to_u64()
+  let is_component = c.builders[builder.to_u64()].is_component
+  let accessors: Vec<u32> = if c.p.c.js.node(expression).kind == .Sequence { c.p.c.js.list(c.p.c.js.node(expression).a).to_vec() } else { [] }
+  let is_get_set = accessors.len() >= 2
+  if name == "this" && c.p.items[parent].kind is .Component | .Element | .Body | .Slot {
+    let owner = c.name_of(builder)
+    if !is_get_set { return c.bind_one_way(item, builder, " = ", owner) }
+    let pieces = c.comments_before(item)
+    add_text(mut pieces, "(")
+    add_range(mut pieces, c.p.start_of(accessors[1]), c.p.end_of(accessors[1]))
+    add_text(mut pieces, ")($owner);")
+    add_pieces(mut pieces, c.comments_after(item))
+    return c.add_after(builder, move pieces)
+  }
+  if !is_get_set {
+    if !is_component {
+      // An assignment makes TypeScript widen the type of a variable that nothing else assigns to.
+      if name == "group" && c.p.items[parent].name == "input" { return c.bind_one_way(item, builder, " = ", "__sveltets_2_any(null)") }
+      if name is "clientWidth" | "clientHeight" | "offsetWidth" | "offsetHeight" | "duration" | "seeking" | "ended" | "readyState" | "naturalWidth" | "naturalHeight" {
+        let owner = c.name_of(builder)
+        return c.bind_one_way(item, builder, "= ", "$owner.$name")
+      }
+      let type_name = type_of_binding(name)
+      if !type_name.is_empty() {
+        let pieces = c.comments_before(item)
+        add_range(mut pieces, c.p.start_of(c.unwrap(expression)), c.end_without_type(expression))
+        let value = if c.is_ts { "null as $type_name" } else { "/** @type {$type_name} */ (null)" }
+        add_text(mut pieces, "= ${ignored(value)};")
+        add_pieces(mut pieces, c.comments_after(item))
+        return c.add_after(builder, move pieces)
+      }
+    }
+    let text = c.d.original(c.p.start_of(c.unwrap(expression)), c.end_without_type(expression))
+    c.add_after(builder, [.Text(ignored("() => $text = __sveltets_2_any(null);"))])
+  }
+  let is_shorthand = c.p.start_of(expression) == start + 5
+  let is_kept = c.options.typings == "svelteHTML" && !is_component
+  let pieces = c.comments_before(item)
+  if is_kept && is_shorthand { add_text(mut pieces, c.spans.made("\"${c.d.original(start, end)}\"", start, end, 0)) } else if is_kept {
+    let equals = last_byte(c.d.source, '=', c.p.start_of(expression))
+    add_range(mut pieces, start, equals)
+    add_text(mut pieces, "\"")
+    c.d.update(start, c.next(start), "\"${c.d.original(start, c.next(start))}")?
+    c.spans.add(start, equals)
+  } else if is_shorthand { add_range(mut pieces, c.p.start_of(expression), c.p.end_of(expression)) } else {
+    add_range(mut pieces, start + 5, last_byte(c.d.source, '=', c.p.start_of(expression)))
+  }
+  let value: Option<Vec<Piece>> = .None
+  if is_shorthand && !is_kept { add_pieces(mut pieces, c.comments_after(item)) } else {
+    let parts: Vec<Piece> = []
+    if is_get_set && !is_shorthand {
+      add_text(mut parts, "__sveltets_2_get_set_binding(")
+      add_range(mut parts, c.p.start_of(accessors[0]), c.p.end_of(accessors[0]))
+      add_text(mut parts, ",")
+      let setter = c.expression_place(accessors[1])
+      add_range(mut parts, setter.start, setter.end)
+      add_text(mut parts, ")")
+    } else {
+      let whole = c.expression_place(expression)
+      add_range(mut parts, whole.start, whole.end)
+    }
+    add_pieces(mut parts, c.comments_after(item))
+    value = .Some(move parts)
+  }
+  if is_component {
+    // Where an error goes about a prop that can't be bound.
+    let owner = c.name_of(builder)
+    c.add_after(builder, [.Text("${c.spans.made("$owner.$$$$bindings", start, end, 0)} = '$name';")])
+  }
+  c.add_attribute(builder, move pieces, move value, "")
+}
+
+/// Where the name of a directive is, after the first colon.
+fn Conversion.directive_name(c: Conversion, item: u32) -> Place {
+  let start = first_byte(c.d.source, ':', c.p.items[item.to_u64()].start) + 1
+  Place { start, end: start + c.p.items[item.to_u64()].name.len().to_i64() }
+}
+
+priv const DIRECTIVE_FEATURES: u32 = FEATURE_DEFINITION | FEATURE_REFERENCES | FEATURE_RENAME | FEATURE_COMPLETION | FEATURE_HOVER | FEATURE_HIGHLIGHTS | FEATURE_ACTIONS
+  | FEATURE_TOKENS | FEATURE_SELECTION
+
+/// The element as an argument of a directive's function. Errors about it go to the name.
+fn Conversion.mapped_element(mut c: Conversion, builder: u32, name: Place) -> str {
+  c.spans.add_for(name.start, name.end, DIRECTIVE_FEATURES)
+  c.spans.made("${c.options.typings}.mapElementTag('${c.builders[builder.to_u64()].tag_name}')", name.start, name.end, 0)
+}
+
+fn Conversion.add_argument(c: Conversion, item: u32, mut pieces: Vec<Piece>) {
+  let expression = c.p.items[item.to_u64()].expression
+  if expression == NONE { return }
+  let place = c.expression_place(expression)
+  add_text(mut pieces, ",(")
+  add_range(mut pieces, place.start, place.end)
+  add_text(mut pieces, ")")
+}
+
+/// `use:action={x}` becomes `const $$action_0 = __sveltets_2_ensureAction(action(element,(x)));`
+fn Conversion.convert_action(mut c: Conversion, item: u32, builder: u32) {
+  let i = builder.to_u64()
+  if c.builders[i].action_count == 0 { add_text(mut c.builders[i].actions, "{") }
+  let name = c.directive_name(item)
+  let element = c.mapped_element(builder, name)
+  let pieces = c.comments_before(item)
+  add_text(mut pieces, "const $$$$action_${c.builders[i].action_count} = __sveltets_2_ensureAction(")
+  add_range(mut pieces, name.start, name.end)
+  add_text(mut pieces, "($element")
+  c.add_argument(item, mut pieces)
+  add_text(mut pieces, "));")
+  add_pieces(mut pieces, c.comments_after(item))
+  c.builders[i].action_count += 1
+  add_pieces(mut c.builders[i].actions, move pieces)
+}
+
+fn Conversion.convert_motion(mut c: Conversion, item: u32, builder: u32, is_transition: bool) {
+  let name = c.directive_name(item)
+  let element = c.mapped_element(builder, name)
+  let pieces = c.comments_before(item)
+  add_text(mut pieces, if is_transition { "__sveltets_2_ensureTransition(" } else { "__sveltets_2_ensureAnimation(" })
+  add_range(mut pieces, name.start, name.end)
+  add_text(mut pieces, if is_transition { "($element" } else { "($element,__sveltets_2_AnimationMove" })
+  c.add_argument(item, mut pieces)
+  if is_transition {
+    let text = ignored(c.d.original(name.start, name.end))
+    add_text(mut pieces, ", ")
+    add_text(mut pieces, c.spans.made("...__sveltets_2_transitionRest($text)", name.start, name.end, 0))
+  }
+  add_text(mut pieces, "));")
+  add_pieces(mut pieces, c.comments_after(item))
+  c.add_after(builder, move pieces)
+}
+
+fn Conversion.convert_class(mut c: Conversion, item: u32, builder: u32) {
+  let place = c.expression_place(c.p.items[item.to_u64()].expression)
+  c.add_after(builder, [.Range(place.start, place.end), .Text(";")])
+}
+
+fn Conversion.convert_style(mut c: Conversion, item: u32, builder: u32) fails { runes.draft.Broken } {
+  let ensure = "__sveltets_2_ensureType(String, Number, "
+  let count = c.p.items[item.to_u64()].values.len()
+  let Place { start, end } = c.place_of(item)
+  let pieces: Vec<Piece> = [.Text(ensure.clone())]
+  if count == 0 { add_range(mut pieces, first_byte(c.d.source, ':', start) + 1, end) } else if count > 1 {
+    pieces = [.Text("$ensure`")]
+    let text = c.template_of(item)?
+    add_range(mut pieces, text.start, text.end)
+    add_text(mut pieces, "`")
+  } else {
+    let value = c.p.items[item.to_u64()].values[0]
+    let place = c.place_of(value)
+    if c.p.items[value.to_u64()].kind == .Text {
+      let quote = if c.byte(place.start - 1) == '\'' { "'" } else { "\"" }
+      add_text(mut pieces, quote)
+      add_range(mut pieces, place.start, place.end)
+      add_text(mut pieces, quote)
+    } else { add_range(mut pieces, place.start + 1, place.end - 1) }
+  }
+  add_text(mut pieces, ");")
+  c.add_after(builder, move pieces)
+}
+
+fn Conversion.convert_spread(mut c: Conversion, item: u32, builder: u32) {
+  let Place { start, end } = c.place_of(item)
+  let pieces = c.comments_before(item)
+  add_range(mut pieces, start + 1, end - 1)
+  add_pieces(mut pieces, c.comments_after(item))
+  c.add_attribute(builder, move pieces, .None, "")
+}
+
+fn Conversion.convert_attach(mut c: Conversion, item: u32, builder: u32) {
+  let pieces = c.comments_before(item)
+  add_text(mut pieces, "[Symbol(${ignored("\"@attach\"")})]")
+  let expression = c.p.items[item.to_u64()].expression
+  let value: Vec<Piece> = [.Range(c.p.start_of(expression), c.p.end_of(expression))]
+  add_pieces(mut value, c.comments_after(item))
+  c.add_attribute(builder, move pieces, .Some(move value), "")
+}
+
+/// `let:a={b}` becomes `a:b` in `const {a:b} = …slot…`.
+fn Conversion.convert_let(mut c: Conversion, item: u32, builder: u32) fails { runes.draft.Broken } {
+  let i = item.to_u64()
+  let b = builder.to_u64()
+  let expression = c.p.items[i].expression
+  let outer = c.builders[b].parent
+  let Place { start, end } = c.place_of(item)
+  let name = c.p.items[i].name.clone()
+  if !c.builders[b].is_component && (outer == NONE || !c.builders[outer.to_u64()].is_component) {
+    // Probably a mistake. It becomes an attribute that no element has.
+    let before = c.p.items[i].before.clone()
+    let after = c.p.items[i].after.clone()
+    let attribute = c.p.push(Item { kind: .Attribute, start, end, parent: c.p.items[i].parent, name: "let:$name", is_true: expression == NONE, before: move before, after: move after })
+    if expression != NONE {
+      let value = c.p.push(Item { kind: .Mustache, start: c.p.start_of(expression), end: c.p.end_of(expression), parent: attribute, expression })
+      c.p.items[attribute.to_u64()].values.push(value)
+    }
+    return c.convert_attribute(attribute, builder, false)?
+  }
+  let pieces = c.comments_before(item)
+  add_range(mut pieces, start + 4, start + 4 + name.len().to_i64())
+  if expression != NONE {
+    add_text(mut pieces, ":")
+    add_range(mut pieces, c.p.start_of(expression), c.p.end_of(expression))
+  }
+  add_pieces(mut pieces, c.comments_after(item))
+  add_text(mut pieces, ",")
+  c.builders[b].has_slot = true
+  add_pieces(mut c.builders[b].lets, move pieces)
+}
+
+/// `on:click={x}` becomes `"on:click":x` on an element, and `component.$on("click", x);` after a component.
+fn Conversion.convert_event(mut c: Conversion, item: u32, builder: u32) fails { runes.draft.Broken } {
+  let i = builder.to_u64()
+  let Place { start, end } = c.directive_name(item)
+  let expression = c.p.items[item.to_u64()].expression
+  let is_component = c.builders[i].is_component
+  c.spans.add(start, end)
+  let features = FEATURE_DEFINITION | FEATURE_HOVER | FEATURE_REFERENCES | FEATURE_COMPLETION | (if is_component { FEATURE_RENAME } else { 0 })
+  let prefix = c.spans.made(if is_component { "\"" } else { "\"on:" }, start, start, features)
+  let name = c.surround(start, end, prefix, "\"")?
+  let pieces = c.comments_before(item)
+  if is_component { add_text(mut pieces, "${c.name_of(builder)}.$$on(") }
+  pieces.push(move name)
+  let value: Vec<Piece> = []
+  if expression != NONE {
+    let place = c.expression_place(expression)
+    add_range(mut value, place.start, place.end)
+  } else { add_text(mut value, if is_component { "() => {}" } else { "undefined" }) }
+  if is_component {
+    add_text(mut pieces, ", ")
+    add_pieces(mut pieces, move value)
+    add_text(mut pieces, ");")
+    add_pieces(mut pieces, c.comments_after(item))
+    add_pieces(mut c.builders[i].events, move pieces)
+  } else {
+    add_pieces(mut value, c.comments_after(item))
+    let key = "on:${c.p.items[item.to_u64()].name}"
+    c.add_attribute(builder, move pieces, .Some(move value), key)
+  }
+}

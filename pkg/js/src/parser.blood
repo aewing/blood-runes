@@ -107,6 +107,11 @@ priv struct Parser {
   /// Whether this is the expression of an `{#each}` block, which ends before an `as` that has no type after it.
   each: bool = false
   preserve_parens: bool = false
+  /// Parentheses stay in the tree.
+  keep_parens: bool = false
+  /// A type checker reads the program too. It reports names that are declared twice and constants without a
+  /// value by itself.
+  is_checked: bool = false
   /// How often a node was put around the one before it without `descend`.
   links: u32 = 0
   in_template: bool = false

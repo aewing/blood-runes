@@ -1,0 +1,15 @@
+/// A component as the TypeScript that a type checker reads, with a map back to the component.
+///
+/// This does what Svelte's own `svelte2tsx` does for TypeScript 7, down to the byte, because the
+/// type definitions that Svelte and its packages ship are made for that output.
+Package {
+    name: "runes.tsx"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js" }
+        Dep { name: "runes.draft" }
+        Dep { name: "runes.template" }
+        Dep { name: "runes.diagnostics" }
+    ]
+}

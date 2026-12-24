@@ -2,7 +2,7 @@ namespace runes.migrate
 
 /// Turns an element with a `slot` attribute, or the content of a component with `let:` directives, into
 /// a snippet. Gives the end of the snippet when the caller has to put it in.
-priv fn migrate_slot_usage(mut m: Migration, id: u32, element: runes.template.Element) -> str fails { Stop } {
+priv fn migrate_slot_usage(mut m: Migration, id: u32, element: runes.template.Element) -> str fails { Stop, runes.draft.Broken } {
   let node = m.a.component.node(id)
   let start = node.start.to_i64()
   let end = node.end.to_i64()
@@ -80,7 +80,7 @@ priv fn migrate_slot_usage(mut m: Migration, id: u32, element: runes.template.El
 }
 
 /// Puts the content for the default slot in a snippet, away from the content for other slots.
-priv fn wrap_default_content(mut m: Migration, nodes: [u32], props: str) fails { Stop } {
+priv fn wrap_default_content(mut m: Migration, nodes: [u32], props: str) fails { Stop, runes.draft.Broken } {
   let depth = m.path.len().to_i64()
   let indent = m.indent.clone()
   let inner_start: i64 = 0
@@ -143,7 +143,7 @@ priv fn is_for_slot(m: Migration, element: runes.template.Element, name: str) ->
 }
 
 /// Removes attributes with the white space in front of them, if there is some after them.
-priv fn remove_attribute(mut m: Migration, id: u32, element: runes.template.Element, from: i64, end: i64) fails { Stop } {
+priv fn remove_attribute(mut m: Migration, id: u32, element: runes.template.Element, from: i64, end: i64) fails { Stop, runes.draft.Broken } {
   let start = from
   let content = m.a.component.first(element.fragment)
   let until = if content != NONE { m.a.component.node(content).start } else { m.a.component.node(id).end }
@@ -164,7 +164,7 @@ priv fn remove_attribute(mut m: Migration, id: u32, element: runes.template.Elem
 }
 
 /// Turns a `<slot>` into a `{@render}` tag, and makes a prop for it.
-priv fn migrate_slot(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop } {
+priv fn migrate_slot(mut m: Migration, id: u32, element: runes.template.Element) fails { Stop, runes.draft.Broken } {
   let snippet_end = migrate_slot_usage(mut m, id, element)?
   if m.a.custom_element { return }
   let slot_name = "default"

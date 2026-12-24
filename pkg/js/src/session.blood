@@ -29,6 +29,13 @@ pub fn Session.with_types(source: [u8], typescript: bool, types: Types) -> Sessi
   Session { parser }
 }
 
+/// Accepts names that are declared twice and constants without a value, which a type checker reports by
+/// itself.
+pub fn Session.for_type_checker(mut s: Session) { s.parser.is_checked = true }
+
+/// Keeps the parentheses of the programs that follow as `Parenthesized` nodes.
+pub fn Session.keep_parentheses(mut s: Session) { s.parser.keep_parens = true }
+
 /// Parses the program between two positions, such as the text of a `<script>`. Exports of names it
 /// does not declare are allowed.
 pub fn Session.program(mut s: Session, start: u32, end: u32) -> u32 fails { Error } {
@@ -43,7 +50,7 @@ pub fn Session.program(mut s: Session, start: u32, end: u32) -> u32 fails { Erro
   s.parser.length = last
   let first = s.parser.nodes.len()
   start_at(mut s.parser, start)
-  s.parser.preserve_parens = false
+  s.parser.preserve_parens = s.parser.keep_parens
   s.parser.each = false
   s.parser.script = start
   s.parser.pieces[s.parser.pieces.len() - 1].is_script = true

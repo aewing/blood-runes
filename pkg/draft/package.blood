@@ -1,0 +1,9 @@
+/// A source text with changes, which can move, and which are found by their place in the source.
+Package {
+    name: "runes.draft"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.js" }
+    ]
+}

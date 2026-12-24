@@ -1,0 +1,252 @@
+namespace runes.tsx
+
+// A script of the component, and questions about its text. Positions follow TypeScript: the space and
+// comments in front of a node belong to it, from `pos` to `start`.
+
+struct Script {
+  tree: runes.js.Tree
+  tag: Verbatim
+  statements: Vec<Statement> = []
+}
+
+/// A statement without the `export` in front of it.
+@derive(Copy)
+struct Statement {
+  node: u32
+  pos: i64
+  /// With the `export`.
+  start: i64
+  end: i64
+  is_exported: bool
+}
+
+/// A comment, as TypeScript lists them.
+@derive(Copy)
+struct Remark {
+  start: i64
+  end: i64
+  is_block: bool
+  /// A line ends between it and the next one.
+  ends_line: bool
+}
+
+/// For a component without this script.
+fn Script.empty() -> Script {
+  let session = runes.js.Session.with_types(b"", true, .Keep)
+  Script { tree: (move session).finish(), tag: Verbatim { is_script: true, start: 0, end: 0, content_start: 0, content_end: 0, attributes: [] } }
+}
+
+priv fn read_script(source: [u8], tag: Verbatim) -> Script fails { runes.js.Error } {
+  let session = runes.js.Session.with_types(source, true, .Keep)
+  session.keep_parentheses()
+  session.for_type_checker()
+  let root = session.program(tag.content_start.to_u32(), tag.content_end.to_u32())?
+  let tree = (move session).finish()
+  tree.root = root
+  let statements: Vec<Statement> = []
+  let pos = tag.content_start
+  for id in tree.list(tree.node(root).a) {
+    let node = tree.node(id)
+    let is_exported = node.kind == .ExportNamed && node.a != NONE
+      || node.kind == .ExportDefault && tree.node(node.a).kind is .FunctionDeclaration | .ClassDeclaration
+    let end = node.span.end.to_i64()
+    statements.push(Statement { node: if is_exported { node.a } else { id }, pos, start: node.span.start.to_i64(), end, is_exported })
+    pos = end
+  }
+  Script { tree: move tree, tag: tag.clone(), statements }
+}
+
+fn Script.kind(s: Script, id: u32) -> runes.js.NodeKind { s.tree.node(id).kind }
+
+fn Script.start(s: Script, id: u32) -> i64 { s.tree.node(id).span.start.to_i64() }
+
+fn Script.end(s: Script, id: u32) -> i64 { s.tree.node(id).span.end.to_i64() }
+
+/// The text of a name or string.
+fn Script.name(s: Script, id: u32) -> str {
+  let node = s.tree.node(id)
+  if node.kind is .Identifier | .PrivateName | .String | .TypeParameter { str_of(s.tree.text(node.a)) } else { "" }
+}
+
+/// Where a name or pattern ends without its type.
+fn Script.name_end(s: Script, id: u32) -> i64 {
+  let node = s.tree.node(id)
+  let annotation = s.tree.fact(id).annotation
+  if node.kind == .Identifier {
+    // An escape in a name is longer than what it stands for.
+    let length = s.tree.text(node.a).len().to_i64()
+    if s.source_text(s.start(id), s.start(id) + length) == s.name(id) { return s.start(id) + length }
+  }
+  if annotation == NONE { return s.end(id) }
+  s.before_space(s.start(annotation))
+}
+
+fn Script.before_space(s: Script, from: i64) -> i64 {
+  let at = from.to_u64()
+  while at > 0 && s.tree.source[at - 1] is ' ' | '\t' | '\r' | '\n' | '?' | '!' { at -= 1 }
+  at.to_i64()
+}
+
+fn Script.source_text(s: Script, start: i64, end: i64) -> str { str_of(s.tree.source[start.to_u64()..std.num.min(end.to_u64(), s.tree.source.len())]) }
+
+fn Script.text(s: Script, id: u32) -> str { s.source_text(s.start(id), s.end(id)) }
+
+/// The type of a name or pattern, or `NONE`.
+fn Script.type_of(s: Script, id: u32) -> u32 {
+  let annotation = s.tree.fact(id).annotation
+  if annotation == NONE { NONE } else { s.tree.node(annotation).a }
+}
+
+/// Where TypeScript says that a type after a colon begins.
+fn Script.type_pos(s: Script, id: u32) -> i64 { s.start(s.tree.fact(id).annotation) + 1 }
+
+/// The type parameters of a function or type.
+fn Script.type_parameters(s: Script, id: u32) -> Vec<u32> {
+  let parameters = s.tree.fact(id).type_parameters
+  if parameters == NONE { [] } else { s.tree.list(s.tree.node(parameters).a).to_vec() }
+}
+
+fn Script.parameter_names(s: Script, id: u32) -> Vec<str> {
+  let out: Vec<str> = []
+  for parameter in s.type_parameters(id) { out.push(s.name(parameter)) }
+  out
+}
+
+/// The comments between a position and the next token, and where that token is. The first ones on the same
+/// line as what is before them only count if `all` is set.
+fn Script.read_remarks(s: Script, from: i64, all: bool, mut out: Vec<Remark>) -> i64 {
+  let source = s.tree.source.view_of()[0..s.tag.content_end.to_u64()]
+  let at = from.to_u64()
+  let is_counted = all || from == s.tag.content_start
+  loop {
+    let next = skip_space(source, at)
+    if std.bytes.find_byte(source, at, next, '\n') < next || std.bytes.find_byte(source, at, next, '\r') < next {
+      is_counted = true
+      if !out.is_empty() { out[out.len() - 1].ends_line = true }
+    }
+    if next + 1 >= source.len() || source[next] != '/' || !(source[next + 1] is '/' | '*') { return next.to_i64() }
+    let is_block = source[next + 1] == '*'
+    let end = if is_block { std.num.min(std.bytes.find(source, next + 2, source.len(), b"*/") + 2, source.len()) } else {
+      let end = std.bytes.find_byte(source, next, source.len(), '\n')
+      if end > next && source[end - 1] == '\r' { end - 1 } else { end }
+    }
+    if is_counted { out.push(Remark { start: next.to_i64(), end: end.to_i64(), is_block, ends_line: !is_block }) }
+    at = end
+  }
+}
+
+fn Script.remarks(s: Script, from: i64, all: bool) -> Vec<Remark> {
+  let out: Vec<Remark> = []
+  let _ = s.read_remarks(from, all, mut out)
+  out
+}
+
+/// The position of the next token.
+fn Script.token_after(s: Script, from: i64) -> i64 {
+  let out: Vec<Remark> = []
+  s.read_remarks(from, true, mut out)
+}
+
+/// Where TypeScript says that the names of a declaration begin.
+fn Script.declarator_pos(s: Script, declaration: u32, index: u64) -> i64 {
+  let node = s.tree.node(declaration)
+  if index > 0 { return s.token_after(s.end(s.tree.list(node.a)[index - 1])) + 1 }
+  let at = s.start(declaration)
+  for word in ["declare", "await", node.op.text()] {
+    let start = s.token_after(at)
+    if s.source_text(start, start + word.len().to_i64()) == word { at = start + word.len().to_i64() }
+  }
+  at
+}
+
+/// The last block comment in front of a node, as documentation.
+fn Script.documentation(s: Script, pos: i64) -> Option<Remark> {
+  let found: Option<Remark> = .None
+  for remark in s.remarks(pos, true) { if remark.is_block { found = .Some(remark) } }
+  found
+}
+
+/// Whether the last of some comments says what type something has.
+fn Script.says_type(s: Script, remarks: Vec<Remark>) -> bool {
+  let i = remarks.len()
+  while i > 0 {
+    i -= 1
+    let text = s.source_text(remarks[i].start, remarks[i].end)
+    if remarks[i].is_block && text.starts_with("/**") && text.len() > 4 { return has_type_tag(text) }
+  }
+  false
+}
+
+/// Whether there is a `@type` in a comment.
+priv fn has_type_tag(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  let at = std.bytes.find(bytes, 0, bytes.len(), b"@type")
+  while at < bytes.len() {
+    if at + 5 >= bytes.len() || !is_name_byte(bytes[at + 5]) { return true }
+    at = std.bytes.find(bytes, at + 5, bytes.len(), b"@type")
+  }
+  false
+}
+
+/// The start of the next line, or of the next text on this one.
+fn Script.next_line(s: Script, from: i64) -> i64 {
+  let source = s.tree.source.view_of()
+  let at = from.to_u64()
+  while at < source.len() && !(source[at] is '\n' | '\r') && runes.js.white_space_at(source, at) > 0 { at += runes.js.white_space_at(source, at) }
+  if at < source.len() && source[at] == '\r' { at += 1 }
+  if at < source.len() && source[at] == '\n' { at += 1 }
+  at.to_i64()
+}
+
+/// The names or patterns that the parts of a pattern go to.
+fn Script.elements(s: Script, pattern: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in s.tree.list(s.tree.node(pattern).a) {
+    if id == NONE { continue }
+    let node = s.tree.node(id)
+    let value = if node.kind == .Property { node.b } else if node.kind == .Rest { node.a } else { id }
+    if s.kind(value) == .AssignPattern { value = s.tree.node(value).a }
+    out.push(value)
+  }
+  out
+}
+
+/// The names that an assignment or declaration sets. Of `a.b`, that is `a`.
+fn Script.assigned_names(s: Script, pattern: u32, mut out: Vec<str>) {
+  let node = s.tree.node(pattern)
+  match node.kind {
+    .Identifier => out.push(s.name(pattern))
+    .Member | .Index => {
+      let object = pattern
+      while s.kind(object) is .Member | .Index { object = s.tree.node(object).a }
+      if s.kind(object) == .Identifier { out.push(s.name(object)) }
+    }
+    .ObjectPattern | .ArrayPattern => for id in s.elements(pattern) { s.assigned_names(id, mut out) }
+    .AssignPattern | .Rest => s.assigned_names(node.a, mut out)
+    _ => {}
+  }
+}
+
+/// `a = b` in `$: a = b`, or `NONE`.
+fn Script.reactive_assignment(s: Script, labeled: u32) -> u32 {
+  let body = s.tree.node(s.tree.node(labeled).b)
+  if body.kind != .ExpressionStatement { return NONE }
+  let id = body.a
+  if s.kind(id) == .Parenthesized { id = s.tree.node(id).a }
+  let node = s.tree.node(id)
+  if node.kind == .Assign && (node.op is .None | .Init) && s.kind(node.a) is .Identifier | .ObjectPattern | .ArrayPattern { id } else { NONE }
+}
+
+/// The names that `$: a = b` sets, without those of stores.
+fn Script.reactive_names(s: Script, labeled: u32) -> Vec<str> {
+  let assignment = s.reactive_assignment(labeled)
+  let all: Vec<str> = []
+  if assignment != NONE { s.assigned_names(s.tree.node(assignment).a, mut all) }
+  let out: Vec<str> = []
+  for name in all { if !name.starts_with("$$") { out.push(name.clone()) } }
+  out
+}
+
+priv fn add_once(mut list: Vec<str>, text: str) { if !list.contains(text) { list.push(text.clone()) } }
+
+priv fn joined(list: Vec<str>, between: str) -> str { std.text.join(list, between) }

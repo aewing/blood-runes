@@ -1,0 +1,391 @@
+namespace runes.tsx
+
+// The template in the shape of Svelte 4's tree, which is what decides the order of the output.
+// `runes.template` can write that tree as JSON. This is the same tree with what the conversion needs.
+
+priv const NONE: u32 = 0
+priv const ROOT: u32 = 1
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+enum Kind {
+  None
+  Fragment
+  Element
+  Component
+  Slot
+  SlotTemplate
+  Boundary
+  Head
+  Options
+  Window
+  Document
+  Body
+  Title
+  Text
+  Comment
+  Mustache
+  Shorthand
+  RawMustache
+  Render
+  Debug
+  Const
+  Declaration
+  Attach
+  If
+  Else
+  Each
+  Await
+  Pending
+  Then
+  Catch
+  Key
+  Snippet
+  Attribute
+  Spread
+  Binding
+  Class
+  StyleDirective
+  Let
+  Event
+  Transition
+  Animation
+  Action
+  Script
+  Style
+}
+
+struct Item {
+  kind: Kind
+  start: i64
+  end: i64
+  parent: u32 = NONE
+  /// Of an element, attribute or directive. For an `{#each}`, the name of its index.
+  name: str = ""
+  /// The text with its character references decoded, or what a comment says.
+  data: str = ""
+  /// Ids in the JavaScript tree, or `NONE`. For `{@const}` and `{const}` it is the declaration.
+  expression: u32 = NONE
+  /// The variable of an `{#each}` or of a `{:then}`.
+  context: u32 = NONE
+  /// The key of an `{#each}`, or the variable of a `{:catch}`.
+  key: u32 = NONE
+  /// Of a snippet, or what a `{@debug}` shows.
+  names: Vec<u32> = []
+  type_parameters: str = ""
+  /// What `<svelte:element this="div">` renders, if it is only text.
+  tag: Option<str> = .None
+  children: Vec<u32> = []
+  attributes: Vec<u32> = []
+  /// The parts of the value of an attribute.
+  values: Vec<u32> = []
+  /// An attribute without a value.
+  is_true: bool = false
+  /// `{:else if}`, or a part of an `{#await}` that is not there.
+  flag: bool = false
+  /// The `{:else}`, or the parts of an `{#await}`.
+  otherwise: u32 = NONE
+  pending: u32 = NONE
+  fulfilled: u32 = NONE
+  rejected: u32 = NONE
+  /// Comments in the start tag right before and after an attribute, as places in the list of all.
+  before: Vec<u32> = []
+  after: Vec<u32> = []
+}
+
+struct Page {
+  c: runes.template.Component
+  items: Vec<Item>
+  scripts: Vec<Verbatim>
+}
+
+priv fn str_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn place(at: u32) -> i64 { if at == runes.js.NOWHERE { -1 } else { at.to_i64() } }
+
+fn Page.start_of(p: Page, js: u32) -> i64 { p.c.js.node(js).span.start.to_i64() }
+
+fn Page.end_of(p: Page, js: u32) -> i64 { p.c.js.node(js).span.end.to_i64() }
+
+/// The type of a name or pattern, or `NONE`.
+fn Page.annotation(p: Page, js: u32) -> u32 { p.c.js.fact(js).annotation }
+
+/// Where a name or pattern ends with its type.
+fn Page.end_with_type(p: Page, js: u32) -> i64 {
+  let annotation = p.annotation(js)
+  p.end_of(if annotation == NONE { js } else { annotation })
+}
+
+fn Page.js_name(p: Page, js: u32) -> str {
+  let node = p.c.js.node(js)
+  if node.kind is .Identifier | .PrivateName { str_of(p.c.js.text(node.a)) } else { "" }
+}
+
+fn Page.push(mut p: Page, move item: Item) -> u32 {
+  p.items.push(move item)
+  p.items.len().to_u32() - 1
+}
+
+/// The last place up to and with `from` with this byte, or -1.
+priv fn last_byte(source: [u8], byte: u8, from: i64) -> i64 {
+  let end = std.num.min(std.num.max(from, -1) + 1, source.len().to_i64()).to_u64()
+  if std.bytes.rfind_byte(source[0..end], byte) is .Some(at) { at.to_i64() } else { -1 }
+}
+
+/// The first place from `from` on with this byte, or -1.
+priv fn first_byte(source: [u8], byte: u8, from: i64) -> i64 {
+  let start = std.num.min(std.num.max(from, 0).to_u64(), source.len())
+  if std.bytes.find_byte_opt(source[start..], byte) is .Some(at) { (start + at).to_i64() } else { -1 }
+}
+
+/// Parses a component without what is in its scripts and styles.
+priv fn read_page(source: [u8], loose: bool, verbatim: Vec<Verbatim>) -> Page fails { runes.diagnostics.Diagnostic } {
+  let options = runes.template.ParseOptions { keep_types: true, loose }
+  let c = runes.template.parse(blank_verbatim(source, verbatim), options)?
+  let p = Page { c: move c, items: [Item { kind: .None, start: 0, end: 0 }, Item { kind: .Fragment, start: 0, end: 0 }], scripts: [] }
+  let ids: Vec<u32> = []
+  let special = p.c.options.node
+  for id in p.c.siblings(p.c.first(p.c.fragment)) {
+    if special != NONE && place(p.c.node(special).end) <= place(p.c.node(id).start) {
+      ids.push(special)
+      special = NONE
+    }
+    ids.push(id)
+  }
+  if special != NONE { ids.push(special) }
+  let children = add_all(mut p, ids, ROOT)
+  for element in verbatim {
+    let kind: Kind = if element.is_script { .Script } else { .Style }
+    children.push(p.push(Item { kind, start: element.start, end: element.end, parent: ROOT }))
+  }
+  p.items[ROOT.to_u64()].children = move children
+  p
+}
+
+priv fn add_all(mut p: Page, ids: [u32], parent: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in ids {
+    let item = add_item(mut p, id, parent)
+    if item != NONE { out.push(item) }
+  }
+  out
+}
+
+priv fn add_fragment(mut p: Page, fragment: u32, parent: u32) -> Vec<u32> {
+  if fragment == NONE { return [] }
+  add_all(mut p, p.c.siblings(p.c.first(fragment)), parent)
+}
+
+priv fn is_plain_space(byte: u8) -> bool { byte is ' ' | '\t' | '\r' | '\n' }
+
+/// The children of a block, which are without the white space at both ends.
+priv fn add_inside(mut p: Page, fragment: u32, parent: u32) -> Vec<u32> {
+  let ids = p.c.siblings(p.c.first(fragment))
+  let out: Vec<u32> = []
+  for i in 0..ids.len() {
+    let is_end = i == 0 || i + 1 == ids.len()
+    let id = add_item(mut p, ids[i], parent)
+    if is_end && p.items[id.to_u64()].kind == .Text {
+      let text = p.items[id.to_u64()].data.clone()
+      let from: u64 = 0
+      let to = text.len()
+      if i == 0 { while from < to && is_plain_space(text.byte(from)) { from += 1 } }
+      if i + 1 == ids.len() { while to > from && is_plain_space(text.byte(to - 1)) { to -= 1 } }
+      if from == to { continue }
+      p.items[id.to_u64()].data = text[from..to].clone()
+    }
+    out.push(id)
+  }
+  out
+}
+
+priv fn kind_of_element(kind: runes.template.ElementKind) -> (Kind, str) {
+  match kind {
+    .Regular => (Kind.Element, "")
+    .Component => (Kind.Component, "")
+    .Slot => (Kind.Slot, "")
+    .SvelteComponent => (Kind.Component, "svelte:component")
+    .SvelteElement => (Kind.Element, "svelte:element")
+    .SvelteSelf => (Kind.Component, "svelte:self")
+    .SvelteFragment => (Kind.SlotTemplate, "svelte:fragment")
+    .SvelteBoundary => (Kind.Boundary, "svelte:boundary")
+    .SvelteHead => (Kind.Head, "svelte:head")
+    .SvelteOptions => (Kind.Options, "svelte:options")
+    .SvelteWindow => (Kind.Window, "svelte:window")
+    .SvelteDocument => (Kind.Document, "svelte:document")
+    .SvelteBody => (Kind.Body, "svelte:body")
+    .Title => (Kind.Title, "title")
+  }
+}
+
+priv fn add_element(mut p: Page, node: runes.template.Node, element: runes.template.Element, parent: u32) -> u32 {
+  let (kind, fixed) = kind_of_element(element.kind)
+  let name = if fixed.is_empty() { str_of(p.c.slice(element.name)) } else { fixed }
+  let item = Item { kind, start: place(node.start), end: place(node.end), parent, name }
+  match element.this {
+    .None => {}
+    .Expression(expression) => {
+      let js = p.c.js.node(expression)
+      if element.kind == .SvelteElement && js.kind == .String && p.c.js.source[js.span.start.to_u64() - 1] != '{' {
+        item.tag = .Some(str_of(p.c.js.text(js.a)))
+      } else { item.expression = expression }
+    }
+    .Text(text) => { item.tag = .Some(str_of(p.c.data(text))) }
+  }
+  let id = p.push(move item)
+  let attributes = add_all(mut p, p.c.siblings(element.attributes), id)
+  p.items[id.to_u64()].attributes = move attributes
+  let children = if kind == .Boundary { add_inside(mut p, element.fragment, id) } else if kind == .Options { [] } else { add_fragment(mut p, element.fragment, id) }
+  p.items[id.to_u64()].children = move children
+  id
+}
+
+/// The place of the first node in a fragment, or -1.
+priv fn first_start(p: Page, fragment: u32) -> i64 {
+  let first = p.c.first(fragment)
+  if first == NONE { -1 } else { place(p.c.node(first).start) }
+}
+
+priv fn add_else(mut p: Page, node: runes.template.Node, start: i64, fragment: u32, parent: u32) -> u32 {
+  let end = last_byte(p.c.js.source, '{', place(node.end) - 1)
+  let id = p.push(Item { kind: .Else, start: if start == -1 { end } else { start }, end, parent })
+  let children = add_inside(mut p, fragment, id)
+  p.items[id.to_u64()].children = move children
+  id
+}
+
+priv fn add_if(mut p: Page, node: runes.template.Node, block: runes.template.IfBlock, parent: u32) -> u32 {
+  let start = place(node.start)
+  if block.elseif {
+    start = first_start(p, block.consequent)
+    if start == -1 { start = last_byte(p.c.js.source, '{', place(node.end) - 1) }
+  }
+  let id = p.push(Item { kind: .If, start, end: place(node.end), parent, expression: block.condition, flag: block.elseif })
+  let children = add_inside(mut p, block.consequent, id)
+  p.items[id.to_u64()].children = move children
+  if block.alternate != NONE {
+    let first = p.c.first(block.alternate)
+    let from = block.alternate
+    if first != NONE && p.c.node(first).next == NONE && p.c.node(first).data is .IfBlock(inner) && inner.elseif { from = inner.consequent }
+    let otherwise = add_else(mut p, node, first_start(p, from), block.alternate, id)
+    p.items[id.to_u64()].otherwise = otherwise
+  }
+  id
+}
+
+priv fn add_each(mut p: Page, node: runes.template.Node, block: runes.template.EachBlock, parent: u32) -> u32 {
+  let name = if block.index is .Some(index) { str_of(p.c.slice(index)) } else { "" }
+  let id = p.push(Item { kind: .Each, start: place(node.start), end: place(node.end), parent, name, expression: block.expression, context: block.pattern, key: block.key })
+  let children = add_inside(mut p, block.body, id)
+  p.items[id.to_u64()].children = move children
+  if block.fallback != NONE {
+    let otherwise = add_else(mut p, node, first_start(p, block.fallback), block.fallback, id)
+    p.items[id.to_u64()].otherwise = otherwise
+  }
+  id
+}
+
+priv fn add_await(mut p: Page, node: runes.template.Node, block: runes.template.AwaitBlock, parent: u32) -> u32 {
+  let after = p.end_of(block.expression)
+  let id = p.push(Item { kind: .Await, start: place(node.start), end: place(node.end), parent, expression: block.expression, context: block.value, key: block.error })
+  // Each part starts where the one before it ends.
+  let last: i64 = -1
+  let parts: Vec<u32> = []
+  for (kind, fragment) in [(Kind.Pending, block.pending), (Kind.Then, block.fulfilled), (Kind.Catch, block.rejected)] {
+    if fragment == NONE {
+      parts.push(p.push(Item { kind, start: -1, end: -1, parent: id, flag: true }))
+      continue
+    }
+    let start = last
+    if start == -1 { start = first_start(p, fragment) }
+    if start == -1 { start = first_byte(p.c.js.source, '}', after) + 1 }
+    let part = p.push(Item { kind, start, end: start, parent: id })
+    let children = add_fragment(mut p, fragment, part)
+    if !children.is_empty() { p.items[part.to_u64()].end = p.items[children[children.len() - 1].to_u64()].end } else if kind != .Pending {
+      p.items[part.to_u64()].end = last_byte(p.c.js.source, '}', if last == -1 { after } else { last }) + 1
+    }
+    last = p.items[part.to_u64()].end
+    p.items[part.to_u64()].children = move children
+    parts.push(part)
+  }
+  p.items[id.to_u64()].pending = parts[0]
+  p.items[id.to_u64()].fulfilled = parts[1]
+  p.items[id.to_u64()].rejected = parts[2]
+  id
+}
+
+priv fn add_value(mut p: Page, id: u32, value: runes.template.Value) {
+  let ids: Vec<u32> = match value {
+    .True => {
+      p.items[id.to_u64()].is_true = true
+      []
+    }
+    .Expression(expression) => [expression]
+    .Parts(first) => p.c.siblings(first)
+  }
+  let values = add_all(mut p, ids, id)
+  p.items[id.to_u64()].values = move values
+}
+
+/// Adds a node with everything inside of it.
+priv fn add_item(mut p: Page, id: u32, parent: u32) -> u32 {
+  let node = p.c.node(id)
+  let start = place(node.start)
+  let end = place(node.end)
+  match node.data {
+    .None | .Fragment(_) | .Script(_) | .Style(_) => NONE
+    .Text(_) => p.push(Item { kind: .Text, start, end, parent, data: str_of(p.c.data(id)) })
+    .Comment(text) => p.push(Item { kind: .Comment, start, end, parent, data: str_of(p.c.slice(text)) })
+    .ExpressionTag { expression } => {
+      let outer = p.c.node(node.parent)
+      let is_shorthand = outer.data is .Attribute(_) && outer.start != runes.js.NOWHERE && p.c.js.source[outer.start.to_u64()] == '{'
+      p.push(Item { kind: if is_shorthand { .Shorthand } else { .Mustache }, start, end, parent, expression })
+    }
+    .HtmlTag { expression } => p.push(Item { kind: .RawMustache, start, end, parent, expression })
+    .RenderTag { expression } => p.push(Item { kind: .Render, start, end, parent, expression })
+    .AttachTag { expression } => p.push(Item { kind: .Attach, start, end, parent, expression })
+    .SpreadAttribute { expression } => p.push(Item { kind: .Spread, start, end, parent, expression })
+    .ConstTag { declaration } => p.push(Item { kind: .Const, start, end, parent, expression: declaration })
+    .DeclarationTag { declaration } => p.push(Item { kind: .Declaration, start, end, parent, expression: declaration })
+    .DebugTag { names } => p.push(Item { kind: .Debug, start, end, parent, names: p.c.list(names).to_vec() })
+    .IfBlock(block) => add_if(mut p, node, block, parent)
+    .EachBlock(block) => add_each(mut p, node, block, parent)
+    .AwaitBlock(block) => add_await(mut p, node, block, parent)
+    .KeyBlock { expression, fragment } => {
+      let item = p.push(Item { kind: .Key, start, end, parent, expression })
+      let children = add_inside(mut p, fragment, item)
+      p.items[item.to_u64()].children = move children
+      item
+    }
+    .SnippetBlock(block) => {
+      let type_parameters = if block.type_parameters is .Some(span) { str_of(p.c.slice(span)) } else { "" }
+      let item = p.push(Item { kind: .Snippet, start, end, parent, expression: block.name, names: p.c.js.list(block.parameters).to_vec(), type_parameters })
+      let children = add_inside(mut p, block.body, item)
+      p.items[item.to_u64()].children = move children
+      item
+    }
+    .Element(element) => add_element(mut p, node, element, parent)
+    .Attribute(attribute) => {
+      let item = p.push(Item { kind: .Attribute, start, end, parent, name: str_of(p.c.slice(attribute.name)) })
+      add_value(mut p, item, attribute.value)
+      item
+    }
+    .StyleDirective(directive) => {
+      let item = p.push(Item { kind: .StyleDirective, start, end, parent, name: str_of(p.c.slice(directive.name)) })
+      add_value(mut p, item, directive.value)
+      item
+    }
+    .Directive(directive) => {
+      let kind: Kind = match directive.kind {
+        .Animate => .Animation
+        .Bind => .Binding
+        .Class => .Class
+        .Let => .Let
+        .On => .Event
+        .In | .Out | .Transition => .Transition
+        .Use => .Action
+      }
+      p.push(Item { kind, start, end, parent, name: str_of(p.c.slice(directive.name)), expression: directive.expression })
+    }
+  }
+}

@@ -29,7 +29,7 @@ priv fn finish_piece(mut p: Parser, root: u32, start: u32, first: u64) fails { B
   if p.links > MANY_LINKS { check_height(mut p, root)? }
   p.links = 0
   attach_comments(mut p, root, start)
-  if p.preserve_parens { remove_parentheses(mut p, first) }
+  if p.preserve_parens && !p.keep_parens { remove_parentheses(mut p, first) }
 }
 
 /// Deals with the types in the nodes from `first` on.

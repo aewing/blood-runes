@@ -2,13 +2,13 @@ namespace runes.migrate
 
 // The walk through the instance script.
 
-priv fn visit_script_children(mut m: Migration, id: u32) fails { Stop } {
+priv fn visit_script_children(mut m: Migration, id: u32) fails { Stop, runes.draft.Broken } {
   m.path.push(.Js(id))
   for child in js_children(m, id) { visit_script(mut m, child)? }
   m.path.truncate(m.path.len() - 1)
 }
 
-priv fn visit_script(mut m: Migration, id: u32) fails { Stop } {
+priv fn visit_script(mut m: Migration, id: u32) fails { Stop, runes.draft.Broken } {
   let node = m.a.js(id)
   // The comments of the program are HTML comments, which the template has.
   if node.kind != .Program {
@@ -38,7 +38,7 @@ priv fn visit_script(mut m: Migration, id: u32) fails { Stop } {
 }
 
 /// Takes out `beforeUpdate` and `afterUpdate` if nothing uses them.
-priv fn migrate_import(mut m: Migration, node: runes.js.Node) fails { Stop } {
+priv fn migrate_import(mut m: Migration, node: runes.js.Node) fails { Stop, runes.draft.Broken } {
   let end = node.span.end.to_i64()
   m.props_insertion_point = end
   if !m.a.text(m.a.js(node.b).a).eq("svelte") { return }
@@ -66,7 +66,7 @@ priv fn migrate_import(mut m: Migration, node: runes.js.Node) fails { Stop } {
 }
 
 /// Takes the props out of `export { a, b }`.
-priv fn migrate_export(mut m: Migration, node: runes.js.Node) fails { Stop } {
+priv fn migrate_export(mut m: Migration, node: runes.js.Node) fails { Stop, runes.draft.Broken } {
   let specifiers = if node.b == NONE { [] } else { m.a.component.js.list(node.b).to_vec() }
   let removed = 0u64
   for id in specifiers {
@@ -92,7 +92,7 @@ priv fn instance_bindings(m: Migration, declarator: u32) -> Vec<u32> {
   []
 }
 
-priv fn migrate_declaration(mut m: Migration, id: u32, node: runes.js.Node) fails { Stop } {
+priv fn migrate_declaration(mut m: Migration, id: u32, node: runes.js.Node) fails { Stop, runes.draft.Broken } {
   let declarators = m.a.component.js.list(node.a).to_vec()
   let props = 0u64
   for i in 0..declarators.len() {
@@ -127,7 +127,7 @@ priv fn migrate_declaration(mut m: Migration, id: u32, node: runes.js.Node) fail
 }
 
 /// Moves an `export let` to the props.
-priv fn migrate_prop(mut m: Migration, id: u32, declarators: [u32], index: u64) fails { Stop } {
+priv fn migrate_prop(mut m: Migration, id: u32, declarators: [u32], index: u64) fails { Stop, runes.draft.Broken } {
   let declarator = m.a.js(declarators[index])
   if m.a.js(declarator.a).kind != .Identifier {
     fail .Refused("Encountered an export declaration pattern that is not supported for automigration.")
@@ -223,7 +223,7 @@ priv fn outermost(m: Migration, id: u32, kind: runes.js.NodeKind) -> u32 {
 }
 
 /// Turns a `let` into `$state` or `$derived`.
-priv fn migrate_state(mut m: Migration, id: u32, declarator: u32, bindings: [u32]) fails { Stop } {
+priv fn migrate_state(mut m: Migration, id: u32, declarator: u32, bindings: [u32]) fails { Stop, runes.draft.Broken } {
   let node = m.a.js(id)
   let start = node.span.start.to_i64()
   let declared = m.a.js(declarator)
@@ -313,7 +313,7 @@ priv fn has_identifiers(m: Migration, id: u32, parent: u32) -> bool {
 }
 
 /// Turns a `$:` statement into a `$derived`, a `$state` or a call of `run`.
-priv fn migrate_label(mut m: Migration, id: u32, node: runes.js.Node) fails { Stop } {
+priv fn migrate_label(mut m: Migration, id: u32, node: runes.js.Node) fails { Stop, runes.draft.Broken } {
   if !m.a.legacy.active || m.path.len() > 1 || !m.a.text(m.a.js(node.a).a).eq("$$") || m.done_statements.contains(id) { return }
   visit_script_children(mut m, id)?
   let start = node.span.start.to_i64()
@@ -338,7 +338,7 @@ priv fn migrate_label(mut m: Migration, id: u32, node: runes.js.Node) fails { St
 }
 
 /// Turns `$: a = b` into a declaration, if it declares `a`. Gives whether nothing is left to do.
-priv fn migrate_reactive(mut m: Migration, statement: runes.js.Span, body: runes.js.Span, assignment: runes.js.Node) -> bool fails { Stop } {
+priv fn migrate_reactive(mut m: Migration, statement: runes.js.Span, body: runes.js.Span, assignment: runes.js.Node) -> bool fails { Stop, runes.draft.Broken } {
   let start = statement.start.to_i64()
   let left = m.a.js(assignment.a)
   let right = m.a.js(assignment.b)

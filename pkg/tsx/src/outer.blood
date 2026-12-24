@@ -1,0 +1,194 @@
+namespace runes.tsx
+
+// Types that say from the outside what a component takes and offers, without a look into its function.
+// TypeScript's `isolatedDeclarations` asks for these. Where one can't be told, there is none, and
+// TypeScript finds it out itself.
+
+/// The type of an export, put together from what is written in the script.
+struct Guess {
+  text: str
+  /// Types that it names, each group with the type parameters around it.
+  scopes: Vec<(Vec<u32>, Vec<str>)> = []
+}
+
+struct Callable {
+  type_parameters: str
+  parameters: Vec<str>
+  result: str
+  nodes: Vec<u32>
+  names: Vec<str>
+}
+
+/// The type of a value that is written out, such as `number`, or the value itself for a constant.
+fn Script.literal_type(s: Script, id: u32, is_wide: bool) -> Option<str> {
+  let node = s.tree.node(id)
+  match node.kind {
+    .String => .Some(if is_wide { "string" } else { json_quoted(s.name(id)) })
+    .Template => if s.tree.list(node.b).is_empty() {
+      let text = s.text(id)
+      .Some(if is_wide { "string" } else { json_quoted(text[1..text.len() - 1]) })
+    } else { .None }
+    .Number => .Some(if is_wide { "number" } else { s.text(id) })
+    .BigInt => .Some(if is_wide { "bigint" } else { s.text(id) })
+    .Boolean => .Some(if is_wide { "boolean" } else { s.text(id) })
+    .Unary => {
+      let kind = s.kind(node.a)
+      if !(node.op is .Minus | .Plus) || !(kind is .Number | .BigInt) { return .None }
+      if is_wide { return s.literal_type(node.a, true) }
+      .Some("${if node.op == .Minus { "-" } else { "" }}${s.text(node.a)}")
+    }
+    _ => .None
+  }
+}
+
+fn Script.names_value_of(s: Script, id: u32, names: Vec<str>) -> bool {
+  let node = s.tree.node(id)
+  if node.kind == .TypeQuery && names.contains(s.entity_root(node.a)) { return true }
+  let children: Vec<u32> = []
+  s.tree.children(id, mut children)
+  for child in children { if s.names_value_of(child, names) { return true } }
+  false
+}
+
+fn Script.callable(s: Script, id: u32) -> Option<Callable> {
+  let fact = s.tree.fact(id)
+  if fact.annotation == NONE { return .None }
+  let node = s.tree.node(id)
+  let result = s.tree.node(fact.annotation).a
+  let out = Callable { type_parameters: "", parameters: [], result: s.text(result), nodes: [result], names: s.parameter_names(id) }
+  let parts: Vec<str> = []
+  for parameter in s.type_parameters(id) {
+    for part in [s.tree.node(parameter).b, s.tree.node(parameter).c] { if part != NONE { out.nodes.push(part) } }
+    parts.push(s.text(parameter))
+  }
+  if !parts.is_empty() { out.type_parameters = "<${joined(parts, ", ")}>" }
+  // Names that are not in the type any more.
+  let dropped: Vec<str> = []
+  if node.kind == .FunctionExpression && node.a != NONE { dropped.push(s.name(node.a)) }
+  let list = s.tree.list(node.b).to_vec()
+  for i in 0..list.len() {
+    let parameter = s.tree.node(list[i])
+    let is_rest = parameter.kind == .Rest
+    let value = if parameter.kind == .AssignPattern { parameter.b } else { NONE }
+    let target = if parameter.kind is .AssignPattern | .Rest { parameter.a } else { list[i] }
+    let type_node = s.type_of(target)
+    if type_node == NONE { type_node = s.type_of(list[i]) }
+    let type_text = ""
+    if type_node != NONE {
+      out.nodes.push(type_node)
+      type_text = s.text(type_node)
+    } else if value != NONE && s.literal_type(value, true) is .Some(text) { type_text = text }
+    if type_text == "" { return .None }
+    let name = "arg$i"
+    if s.kind(target) == .Identifier { name = s.name(target) } else { s.assigned_names(target, mut dropped) }
+    let is_followed = false
+    for j in i + 1..list.len() {
+      let later = s.tree.node(list[j]).kind
+      if !(later is .AssignPattern | .Rest) && !s.tree.fact(list[j]).marks.has(.Optional) { is_followed = true }
+    }
+    let is_marked = s.tree.fact(target).marks.has(.Optional)
+    let is_optional = is_marked || value != NONE && !is_followed
+    if value != NONE && is_followed && !is_marked { type_text = "($type_text) | undefined" }
+    out.parameters.push("${if is_rest { "..." } else { "" }}$name${if is_optional { "?" } else { "" }}: $type_text")
+  }
+  if !dropped.is_empty() { for type_node in out.nodes { if s.names_value_of(type_node, dropped) { return .None } } }
+  .Some(out)
+}
+
+fn Instance.guess(s: Instance, entry: Export) -> Option<Guess> {
+  for (name, all) in s.functions {
+    if name != entry.name { continue }
+    let overloads: Vec<u32> = []
+    for id in all { if s.script.kind(id) == .DeclareFunction || s.script.tree.node(id).c == NONE { overloads.push(id) } }
+    let list = if overloads.is_empty() { all.clone() } else { overloads }
+    let texts: Vec<str> = []
+    let out = Guess { text: "" }
+    for id in list {
+      let .Some(callable) = s.script.callable(id) else { return .None }
+      let parameters = joined(callable.parameters, ", ")
+      out.scopes.push((callable.nodes.clone(), callable.names.clone()))
+      if list.len() == 1 {
+        out.text = "${callable.type_parameters}($parameters) => ${callable.result}"
+        return .Some(out)
+      }
+      texts.push("${callable.type_parameters}($parameters): ${callable.result}")
+    }
+    out.text = "{ ${joined(texts, "; ")} }"
+    return .Some(out)
+  }
+  let found: Option<Variable> = .None
+  for variable in s.variables { if variable.name == entry.name { found = .Some(variable.clone()) } }
+  let .Some(variable) = found else { return .None }
+  if variable.is_snapshot { return .Some(Guess { text: "import('./$$types.js').Snapshot" }) }
+  let value = s.script.tree.node(variable.declarator).b
+  if value == NONE { return .None }
+  if variable.is_const && s.script.kind(value) is .Arrow | .FunctionExpression {
+    let .Some(callable) = s.script.callable(value) else { return .None }
+    return .Some(Guess { text: "${callable.type_parameters}(${joined(callable.parameters, ", ")}) => ${callable.result}", scopes: [(callable.nodes.clone(), callable.names.clone())] })
+  }
+  if !variable.is_const && !entry.is_let { return .None }
+  let .Some(text) = s.script.literal_type(value, !variable.is_const) else { return .None }
+  .Some(Guess { text })
+}
+
+/// Notes the types that the type of the component names.
+fn Instance.add_public_types(mut s: Instance) {
+  let generics = s.generics.names.clone()
+  if s.untyped is .Some(untyped) { for id in untyped.types.clone() { s.hoisting.add_public(s.script, id, generics) } }
+  if s.is_ts {
+    for entry in s.exports.clone() {
+      if entry.type_node != NONE {
+        s.hoisting.add_public(s.script, entry.type_node, generics)
+        continue
+      }
+      if s.guess(entry) is .Some(guess) {
+        for (nodes, names) in guess.scopes {
+          let known = generics.clone()
+          for name in names { known.push(name.clone()) }
+          for id in nodes { s.hoisting.add_public(s.script, id, known) }
+        }
+      }
+    }
+  }
+  if s.events.has_type { return }
+  for dispatcher in s.events.dispatchers.clone() { if dispatcher.type_node != NONE { s.hoisting.add_public(s.script, dispatcher.type_node, generics) } }
+}
+
+fn Instance.outer_object(s: Instance, names: Vec<Export>, is_required: bool) -> Option<str> {
+  let parts: Vec<str> = []
+  for entry in names {
+    let type_text = entry.type_text.clone()
+    if type_text != "" {
+      if !s.hoisting.can_name(s.script, entry.type_node, s.generics.names) { return .None }
+    } else {
+      let .Some(guess) = s.guess(entry) else { return .None }
+      for (nodes, names) in guess.scopes {
+        let known = s.generics.names.clone()
+        for name in names { known.push(name.clone()) }
+        for id in nodes { if !s.hoisting.can_name(s.script, id, known) { return .None } }
+      }
+      type_text = guess.text.clone()
+    }
+    parts.push("${s.document(entry)}${entry.public_name()}${if entry.is_required || is_required { "" } else { "?" }}: $type_text")
+  }
+  .Some("{ ${joined(parts, ", ")} }")
+}
+
+fn Instance.outer_props(s: Instance, is_open: bool) -> Option<str> {
+  if s.uses_runes() {
+    if s.props_type == COMPONENT_PROPS { return if s.hoisting.hoisted.contains(COMPONENT_PROPS) { .Some("$$$$ComponentProps${s.props_arguments}") } else { .None } }
+    if s.props_type != "" { return if s.hoisting.can_name(s.script, s.props_node, s.generics.names) { .Some(s.props_type.clone()) } else { .None } }
+    return if s.props_comment != "" { .None } else { .Some("Record<string, never>") }
+  }
+  if s.props_name is .Some(_) { return .None }
+  if s.exports.is_empty() { return .Some(if is_open { "Record<string, any>" } else { "Record<string, never>" }) }
+  if !s.is_ts { return .None }
+  let .Some(text) = s.outer_object(s.exports, false) else { return .None }
+  .Some(if is_open { "$text & Record<string, any>" } else { text })
+}
+
+fn Instance.outer_exports(s: Instance) -> Option<str> {
+  let all = if s.needs_accessors() { s.exports.clone() } else { s.outside() }
+  if all.is_empty() { return .Some("{}") }
+  if s.is_ts { s.outer_object(all, true) } else { .None }
+}

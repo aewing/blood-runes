@@ -1,5 +1,15 @@
 namespace runes.migrate
 
+priv const NONE: u32 = 0
+
+/// Why a component can't be migrated. The text ends up in a comment at its start.
+pub enum Stop {
+  /// The migration has no answer for something in the component.
+  Refused(str)
+  /// What an error of JavaScript says, where Svelte does not see it coming.
+  Broken { kind: str, message: str }
+}
+
 /// What becomes of a component.
 pub struct Migrated {
   pub code: str
@@ -26,7 +36,7 @@ priv const NAMES: [str; 14] = [
 /// A component on its way to runes.
 pub struct Migration {
   a: runes.analyze.Analysis
-  draft: Draft
+  draft: runes.draft.Draft
   filename: Option<str>
   indent: str
   uses_ts: bool
@@ -79,12 +89,16 @@ pub fn migrate(source: [u8], filename: Option<str>, use_ts: bool) -> Migrated {
       message = text.clone()
       failure = .Some(.Crashed { kind, message: text })
     }
+    runes.draft.Broken { message: text } => {
+      message = text.clone()
+      failure = .Some(.Crashed { kind: "Error", message: text })
+    }
   }
   let code = "<!-- @migration-task Error while migrating Svelte code: $message -->\n${std.text.from_utf8_lossy(source)}"
   Migrated { code, has_task: true, failure }
 }
 
-priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool, mut is_relative: bool) -> Migrated fails { runes.diagnostics.Diagnostic, Stop } {
+priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool, mut is_relative: bool) -> Migrated fails { runes.diagnostics.Diagnostic, Stop, runes.draft.Broken } {
   let component = runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
   let options = runes.analyze.Options { filename: filename.clone(), experimental_async: true, migrate: true }
   let early: Vec<runes.diagnostics.Diagnostic> = []
@@ -98,7 +112,7 @@ priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool
   }
   let scope = a.scopes.instance
   let m = Migration {
-    a, draft: Draft.new(source), filename: filename.clone(), indent: guess_indent(source), uses_ts: false, names, scope, derived_components: Map.new(),
+    a, draft: runes.draft.Draft.new(source), filename: filename.clone(), indent: guess_indent(source), uses_ts: false, names, scope, derived_components: Map.new(),
     derived_slots: Map.new(),
   }
   remove_accessors(mut m)?
@@ -118,7 +132,7 @@ priv fn start(source: [u8], styles: [Style], filename: Option<str>, use_ts: bool
 }
 
 /// Removes the option that lets props be set from outside, which exports do now.
-priv fn remove_accessors(mut m: Migration) fails { Stop } {
+priv fn remove_accessors(mut m: Migration) fails { Stop, runes.draft.Broken } {
   let options = m.a.component.options.node
   if options == NONE { return }
   let .Element(element) = m.a.data(options) else { return }
@@ -141,7 +155,7 @@ priv fn attribute_of(m: Migration, script: u32, name: str) -> Option<u32> {
 }
 
 /// Whether the script has `lang="ts"`.
-priv fn has_typescript(m: Migration) -> bool fails { Stop } {
+priv fn has_typescript(m: Migration) -> bool fails { Stop, runes.draft.Broken } {
   let id = attribute_of(m, m.a.component.instance, "lang") ?? return false
   let .Attribute(attribute) = m.a.data(id) else { return false }
   let text = runes.analyze.text_value(m.a, attribute.value) ?? fail crash("Cannot read properties of undefined (reading 'data')")
@@ -149,7 +163,7 @@ priv fn has_typescript(m: Migration) -> bool fails { Stop } {
 }
 
 /// Adds what the walks found to be needed, and puts things in their places.
-priv fn finish(mut m: Migration) fails { Stop } {
+priv fn finish(mut m: Migration) fails { Stop, runes.draft.Broken } {
   let instance = m.a.component.instance
   let script = m.script_span()
   let indent = m.indent.clone()
@@ -202,7 +216,7 @@ priv fn finish(mut m: Migration) fails { Stop } {
 
 /// Moves the `$:` statements to the end of the script if one of them comes before something that it
 /// uses. Svelte 4 ran them in the right order, but `$derived` and `run` don't.
-priv fn move_statements(mut m: Migration) fails { Stop } {
+priv fn move_statements(mut m: Migration) fails { Stop, runes.draft.Broken } {
   let statements: Vec<u32> = []
   let out_of_order = false
   for statement in m.a.legacy.statements {
@@ -278,13 +292,13 @@ pub fn Migration.find(mut m: Migration, name: str) -> u32 {
 }
 
 /// Fails if a variable keeps the code from using a rune.
-pub fn Migration.check_free(mut m: Migration, rune: str) fails { Stop } {
+pub fn Migration.check_free(mut m: Migration, rune: str) fails { Stop, runes.draft.Broken } {
   if m.find(rune) == NONE { return }
   fail .Refused("migrating this component would require adding a `$$$rune` rune but there's already a variable named $rune.\n     Rename the variable and try again or migrate by hand.")
 }
 
 /// The same for the change of one statement.
-pub fn Migration.check_rune(mut m: Migration, statement: runes.js.Span, label: str, rune: str) fails { Stop } {
+pub fn Migration.check_rune(mut m: Migration, statement: runes.js.Span, label: str, rune: str) fails { Stop, runes.draft.Broken } {
   if m.find(rune) == NONE { return }
   let code = m.draft.original(statement.start.to_i64(), statement.end.to_i64())
   fail .Refused("can't migrate `$label$code` to `$$$rune` because there's a variable named $rune.\n     Rename the variable and try again or migrate by hand.")

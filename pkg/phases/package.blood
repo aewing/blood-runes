@@ -9,6 +9,8 @@ Package {
         Dep { name: "runes.sourcemap" }
         Dep { name: "runes.print" }
         Dep { name: "runes.template" }
+        Dep { name: "runes.tsx" }
+        Dep { name: "runes.draft" }
         Dep { name: "runes.analyze" }
         Dep { name: "runes.transform" }
         Dep { name: "runes.css" }
