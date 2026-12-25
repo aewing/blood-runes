@@ -12,7 +12,9 @@ const SHARED = `\0${PREFIX}shared`;
  */
 const mark = (/** @type {'u' | 't'} */ kind, /** @type {string} */ name) => `__BLOOD_RUNES__${kind}${name.padEnd(20, '_')}__`;
 const marks = /__BLOOD_RUNES__([ut])([0-9a-z]+)_*__/g;
-const runtime = fileURLToPath(new URL('./component.js', import.meta.url));
+/** Vite has `/` in all paths. */
+const slashed = (path) => (process.platform === 'win32' ? path.replaceAll('\\', '/') : path);
+const runtime = slashed(fileURLToPath(new URL('./component.js', import.meta.url)));
 
 /**
  * Vite looks for dependencies in the scripts of components before the first page, as if they were
@@ -102,7 +104,7 @@ export function blood(options = {}) {
 				const text = (await readFile(path)).toString('base64');
 				return `import { embedded } from 'blood-runes/component';\nexport default embedded(${JSON.stringify(text)}, ${name});\n`;
 			}
-			return `import { load } from 'blood-runes/component';\nimport url from ${JSON.stringify(`${path}?url&no-inline`)};\nexport default await load(url, ${name});\n`;
+			return `import { load } from 'blood-runes/component';\nimport url from ${JSON.stringify(`${slashed(path)}?url&no-inline`)};\nexport default await load(url, ${name});\n`;
 		},
 
 		async buildEnd(error) {

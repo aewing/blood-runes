@@ -66,12 +66,23 @@ A page only loads the shared file and the components that it shows. The next pag
 
 You only need these on the machine that builds your app. The result runs in any current browser.
 
-- **Blood 0.0.23.** Unpack [the release for your system](https://github.com/anomalyco/blood/releases/tag/v0.0.23), and put `blood` on your PATH or at `~/.blood/bin/blood`.
+- **Blood 0.0.23.** Unpack [the release for your system](https://github.com/anomalyco/blood/releases/tag/v0.0.23), and put `blood` on your PATH or at `~/.blood/bin/blood`. On Windows, use its installer, shown below.
 - **Clang 21 or newer.** If yours has an unusual name, set the environment variable `BLOOD_CC` to it.
 - **`wasm-ld`, at least as new as your Clang.** It is part of LLD. If you have a Rust toolchain, the one inside it is found automatically.
 - **Vite 8**, with or without SvelteKit.
 
-We test this on Linux. macOS should work, but Windows doesn't yet.
+On Windows 10 or 11 on x64, these commands in PowerShell install all three. Open a new window afterwards:
+
+```powershell
+winget install --exact --id LLVM.LLVM
+winget install --exact --id Microsoft.VCRedist.2015+.x64
+curl.exe -fLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.0.23
+```
+
+LLVM has Clang and `wasm-ld`. They are found in `C:\Program Files\LLVM`, also without a PATH. You don't need Visual Studio.
+
+We test this on Linux and Windows. macOS should work.
 
 If something is missing, the build stops and tells you what.
 

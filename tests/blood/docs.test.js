@@ -25,7 +25,7 @@ const around = `<script lang="blood">
 test('the snippets of the docs build with the packed package', async () => {
 	const folder = await mkdtemp(join(tmpdir(), 'blood-runes-pack-'));
 	try {
-		const packed = execFileSync('npm', ['pack', '--silent', '--pack-destination', folder], { cwd: join(root, '../../npm'), encoding: 'utf8' }).trim().split('\n').pop();
+		const packed = execFileSync(`npm pack --silent --pack-destination "${folder}"`, { shell: true, cwd: join(root, '../../npm'), encoding: 'utf8' }).trim().split('\n').pop();
 		execFileSync('tar', ['xzf', packed], { cwd: folder });
 		const load = (file) => import(pathToFileURL(join(folder, 'package/src', file)));
 		const [{ compile }, { Builder }, { units }] = await Promise.all(['index.js', 'programs.js', 'units.js'].map(load));

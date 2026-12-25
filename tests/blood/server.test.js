@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import * as compiler from 'blood-runes';
 import { chromium } from 'playwright';
 import { build, createServer } from 'vite';
@@ -16,7 +17,7 @@ after(() => browser?.close());
 
 const entry = `
 	import { render as svelte_render } from 'svelte/server';
-	import Page from '${root}/src/Page.svelte';
+	import Page from ${JSON.stringify(join(root, 'src/Page.svelte'))};
 	export const render = (props) => svelte_render(Page, { props });
 `;
 
@@ -32,7 +33,7 @@ test('server rendering without the package, and hydration', async () => {
 		const code = await readFile(join(out, 'entry.mjs'), 'utf8');
 		// a server that only has what the app needs to run doesn't have it
 		assert.doesNotMatch(code, /from ['"]blood-runes/);
-		const { render } = await import(join(out, 'entry.mjs'));
+		const { render } = await import(pathToFileURL(join(out, 'entry.mjs')));
 		const { body, head } = render({ title: 'Hello' });
 		const plain = body.replace(/<!--.*?-->/g, '');
 		assert.match(plain, /<h1 class="svelte-\w+">Hello<\/h1>/);
