@@ -53,6 +53,10 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
+      # Nothing is published if something is missing.
+      - run: |
+          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64; do test -f "$name-$VERSION.tgz"; done
+          for name in linux-x64 linux-arm64 macos-arm64; do test -f "runes-$name.tar.gz"; done
       - run: sha256sum blood-runes-*.tgz runes-*.tar.gz | tee SHA256SUMS.txt
       # A signed statement that this workflow made these files from this commit: `gh attestation verify`.
       - uses: actions/attest-build-provenance@v4

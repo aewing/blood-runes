@@ -93,12 +93,12 @@ jobs:
           path: out/install
       - run: npm ci --prefix tests/check --ignore-scripts
       - run: cp out/npm/*.tgz out/install && node tests/cli-package.mjs out/install
+      # From one folder: an artifact keeps the folders that its files are in.
+      - run: mkdir out/release && cp "out/runes-${{ matrix.name }}.tar.gz" out/npm/*.tgz out/release
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
-          path: |
-            out/runes-${{ matrix.name }}.tar.gz
-            out/npm/*.tgz
+          path: out/release/*
           if-no-files-found: error
       - run: tools/build-wasm.sh
       - run: |
@@ -107,3 +107,24 @@ jobs:
           [ "$sum" = "$WASM" ]
         env:
           WASM: ${{ needs.package.outputs.wasm }}
+
+  # The release job gets the files in the same way, and has to find each where it looks.
+  files:
+    name: files of a release
+    needs: [package, command]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: files
+      - run: |
+          version=$(node -p "require('./source/npm/package.json').version")
+          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64; do echo "$name-$version.tgz"; done > expected
+          for name in linux-x64 linux-arm64 macos-arm64; do echo "runes-$name.tar.gz"; done >> expected
+          diff <(sort expected) <(cd files && find . -type f | sed 's|^\./||' | sort)
