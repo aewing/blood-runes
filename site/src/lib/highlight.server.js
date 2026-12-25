@@ -19,7 +19,7 @@ const theme = {
 	}).map(([scope, foreground]) => ({ scope: scope.split(', '), settings: { foreground } }))
 };
 
-const highlighter = await createHighlighter({ themes: [theme], langs: ['svelte', 'js', 'css', 'bash', { ...blood, name: 'blood' }] });
+const highlighter = await createHighlighter({ themes: [theme], langs: ['svelte', 'js', 'css', 'bash', 'powershell', { ...blood, name: 'blood' }] });
 
 /** Code as HTML. Unknown languages are shown as they are. */
 export function highlight(code, lang) {

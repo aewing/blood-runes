@@ -161,6 +161,8 @@ The peer range stays one exact version, even when the output didn't change, beca
 
 Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm packages and the `runes` command for every platform, makes a GitHub release with them, and publishes the packages on npm. It does nothing when the version has a release already.
 
+Merge nothing that changes `.github/workflows` while a release runs. GitHub refuses a release of a commit whose workflows are not those of `master`, and the release fails before anything is published. Then run the workflow again on `master`.
+
 The builds are in [`build.yml`](.github/workflows/build.yml), which also runs for every pull request. Only the last job of the release may write, and it runs nothing from the repository.
 
 ### Checking a release
@@ -185,10 +187,19 @@ npm accepts the workflow without a token, as a trusted publisher, but only for p
 ```bash
 npx npm@11 login
 node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
-for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli; do
+for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-win32-x64 cli; do
   npm publish out/names/blood-runes-$name-0.0.0.tgz
-  npx npm@11 trust github @blood-runes/$name --file release.yml --repo aewing/blood-runes --allow-publish
+  npx npm@11 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
 done
 ```
 
-If a release finds a name missing, it stops there and fails. Add the name, and run the failed job again. A new platform needs a line in `tools/cli-packages.mjs`, one in `build.yml` and its name in `release.yml`.
+The same in PowerShell, for a single name:
+
+```powershell
+npx npm@11 login
+node tools/cli-packages.mjs out/names --placeholders
+npm publish out/names/blood-runes-cli-win32-x64-0.0.0.tgz
+npx npm@11 trust github "@blood-runes/cli-win32-x64" --file release.yml --repo aewing/blood-runes --allow-publish
+```
+
+A new platform needs a line in `tools/cli-packages.mjs` and one in `build.yml`. As long as npm doesn't have its name, releases leave it out of `@blood-runes/cli` and say so in a warning, because Yarn 1 can't install a package that names a missing one. The archive for GitHub is there anyway.

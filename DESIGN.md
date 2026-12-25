@@ -168,7 +168,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64 and macOS arm64, as archives and as npm packages.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and Windows x64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -176,7 +176,7 @@ A release has the npm package `blood-runes`, and the `runes` command for Linux x
 - Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `tools/wasm-ld` numbers them instead.
 - What Blood keeps from earlier builds can change the result. `tools/build-wasm.sh` always starts from nothing.
 
-`build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
+`build.yml` builds the module on Linux and macOS and compares. On Windows the script for the linker doesn't run. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
 
 **The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
@@ -190,7 +190,7 @@ There is no install script that puts the program in the place of the starting on
 | Not done | Why |
 |---|---|
 | A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
-| Windows | Blood has a compiler for it since 0.0.21, marked experimental. We have not tried it yet |
+| Windows on arm64 | Blood can compile for it, but does not test that on every change, and neither could we |
 
 ### Using it
 
