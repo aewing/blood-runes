@@ -121,11 +121,16 @@ priv fn is_program_name(name: str) -> bool { name.starts_with("c0") }
 
 /// Whether a place is in Blood code: in the script, or between the braces of the template.
 priv fn is_blood_code(text: [u8], offset: u64) -> bool {
+  for tag in runes.tsx.find_tags(text) { if tag.start <= offset && offset <= tag.end { return tag.language == "blood" } }
+  is_in_braces(text, offset)
+}
+
+/// Whether a place outside of scripts and styles is between braces.
+priv fn is_in_braces(text: [u8], offset: u64) -> bool {
   let tags = runes.tsx.find_tags(text)
   let at: u64 = 0
   while at < offset {
     for tag in tags {
-      if tag.start <= offset && offset <= tag.end { return tag.language == "blood" }
       if at >= tag.start && at < tag.end { at = tag.end }
     }
     if at >= offset { return false }

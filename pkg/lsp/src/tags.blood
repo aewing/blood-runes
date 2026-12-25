@@ -81,6 +81,19 @@ priv fn spot_at(text: [u8], offset: u64) -> Spot {
   .Other
 }
 
+/// `html` between the tags, `css` in styles, and "" where there is something else.
+priv fn syntax_at(text: [u8], offset: u64) -> str {
+  match spot_at(text, offset) {
+    .Styles(_) => "css"
+    .Other => {
+      for tag in runes.tsx.find_tags(text) { if tag.start <= offset && offset <= tag.end { return "" } }
+      let last = rfind(text, 0, offset, b"<") ?? 0
+      if is_in_braces(text, offset) || text[last..].starts_with(b"<!--") && std.bytes.find(text, last, offset, b"-->") >= offset { "" } else { "html" }
+    }
+    _ => ""
+  }
+}
+
 /// `svelte:element`, `my-element`, `a.b`
 priv fn is_name_byte(byte: u8) -> bool { is_word(byte) || byte is ':' | '-' | '.' }
 

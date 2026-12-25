@@ -80,9 +80,13 @@ exports.run = async () => {
 	await vscode.workspace.applyEdit(ignore.edit);
 	await until('the warning to go away', () => !problems(warned).some((item) => code(item) === 'a11y_missing_attribute'));
 	console.log('right: a quick fix');
+	const abbreviations = async () => (await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', warned.uri, end())).items.filter((item) => item.detail === 'Emmet Abbreviation');
 	await type('ul>li.a*2');
-	await vscode.commands.executeCommand('editor.emmet.action.expandAbbreviation');
-	await until('what Emmet makes', () => (warned.getText().match(/<li class="a"><\/li>/g) ?? []).length === 2);
+	const [abbreviation] = await until('Emmet', async () => (await abbreviations()).length && abbreviations());
+	assert.equal((abbreviation.insertText.value.match(/<li class="a">/g) ?? []).length, 2);
+	await type('\n{count.a');
+	assert.deepEqual(await abbreviations(), []);
+	await type('}');
 	console.log('right: Emmet');
 	await type('\n<section class="a"');
 	await vscode.commands.executeCommand('type', { text: '>' });

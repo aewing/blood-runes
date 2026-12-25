@@ -218,3 +218,14 @@ test "a tag gets its end when it is missing" {
   }
   assert std.text.join(shown, " ") == "</div> </div> - - </Row> - - - - - - </p> - -"
 }
+
+test "where Emmet fits" {
+  let shown: Vec<str> = []
+  for marked in ["<p>ul^</p>", "ul>li^", "<p>{ul^}</p>", "<p>{ul^</p>", "<p title^></p>", "<style>a { m^ }</style>", "<script>a^</script>", "<!-- a^ -->", "<!-- a -->b^", "{#if a^}", "{#if a}b^{/if}"] {
+    let bytes = std.bytes.of_str(marked)
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+    let syntax = syntax_at(std.bytes.of_str(marked.replace("^", "")), at)
+    shown.push(if syntax == "" { "-" } else { syntax })
+  }
+  assert std.text.join(shown, " ") == "html html - - - css - - html - html"
+}

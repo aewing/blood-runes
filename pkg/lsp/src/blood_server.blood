@@ -302,7 +302,15 @@ fn Server.complete_blood(mut s: Server, id: str, document: Document, offset: u64
     source.push_bytes(text[plan.reach.end..])
     // It takes the place of the program, which has a dot without a name there.
     let name = program_name(document.path)
-    if program_of(source, name) is .Some(program) {
+    let program = program_of(source, name)
+    if program is .None {
+      // The brace around it can be open still.
+      source.truncate(dot + PROBE.len() + 2)
+      source.push('}')
+      source.push_bytes(text[plan.reach.end..])
+      program = program_of(source, name)
+    }
+    if program is .Some(program) {
       s.blood.last_id += 1
       let version = s.blood.last_id
       s.blood.probe = .Some(Probe { id: id.clone(), path: document.path.clone(), uri: s.blood_uri(name), version, reach: plan.reach })

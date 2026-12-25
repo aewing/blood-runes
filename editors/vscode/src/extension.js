@@ -1,6 +1,7 @@
 // Starts `runes lsp` for Svelte components, and hands on what it says.
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const { doComplete } = require('@vscode/emmet-helper');
 
 /** @type {LanguageClient | undefined} */
 let client;
@@ -33,6 +34,24 @@ async function start() {
 	}
 }
 
+/** Emmet in markup and styles. VS Code's own would also offer it in every expression. */
+const emmet = {
+	async provideCompletionItems(document, position) {
+		const syntax = await client?.sendRequest('runes/syntax', { textDocument: { uri: document.uri.toString() }, position }).catch(() => null);
+		const settings = vscode.workspace.getConfiguration('emmet', document);
+		if (!syntax || settings.get('showExpandedAbbreviation') === 'never') return;
+		const list = doComplete(document, position, syntax, { preferences: settings.get('preferences'), syntaxProfiles: settings.get('syntaxProfiles'), variables: settings.get('variables'), showExpandedAbbreviation: 'always', showSuggestionsAsSnippets: settings.get('showSuggestionsAsSnippets') });
+		const items = (list?.items ?? []).map((found) => {
+			const { start, end } = found.textEdit.range;
+			const item = new vscode.CompletionItem(found.label, vscode.CompletionItemKind.Snippet);
+			Object.assign(item, { detail: found.detail, filterText: found.filterText, sortText: found.sortText, insertText: new vscode.SnippetString(found.textEdit.newText), range: new vscode.Range(start.line, start.character, end.line, end.character) });
+			if (typeof found.documentation === 'string') item.documentation = new vscode.MarkdownString().appendCodeblock(found.documentation, syntax);
+			return item;
+		});
+		return new vscode.CompletionList(items, true);
+	}
+};
+
 /** Adds the end of a tag when its `>` is typed. */
 async function closeTag({ document, contentChanges: [change], reason }) {
 	const editor = vscode.window.activeTextEditor;
@@ -63,6 +82,7 @@ function warnAboutOthers() {
 exports.activate = async (context) => {
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeTextDocument(closeTag),
+		vscode.languages.registerCompletionItemProvider({ scheme: 'file', language: 'svelte' }, emmet, ...'!.}:*$]/>0123456789'),
 		vscode.commands.registerCommand('runes.restart', async () => {
 			await stop();
 			await start();

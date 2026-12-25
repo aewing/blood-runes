@@ -45,7 +45,6 @@
 			}
 		],
 		"configurationDefaults": {
-			"emmet.includeLanguages": { "svelte": "html" },
 			"[svelte]": { "editor.linkedEditing": true }
 		},
 		"commands": [{ "command": "runes.restart", "title": "Restart the language server", "category": "Blood Runes" }],
@@ -79,11 +78,12 @@
 		}
 	},
 	"scripts": {
-		"build": "esbuild src/extension.js --bundle --platform=node --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+		"build": "esbuild src/extension.js --bundle --platform=node --target=node20 --external:vscode --main-fields=module,main --minify --outfile=dist/extension.js",
 		"package": "npm run build && node pack.mjs",
 		"test": "npm run build && node test/run.mjs"
 	},
 	"devDependencies": {
+		"@vscode/emmet-helper": "2.11.0",
 		"@vscode/test-electron": "3.1.0",
 		"@vscode/vsce": "4.1.1",
 		"esbuild": "0.28.2",

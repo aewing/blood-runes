@@ -8,7 +8,7 @@ import { buildSync } from 'esbuild';
 const require = createRequire(import.meta.url);
 const here = import.meta.dirname;
 
-const { metafile } = buildSync({ entryPoints: [path.join(here, 'src/extension.js')], absWorkingDir: here, bundle: true, platform: 'node', external: ['vscode'], metafile: true, write: false });
+const { metafile } = buildSync({ entryPoints: [path.join(here, 'src/extension.js')], absWorkingDir: here, bundle: true, platform: 'node', external: ['vscode'], mainFields: ['module', 'main'], metafile: true, write: false });
 const packages = [...new Set(Object.keys(metafile.inputs).map((file) => /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(file)?.[1]).filter(Boolean))].sort();
 const notices = packages.map((folder) => {
 	const file = fs.readdirSync(path.join(here, folder)).find((name) => /^licen[cs]e/i.test(name));

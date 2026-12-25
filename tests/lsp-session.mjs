@@ -252,6 +252,8 @@ async function code() {
 	check('fields after a dot', members.items.map((item) => `${item.label}: ${item.detail}`), ['x: i64', 'label: Option<str>']);
 	const methods = await inside('points.len()', 'points.le^');
 	check('methods after a dot', accept(methods, 'len').includes('{points.len()}') && accept(methods, 'push').includes('{points.push($1)}') && !methods.labels.includes('into_str'), true);
+	const unclosed = await inside('</button>', '</button>\n<p>{points[0].^</p>');
+	check('and where the brace is open', unclosed.labels, ['x', 'label']);
 	const own = await inside('value += size', '{ let step = 2; ^ }');
 	check('names of the script and of the code around', ['points', 'value', 'Point', 'onpick', 'step', 'match'].filter((name) => !own.labels.includes(name)), []);
 	const attributes = await inside('<button ', '<button ^ ');
