@@ -437,6 +437,8 @@ As with runes mode, there is no list of known failures.
 | Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. With `--watch` it stays on, because the process does. |
 | Watch with TypeScript's own `--watch` | Watch files and start again | It checks only what a change can reach, and already knows which files matter. That is half the time of a new check. We read its report when a round ends, and start over when a config changes. |
 
+`--incremental` keeps TypeScript's build information, and the compiler's findings with a hash of each component. A result must be the one of a new check, so both files start with a checksum and a key. The key has the hash of `runes` itself, the TypeScript, the version of Svelte, and the tsconfigs and Svelte config. With another key or a wrong checksum, the check starts from nothing. Two checks at once can't share the files, so the second one does without them. Without the option, build information of earlier checks is removed, because TypeScript believes it even if another version of `runes` converted the components.
+
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
 A component with Blood becomes the declaration of a component with the types of its props.

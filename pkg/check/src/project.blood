@@ -10,6 +10,9 @@ priv struct Program {
   tsconfig: str
   /// The tsconfig that TypeScript gets. It adds the content mapper to the project's own.
   overlay: str
+  /// Where TypeScript has its build information, while it runs.
+  info: str
+  is_incremental: bool = false
 }
 
 /// The nearest `tsconfig.json` or `jsconfig.json`.
@@ -25,8 +28,8 @@ priv const INSTALL: str = "The types need a TypeScript 7.1 that is a native prog
 /// The packages that have a compiler, the fastest first. `tsrs` is a port to Rust with the same answers.
 priv const TYPESCRIPTS: [str; 4] = ["tsrs", "typescript", "@typescript/native", "@typescript/native-preview"]
 
-/// The program of the project's TypeScript 7. Starting it without Node saves some time.
-priv fn find_typescript(folder: str, wanted: str) -> str needs { std.sys.Fs } fails { Refusal } {
+/// The program of the project's TypeScript 7, and its version. Starting it without Node saves some time.
+priv fn find_typescript(folder: str, wanted: str) -> (str, str) needs { std.sys.Fs } fails { Refusal } {
   let seen: Vec<str> = []
   for name in TYPESCRIPTS {
     if wanted != "" && name != wanted { continue }
@@ -40,7 +43,7 @@ priv fn find_typescript(folder: str, wanted: str) -> str needs { std.sys.Fs } fa
     // The package for this machine is next to it or inside of it. Others aren't installed.
     let current = real.clone()
     loop {
-      if find_binary(std.path.join(current, "node_modules"), name) is .Some(binary) { return binary }
+      if find_binary(std.path.join(current, "node_modules"), name) is .Some(binary) { return (binary, version) }
       let above = std.path.parent(current) ?? current
       if above == current { break }
       current = above
@@ -106,7 +109,7 @@ priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { st
     next += 1
     let references: Vec<str> = []
     let overlay = make_overlay(path, typescript, mut references)?
-    programs.push(Program { tsconfig: path, overlay })
+    programs.push(Program { tsconfig: path, info: "$overlay.tsbuildinfo", overlay })
     for reference in references { if !queue.contains(reference) { queue.push(reference.clone()) } }
   }
   programs
