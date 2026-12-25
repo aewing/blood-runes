@@ -445,6 +445,8 @@ As with runes mode, there is no list of known failures.
 
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
+**The CSS checks of editors are left out.** `svelte-check` takes them from `vscode-css-languageservice`. In 20,438 components of 20 open source projects they give 54 warnings and no errors: 40 for `@apply`, `@variant` and `@reference`, which Tailwind knows, 9 for a prefix without the standard property, 3 for empty rules and 2 for properties that browsers do know. None is a mistake that changes a page. What they would find is a typo in the name of a property while someone writes it, and editors show that already.
+
 A component with Blood becomes the declaration of a component with the types of its props.
 
 ## Build order

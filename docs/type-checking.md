@@ -116,7 +116,7 @@ Inside the Blood component it finds what the compiler finds. Types in the Blood 
 
 ## What it leaves out
 
-- **The CSS checks of editors**, such as unknown properties and at-rules. Unused selectors and errors in the CSS are reported.
+- **The CSS checks of editors**, such as unknown properties and at-rules. Your editor still shows them. Unused selectors and errors in the CSS are reported.
 - **Your preprocessors.** It never runs them. It understands TypeScript, leaves the content of Sass, Less and similar styles alone, and knows `<style global>` and Melt UI's `use:melt`. It skips the markup of Pug.
 - **Configs that need to run.** It reads `svelte.config.js` and the Vite config without running them. If a `warningFilter` does more than compare codes, it says so and leaves the filter out.
 - **Newer warnings than your Svelte has.** It leaves them out, so an older project doesn't get deprecations early.
