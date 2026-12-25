@@ -55,6 +55,18 @@ A small C module stood in for Blood here, because the cost is in the engine's bo
 
 A component written in JavaScript holds JavaScript values and closures. Moving its signals into WebAssembly would add a crossing to every effect and make text updates 60 to 90 times slower, for a larger download. So stage 1 output runs on the official `svelte` runtime.
 
+How much could a faster runtime win at all? At most the distance to JavaScript written by hand that changes the DOM directly. Milliseconds in Chromium for a table with three columns, medians of four alternating rounds, with Svelte 5.63.0:
+
+| Change | Svelte, script alone | By hand, script alone | Svelte, with layout | By hand, with layout |
+|---|---:|---:|---:|---:|
+| Create 1,000 rows | 5.4 | 3.8 | 29.3 | 28.2 |
+| Create 10,000 rows | 60.2 | 38.9 | 288.6 | 283.4 |
+| Change the text of 100 of 1,000 rows | 0.4 | 0.2 | 8.1 | 8.0 |
+| Swap 2 of 1,000 rows | 0.5 | 0.1 | 2.7 | 2.6 |
+| Select a row, 100 times | 25.1 | 0.1 | 25.1 | 0.2 |
+
+Most of the time is the browser's layout, so a runtime that costs nothing would make the first four 1 to 4% faster. The last one is slow because 1,000 rows compare themselves with the selection, in functions of the component. These stay JavaScript wherever the signals are.
+
 ## Stage 1: the compiler
 
 ### Scope
