@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bridge, place } from '../tools/bridge.mjs';
 import { Client } from './lsp-client.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -120,6 +121,150 @@ async function tags() {
 	await client.stop();
 }
 
+/** Opens a text with a `^` in it, and asks for completions there. */
+let opened = 0;
+async function complete(client, folder, marked) {
+	const address = uri(path.join(folder, `src/Typed${opened++}.svelte`));
+	const text = marked.replace('^', '');
+	const before = marked.split('^')[0];
+	client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
+	const list = await client.request('textDocument/completion', { textDocument: { uri: address }, position: { line: before.split('\n').length - 1, character: before.length - before.lastIndexOf('\n') - 1 } });
+	client.notify('textDocument/didClose', { textDocument: { uri: address } });
+	return { text, items: list?.items ?? [], labels: (list?.items ?? []).map((item) => item.label) };
+}
+
+/** The text after accepting a completion, in an editor that has places for the cursor. */
+const accept = ({ text, items }, label) => {
+	const item = items.find((item) => item.label === label);
+	if (!item) return `${label} is not there`;
+	const lines = text.split('\n');
+	const { start, end } = item.textEdit.range;
+	lines[start.line] = lines[start.line].slice(0, start.character) + item.textEdit.newText + lines[start.line].slice(end.character);
+	return lines[start.line].trim();
+};
+
+/** Attributes, directives, elements and styles. */
+async function names() {
+	const client = await open(app, []);
+	const script = '<script lang="ts">\n\timport Row from "./lib/Row.svelte";\n\timport Old from "./lib/Old.svelte";\n\tlet ok = $state(true);\n\tfunction act(node: HTMLElement) {}\n</script>\n\n';
+	const all = await Promise.all(
+		[
+			['an attribute in front of others', '<p ti^ class="a"></p>', 'title', 'title class="a"', ['children', 'bind', 'Row']],
+			['an attribute behind others', '<p class="a" ti^></p>', 'title', '<p class="a" title></p>', ['act', 'globalThis']],
+			['bind: on an element', '<input bind:^>', 'bind:value', '<input bind:value>', ['bind:type', 'class:', 'value']],
+			['bind: on a component', '<Row bind:o^ />', 'bind:open', '<Row bind:open />', ['ok', 'class:']],
+			['class: with the classes of the styles', '<p class:^></p>\n<style>\n\t.big { color: red }\n</style>', 'big', '<p class:big></p>', ['title']],
+			['class with the classes of the styles', '<p class="a b^"></p>\n<style>\n\t.big { color: red }\n</style>', 'big', '<p class="a big"></p>', ['title']],
+			['style:', '<p style:col^></p>', 'color', '<p style:color></p>', ['title', 'red']],
+			['use: with nothing', '<p use:^></p>', 'act', '<p use:act></p>', ['globalThis']],
+			['on: on an element', '<p on:^></p>', 'on:click', '<p on:click></p>', ['onclick']],
+			['modifiers', '<p on:click|^></p>', 'once', '<p on:click|once></p>', ['title']],
+			['on: with events of a component', '<Old on:^ />', 'on:pick', '<Old on:pick />', ['on:click']],
+			['let: with values of a slot', '<Old let:^ />', 'let:double', '<Old let:double />', ['ok']],
+			['elements', '<bu^', 'button', '<button', ['globalThis', 'ok', 'shapes']],
+			['components of the script', '<R^', 'Row', '<Row', ['globalThis', 'ok']],
+			['the end of an element', '<div>\n\t<br><p>a</^\n</div>', 'p', '<br><p>a</p>', ['div', 'br']],
+			['a property', '<style>\n\tp { dis^ }\n</style>', 'display', 'p { display: $1; }', ['red', 'p']],
+			['a value', '<style>\n\tp { display: ^; }\n</style>', 'flex', 'p { display: flex; }', ['color', 'red']],
+			['a colour', '<style>\n\tp { color: re^; }\n</style>', 'red', 'p { color: red; }', ['flex']],
+			['a selector', '<b class="big"></b>\n<style>\n\t.^ { color: red }\n</style>', '.big', '.big { color: red }', ['p', 'color']],
+			['a pseudo-class', '<style>\n\tp:ho^ { color: red }\n</style>', ':hover', 'p:hover { color: red }', ['p', 'color']],
+			['a style attribute', '<p style="wid^"></p>', 'width', '<p style="width: $1;"></p>', ['title']]
+		].map(async ([name, marked, label, expected, others]) => {
+			const found = await complete(client, app, script + marked);
+			return () => check(`completes ${name}`, [accept(found, label), others.filter((other) => found.labels.includes(other))], [expected.startsWith('title class') ? `<p ${expected}></p>` : expected, []]);
+		})
+	);
+	for (const compare of all) compare();
+	await client.stop();
+}
+
+/** What can be done about a warning, and tags that change together. */
+async function tools() {
+	const client = await open(app, []);
+	const address = uri(path.join(app, 'src/Tools.svelte'));
+	const text = '<script lang="ts">\n\tlet { a } = $props();\n\tlet first = a;\n</script>\n\n<div>\n\t{#if a}\n\t\t<img src="a.png">\n\t{/if}\n\t{first}\n</div >\n\n<style>\n\t.gone { color: red }\n</style>\n';
+	const lines = text.split('\n');
+	client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
+	const problems = await client.settle('src/Tools.svelte', ['state_referenced_locally', 'a11y_missing_attribute', 'css_unused_selector']);
+	const { diagnostics } = client.diagnostics.get(address);
+	const fixes = async (code) => {
+		const item = diagnostics.find((item) => item.code === code);
+		const actions = await client.request('textDocument/codeAction', { textDocument: { uri: address }, range: item.range, context: { diagnostics: [item] } });
+		return actions.filter((action) => action.title.startsWith('Ignore')).map((action) => Object.values(action.edit.changes)[0].map((edit) => [edit.range.start.line + 1, edit.newText]));
+	};
+	check('the warnings are there', problems.toSorted(), ['a11y_missing_attribute', 'css_unused_selector', 'state_referenced_locally']);
+	check('a warning in the template can be ignored', await fixes('a11y_missing_attribute'), [[[8, '<!-- svelte-ignore a11y_missing_attribute -->\n\t\t']]]);
+	check('and one in the script', await fixes('state_referenced_locally'), [[[3, '// svelte-ignore state_referenced_locally\n\t']]]);
+	check('but not one in the styles', await fixes('css_unused_selector'), []);
+	const at = (line, character) => ({ textDocument: { uri: address }, position: { line, character } });
+	const spans = (list) => list.map(({ start, end }) => lines[start.line].slice(start.character, end.character) + start.line);
+	check('tags are linked', spans((await client.request('textDocument/linkedEditingRange', at(5, 2))).ranges), ['div5', 'div10']);
+	check('an element without an end is not', await client.request('textDocument/linkedEditingRange', at(7, 4)), null);
+	const edit = await client.request('textDocument/rename', { ...at(10, 3), newName: 'section' });
+	check('a rename changes both tags', edit.changes[address].map((item) => [item.range.start.line, item.newText]), [[5, 'section'], [10, 'section']]);
+	check('and starts with the name of the tag', (await client.request('textDocument/prepareRename', at(10, 3))).placeholder, 'div');
+	client.notify('textDocument/didChange', { textDocument: { uri: address, version: 2 }, contentChanges: [{ text: text.replace('let first = a', 'let first = ') }] });
+	const outline = await client.request('textDocument/documentSymbol', { textDocument: { uri: address } });
+	check('the outline stays while the script is broken', outline.map((item) => item.name), ['script', 'div', 'style']);
+	await client.stop();
+
+	const flat = await open(app, ['src/App.svelte'], [], { start: { capabilities: { textDocument: {} } } });
+	const list = await flat.request('textDocument/documentSymbol', { textDocument: { uri: uri(path.join(app, 'src/App.svelte')) } });
+	check('an editor without a tree gets a flat outline', list.every((item) => item.location && !item.children) && list.length > 10, true);
+	await flat.stop();
+}
+
+/** Code in Blood, which Blood's own language server checks. */
+async function code() {
+	check('the server has the bridge of this repository', fs.readFileSync(place, 'utf8') === bridge(), true);
+	const folder = path.join(root, 'tests/check/blood');
+	const client = await open(folder, ['src/Typed.svelte']);
+	const address = uri(path.join(folder, 'src/Typed.svelte'));
+	const text = client.text('src/Typed.svelte');
+	let version = 1;
+	/** Changes the text, and gives the problems of Blood in it. */
+	const change = async (from, to) => {
+		const shown = client.next((message) => message.method === 'textDocument/publishDiagnostics' && message.params.uri === address && message.params.version === version && message);
+		version++;
+		client.notify('textDocument/didChange', { textDocument: { uri: address, version }, contentChanges: [{ text: text.replace(from, to) }] });
+		await shown;
+		return client.diagnostics.get(address).diagnostics.map((item) => `${item.range.start.line + 1}:${item.range.start.character + 1} ${item.source} ${item.code}: ${item.message}`);
+	};
+	const ask = async (method, word) => client.request(`textDocument/${method}`, client.at('src/Typed.svelte', word));
+	const say = (hover) => hover?.contents.value.replace(/```blood\n|\n```/g, '');
+	check('a prop in Blood has its type', say(await ask('hover', 'points.')), '(prop) points: Vec<Point>');
+	check('and leads to where it is defined', (await ask('definition', 'points.')).range.start, { line: 2, character: 7 });
+	check('a function of Blood has its type', say(await ask('hover', 'len()')), 'fn std.Vec.len<T: ?Discard>(v: std.Vec<T>) -> u64');
+	check('no problems', await change('', ''), []);
+	check('a method that does not exist', await change('points.len()', 'points.length()'), ['11:48 blood dot_call: no method `.length` on `std.Vec<Point>`']);
+	check('a wrong type', await change('value += size', 'value += "a"'), ['11:24 blood type_mismatch: expected `i64`, found `str`']);
+	check('an unknown type', await change('points: Vec<Point>', 'points: Vec<Pont>'), ['3:8 blood unbound_name: Pont is not bound; did you mean Point?']);
+	// A program that Blood can't read must not hide what is wrong in another one.
+	const other = uri(path.join(folder, 'src/Counter.svelte'));
+	const broken = await change('points.len()', 'points.');
+	check('a dot without a name is a problem', broken.length, 1);
+	client.notify('textDocument/didOpen', { textDocument: { uri: other, languageId: 'svelte', version: 1, text: '<script lang="blood">\n\tlet count = $state(0)\n</script>\n\n<p>{count.nothing()}</p>\n' } });
+	check('but not for other components', await client.settle('src/Counter.svelte', ['dot_call']), ['dot_call']);
+	check('and it goes away', await change('', ''), []);
+	const inside = async (...change) => complete(client, folder, text.replace(...change));
+	const members = await inside('points.len()', 'points[0].^');
+	check('fields after a dot', members.items.map((item) => `${item.label}: ${item.detail}`), ['x: i64', 'label: Option<str>']);
+	const methods = await inside('points.len()', 'points.le^');
+	check('methods after a dot', accept(methods, 'len').includes('{points.len()}') && accept(methods, 'push').includes('{points.push($1)}') && !methods.labels.includes('into_str'), true);
+	const own = await inside('value += size', '{ let step = 2; ^ }');
+	check('names of the script and of the code around', ['points', 'value', 'Point', 'onpick', 'step', 'match'].filter((name) => !own.labels.includes(name)), []);
+	const attributes = await inside('<button ', '<button ^ ');
+	check('attributes of an element in a component with Blood', ['title', 'onclick', 'disabled', 'class:'].filter((name) => !attributes.labels.includes(name)), []);
+	check('it ends with 0', await client.stop(), 0);
+
+	const without = await open(folder, ['src/Typed.svelte'], ['--blood', path.join(folder, 'none')]);
+	for (let i = 0; i < 200 && !without.log.length; i++) await sleep(20);
+	check('without Blood there is a message', without.log.map((message) => message.split('.')[0]), ['Types in Blood code are not checked any more']);
+	check('and names keep their types', say(await without.request('textDocument/hover', without.at('src/Typed.svelte', 'points.'))), '(prop) points: Vec<Point>');
+	check('and it ends as well', await without.stop(), 0);
+}
+
 /** A copy of a project that can be changed. The packages are found from there. */
 function copy(name) {
 	const folder = path.join(root, `tests/lsp/.session-${name}`);
@@ -212,9 +357,10 @@ async function blood() {
 	check('blocks are completed, and have no more details', await client.request('completionItem/resolve', block), block);
 	const refused = await client.request('textDocument/rename', { ...client.at('src/Parent.svelte', 'size='), newName: 'x' }).catch((error) => error.message);
 	check('but they keep their names', refused, 'textDocument/rename: This name belongs to a component with Blood, and can only be changed there.');
-	check('scripts in Blood have no hovers', await client.request('textDocument/hover', client.at('src/Typed.svelte', 'points')), null);
 	await client.stop();
 }
 
-await Promise.all([blood(), imports(), tags(), scripts(), configs(), poor(), endings()]);
+// Two halves, because each server has a TypeScript of its own.
+await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
+await Promise.all([names(), tools(), code(), poor(), endings()]);
 process.exit(failed ? 1 : 0);

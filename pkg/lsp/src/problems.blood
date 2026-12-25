@@ -4,7 +4,7 @@ namespace runes.lsp
 fn Server.publish(s: Server, mut document: Document, items: [u8]) needs { std.sys.Stdio } {
   let w = std.json.Writer.new()
   try {
-    if document.component is .Some(component) { write_problems(mut w, component, items)? } else if items.len == 0 { w.raw("[]")? } else { w.raw(text_of(items))? }
+    if document.component is .Some(component) { write_problems(mut w, component, items, document.blood_findings)? } else if items.len == 0 { w.raw("[]")? } else { w.raw(text_of(items))? }
   } catch { std.json.Bad { .. } => return }
   let problems = w.finish()
   let shown = "{\"uri\":${std.json.encode(document.uri)},\"version\":${document.version},\"diagnostics\":$problems}"
@@ -14,14 +14,16 @@ fn Server.publish(s: Server, mut document: Document, items: [u8]) needs { std.sy
   document.shown = shown
 }
 
-priv fn write_problems(mut w: std.json.Writer, component: runes.check.Component, items: [u8]) fails { std.json.Bad } {
+priv fn write_problems(mut w: std.json.Writer, component: runes.check.Component, items: [u8], others: [runes.check.Finding]) fails { std.json.Bad } {
   let parts: Vec<str> = []
   if items.len > 0 {
     let list = std.json.Cursor.new(items)
     while list.next_elem()? is .Some(item) { parts.push(text_of(item.raw()?)) }
   }
   w.begin_array()
-  for finding in component.judge(items)? {
+  let findings = component.judge(items)?
+  for other in others { findings.push(other.clone()) }
+  for finding in findings {
     w.begin_object()
     w.key("range")
     w.begin_object()

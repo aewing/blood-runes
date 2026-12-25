@@ -1,0 +1,465 @@
+namespace runes.lsp
+
+// A component with Blood, as the program that Blood's own language server sees. The program has code that nobody
+// wrote around the code of the component, so every place has to be translated.
+
+struct BloodProgram {
+  code: Vec<u8>
+  marks: Vec<runes.sourcemap.Mark>
+}
+
+/// The program of a component, under a name of its own, so that the programs of several can be in one package.
+/// Gives nothing while the component has an error that the compiler reports.
+priv fn program_of(text: [u8], name: str) -> Option<BloodProgram> {
+  let lowered = try { runes.blood.lower(text)? } catch { runes.diagnostics.Diagnostic { .. } => return .None }
+  let result = BloodProgram { code: [], marks: move lowered.program_marks }
+  let source = lowered.program.view_of()
+  let at: u64 = 0
+  let mark: u64 = 0
+  let added: u32 = 0
+  while at < source.len {
+    // The first line is the namespace, and each export has a line of its own.
+    let is_first = at == 0
+    let next = if is_first { 25u64 } else { std.bytes.find(source, at, source.len, b"\n@export(\"component_") + 20 }
+    if next > source.len { next = source.len }
+    let insertion = if is_first { ".$name" } else if next < source.len { "${name}_" } else { "" }
+    while mark < result.marks.len() && result.marks[mark].at.to_u64() < next {
+      result.marks[mark].at += added
+      mark += 1
+    }
+    result.code.push_bytes(source[at..next])
+    result.code.push_bytes(std.bytes.of_str(insertion))
+    added += insertion.len().to_u32()
+    at = next
+  }
+  while mark < result.marks.len() {
+    result.marks[mark].at += added
+    mark += 1
+  }
+  .Some(move result)
+}
+
+/// Where in the component a place of the program is from. The second is `false` for generated code, which stands
+/// for something near there.
+fn BloodProgram.source_of(p: BloodProgram, at: u64) -> Option<(u64, bool)> {
+  let found: Option<runes.sourcemap.Mark> = .None
+  for mark in p.marks {
+    if mark.at.to_u64() > at { break }
+    found = .Some(mark)
+  }
+  let mark = found ?? return .None
+  let offset = at - mark.at.to_u64()
+  .Some((mark.source.to_u64() + std.num.min(offset, mark.length.to_u64()), offset < mark.length.to_u64()))
+}
+
+/// The first place of the program that is a copy of a place in the component.
+fn BloodProgram.copy_of(p: BloodProgram, at: u64) -> Option<u64> {
+  for mark in p.marks { if mark.source.to_u64() <= at && at < mark.source.to_u64() + mark.length.to_u64() { return .Some(mark.at.to_u64() + at - mark.source.to_u64()) } }
+  .None
+}
+
+/// Where in the component a range of the program is from. Every one has at least a word in it.
+fn BloodProgram.reach_in(p: BloodProgram, text: [u8], range: Reach) -> Option<Reach> {
+  let (start, _) = p.source_of(range.start)?
+  let end = start
+  // The last copied part of it
+  for mark in p.marks {
+    let from = std.num.max(mark.at.to_u64(), range.start)
+    let to = std.num.min(mark.at.to_u64() + mark.length.to_u64(), range.end)
+    if from < to { end = std.num.max(end, mark.source.to_u64() + to - mark.at.to_u64()) }
+  }
+  if end <= start {
+    end = start
+    while end < text.len && is_word(text[end]) { end += 1 }
+    if end == start { end = std.num.min(start + 1, text.len) }
+  }
+  .Some(Reach { start, end })
+}
+
+/// A message or type of Blood, without the names that only the program has.
+priv fn plain_blood(message: str) -> str {
+  let text = message.replace("runes_s.", "").replace("`runes_s`", "the state")
+  if text.starts_with("rejected ") || text.starts_with("unsupported ") {
+    // `rejected dot_call: no method …`
+    let bytes = std.bytes.of_str(text)
+    let colon = std.bytes.find(bytes, 0, std.num.min(bytes.len(), 60), b": ")
+    if colon < 60 && colon < bytes.len() { text = text[colon + 2..text.len()].clone() }
+  }
+  let result = ""
+  let at: u64 = 0
+  loop {
+    let bytes = std.bytes.of_str(text)
+    let found = std.bytes.find(bytes, at, bytes.len(), b"runes_component.")
+    result.push(text[at..std.num.min(found, text.len())])
+    if found >= bytes.len() { break }
+    at = found + 16
+    // The name of the program, and the dot behind it
+    let end = at
+    while end < bytes.len() && std.text.is_ascii_alnum(bytes[end]) { end += 1 }
+    if end < bytes.len() && bytes[end] == '.' && is_program_name(text[at..end]) { at = end + 1 }
+  }
+  for (part, way) in [("runes.bridge.Put", "go to"), ("runes.bridge.Take", "come from")] {
+    if !result.contains(part) { continue }
+    let ty = between(result, "for `", "`") ?? "it"
+    return "a value of the type `$ty` can't $way JavaScript. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums made of them can"
+  }
+  result
+}
+
+priv fn between(text: str, before: str, after: str) -> Option<str> {
+  let bytes = std.bytes.of_str(text)
+  let start = std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(before)) + before.len()
+  if start > bytes.len() { return .None }
+  let end = std.bytes.find(bytes, start, bytes.len(), std.bytes.of_str(after))
+  if end >= bytes.len() { .None } else { .Some(text[start..end].clone()) }
+}
+
+/// The name of the program of a component. It stays the same while the file has its name.
+priv fn program_name(path: str) -> str { "c0${runes.css.hash(std.bytes.of_str(path))}" }
+
+priv fn is_program_name(name: str) -> bool { name.starts_with("c0") }
+
+/// Whether a place is in Blood code: in the script, or between the braces of the template.
+priv fn is_blood_code(text: [u8], offset: u64) -> bool {
+  let tags = runes.tsx.find_tags(text)
+  let at: u64 = 0
+  while at < offset {
+    for tag in tags {
+      if tag.start <= offset && offset <= tag.end { return tag.language == "blood" }
+      if at >= tag.start && at < tag.end { at = tag.end }
+    }
+    if at >= offset { return false }
+    if text[at..].starts_with(b"<!--") {
+      at = std.bytes.find(text, at, text.len, b"-->") + 3
+      continue
+    }
+    if text[at] == '{' {
+      let end = runes.tsx.after_braces(text, at) ?? return true
+      if offset < end { return true }
+      at = end
+      continue
+    }
+    at += 1
+  }
+  false
+}
+
+priv fn typed(ty: str) -> str { if ty == "" { "" } else { ": $ty" } }
+
+/// A name of the script, with what a hover says about it.
+struct BloodName {
+  name: str
+  title: str
+  kind: u64
+  reach: Reach
+}
+
+/// What the script of a component defines. Without `is_known` a mistake keeps the types from being read.
+struct BloodNames {
+  list: Vec<BloodName> = []
+  types: Vec<runes.blood.Type> = []
+}
+
+priv fn blood_names(text: [u8]) -> BloodNames {
+  let result = BloodNames {}
+  for tag in runes.tsx.find_tags(text) {
+    if tag.language != "blood" { continue }
+    let code = runes.blood.Code { source: text.to_vec() }
+    let script = try { runes.blood.read_script(mut code, tag.start.to_u32(), tag.end.to_u32())? } catch {
+      runes.diagnostics.Diagnostic { .. } => {
+        let symbols: Vec<Symbol> = []
+        add_blood(mut symbols, text, tag)
+        for symbol in symbols { result.list.push(BloodName { name: symbol.name.clone(), title: first_line(text, symbol.reach), kind: if symbol.kind == FUNCTION { FUNCTION_WORD } else if symbol.kind is STRUCT | ENUM { CLASS_WORD } else { VARIABLE_WORD }, reach: symbol.choice }) }
+        return result
+      }
+    }
+    for item in script.roots {
+      let what = match item.kind {
+        .State => "state"
+        .Prop => "prop"
+        .Variable => "variable"
+      }
+      result.list.push(BloodName { name: item.name.clone(), title: "($what) ${item.name}${typed(item.ty)}", kind: VARIABLE_WORD, reach: reach_from(item.span) })
+    }
+    for item in script.deriveds { result.list.push(BloodName { name: item.name.clone(), title: "(derived) ${item.name}${typed(item.ty)}", kind: VARIABLE_WORD, reach: reach_from(item.span) }) }
+    for item in script.functions {
+      let reach = reach_from(item.span)
+      let open = code.token(item.body.from).start.to_u64()
+      let start = code.token(item.item.from).start.to_u64()
+      let title = text_of(text[start..std.num.max(start, open)]).trim().clone()
+      if title.ends_with("{") { title = title[0..title.len() - 1].trim().clone() }
+      result.list.push(BloodName { name: item.name.clone(), title, kind: FUNCTION_WORD, reach: place_of_name(text, reach, item.name) })
+    }
+    for item in script.outsides {
+      let types = if item.types is .Some(list) { std.text.join(list, ", ") } else { "…" }
+      result.list.push(BloodName { name: item.name.clone(), title: "(JavaScript) fn ${item.name}($types)", kind: FUNCTION_WORD, reach: Reach { start: 0, end: 0 } })
+    }
+    for item in script.foreigns { result.list.push(BloodName { name: item.name.clone(), title: "(prop) ${item.name}: ${item.ty}", kind: VARIABLE_WORD, reach: Reach { start: 0, end: 0 } }) }
+    for item in script.types { result.list.push(BloodName { name: item.name.clone(), title: "", kind: CLASS_WORD, reach: Reach { start: 0, end: 0 } }) }
+    // The outline knows where these are.
+    let symbols: Vec<Symbol> = []
+    add_blood(mut symbols, text, tag)
+    for name in mut result.list {
+      for symbol in symbols {
+        if symbol.name != name.name { continue }
+        name.reach = symbol.choice
+        if name.title == "" { name.title = text_of(text[symbol.reach.start..symbol.reach.end]) }
+      }
+    }
+    result.types = move script.types
+  }
+  result
+}
+
+priv fn reach_from(span: runes.js.Span) -> Reach { Reach { start: span.start.to_u64(), end: span.end.to_u64() } }
+
+priv fn place_of_name(text: [u8], reach: Reach, name: str) -> Reach {
+  let at = std.bytes.find(text, reach.start, reach.end, std.bytes.of_str(name))
+  if at < reach.end { Reach { start: at, end: at + name.len() } } else { reach }
+}
+
+priv fn first_line(text: [u8], reach: Reach) -> str { text_of(text[reach.start..std.bytes.find_byte(text, reach.start, reach.end, '\n')]) }
+
+/// The word at a place.
+priv fn word_at(text: [u8], offset: u64) -> Reach {
+  let reach = Reach { start: std.num.min(offset, text.len), end: std.num.min(offset, text.len) }
+  while reach.start > 0 && is_word(text[reach.start - 1]) { reach.start -= 1 }
+  while reach.end < text.len && is_word(text[reach.end]) { reach.end += 1 }
+  reach
+}
+
+/// What is known about a name without asking Blood. A name behind a dot is a field.
+priv fn known_name(text: [u8], word: Reach) -> Option<BloodName> {
+  if word.start == word.end { return .None }
+  let name = text_of(text[word.start..word.end])
+  let names = blood_names(text)
+  if word.start > 0 && text[word.start - 1] == '.' {
+    // Only if there is no doubt which struct it is of
+    let found: Option<BloodName> = .None
+    for ty in names.types { for field in ty.fields {
+      if field.name != name { continue }
+      if found is .Some(_) { return .None }
+      let place = field_place(text, names.list, ty.name, name)
+      found = .Some(BloodName { name: name.clone(), title: "(field) ${ty.name}.$name: ${field.ty}", kind: VARIABLE_WORD, reach: place })
+    } }
+    return found
+  }
+  for item in names.list { if item.name == name { return .Some(item.clone()) } }
+  .None
+}
+
+/// Where a struct has a field.
+priv fn field_place(text: [u8], names: [BloodName], ty: str, name: str) -> Reach {
+  for item in names {
+    if item.name != ty { continue }
+    let end = std.num.min(item.reach.end + item.title.len(), text.len)
+    let at = item.reach.end
+    loop {
+      at = std.bytes.find(text, at, end, std.bytes.of_str(name))
+      if at >= end { break }
+      let after = at + name.len()
+      if !is_word(text[at - 1]) && after < text.len && !is_word(text[after]) { return Reach { start: at, end: after } }
+      at = after
+    }
+  }
+  Reach { start: 0, end: 0 }
+}
+
+priv fn blood_hover(title: str) -> str {
+  let text = "```blood\n$title\n```"
+  "{\"contents\":{\"kind\":\"markdown\",\"value\":${std.json.encode(text)}}}"
+}
+
+// Completions
+
+priv const BLOOD_KEYWORDS: [str; 22] = ["let", "if", "else", "match", "for", "in", "while", "loop", "break", "continue", "return", "fn", "struct", "enum", "mut", "move", "try", "catch", "fail", "true", "false", "is"]
+priv const BLOOD_TYPES: [str; 22] = ["str", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "Vec", "Map", "Set", "Option", "Result", "Some", "None", "Snippet", "std", "Ordering"]
+priv const BLOOD_RUNES: [str; 8] = ["$$state", "$$derived", "$$effect", "$$effect.pre", "$$props", "$$bindable", "$$inspect", "$$host"]
+
+/// What a completion in Blood code needs.
+struct BloodPlan {
+  words: Vec<Word> = []
+  reach: Reach
+  /// The value in front of a dot, whose type only Blood knows: where the dot ends.
+  dot: Option<u64> = .None
+}
+
+priv fn plan_blood(text: [u8], offset: u64, library: [str]) -> BloodPlan {
+  let reach = word_at(text, offset)
+  if reach.start > 0 && text[reach.start - 1] == '$' { reach.start -= 1 }
+  let plan = BloodPlan { reach }
+  let names = blood_names(text)
+  let before = if reach.start > 0 { text[reach.start - 1] } else { ' ' }
+  if before == '.' {
+    // The path in front of the dot, if it is one of names
+    let start = reach.start - 1
+    while start > 0 && (is_word(text[start - 1]) || text[start - 1] == '.') { start -= 1 }
+    let path = text_of(text[start..reach.start - 1])
+    if path == "" && (start == 0 || !(text[start - 1] is ')' | ']' | '}' | '"')) {
+      for name in ["Some", "None"] { plan.words.push(Word { label: name.clone(), text: if name == "Some" { "Some($$1)" } else { "None" }, plain: name.clone(), kind: VALUE_WORD, sort: "1" }) }
+      for ty in names.types { for variant in ty.variants { plan.words.push(Word { label: variant.clone(), text: variant.clone(), kind: VALUE_WORD, sort: "0" }) } }
+      return plan
+    }
+    let first = if path == "" { ' ' } else { std.bytes.of_str(path)[0] }
+    if path == "std" || path.starts_with("std.") || std.text.is_ascii_upper(first) || std.slice.any(BLOOD_TYPES, { name => name == path }) {
+      for ty in names.types { if ty.name == path { for variant in ty.variants { plan.words.push(Word { label: variant.clone(), text: variant.clone(), kind: VALUE_WORD, sort: "0" }) } } }
+      for name in library_names(library, path) { plan.words.push(Word { label: name.clone(), text: name.clone(), kind: if std.text.is_ascii_upper(std.bytes.of_str(name)[0]) { CLASS_WORD } else { FUNCTION_WORD }, sort: "1" }) }
+      return plan
+    }
+    plan.dot = .Some(reach.start)
+    return plan
+  }
+  for item in names.list { plan.words.push(Word { label: item.name.clone(), text: item.name.clone(), kind: item.kind, sort: "1" }) }
+  for name in local_names(text, reach.start) { if !std.slice.any(plan.words, { word => word.label == name }) { plan.words.push(Word { label: name.clone(), text: name.clone(), kind: VARIABLE_WORD, sort: "0" }) } }
+  for name in BLOOD_KEYWORDS { plan.words.push(Word { label: name.clone(), text: name.clone(), sort: "3" }) }
+  for name in BLOOD_TYPES { plan.words.push(Word { label: name.clone(), text: name.clone(), kind: CLASS_WORD, sort: "2" }) }
+  for name in BLOOD_RUNES { plan.words.push(Word { label: name.clone(), text: "$name($$1)", plain: "$name(", kind: FUNCTION_WORD, sort: "2" }) }
+  plan
+}
+
+/// Names that code before a place gives to values: with `let` and `for`, as parameters, and in blocks.
+priv fn local_names(text: [u8], offset: u64) -> Vec<str> {
+  let names: Vec<str> = []
+  let start = offset
+  // A definition of the script starts at the smallest indentation, so a name can't be from the one before it.
+  for tag in runes.tsx.find_tags(text) { if tag.language == "blood" && tag.start <= offset && offset <= tag.end { start = tag.start } }
+  if start == offset {
+    // In the template
+    start = 0
+    for tag in runes.tsx.find_tags(text) { if tag.end <= offset { start = std.num.max(start, tag.end) } }
+  } else {
+    let symbols = symbols_of(text)
+    for symbol in symbols { for one in symbol.children { if one.reach.start <= offset && one.reach.start > start { start = one.reach.start } } }
+  }
+  let before = text_of(text[start..offset])
+  let words = blood_words(before)
+  for i in 1..words.len() {
+    if words[i - 1] is "let" | "for" | "as" || words[i - 1] == "mut" && i > 1 && words[i - 2] == "let" { add_local(mut names, words[i]) }
+    // `(name: Type`
+    if i + 1 < words.len() && words[i + 1] == ":" && words[i - 1] is "(" | "," | "mut" | "move" { add_local(mut names, words[i]) }
+    if words[i] != "=>" { continue }
+    // `{ a, b =>`, `(a, b) =>` and `.Some(a) =>`
+    let back = i
+    while back > 0 && !(words[back - 1] is "{" | "}" | "=" | ";" | "=>") && i - back < 24 {
+      back -= 1
+      add_local(mut names, words[back])
+    }
+  }
+  names
+}
+
+priv fn add_local(mut names: Vec<str>, word: str) {
+  let first = std.bytes.of_str(word)[0]
+  if std.text.is_ascii_lower(first) && word != "_" && !std.slice.any(BLOOD_KEYWORDS, { other => other == word }) && !std.slice.any(BLOOD_TYPES, { other => other == word }) && !names.contains(word) { names.push(word.clone()) }
+}
+
+/// Names and signs of a piece of Blood, in order.
+priv fn blood_words(text: str) -> Vec<str> {
+  let bytes = std.bytes.of_str(text)
+  let words: Vec<str> = []
+  let at: u64 = 0
+  while at < bytes.len() {
+    let byte = bytes[at]
+    if byte == '"' {
+      at += 1
+      while at < bytes.len() && bytes[at] != '"' && bytes[at] != '\n' { at += if bytes[at] == '\\' { 2 } else { 1 } }
+      at += 1
+      continue
+    }
+    if bytes[at..].starts_with(b"//") {
+      at = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+      continue
+    }
+    if std.text.is_ascii_space(byte) {
+      at += 1
+      continue
+    }
+    let start = at
+    at += 1
+    if is_word(byte) { while at < bytes.len() && is_word(bytes[at]) { at += 1 } } else if bytes[start..].starts_with(b"=>") { at += 1 } else if byte >= 128 { continue }
+    words.push(text_of(bytes[start..at]))
+  }
+  words
+}
+
+/// What Blood's library has right below a path, such as `new` for `Map`.
+priv fn library_names(library: [str], path: str) -> Vec<str> {
+  let names: Vec<str> = []
+  let start = if path == "std" { "std." } else if path.starts_with("std.") { "$path." } else { "std.$path." }
+  for line in library {
+    if !line.starts_with(start) { continue }
+    let bytes = std.bytes.of_str(line)
+    let end = start.len()
+    while end < bytes.len() && is_word(bytes[end]) { end += 1 }
+    let name = line[start.len()..end].clone()
+    if name != "" && !names.contains(name) { names.push(name) }
+  }
+  names
+}
+
+/// The lines of `blood map std --sig` that are functions, without `pub fn`.
+priv fn read_library(output: str) -> Vec<str> {
+  let result: Vec<str> = []
+  for line in output.split("\n") {
+    let rest = line.trim().strip_prefix("pub fn ") ?? continue
+    if rest.starts_with("std.") { result.push(rest.clone()) }
+  }
+  result
+}
+
+/// The fields and methods of a value with a type that Blood gave, such as `std.Vec<Point>`.
+priv fn members_of(text: [u8], ty: str, library: [str]) -> Vec<Word> {
+  let words: Vec<Word> = []
+  let names = blood_names(text)
+  for item in names.types {
+    if item.name != ty { continue }
+    for field in item.fields { words.push(Word { label: field.name.clone(), text: field.name.clone(), kind: 5, sort: "0", detail: field.ty.clone() }) }
+  }
+  // Methods that the script defines
+  for item in names.list {
+    let name = item.name.strip_prefix("$ty.") ?? continue
+    words.push(method_word(name, item.title))
+  }
+  let base = ty[0..std.bytes.find_byte(std.bytes.of_str(ty), 0, ty.len(), '<')].clone()
+  if base.starts_with("[") { base = "std.slice" }
+  if base == "str" { base = "std.text" }
+  if !base.starts_with("std.") { base = "std.$base" }
+  let start = "$base."
+  let receiver = if base == "std.text" { "str" } else if base == "std.slice" { "[" } else { base[4..base.len()].clone() }
+  for line in library {
+    let rest = line.strip_prefix(start) ?? continue
+    let bytes = std.bytes.of_str(rest)
+    let end: u64 = 0
+    while end < bytes.len() && is_word(bytes[end]) { end += 1 }
+    // Only what takes the value first: `(mut v: Vec<T>, …`
+    let open = std.bytes.find_byte(bytes, end, bytes.len(), '(')
+    if end == 0 || open >= bytes.len() || !(bytes[end] is '(' | '<') { continue }
+    let first = rest[open + 1..std.num.min(open + 60, rest.len())]
+    let colon = std.bytes.find(std.bytes.of_str(first), 0, first.len(), b": ")
+    if colon + 2 >= first.len() { continue }
+    let taken = first[colon + 2..first.len()]
+    if !taken.starts_with(receiver) && !taken.starts_with("std.$receiver") { continue }
+    // Such as those for a `Vec<u8>` only
+    let wanted = between(taken, "<", ">") ?? ""
+    if wanted != "" && std.text.is_ascii_lower(std.bytes.of_str(wanted)[0]) && !ty.ends_with("<$wanted>") { continue }
+    let name = rest[0..end].clone()
+    if std.slice.any(words, { word => word.label == name }) { continue }
+    words.push(method_word(name, "fn ${rest.split(" = @")[0]}"))
+  }
+  words
+}
+
+priv fn method_word(name: str, signature: str) -> Word {
+  // With a second parameter, the cursor goes between the brackets.
+  let bytes = std.bytes.of_str(signature)
+  let open = std.bytes.find_byte(bytes, 0, bytes.len(), '(')
+  let depth: u64 = 0
+  let has_more = false
+  for i in open..bytes.len() {
+    if bytes[i] is '(' | '<' | '[' { depth += 1 }
+    if bytes[i] is ')' | '>' | ']' { depth -= std.num.min(depth, 1) }
+    if depth == 0 { break }
+    if bytes[i] == ',' && depth == 1 { has_more = true }
+  }
+  Word { label: name.clone(), text: if has_more { "$name($$1)" } else { "$name()" }, plain: if has_more { "$name(" } else { "$name()" }, kind: 2, sort: "1", detail: signature.clone() }
+}

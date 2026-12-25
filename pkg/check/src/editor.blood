@@ -124,6 +124,14 @@ pub fn place_package(folder: str) -> str needs { std.sys.Fs, std.sys.Process } f
   std.path.join(home, "mapper")
 }
 
+/// Puts files into a folder next to the package of `place_package`, and gives that folder.
+pub fn place_files(folder: str, name: str, files: [(str, str)]) -> str needs { std.sys.Fs } fails { Refusal } {
+  let modules = nearest(folder, "node_modules") ?? fail Refusal { message: "There is no node_modules for $folder. Are the packages installed?" }
+  let home = std.path.join(std.path.join(try { std.sys.Fs.resolve(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes"), name)
+  for (path, text) in files { if !keep_file(std.path.join(home, path), text) { fail Refusal { message: "$home can't be written." } } }
+  home
+}
+
 /// A tsconfig and those that it references, with our content mapper. A file that can't be read is left out:
 /// TypeScript says what is wrong with it.
 pub fn overlays_of(tsconfig: str, mapper: str) -> Vec<Overlay> needs { std.sys.Fs } {

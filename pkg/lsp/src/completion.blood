@@ -12,6 +12,8 @@ struct Word {
   filter: str = ""
   kind: u64 = KEYWORD
   sort: str = ""
+  /// What stands next to it, such as a type.
+  detail: str = ""
 }
 
 // The kinds of completions, as in the protocol.
@@ -99,6 +101,7 @@ priv fn write_words(words: [Word], has_snippets: bool, text: [u8], reach: Option
     w.begin_object()
     w.field_str("label", item.label)
     w.field_u64("kind", item.kind)
+    if item.detail != "" { w.field_str("detail", item.detail) }
     if item.sort != "" { w.field_str("sortText", item.sort) }
     let is_snippet = has_snippets && item.text.contains("$$")
     if is_snippet { w.field_u64("insertTextFormat", 2) }

@@ -11,6 +11,10 @@ priv enum Event {
   FromTypeScript(Vec<u8>)
   /// It can't be started, or it ended.
   TypeScriptLeft(str)
+  FromBlood(Vec<u8>)
+  BloodLeft(str)
+  /// What `blood map` says about its library.
+  Library(str)
 }
 
 /// The two inputs, as numbers of open files.
@@ -20,6 +24,9 @@ priv struct Wires {
   editor: i32
   /// Where we write to TypeScript.
   typescript: i32
+  /// Where we write to Blood, and what it reads.
+  blood: i32
+  blood_input: i32
 }
 
 priv const F_DUPFD: i32 = 0
@@ -36,13 +43,46 @@ priv fn lay_wires() -> Wires needs { std.os.Libc } fails { std.os.Errno } {
   std.os.close(std.os.from_raw(0))?
   let _ = std.os.Libc.fcntl(raw, F_DUPFD, 0)?
   std.os.close(std.os.from_raw(raw))?
-  Wires { editor, typescript }
+  // The other one keeps a number of its own, which a shell puts in place.
+  let (blood_ours, blood_theirs) = std.os.unix_pair()?
+  let blood = std.os.into_raw(move blood_ours)
+  let blood_raw = std.os.into_raw(move blood_theirs)
+  let blood_input = std.os.Libc.fcntl(blood_raw, F_DUPFD, 3)?
+  std.os.close(std.os.from_raw(blood_raw))?
+  Wires { editor, typescript, blood, blood_input }
 }
 
-/// What starts TypeScript.
+/// What starts TypeScript or Blood.
 priv struct Launch {
   program: str
   folder: str
+}
+
+/// The ways to tell a thread that there is something to start.
+struct Starts {
+  typescript: std.sync.Channel<Launch>
+  blood: std.sync.Channel<Launch>
+  library: std.sync.Channel<Launch>
+}
+
+fn Starts.close(s: Starts) {
+  s.typescript.close()
+  s.blood.close()
+  s.library.close()
+}
+
+/// Reads which functions Blood has, once there is a component with Blood.
+priv fn read_library_of(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>) needs { std.sys.Process } {
+  let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+  let command = std.sys.command(launch.program)
+  command.args = ["map", "std", "--sig", "--all"]
+  command.cwd = launch.folder.clone()
+  // Without it there are fewer completions, and nothing else.
+  let output = try { std.sys.Process.run(command)?.stdout } catch {
+    std.sys.IoError { .. } => return
+    std.sys.Nonzero { .. } => return
+  }
+  let _ = events.send(.Library(output))
 }
 
 /// Reads what the editor sends, until it leaves.
@@ -63,11 +103,13 @@ priv fn listen_to_editor(input: i32, events: std.sync.Channel<Event>) needs { st
   }
 }
 
-/// Starts TypeScript once there is something for it to do, and reads what it sends.
-priv fn listen_to_typescript(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>) needs { std.sys.Process } {
+/// Starts TypeScript, or Blood with a number for its input, once there is something for it to do, and reads what
+/// it sends.
+priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>, blood_input: Option<i32>) needs { std.sys.Process } {
   let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
   let argv: Vec<std.bytes.Bytes> = []
-  for word in [launch.program.clone(), "--lsp", "--stdio"] {
+  let words = if blood_input is .Some(number) { ["/bin/sh", "-c", "exec \"$$0\" lsp <&$number", launch.program.clone()].to_vec() } else { [launch.program.clone(), "--lsp", "--stdio"].to_vec() }
+  for word in words {
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(word)
     argv.push(move bytes)
@@ -75,13 +117,13 @@ priv fn listen_to_typescript(launches: std.sync.Channel<Launch>, events: std.syn
   let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
   let child = try { std.sys.spawn_stdout_raw(std.sys.RawCommand { argv, cwd: launch.folder.clone() }, options)? } catch {
     std.sys.IoError { kind, .. } => {
-      let _ = events.send(.TypeScriptLeft("${launch.program} can't be started: ${kind.message()}"))
+      let _ = events.send(left(blood_input is .Some(_), "${launch.program} can't be started: ${kind.message()}"))
       return
     }
   }
   let frames = runes.check.Frames.new()
   loop {
-    while frames.next() is .Some(message) { let _ = events.send(.FromTypeScript(move message)) }
+    while frames.next() is .Some(message) { let _ = events.send(if blood_input is .Some(_) { Event.FromBlood(move message) } else { Event.FromTypeScript(move message) }) }
     let count = try { child.read_within(mut frames.input, 500000000)? } catch {
       std.sys.IoError { kind: .TimedOut, .. } => {
         // It was asked to end before this channel closed.
@@ -96,7 +138,9 @@ priv fn listen_to_typescript(launches: std.sync.Channel<Launch>, events: std.syn
     if count == 0 { break }
   }
   let end = try { "${child.close()?}" } catch { std.sys.IoError { kind, .. } => kind.message() }
-  let _ = events.send(.TypeScriptLeft("TypeScript's language server ended ($end)."))
+  let _ = events.send(left(blood_input is .Some(_), "${if blood_input is .Some(_) { "Blood" } else { "TypeScript" }}'s language server ended ($end)."))
 }
+
+priv fn left(is_blood: bool, reason: str) -> Event { if is_blood { .BloodLeft(reason.clone()) } else { .TypeScriptLeft(reason.clone()) } }
 
 priv fn method_of(message: [u8]) -> str { std.json.Cursor.new(message).str_or("method", "") ?? "" }

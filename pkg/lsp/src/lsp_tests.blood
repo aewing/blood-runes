@@ -143,3 +143,68 @@ test "events and slot values of a component in legacy mode" {
   for prefix in ["on", "let"] { for word in legacy_words(text, prefix) { names.push(word.label.clone()) } }
   assert std.text.join(names, " ") == "on:click on:pick on:close let:item let:count"
 }
+
+priv const BLOOD: str = r##"<script lang="blood">
+	struct Point { x: i64, label: Option<str> }
+	enum Kind { Big, Small }
+	let { points, onpick }: { points: Vec<Point>, onpick: (Point) -> () } = $props()
+	let total = $state(0)
+	let half: i64 = $derived(total / 2)
+	priv fn add(count: i64) { total += count }
+</script>
+<button onclick={() => add(1)}>{half} {points.len()}</button>
+"##
+
+test "names in Blood have their types" {
+  let text = std.bytes.of_str(BLOOD)
+  let shown: Vec<str> = []
+  for (before, name) in [("{", "points"), ("=> ", "add"), ("{", "half"), ("Vec<", "Point"), ("}: { points: Vec<Point>, ", "onpick"), ("(", "total")] {
+    let at = std.bytes.find(text, 0, text.len(), std.bytes.of_str("$before$name")) + before.len()
+    if known_name(text, word_at(text, at)) is .Some(found) { shown.push(found.title) } else { shown.push("$name is unknown") }
+  }
+  assert std.text.join(shown, "; ") == "(prop) points: Vec<Point>; priv fn add(count: i64); (derived) half: i64; struct Point { x: i64, label: Option<str> }; (JavaScript) fn onpick(Point); (state) total: i64"
+}
+
+priv fn blood_plan(marked: str) -> str {
+  let bytes = std.bytes.of_str(marked)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..bytes.len()])
+  if !is_blood_code(source, at) { return "no code" }
+  let plan = plan_blood(source, at, ["std.Map.new<K, V>() -> Map<K, V>", "std.Map.len<K, V>(m: Map<K, V>) -> u64", "std.text.trim(s: str) -> str"])
+  if plan.dot is .Some(_) { return "after a value" }
+  let out: Vec<str> = []
+  for word in plan.words { if word.sort is "0" | "1" { out.push(word.label.clone()) } }
+  std.text.join(out, " ")
+}
+
+test "code in Blood completes with what is there" {
+  assert blood_plan(BLOOD.replace("{half}", "{ha^}")) == "points total half add onpick console Point Kind"
+  assert blood_plan(BLOOD.replace("add(1)", "{ let step = 2; for one in points { ^ } }")) == "points total half add onpick console Point Kind step one"
+  assert blood_plan(BLOOD.replace("total += count", "^")) == "points total half add onpick console Point Kind count"
+  assert blood_plan(BLOOD.replace("{half}", "{points.^}")) == "after a value"
+  assert blood_plan(BLOOD.replace("{half}", "{half == .^}")) == "Some None Big Small"
+  assert blood_plan(BLOOD.replace("{half}", "{Map.^}")) == "new len"
+  assert blood_plan(BLOOD.replace("{half}", "{std.^}")) == "Map text"
+  assert blood_plan(BLOOD.replace("{half}", "a^")) == "no code"
+  let methods: Vec<str> = []
+  let library = ["std.Vec.len<T>(v: Vec<T>) -> u64", "std.Vec.push<T>(mut v: Vec<T>, move x: T)", "std.Vec.into_str(move v: Vec<u8>) -> str", "std.Vec.new<T>() -> Vec<T>", "std.text.len(s: str) -> u64 = @intrinsic(\"str_len\")"]
+  for ty in ["std.Vec<Point>", "std.Vec<u8>", "str", "Point"] { for word in members_of(std.bytes.of_str(BLOOD), ty, library) { methods.push(word.text.clone()) } }
+  assert std.text.join(methods, " ") == "len() push($$1) len() push($$1) into_str() len() x label"
+}
+
+test "a program has its own names and leads back to the component" {
+  let text = std.bytes.of_str(BLOOD)
+  let program = program_of(text, "c0a") ?? BloodProgram { code: [], marks: [] }
+  assert program.code.view_of().starts_with(b"namespace runes_component.c0a\n")
+  assert std.bytes.find(program.code, 0, program.code.len(), b"@export(\"component_c0a_create\")") < program.code.len()
+  let at = std.bytes.find(text, 0, text.len(), b"points.len()")
+  let there = program.copy_of(at + 7) ?? 14
+  assert text_of(program.code[there - 15..there + 5]) == "runes_s.points.len()"
+  assert program.source_of(there) == .Some((at + 7, true))
+  // `points` became `runes_s.points`.
+  assert program.reach_in(text, Reach { start: there - 15, end: there + 5 }) == .Some(Reach { start: at, end: at + 12 })
+  assert program.reach_in(text, Reach { start: there - 15, end: there - 1 }) == .Some(Reach { start: at, end: at + 6 })
+  assert plain_blood("rejected dot_call: no method `.x` on `std.Vec<runes_component.c0a1b2.Point>` in `runes_component.c0a1b2.runes_run_0`") == "no method `.x` on `std.Vec<Point>` in `runes_run_0`"
+  assert plain_blood("rejected trait: `runes_s.a` has no impl of `runes.bridge.Put` for `std.Map<str, u8>`") == "a value of the type `std.Map<str, u8>` can't go to JavaScript. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums made of them can"
+}

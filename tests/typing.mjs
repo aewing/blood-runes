@@ -109,7 +109,7 @@ await Promise.all(Array.from({ length: workers }, work));
 /** Types into a server, which compiles each text, and asks it what an editor asks after each letter. */
 async function serve(folder, queue) {
 	for (;;) {
-		const client = new Client(runes, ['lsp'], { cwd: folder });
+		const client = new Client(runes, ['lsp', '--blood', path.join(folder, 'none')], { cwd: folder });
 		await client.start();
 		const uri = pathToFileURL(path.join(folder, 'A.svelte')).href;
 		client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'svelte', version: 0, text: '' } });

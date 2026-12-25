@@ -17,6 +17,16 @@ struct Document {
   is_changed: bool = true
   /// The problems that the editor shows, as JSON.
   shown: str = ""
+  /// For a component with Blood, once it is a program.
+  program: Option<BloodProgram> = .None
+  /// The text that it was made of
+  program_text: Vec<u8> = []
+  /// The number of the program that Blood has, or 0.
+  program_version: u64 = 0
+  /// Blood can't read the program.
+  is_unreadable: bool = false
+  /// What Blood says about it.
+  blood_findings: Vec<runes.check.Finding> = []
 }
 
 /// Takes over what the editor changed. Without a range it is the whole text.

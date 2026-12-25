@@ -1,0 +1,370 @@
+namespace runes.lsp
+
+// Blood's own language server, for the code of components with Blood. It sees the program that comes of each, in
+// a package like the one that the build makes. It has no completions, but it says of which type a value is
+// when a method doesn't exist.
+
+struct BloodSide {
+  /// The path of Blood, or "".
+  program: str
+  input: i32
+  phase: Phase = .Waiting
+  folder: str = ""
+  waiting: Vec<str> = []
+  last_id: u64 = 0
+  purposes: std.Map<u64, BloodPurpose>
+  /// The functions that Blood has, with their types.
+  library: Vec<str> = []
+  /// The programs that are open there.
+  opened: Vec<str> = []
+  probe: Option<Probe> = .None
+  /// The last problems that Blood reported: about which program, which version of it, and the list as JSON.
+  said: Vec<(str, u64, str)> = []
+  /// Programs that Blood gets next, with their versions. It checks one at a time.
+  queue: Vec<(str, u64, str)> = []
+  is_checking: bool = false
+}
+
+priv enum BloodPurpose {
+  Start
+  End
+  /// Blood reports problems before it answers this. If there are none, it can stay silent.
+  Checked { uri: str, version: u64 }
+  /// The editor asked for a hover or a definition.
+  Lookup { id: str, path: str, reach: Reach }
+}
+
+/// A completion after a dot: the program has a method there that doesn't exist.
+priv struct Probe {
+  id: str
+  path: str
+  uri: str
+  version: u64
+  reach: Reach
+}
+
+priv const PROBE: str = "runes_probe"
+
+priv fn find_blood(wanted: str) -> str needs { std.sys.Env, std.sys.Fs } {
+  if wanted != "" { return wanted.clone() }
+  for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
+    let path = std.path.join(folder, "blood")
+    if folder != "" && is_file(path) { return path }
+  }
+  let path = std.path.join(std.sys.Env.var("HOME") ?? "/", ".blood/bin/blood")
+  if is_file(path) { path } else { "" }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+/// Starts Blood for the first component that needs it.
+fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
+  if s.blood.phase != .Waiting { return }
+  if s.blood.program == "" {
+    s.blood.phase = .Gone
+    return s.show("Types in Blood code are not checked. There is no `blood` on the PATH or in ~/.blood. https://runes.vibes.dev/docs/blood-components/#what-you-need says how to install it.")
+  }
+  let manifest = "Package {\n    name: \"runes_component\"\n    entry: \"runes_component.main.root\"\n    caps: []\n    ffi: Ffi { symbols: [\"component_*\"] }\n    deps: [Dep { name: \"runes.bridge\", source: .Path { path: \"../bridge\" } }]\n}\n"
+  let files = [
+    ("workspace.blood", "Workspace {\n    members: [\"bridge\", \"component\"]\n}\n"), ("bridge/package.blood", BRIDGE_PACKAGE), ("bridge/src/out.blood", BRIDGE_OUT), ("bridge/src/take.blood", BRIDGE_TAKE),
+    ("component/package.blood", manifest), ("component/src/main.blood", "namespace runes_component.main\n\npub fn root() -> u64 { 0 }\n"),
+  ]
+  s.blood.folder = try { runes.check.place_files(folder, "blood", files)? } catch {
+    runes.check.Refusal { message } => {
+      s.blood.phase = .Gone
+      return s.show("Types in Blood code are not checked. $message")
+    }
+  }
+  s.blood.phase = .Starting
+  let _ = starts.blood.send(Launch { program: s.blood.program.clone(), folder: s.blood.folder.clone() })
+  let _ = starts.library.send(Launch { program: s.blood.program.clone(), folder: s.blood.folder.clone() })
+  s.blood.last_id += 1
+  s.blood.purposes.insert(s.blood.last_id, .Start)
+  let uri = std.json.encode(uri_of(s.blood.folder))
+  s.write_blood(call("${s.blood.last_id}", "initialize", "{\"processId\":${std.sys.Process.pid()},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"runes\"}],\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"versionSupport\":true},\"hover\":{\"contentFormat\":[\"markdown\"]}}}}"))
+}
+
+fn Server.write_blood(s: Server, message: str) needs { std.os.Libc } { std.os.write_raw_all(s.blood.input, std.bytes.of_str(write_frame(message))) ?? () }
+
+fn Server.tell_blood(mut s: Server, message: str) needs { std.os.Libc } {
+  match s.blood.phase {
+    .Ready => s.write_blood(message)
+    .Starting => s.blood.waiting.push(message.clone())
+    _ => {}
+  }
+}
+
+fn Server.blood_uri(s: Server, name: str) -> str { uri_of("${s.blood.folder}/component/src/$name.blood") }
+
+/// Gives Blood a program or its new text, once it is done with the one before. If it gets the next change during
+/// a check, it can keep quiet about that one until something else happens.
+fn Server.place_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc } {
+  // Of two texts of a program, only the later one counts, unless someone waits for the types in the other.
+  let waited: u64 = if s.blood.probe is .Some(probe) { probe.version } else { 0 }
+  s.blood.queue.retain { item => item.0 != name || item.1 == waited || version == waited }
+  // An empty one makes room for the others.
+  let is_empty = text == empty_program(name)
+  s.blood.queue.insert(if is_empty { 0 } else { s.blood.queue.len() }, (name.clone(), version, text.clone())) ?? ()
+  if !s.blood.is_checking { s.place_next() }
+}
+
+fn Server.place_next(mut s: Server) needs { std.sys.Fs, std.os.Libc } {
+  s.blood.is_checking = false
+  if s.blood.queue.is_empty() { return }
+  // Someone waits for a completion, and nobody for an empty program.
+  let next: u64 = 0
+  for i in 0..s.blood.queue.len() {
+    if s.blood.probe is .Some(probe) && probe.version == s.blood.queue[i].1 && s.blood.queue[0].2 != empty_program(s.blood.queue[0].0) { next = i }
+  }
+  let (name, version, text) = s.blood.queue.remove(next) ?? return
+  s.blood.is_checking = true
+  s.write_program(name, version, text)
+  let uri = s.blood_uri(name)
+  s.blood.last_id += 1
+  s.blood.purposes.insert(s.blood.last_id, .Checked { uri: uri.clone(), version })
+  s.tell_blood(call("${s.blood.last_id}", "textDocument/documentSymbol", "{\"textDocument\":{\"uri\":${std.json.encode(uri)}}}"))
+}
+
+/// A file with only the namespace has its place on the disk.
+fn Server.write_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc } {
+  let uri = std.json.encode(s.blood_uri(name))
+  if s.blood.opened.contains(name) { return s.tell_blood(call("", "textDocument/didChange", "{\"textDocument\":{\"uri\":$uri,\"version\":$version},\"contentChanges\":[{\"text\":${std.json.encode(text)}}]}")) }
+  s.blood.opened.push(name.clone())
+  std.sys.Fs.write("${s.blood.folder}/component/src/$name.blood", std.bytes.of_str(empty_program(name))) ?? ()
+  s.tell_blood(call("", "textDocument/didOpen", "{\"textDocument\":{\"uri\":$uri,\"languageId\":\"blood\",\"version\":$version,\"text\":${std.json.encode(text)}}}"))
+}
+
+priv fn empty_program(name: str) -> str { "namespace runes_component.$name\n" }
+
+/// Gives Blood the program of a document, and waits for what it says. Gives `false` if there is no program,
+/// because the compiler has something to say first.
+fn Server.send_program(mut s: Server, mut document: Document) -> bool needs { std.sys.Fs, std.os.Libc } {
+  // Other files change nothing about it.
+  if document.program_version != 0 && document.program_text.view_of().eq(document.text) { return false }
+  let name = program_name(document.path)
+  let program = program_of(document.text, name)
+  document.program_text = document.text.clone()
+  if program is .Some(new) && document.program is .Some(old) && document.program_version != 0 && new.code.view_of().eq(old.code) {
+    // The places in the component can be others.
+    if document.blood_findings.is_empty() {
+      document.program = move program
+      return false
+    }
+  }
+  document.blood_findings = []
+  document.program = move program
+  let code = if document.program is .Some(found) { text_of(found.code) } else { return false }
+  s.blood.last_id += 1
+  document.program_version = s.blood.last_id
+  document.is_unreadable = false
+  document.asked = s.blood.last_id
+  s.place_program(name, document.program_version, code)
+  true
+}
+
+fn Server.forget_program(mut s: Server, document: Document) needs { std.sys.Fs, std.os.Libc } {
+  let name = program_name(document.path)
+  if !s.blood.opened.contains(name) { return }
+  s.blood.last_id += 1
+  s.place_program(name, s.blood.last_id, empty_program(name))
+}
+
+fn Server.take_from_blood(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+  let message = std.json.Cursor.new(body)
+  let method = message.str_or("method", "")?
+  if method == "textDocument/publishDiagnostics" {
+    let params = message.field("params")?
+    let uri = params.str_or("uri", "")?
+    s.blood.said.retain { item => item.0 != uri }
+    s.blood.said.push((uri, params.u64_or("version", 0)?, text_of(params.field("diagnostics")?.raw()?)))
+    return
+  }
+  if method != "" {
+    if message.get_field("id")? is .Some(id) { s.tell_blood(answer(text_of(id.raw()?), "null")) }
+    return
+  }
+  let purpose = s.blood.purposes.remove(message.u64_or("id", 0)?) ?? return
+  match move purpose {
+    .Start => {
+      s.blood.phase = .Ready
+      s.write_blood(call("", "initialized", "{}"))
+      for text in std.mem.take(mut s.blood.waiting) { s.write_blood(text) }
+    }
+    .Lookup { id, path, reach } => {
+      let result = message.opt_field("result")? ?? return s.tell_editor(answer(id, "null"))
+      s.tell_editor(answer(id, s.fix_lookup(path, reach, result) ?? "null"))
+    }
+    .Checked { uri, version } => {
+      let items = "[]"
+      for (about, known, list) in s.blood.said { if about == uri && known == version { items = list.clone() } }
+      s.take_blood_problems(uri, version, std.json.Cursor.new(std.bytes.of_str(items))) ?? ()
+      s.place_next()
+    }
+    .End => {}
+  }
+}
+
+/// A hover or a place that Blood gave, in terms of the component.
+fn Server.fix_lookup(s: Server, path: str, reach: Reach, result: std.json.Cursor) -> str fails { std.json.Bad } {
+  let document = s.documents.get_view(path) ?? return "null"
+  let program = if document.program is .Some(found) { found } else { return "null" }
+  if result.opt_field("contents")? is .Some(contents) {
+    let text = plain_blood(contents.str_or("value", "")?)
+    // Something that nobody wrote
+    if text.contains("Runes") || text.contains("runes_") { return "null" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_raw("contents", "{\"kind\":\"markdown\",\"value\":${std.json.encode(text)}}")?
+    write_reach(mut w, document.text, reach)
+    w.end_object()
+    return w.finish()
+  }
+  let uri = result.str_or("uri", "")?
+  if uri != s.blood_uri(program_name(path)) { return if uri == "" || uri.contains("/.runes/blood/") { "null" } else { text_of(result.raw()?) } }
+  let place = program.reach_in(document.text, reach_of(program.code, result.field("range")?)?) ?? return "null"
+  place_answer(document, place)
+}
+
+priv fn place_answer(document: Document, reach: Reach) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_str("uri", document.uri)
+  write_reach(mut w, document.text, reach)
+  w.end_object()
+  w.finish()
+}
+
+fn Server.take_blood_problems(mut s: Server, uri: str, version: u64, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+  if s.blood.probe is .Some(probe) && probe.uri == uri && probe.version == version { return s.take_probe(items)? }
+  for path in s.documents.keys_view().to_vec() {
+    if uri != s.blood_uri(program_name(path)) { continue }
+    let document = s.documents.remove(path) ?? return
+    if document.asked == version && version != 0 {
+      document.asked = 0
+      document.blood_findings = read_blood_problems(document, items) ?? []
+      // With a program that it can't read, Blood doesn't look at the types of the others.
+      if std.slice.any(document.blood_findings, { finding => finding.code == "syntax_error" }) {
+        document.is_unreadable = true
+        s.blood.last_id += 1
+        s.place_program(program_name(path), s.blood.last_id, empty_program(program_name(path)))
+      }
+      if document.is_behind {
+        document.is_behind = false
+        s.look_at(mut document)
+      } else { s.publish(mut document, []) }
+    }
+    s.documents.insert(path.clone(), move document)
+    return
+  }
+}
+
+priv fn read_blood_problems(document: Document, items: std.json.Cursor) -> Vec<runes.check.Finding> fails { std.json.Bad } {
+  let result: Vec<runes.check.Finding> = []
+  let program = if document.program is .Some(found) { found } else { return result }
+  let list = items
+  while list.next_elem()? is .Some(item) {
+    let severity = item.u64_or("severity", 1)?
+    if severity > 2 { continue }
+    let reach = program.reach_in(document.text, reach_of(program.code, item.field("range")?)?) ?? continue
+    let (line, column) = runes.check.position_of(document.text, reach.start)
+    let (end_line, end_column) = runes.check.position_of(document.text, reach.end)
+    let finding = runes.check.Finding { is_error: severity == 1, line, column, end_line, end_column, message: plain_blood(item.str_or("message", "")?), code: item.str_or("code", "")?, source: "blood" }
+    // The same code can be in the program several times.
+    if !std.slice.any(result, { other => other.line == finding.line && other.column == finding.column && other.message == finding.message }) { result.push(finding) }
+  }
+  result
+}
+
+/// Answers a hover or a definition in Blood code.
+fn Server.look_up(mut s: Server, id: str, method: str, document: Document, offset: u64) needs { std.sys.Stdio, std.os.Libc } {
+  let text = document.text.view_of()
+  let word = word_at(text, offset)
+  if known_name(text, word) is .Some(name) {
+    if method == "textDocument/hover" { return s.tell_editor(answer(id, blood_hover(name.title))) }
+    if name.reach.end > name.reach.start { return s.tell_editor(answer(id, place_answer(document, name.reach))) }
+  }
+  if s.blood.phase is .Starting | .Ready && document.program is .Some(program) && !document.is_changed && !document.is_unreadable && program.copy_of(offset) is .Some(at) {
+    let (line, column) = runes.check.position_of(program.code, at)
+    s.blood.last_id += 1
+    s.blood.purposes.insert(s.blood.last_id, .Lookup { id: id.clone(), path: document.path.clone(), reach: word })
+    return s.tell_blood(call("${s.blood.last_id}", method, "{\"textDocument\":{\"uri\":${std.json.encode(s.blood_uri(program_name(document.path)))}},\"position\":{\"line\":$line,\"character\":$column}}"))
+  }
+  s.tell_editor(answer(id, "null"))
+}
+
+fn Server.complete_blood(mut s: Server, id: str, document: Document, offset: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+  let text = document.text.view_of()
+  let plan = plan_blood(text, offset, s.blood.library)
+  s.drop_probe()
+  if plan.dot is .Some(dot) && s.blood.phase is .Starting | .Ready {
+    let source = text[0..dot].to_vec()
+    source.push_bytes(std.bytes.of_str("$PROBE()"))
+    source.push_bytes(text[plan.reach.end..])
+    // It takes the place of the program, which has a dot without a name there.
+    let name = program_name(document.path)
+    if program_of(source, name) is .Some(program) {
+      s.blood.last_id += 1
+      let version = s.blood.last_id
+      s.blood.probe = .Some(Probe { id: id.clone(), path: document.path.clone(), uri: s.blood_uri(name), version, reach: plan.reach })
+      return s.place_program(name, version, text_of(program.code))
+    }
+  }
+  s.tell_editor(answer(id, write_words(plan.words, has_snippets(s.abilities), text, .Some(plan.reach), [], false)?))
+}
+
+/// Answers an earlier completion that is still open. The editor has gone on.
+fn Server.drop_probe(mut s: Server) needs { std.sys.Stdio } {
+  let old: Option<Probe> = std.mem.replace(mut s.blood.probe, .None)
+  if old is .Some(probe) { s.tell_editor(answer(probe.id, "null")) }
+}
+
+fn Server.take_probe(mut s: Server, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+  let old: Option<Probe> = std.mem.replace(mut s.blood.probe, .None)
+  let probe = old ?? return
+  let ty = ""
+  let list = items
+  while list.next_elem()? is .Some(item) {
+    let message = item.str_or("message", "")?
+    if message.contains(".$PROBE`") && between(plain_blood(message), "` on `", "`") is .Some(found) { ty = found }
+  }
+  let text = s.text_at(probe.path)
+  let words = if ty == "" { [] } else { members_of(text, ty, s.blood.library) }
+  s.tell_editor(answer(probe.id, write_words(words, has_snippets(s.abilities), text, .Some(probe.reach), [], false)?))
+  let name = program_name(probe.path)
+  if std.slice.any(s.blood.queue, { item => item.0 == name }) { return }
+  let document = s.documents.get_view(probe.path) ?? return
+  let code = if document.program is .Some(program) && !document.is_unreadable { text_of(program.code) } else { empty_program(name) }
+  s.blood.last_id += 1
+  s.place_program(name, s.blood.last_id, code)
+}
+
+/// Goes on without Blood.
+fn Server.lose_blood(mut s: Server, reason: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+  if s.blood.phase == .Gone { return }
+  s.blood.phase = .Gone
+  s.show("Types in Blood code are not checked any more. $reason")
+  s.drop_probe()
+  for number in s.blood.purposes.keys_view().to_vec() { if s.blood.purposes.remove(number) is .Some(.Lookup { id, .. }) { s.tell_editor(answer(id, "null")) } }
+  for path in s.documents.keys_view().to_vec() {
+    let document = s.documents.remove(path) ?? continue
+    if document.program_version != 0 {
+      document.asked = 0
+      document.is_behind = false
+      document.program_version = 0
+      document.blood_findings = []
+      s.look_at(mut document)
+    }
+    s.documents.insert(path.clone(), move document)
+  }
+}
+
+fn Server.end_blood(mut s: Server) needs { std.os.Libc } {
+  if s.blood.phase == .Ready {
+    s.blood.last_id += 1
+    s.blood.purposes.insert(s.blood.last_id, .End)
+    s.tell_blood(call("${s.blood.last_id}", "shutdown", ""))
+    s.tell_blood(call("", "exit", ""))
+  }
+  s.blood.phase = .Gone
+  std.os.close_quiet(std.os.from_raw(s.blood.input))
+}
