@@ -90,3 +90,18 @@ test "a file of the cache needs its key and its checksum" {
     assert read_kept("/b.kept", 7) is .None
   }
 }
+
+test "paths of Windows are compared with `/`, and shown as `svelte-check` does" {
+  assert placed("D:/a/app", "src\\App.svelte", .Windows) == "D:/a/app/src/App.svelte"
+  assert placed("D:/a/app", "../lib/./tsconfig.json", .Windows) == "D:/a/lib/tsconfig.json"
+  assert placed("D:/a/app", "C:\\other\\tsconfig.json", .Windows) == "C:/other/tsconfig.json"
+  assert shown_folder("D:/a/app", .Windows) == "d:\\a\\app"
+  assert shown_folder("//server/share/app", .Windows) == "\\\\server\\share\\app"
+  assert shown_file("D:/a/app", "D:/a/app/src/App.svelte", .Windows) == "src\\App.svelte"
+  assert shown_file("D:/a/app", "D:/a/lib/one.ts", .Windows) == "..\\lib\\one.ts"
+}
+
+test "a backslash is part of a name elsewhere" {
+  assert placed("/a", "b\\c", .Posix) == "/a/b\\c"
+  assert shown_folder("/a/b\\c", .Posix) == "/a/b\\c"
+}

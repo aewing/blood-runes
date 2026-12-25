@@ -436,6 +436,8 @@ As with runes mode, there is no list of known failures.
 | Leave out warnings that the project's Svelte lacks | All that 5.63.0 has | A check shouldn't ask for changes that the installed version doesn't know. `tools/since.mjs` finds the versions. |
 | Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. With `--watch` it stays on, because the process does. |
 | Watch with TypeScript's own `--watch` | Watch files and start again | It checks only what a change can reach, and already knows which files matter. That is half the time of a new check. We read its report when a round ends, and start over when a config changes. |
+| Start `tsrs` again after each change on Windows | Its `--watch` | It has none there. We look for changes in the files ourselves, and `typescript` still watches. |
+| Paths with `/` inside, also on Windows | Those of the system | TypeScript writes them that way. The output has `\`, and drives in lower case, as `svelte-check` does. |
 
 `--incremental` keeps TypeScript's build information, and the compiler's findings with a hash of each component. A result must be the one of a new check, so both files start with a checksum and a key. The key has the hash of `runes` itself, the TypeScript, the version of Svelte, and the tsconfigs and Svelte config. With another key or a wrong checksum, the check starts from nothing. Two checks at once can't share the files, so the second one does without them. Without the option, build information of earlier checks is removed, because TypeScript believes it even if another version of `runes` converted the components.
 

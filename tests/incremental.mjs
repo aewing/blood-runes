@@ -144,7 +144,7 @@ async function steps(project, compiler) {
 	const folder = path.join(fixtures, `.incremental-${project}-${compiler}`);
 	const original = path.join(fixtures, project);
 	fs.rmSync(folder, { recursive: true, force: true });
-	fs.cpSync(original, folder, { recursive: true, filter: (from) => !from.includes('/node_modules') || !from.startsWith(original) });
+	fs.cpSync(original, folder, { recursive: true, filter: (from) => !from.includes(`${path.sep}node_modules`) || !from.startsWith(original) });
 	// A Svelte of its own can change.
 	fs.cpSync(path.join(fixtures, 'node_modules/svelte'), path.join(folder, 'node_modules/svelte'), { recursive: true });
 	const at = {

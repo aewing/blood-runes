@@ -43,7 +43,7 @@ priv fn read_types(output: [u8], folder: str) -> TypeReport {
     if move current is .Some(problem) { report.problems.push(finish_problem(move problem, body)) }
     current = .None
     body = []
-    if is_absolute(line) { report.files.push(line.clone()) }
+    if is_absolute(line) { report.files.push(slashed(line, HOST)) }
   }
   if move current is .Some(problem) { report.problems.push(finish_problem(move problem, body)) }
   report
@@ -123,7 +123,7 @@ priv fn read_header(line: str, folder: str) -> Option<TypeProblem> {
         message: (message.strip_prefix(" ") ?? message).clone(), code: line[digits..colon].clone(), source: if source == "TS" { "" } else { source.clone() }, is_nowhere: !place.is_known,
       }
       if kind is "suggestion " | "message " { finding.source = "hint" }
-      let path = if place.path == "" || is_absolute(place.path) { place.path.clone() } else { std.path.normalize(std.path.join(folder, place.path)) }
+      let path = if place.path == "" || is_absolute(place.path) { place.path.clone() } else { placed(folder, place.path, HOST) }
       return .Some(TypeProblem { path, finding })
     }
   }
