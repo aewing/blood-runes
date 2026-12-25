@@ -1,0 +1,33 @@
+{
+	"name": "@blood-runes/cli",
+	"description": "Checks the types in Svelte 5 projects as svelte-check does, many times as fast, and compiles folders of components",
+	"keywords": [
+		"svelte",
+		"svelte5",
+		"svelte-check",
+		"typescript",
+		"typecheck",
+		"compiler",
+		"blood"
+	],
+	"homepage": "https://runes.vibes.dev/docs/type-checking/",
+	"bugs": "https://github.com/aewing/blood-runes/issues",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/aewing/blood-runes.git",
+		"directory": "npm/cli"
+	},
+	"bin": {
+		"runes": "bin/runes.js"
+	},
+	"files": [
+		"bin"
+	],
+	"engines": {
+		"node": ">=20"
+	},
+	"publishConfig": {
+		"access": "public"
+	}
+}

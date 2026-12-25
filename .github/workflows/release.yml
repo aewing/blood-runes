@@ -1,4 +1,4 @@
-# Releases the npm package and the native command when `master` gets a new version in npm/package.json.
+# Releases the npm packages and the native command when `master` gets a new version in npm/package.json.
 name: release
 on:
   push:
@@ -53,7 +53,7 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
-      - run: sha256sum "blood-runes-$VERSION.tgz" runes-*.tar.gz | tee SHA256SUMS.txt
+      - run: sha256sum blood-runes-*.tgz runes-*.tar.gz | tee SHA256SUMS.txt
       # A signed statement that this workflow made these files from this commit: `gh attestation verify`.
       - uses: actions/attest-build-provenance@v4
         with:
@@ -61,18 +61,33 @@ jobs:
       # This step and the next can run again after one of them failed.
       - run: |
           gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" ||
-            gh release create "v$VERSION" "blood-runes-$VERSION.tgz" runes-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+            gh release create "v$VERSION" blood-runes-*.tgz runes-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
-      # npm trusts this workflow, so there is no token. It can only do so once the package exists: see CONTRIBUTING.md.
-      # With `--provenance` it fails if it can't state where the package comes from.
+      # npm trusts this workflow, so there is no token. It can only do so once a package exists: see CONTRIBUTING.md.
+      # With `--provenance` it fails if it can't state where a package comes from. `@blood-runes/cli` needs those
+      # of the platforms, so it comes last, once npm has them.
       - run: |
           status() { curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$1"; }
-          package=$(status blood-runes)
-          version=$(status "blood-runes/$VERSION")
-          case "$package $version" in
-            "404 404") echo "::notice::Publish the first version by hand, from the release" ;;
-            "200 404") npm publish "./blood-runes-$VERSION.tgz" --provenance ;;
-            "200 200") echo "npm has it already" ;;
-            *) echo "npm answered $package and $version"; exit 1 ;;
-          esac
+          publish() {
+            package=$(status "$1")
+            version=$(status "$1/$VERSION")
+            case "$package $version" in
+              "200 404") npm publish "./$2-$VERSION.tgz" --provenance --access public ;;
+              "200 200") echo "npm has $1 $VERSION already" ;;
+              "404 404") echo "::error::npm has no $1 yet. CONTRIBUTING.md says how to add it. Then run this job again"; return 1 ;;
+              *) echo "::error::npm answered $package and $version for $1"; return 1 ;;
+            esac
+          }
+          publish blood-runes blood-runes
+          for platform in linux-x64 linux-arm64 darwin-arm64; do
+            publish "@blood-runes/cli-$platform" "blood-runes-cli-$platform"
+          done
+          for platform in linux-x64 linux-arm64 darwin-arm64; do
+            for try in $(seq 1 30); do
+              [ "$(status "@blood-runes/cli-$platform/$VERSION")" = 200 ] && continue 2
+              sleep 10
+            done
+            echo "::error::npm still doesn't show @blood-runes/cli-$platform $VERSION"; exit 1
+          done
+          publish @blood-runes/cli blood-runes-cli
