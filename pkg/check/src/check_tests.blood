@@ -76,3 +76,15 @@ test "a round ends at the line of the watcher, and not at code with the same wor
   // The line goes on with more output, so the search starts there again.
   assert at == before
 }
+
+priv fn mapped(source: str) -> str { std.text.from_utf8_lossy(with_mapper(std.bytes.of_str(source), "/m") ?? b"none".to_vec()) }
+
+test "a tsconfig gets our content mapper in front of its own" {
+  assert mapped("{}") == r#"{"contentMappers":[{"package":"/m"}]}"#
+  assert mapped("// {\n{ \"a\": 1, }") == "// {\n{\"contentMappers\":[{\"package\":\"/m\"}], \"a\": 1, }"
+  let source = r#"{"b": {"contentMappers": 1}, "contentMappers": [{"package": "@sveltejs/ts-content-mapper"}, {"package": "vue"}]}"#
+  let expected = r#"{"contentMappers":[{"package":"/m"},{"package": "vue"}],"b": {"contentMappers": 1}, "contentMappers_": [{"package": "@sveltejs/ts-content-mapper"}, {"package": "vue"}]}"#
+  assert mapped(source) == expected
+  assert mapped("[]") == "none"
+  assert mapped("{") == "none"
+}

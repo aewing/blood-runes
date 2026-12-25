@@ -1,0 +1,10 @@
+/// The language server for Svelte. Types come from TypeScript's own language server, which reads components
+/// through `runes.check`. Problems are judged by the same rules as in `runes check`.
+Package {
+    name: "runes.lsp"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
+    deps: [
+        Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
+    ]
+}

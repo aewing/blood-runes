@@ -1,19 +1,24 @@
 namespace runes.check
 
 /// A problem in a file. Lines and columns start at 0 and count UTF-16 units, as editors do.
-priv struct Finding {
-  is_error: bool = true
-  line: u32 = 0
-  column: u32 = 0
-  end_line: u32 = 0
-  end_column: u32 = 0
-  message: str
+pub struct Finding {
+  pub is_error: bool = true
+  pub line: u32 = 0
+  pub column: u32 = 0
+  pub end_line: u32 = 0
+  pub end_column: u32 = 0
+  pub message: str
   /// The number of a TypeScript error, or the name of a compiler warning.
-  code: str
-  source: str = ""
+  pub code: str
+  pub source: str = ""
   /// It is known which file has the problem, but not where.
-  is_nowhere: bool = false
+  pub is_nowhere: bool = false
+  /// Which TypeScript problem it comes from, for what only editors show.
+  pub origin: Option<u32> = .None
 }
+
+/// The page about a message of the compiler.
+pub fn Finding.address(f: Finding) -> str { "https://svelte.dev/docs/svelte/compiler-${if f.is_error { "errors" } else { "warnings" }}#${f.code}" }
 
 priv fn is_same(a: Finding, b: Finding) -> bool {
   a.line == b.line && a.column == b.column && a.end_line == b.end_line && a.end_column == b.end_column && a.code == b.code && a.is_error == b.is_error && a.source == b.source && a.message == b.message
@@ -25,7 +30,7 @@ priv fn add_finding(mut list: Vec<Finding>, item: Finding) {
 }
 
 /// Where a position is in a text.
-priv fn offset_at(text: [u8], line: u32, column: u32) -> u64 {
+pub fn offset_at(text: [u8], line: u32, column: u32) -> u64 {
   let at: u64 = 0
   for _ in 0..line { at = std.num.min(std.bytes.find_byte(text, at, text.len, '\n') + 1, text.len) }
   let units: u32 = 0

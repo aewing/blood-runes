@@ -1,0 +1,52 @@
+namespace runes.lsp
+
+/// A file that is open in the editor.
+struct Document {
+  path: str
+  /// The name that the editor has for it.
+  uri: str
+  version: i64
+  text: Vec<u8>
+  is_component: bool
+  /// The number of the newest request for its problems, or 0.
+  asked: u64 = 0
+  is_shown: bool = false
+  component: Option<runes.check.Component> = .None
+}
+
+/// Takes over what the editor changed. Without a range it is the whole text.
+fn Document.change(mut d: Document, changes: std.json.Cursor) fails { std.json.Bad } {
+  let list = changes
+  while list.next_elem()? is .Some(change) {
+    let text = std.bytes.of_str(change.str_or("text", "")?)
+    if change.opt_field("range")? is .Some(range) {
+      let start = offset_of(d.text, range.field("start")?)?
+      let end = std.num.max(start, offset_of(d.text, range.field("end")?)?)
+      let result: Vec<u8> = Vec.with_capacity(d.text.len() + text.len())
+      result.push_bytes(d.text[0..start])
+      result.push_bytes(text)
+      result.push_bytes(d.text[end..d.text.len()])
+      d.text = move result
+    } else { d.text = move text }
+  }
+}
+
+priv fn offset_of(text: [u8], position: std.json.Cursor) -> u64 fails { std.json.Bad } {
+  runes.check.offset_at(text, position.u64_or("line", 0)?.to_u32(), position.u64_or("character", 0)?.to_u32())
+}
+
+/// The path in a `file:` address. Others, such as `untitled:`, have none.
+priv fn path_of(uri: str) -> Option<str> {
+  let rest = uri.strip_prefix("file://") ?? return .None
+  let path = ""
+  try { std.enc.push_percent_decode(mut path, rest)? } catch { std.Malformed { .. } => return .None }
+  .Some(path)
+}
+
+priv fn uri_of(path: str) -> str {
+  let uri = "file://"
+  std.enc.push_percent(mut uri, path, .Path)
+  uri
+}
+
+priv fn is_component(path: str) -> bool { path.ends_with(".svelte") }

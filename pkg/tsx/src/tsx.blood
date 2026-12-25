@@ -7,6 +7,8 @@ pub struct Options {
   pub typings: str = "svelteHTML"
   /// Keep going after unfinished code, for editors.
   pub loose: bool = false
+  /// Editors get the place of a problem with a store. `tsc` gets the same code without it, as from svelte2tsx.
+  pub is_editor: bool = false
   /// The component has accessors.
   pub accessors: bool = false
   /// Elements are not HTML, so their attributes keep their case.

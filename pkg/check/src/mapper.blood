@@ -10,12 +10,6 @@ priv struct Project {
   options: runes.tsx.Options
 }
 
-/// The input, from which the workers take messages in turn.
-priv struct Intake {
-  input: std.bytes.Bytes
-  /// How much of `input` has been taken.
-  at: u64 = 0
-}
 
 /// Settings from the command that started TypeScript.
 priv struct Setup {
@@ -29,7 +23,7 @@ priv struct Setup {
 /// message, converts it and writes the answer.
 pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
   let setup = Setup { tsconfig: std.sys.Env.var("RUNES_CHECK_TSCONFIG") ?? "", config: std.sys.Env.var("RUNES_CHECK_CONFIG") ?? "" }
-  let intake = std.sync.Mutex.new(Intake { input: std.bytes.Bytes.new() })
+  let intake = std.sync.Mutex.new(Frames.new())
   let projects = std.sync.Mutex.new(no_projects())
   let output = std.sync.Mutex.new(0u64)
   std.tasks.parallel_for(std.tasks.Tasks.width()) { _ => work(setup, intake, projects, output) }
@@ -38,7 +32,7 @@ pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks }
   let _ = (move output).into_inner()
 }
 
-priv fn work(setup: Setup, intake: std.sync.Mutex<Intake>, projects: std.sync.Mutex<Vec<Project>>, output: std.sync.Mutex<u64>) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn work(setup: Setup, intake: std.sync.Mutex<Frames>, projects: std.sync.Mutex<Vec<Project>>, output: std.sync.Mutex<u64>) needs { std.sys.Fs, std.sys.Stdio } {
   loop {
     let taken = intake.with { mut queue => take_message(mut queue) }
     let body = taken ?? return
@@ -63,28 +57,9 @@ priv fn send(reply: [u8]) -> bool needs { std.sys.Stdio } {
 priv fn no_projects() -> Vec<Project> { [] }
 
 /// The next message, or nothing at the end of the input.
-priv fn take_message(mut queue: Intake) -> Option<Vec<u8>> needs { std.sys.Stdio } {
+priv fn take_message(mut queue: Frames) -> Option<Vec<u8>> needs { std.sys.Stdio } {
   loop {
-    let from = queue.at
-    let input = queue.input.view_of()
-    let end = std.bytes.find(input, from, input.len, b"\r\n\r\n")
-    if end < input.len {
-      let length: u64 = 0
-      for i in std.bytes.find(input, from, end, b"Content-Length:") + 15..end {
-        if input[i] >= '0' && input[i] <= '9' { length = length * 10 + (input[i] - '0').to_u64() } else if input[i] != ' ' { break }
-      }
-      let start = end + 4
-      if input.len - start >= length {
-        queue.at = start + length
-        return .Some(input[start..start + length].to_vec())
-      }
-    }
-    if from > 0 {
-      let rest = queue.input.view_of()[from..].to_vec()
-      queue.input.clear()
-      queue.input.push_bytes(rest)
-      queue.at = 0
-    }
+    if queue.next() is .Some(message) { return .Some(message) }
     let count = try { std.sys.Stdio.read_in(mut queue.input)? } catch { std.sys.IoError { .. } => 0 }
     if count == 0 { return .None }
   }
@@ -137,6 +112,8 @@ priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>)
       options.filename = std.path.file_name(path) ?? path
       let is_editor = setup.tsconfig == ""
       options.is_unchecked = !is_editor && !is_own(path)
+      options.loose = is_editor
+      options.is_editor = is_editor
       write_component(mut w, params.field("content")?.as_str()?, options, is_editor)
     }
     _ => write_error(mut w, -32601, "there is no method `$method`")

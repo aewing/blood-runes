@@ -28,3 +28,52 @@ priv fn plain_json(source: [u8]) -> Vec<u8> {
   }
   out
 }
+
+/// A tsconfig with another content mapper in front of its own. Everything stays in its line, so that what
+/// TypeScript says about the file is still in the right place. Gives nothing if this isn't an object.
+priv fn with_mapper(source: [u8], mapper: str) -> Option<Vec<u8>> {
+  let json = plain_json(source)
+  let others = ""
+  let is_empty = true
+  try {
+    let config = std.json.Cursor.new(json)
+    if !(config.kind()? is .Object) { return .None }
+    let fields = config
+    while fields.next_field()? is .Some(_) { is_empty = false }
+    if config.get_field("contentMappers")? is .Some(found) {
+      let list = found
+      while list.next_elem()? is .Some(item) { if item.str_or("package", "")? != "@sveltejs/ts-content-mapper" { others.push(",${std.text.from_utf8_lossy(item.raw()?)}") } }
+    }
+  } catch { std.json.Bad { .. } => return .None }
+  let out: Vec<u8> = []
+  let depth: u64 = 0
+  let i: u64 = 0
+  while i < source.len {
+    let start = i
+    let byte = source[i]
+    if byte == '"' {
+      i += 1
+      while i < source.len && source[i] != '"' { i += if source[i] == '\\' { 2 } else { 1 } }
+      i = std.num.min(i + 1, source.len)
+      // The last of two keys would count, so the project's own gets a name that means nothing.
+      if depth == 1 && source[start..i].eq("\"contentMappers\"") {
+        out.push_bytes(b"\"contentMappers_\"")
+        continue
+      }
+    } else if source[i..].starts_with(b"//") {
+      i = std.bytes.find_byte(source, i, source.len, '\n')
+    } else if source[i..].starts_with(b"/*") {
+      i = std.num.min(std.bytes.find(source, i + 2, source.len, b"*/") + 2, source.len)
+    } else {
+      i += 1
+      if byte is '{' | '[' { depth += 1 }
+      if byte is '}' | ']' { depth = depth.saturating_sub(1) }
+      if byte == '{' && depth == 1 {
+        out.push_bytes(std.bytes.of_str("{\"contentMappers\":[{\"package\":${std.json.encode(mapper)}}$others]${if is_empty { "" } else { "," }}"))
+        continue
+      }
+    }
+    out.push_bytes(source[start..i])
+  }
+  .Some(out)
+}

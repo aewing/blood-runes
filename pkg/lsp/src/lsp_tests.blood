@@ -1,0 +1,16 @@
+namespace runes.lsp
+
+test "changes count in UTF-16 units" {
+  let document = Document { path: "", uri: "", version: 1, text: b"a\n\xf0\x9f\x99\x82b\nc".to_vec(), is_component: true }
+  let changes = b"[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":2,\"character\":0}},\"text\":\"x\"}]"
+  document.change(std.json.Cursor.new(changes))?
+  assert document.text.eq(b"a\n\xf0\x9f\x99\x82xc")
+  document.change(std.json.Cursor.new(b"[{\"text\":\"new\"}]"))?
+  assert document.text.eq(b"new")
+}
+
+test "addresses of files become paths and back" {
+  assert path_of("file:///a%20b/%5Bslug%5D/x.svelte") == .Some("/a b/[slug]/x.svelte")
+  assert path_of("untitled:Untitled-1") == .None
+  assert uri_of("/a b/[slug]/x.svelte") == "file:///a%20b/%5Bslug%5D/x.svelte"
+}

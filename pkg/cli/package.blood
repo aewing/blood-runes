@@ -8,6 +8,7 @@ Package {
     ffi: Ffi { symbols: [], linux: Link { libs: ["pthread", "dl"] } }
     deps: [
         Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
+        Dep { name: "runes.lsp", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
         Dep { name: "runes.compiler" }
         Dep { name: "runes.sourcemap" }
     ]

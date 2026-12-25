@@ -1,0 +1,102 @@
+namespace runes.lsp
+
+// TypeScript's language server, as a program next to ours. Its input is a socket that has the number of our
+// own standard input when it starts, and a thread reads its output. So neither side ever waits for the other,
+// and nothing has to look for news in turns.
+
+/// What the server gets to do.
+priv enum Event {
+  FromEditor(Vec<u8>)
+  EditorLeft
+  FromTypeScript(Vec<u8>)
+  /// It can't be started, or it ended.
+  TypeScriptLeft(str)
+}
+
+/// The two inputs, as numbers of open files.
+@derive(Copy)
+priv struct Wires {
+  /// Where the editor writes to.
+  editor: i32
+  /// Where we write to TypeScript.
+  typescript: i32
+}
+
+priv const F_DUPFD: i32 = 0
+priv const F_SETFD: i32 = 2
+
+/// Moves the editor's input away from number 0, and puts the socket there. This has to happen before there
+/// are threads, as any file that opens takes the lowest free number.
+priv fn lay_wires() -> Wires needs { std.os.Libc } fails { std.os.Errno } {
+  let editor = std.os.Libc.fcntl(0, F_DUPFD, 3)?
+  let _ = std.os.Libc.fcntl(editor, F_SETFD, std.os.FD_CLOEXEC)?
+  let (ours, theirs) = std.os.unix_pair()?
+  let typescript = std.os.into_raw(move ours)
+  let raw = std.os.into_raw(move theirs)
+  std.os.close(std.os.from_raw(0))?
+  let _ = std.os.Libc.fcntl(raw, F_DUPFD, 0)?
+  std.os.close(std.os.from_raw(raw))?
+  Wires { editor, typescript }
+}
+
+/// What starts TypeScript.
+priv struct Launch {
+  program: str
+  folder: str
+}
+
+/// Reads what the editor sends, until it leaves.
+priv fn listen_to_editor(input: i32, events: std.sync.Channel<Event>) needs { std.os.Libc } {
+  let frames = runes.check.Frames.new()
+  loop {
+    while frames.next() is .Some(message) {
+      // Nothing comes after this one, but the input can stay open.
+      let is_last = message.len() < 200 && method_of(message) == "exit"
+      let _ = events.send(.FromEditor(move message))
+      if is_last { return }
+    }
+    let count = try { std.sys.read_fd_within(input, "the editor", mut frames.input, std.u64.MAX, false)? } catch { std.sys.IoError { .. } => 0 }
+    if count == 0 {
+      let _ = events.send(.EditorLeft)
+      return
+    }
+  }
+}
+
+/// Starts TypeScript once there is something for it to do, and reads what it sends.
+priv fn listen_to_typescript(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>) needs { std.sys.Process } {
+  let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+  let argv: Vec<std.bytes.Bytes> = []
+  for word in [launch.program.clone(), "--lsp", "--stdio"] {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(word)
+    argv.push(move bytes)
+  }
+  let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
+  let child = try { std.sys.spawn_stdout_raw(std.sys.RawCommand { argv, cwd: launch.folder.clone() }, options)? } catch {
+    std.sys.IoError { kind, .. } => {
+      let _ = events.send(.TypeScriptLeft("${launch.program} can't be started: ${kind.message()}"))
+      return
+    }
+  }
+  let frames = runes.check.Frames.new()
+  loop {
+    while frames.next() is .Some(message) { let _ = events.send(.FromTypeScript(move message)) }
+    let count = try { child.read_within(mut frames.input, 500000000)? } catch {
+      std.sys.IoError { kind: .TimedOut, .. } => {
+        // It was asked to end before this channel closed.
+        if launches.is_closed() {
+          child.abort()
+          return
+        }
+        continue
+      }
+      std.sys.IoError { .. } => 0
+    }
+    if count == 0 { break }
+  }
+  let end = try { "${child.close()?}" } catch { std.sys.IoError { kind, .. } => kind.message() }
+  let _ = events.send(.TypeScriptLeft("TypeScript's language server ended ($end)."))
+}
+
+priv fn method_of(message: [u8]) -> str { std.json.Cursor.new(message).str_or("method", "") ?? "" }

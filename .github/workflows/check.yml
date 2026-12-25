@@ -110,6 +110,7 @@ jobs:
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes && blood build runes.phases.main --release -o out/phases
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
+      - run: node tests/lsp.mjs
       # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated

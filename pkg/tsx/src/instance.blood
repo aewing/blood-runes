@@ -53,8 +53,28 @@ fn StoreValues.unknown(v: StoreValues) -> Vec<str> {
 fn Conversion.store_declarations(mut c: Conversion, names: Vec<str>) -> str {
   let out = ""
   // What is wrong with a store is reported at its name.
-  for name in names { out.push(";let $$$name = __sveltets_2_store_get(${c.spans.kept(name)});") }
+  for name in names {
+    let read = if c.options.is_editor && c.first_read(name) is .Some(start) { c.spans.copied(name, start, NO_FEATURES) } else { name.clone() }
+    out.push(";let $$$name = __sveltets_2_store_get(${c.spans.kept(read)});")
+  }
   ignored(out)
+}
+
+/// Problems are shown, and that's all.
+priv const NO_FEATURES: u32 = 0
+
+/// Where the component first has `$name`, without the `$`.
+fn Conversion.first_read(c: Conversion, name: str) -> Option<i64> {
+  let text = c.d.source.view_of()
+  let wanted = std.bytes.of_str("$$$name")
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(text, at, text.len, wanted)
+    if at >= text.len { return .None }
+    let end = at + wanted.len()
+    if (at == 0 || !is_word_byte(text[at - 1])) && (end == text.len || !is_word_byte(text[end])) { return .Some(at.to_i64() + 1) }
+    at = end
+  }
 }
 
 /// Declares `$name` for each store, behind the store itself.
