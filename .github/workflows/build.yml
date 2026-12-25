@@ -86,19 +86,19 @@ jobs:
           cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
           tar -czf "out/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
       # The package of this platform, and a test of it with the one that everybody installs.
-      - run: node tools/cli-packages.mjs out/npm ${{ matrix.package }} out/runes
+      - run: node tools/cli-packages.mjs out ${{ matrix.package }} out/runes
       - uses: actions/download-artifact@v4
         with:
           name: release-npm
           path: out/install
       - run: npm ci --prefix tests/check --ignore-scripts
-      - run: cp out/npm/*.tgz out/install && node tests/cli-package.mjs out/install
+      - run: cp out/blood-runes-cli-*.tgz out/install && node tests/cli-package.mjs out/install
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
           path: |
             out/runes-${{ matrix.name }}.tar.gz
-            out/npm/*.tgz
+            out/blood-runes-cli-*.tgz
           if-no-files-found: error
       - run: tools/build-wasm.sh
       - run: |
@@ -107,3 +107,24 @@ jobs:
           [ "$sum" = "$WASM" ]
         env:
           WASM: ${{ needs.package.outputs.wasm }}
+
+  # The release finds its files as this does, by name and in one folder.
+  files:
+    needs: [package, command]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: out/release
+      - run: |
+          VERSION=$(node -p "require('./npm/package.json').version")
+          cd out/release
+          ls -l
+          for name in "" -cli -cli-linux-x64 -cli-linux-arm64 -cli-darwin-arm64; do
+            [ "$(tar -xOf "blood-runes$name-$VERSION.tgz" package/package.json | jq -r .version)" = "$VERSION" ]
+          done
+          for name in linux-x64 linux-arm64 macos-arm64; do tar -tzf "runes-$name.tar.gz" runes; done
