@@ -156,7 +156,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package, and the `runes` command for Linux x64, Linux arm64 and macOS arm64.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64 and macOS arm64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -168,11 +168,17 @@ A release has the npm package, and the `runes` command for Linux x64, Linux arm6
 
 **The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
+**`@blood-runes/cli` installs the command with npm.** Each platform has a package with the program, and npm only installs the one that fits. A small script starts it, which adds 26 ms. It is not a part of `blood-runes`, for two reasons:
+
+- `blood-runes` needs the exact version of Svelte that it is a port of. `runes check` works with any Svelte 5, and npm would refuse to install it in most projects.
+- Everybody who only uses the Vite plugin would download 2.3 MB more, on top of 1.5 MB.
+
+There is no install script that puts the program in the place of the starting one, as `esbuild` has. It would save those 26 ms, but many projects don't allow install scripts.
+
 | Not done | Why |
 |---|---|
 | A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
 | Windows | Blood has a compiler for it since 0.0.21, marked experimental. We have not tried it yet |
-| `npx` | It takes a package per platform and one for the command, each published by hand the first time and then released together with the others. Putting them into `blood-runes` would add 3 MB for everybody who only uses the Vite plugin. People with npm have the compiler already, so the command is for those without Node. |
 
 ### Using it
 
