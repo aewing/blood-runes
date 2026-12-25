@@ -21,11 +21,8 @@ jobs:
         with:
           node-version: 24
       - run: clang --version; lld-link --version; wasm-ld --version; which clang wasm-ld bash; pwd; echo "$HOME $RUNNER_TEMP"; git config core.autocrlf; nproc
-      - name: get Blood
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.zip" https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip
-          mkdir -p "$HOME/.blood" && unzip -q "$RUNNER_TEMP/blood.zip" -d "$HOME/.blood/default"
-          echo "$(cygpath -w "$HOME/.blood/default/bin")" >> "$GITHUB_PATH"
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood -V
       - run: npm ci --prefix tests/check --ignore-scripts
       - name: build
@@ -44,11 +41,17 @@ jobs:
           ../../../out/runes.exe check --timings --output machine --typescript typescript | head -5
           npx svelte-check --tsgo --output machine | head -5
       - name: the check
-        if: always()
+        if: success() || failure()
         run: node tests/check.mjs
       - name: the watcher
-        if: always()
+        if: success() || failure()
         run: node tests/watch.mjs
       - name: unit tests
-        if: always()
+        if: success() || failure()
         run: blood test runes.check; blood test runes.cli
+      - name: the command
+        if: success() || failure()
+        run: |
+          svelte="$RUNNER_TEMP/svelte/packages/svelte"
+          cd "$svelte/tests"
+          node "$GITHUB_WORKSPACE/tests/command.mjs" "$svelte" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
