@@ -55,17 +55,17 @@ Any editor with a client for language servers can start `runes lsp`, which talks
 
 ## How fast it is
 
-Milliseconds in [Immich](https://github.com/immich-app/immich), an app with 412 components, on a machine with 4 threads:
+Milliseconds in a component with 230 lines of [Immich](https://github.com/immich-app/immich), an app with 412 components, on a machine with 4 threads:
 
 | Server | From a key to the problems | Completion | Memory |
 |---|---:|---:|---:|
-| `svelte-language-server` 0.19.3 | 3,025 | 39 | 1,550 MB |
-| **`runes lsp`**, TypeScript 7.1 | 61 | 18 | 672 MB |
-| **`runes lsp`**, `tsrs` | 36 | 17 | 328 MB |
+| `svelte-language-server` 0.19.3 | 2,960 | 39 | 1,550 MB |
+| **`runes lsp`**, TypeScript 7.1 | 68 | 18 | 667 MB |
+| **`runes lsp`**, `tsrs` | 37 | 17 | 323 MB |
 
-These are medians for one of three components. The other two, one larger and one smaller, are close to it. The official server waits for a pause in your typing before it looks for problems, and that is part of its time. To repeat the measurement, run `node bench/editor.mjs PROJECT`.
+The times are medians of 15. In a component with 756 lines, `runes lsp` with `tsrs` needs 45 for the problems and 20 for a completion, and the official server 3,068 and 60. The official server waits for a pause in your typing before it looks for problems, and that is part of its time.
 
-The first types appear after 0.6 seconds with `tsrs`, and after 10.5 seconds with the official server.
+After the start, the first types appear in 0.6 seconds with `tsrs`, and in 10.5 seconds with the official server. To repeat the measurement, run `node bench/editor.mjs PROJECT`.
 
 ## Components with Blood
 
@@ -79,11 +79,11 @@ There are no types, hovers or completions inside of Blood code yet. Those errors
 
 The official extension has these and `runes lsp` doesn't:
 
-- **HTML and CSS.** There are no completions for the values of attributes or for styles, no Emmet, and no renaming of tags. Unused selectors and errors in the CSS are reported.
+- **HTML and CSS.** There are no completions for tags and styles, no Emmet, and no renaming of tags. Attributes are completed, and so are their values where TypeScript knows them. Unused selectors and errors in the CSS are reported.
 - **Formatting.** Use Prettier with `prettier-plugin-svelte`.
 - **Quick fixes**, such as adding a missing import. Imports are added when you accept a completion.
 - **Outline, folding and code lenses.** Editors fold by indentation without it.
-- **Names after `on:` and `let:`** on components in legacy mode.
+- **Names after a colon**, as in `bind:`, `class:` and `on:`.
 - **Your preprocessors**, as [in `runes check`](type-checking.md#what-it-leaves-out).
 
 It also needs a `tsconfig.json` or `jsconfig.json`. Without one you only get what the compiler says.

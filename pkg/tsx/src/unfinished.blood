@@ -1,11 +1,98 @@
 namespace runes.tsx
 
-// Scripts that someone is typing in. TypeScript copes with `value.` before there is a name behind it, but the
+// Components that someone is typing in. TypeScript copes with `value.` before there is a name behind it, but the
 // parser here doesn't, and without the rest of the component everything would be converted again from nothing.
+// And `<Card ti` has to be a component already, so that its props can be completed.
 
-/// Turns a component into TypeScript for an editor. Where a script stops at a dot, that is left out for the
-/// conversion and put back into the output.
+/// Turns a component into TypeScript for an editor. A tag without its end gets one for the conversion.
 pub fn convert_unfinished(source: [u8], options: Options) -> Output fails { runes.diagnostics.Diagnostic, runes.draft.Broken } {
+  if open_tag(source) is .Some(at) {
+    let end = if source[at - 1] == '/' { ">" } else { "/>" }
+    let text = source[0..at].to_vec()
+    text.push_bytes(std.bytes.of_str(end))
+    text.push_bytes(source[at..source.len])
+    let output: Option<Output> = .None
+    try { output = .Some(convert_dotted(text, options)?) } catch {
+      runes.diagnostics.Diagnostic { .. } => output = .None
+      _ => ?
+    }
+    if move output is .Some(found) { if take_out(mut found, at.to_u32(), end.len().to_u32()) { return found } }
+  }
+  convert_dotted(source, options)?
+}
+
+/// Where the end of the first tag belongs that has none: behind what is in its last line.
+priv fn open_tag(source: [u8]) -> Option<u64> {
+  let hidden = find_tags(source)
+  let at: u64 = 0
+  while at < source.len {
+    for tag in hidden { if at > tag.start && at < tag.end { at = tag.end } }
+    if source[at] == '{' {
+      at = after_braces(source, at) ?? return .None
+      continue
+    }
+    if source[at..].starts_with(b"<!--") {
+      at = std.num.min(std.bytes.find(source, at, source.len, b"-->") + 3, source.len)
+      continue
+    }
+    at += 1
+    if source[at - 1] != '<' || at >= source.len || !std.text.is_ascii_alpha(source[at]) { continue }
+    // The attributes
+    let last = at
+    while at < source.len && !(source[at] is '<' | '>') {
+      if source[at] == '{' { at = after_braces(source, at) ?? return .None } else if source[at] is '"' | '\'' {
+        at = std.bytes.find_byte(source, at + 1, source.len, source[at]) + 1
+        if at > source.len { return .None }
+      } else { at += 1 }
+      if !std.text.is_ascii_space(source[at - 1]) { last = at }
+    }
+    if at < source.len && source[at] == '>' { continue }
+    while last < source.len && source[last] is ' ' | '\t' { last += 1 }
+    return .Some(last)
+  }
+  .None
+}
+
+/// The place behind a pair of braces, over those in it and over texts.
+priv fn after_braces(source: [u8], start: u64) -> Option<u64> {
+  let depth: u64 = 0
+  let at = start
+  while at < source.len {
+    match source[at] {
+      '{' => depth += 1
+      '}' => {
+        depth -= 1
+        if depth == 0 { return .Some(at + 1) }
+      }
+      '"' | '\'' | '`' => {
+        let quote = source[at]
+        at += 1
+        while at < source.len && source[at] != quote { at += if source[at] == '\\' { 2 } else { 1 } }
+      }
+      _ => {}
+    }
+    at += 1
+  }
+  .None
+}
+
+/// Makes the map one of the component without some characters. Gives `false` if a part of them was copied.
+priv fn take_out(mut output: Output, at: u32, length: u32) -> bool {
+  for mapping in mut output.mappings {
+    let end = mapping.from + mapping.original
+    if !mapping.atom && mapping.from < at + length && end > at { return false }
+    let from = before(mapping.from, at, length)
+    mapping.original = before(end, at, length) - from
+    mapping.from = from
+  }
+  for part in mut output.ignored { part.from = before(part.from, at, length) }
+  true
+}
+
+priv fn before(position: u32, at: u32, length: u32) -> u32 { if position <= at { position } else if position < at + length { at } else { position - length } }
+
+/// Where a script stops at a dot, that is left out for the conversion and put back into the output.
+priv fn convert_dotted(source: [u8], options: Options) -> Output fails { runes.diagnostics.Diagnostic, runes.draft.Broken } {
   let text = source.to_vec()
   let removed: Vec<u64> = []
   loop {

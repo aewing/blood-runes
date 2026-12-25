@@ -99,6 +99,27 @@ async function imports() {
 	await client.stop();
 }
 
+/** Tags that someone is typing: which props are offered. */
+async function tags() {
+	const client = await open(app, []);
+	const script = '<script lang="ts">\n\timport Row from "./lib/Row.svelte";\n\tconst shape = { name: "", size: 1 };\n</script>\n\n';
+	const cases = [
+		['at the end of the file', '<Row |', ['children', 'label', 'onpick', 'open', 'shape']],
+		['with a letter', '<Row sh|', ['children', 'label', 'onpick', 'open', 'shape']],
+		['in front of other elements', '<div>\n\t<Row {shape} |\n\t<p>{shape.name}</p>\n</div>\n', ['children', 'label', 'onpick', 'open']],
+		['with an end', '<Row {shape} | />', ['children', 'label', 'onpick', 'open']]
+	];
+	for (const [i, [name, marked, expected]] of cases.entries()) {
+		const address = uri(path.join(app, `src/Tag${i}.svelte`));
+		const text = script + marked.replace('|', '');
+		const before = (script + marked).split('|')[0];
+		client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
+		const list = await client.request('textDocument/completion', { textDocument: { uri: address }, position: { line: before.split('\n').length - 1, character: before.length - before.lastIndexOf('\n') - 1 } });
+		check(`props ${name}`, (list?.items ?? []).map((item) => item.label.replace('?', '')).sort().slice(0, 8), expected);
+	}
+	await client.stop();
+}
+
 /** A copy of a project that can be changed. The packages are found from there. */
 function copy(name) {
 	const folder = path.join(root, `tests/lsp/.session-${name}`);
@@ -195,5 +216,5 @@ async function blood() {
 	await client.stop();
 }
 
-await Promise.all([blood(), imports(), scripts(), configs(), poor(), endings()]);
+await Promise.all([blood(), imports(), tags(), scripts(), configs(), poor(), endings()]);
 process.exit(failed ? 1 : 0);
