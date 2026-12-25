@@ -20,7 +20,7 @@ function find() {
 	}
 	if (LOADERS[platform] && !fs.existsSync(LOADERS[platform])) fail('this needs a Linux with glibc 2.28 or newer, so not Alpine.');
 	try {
-		return require.resolve(`${name}/runes`);
+		return require.resolve(`${name}/runes${process.platform === 'win32' ? '.exe' : ''}`);
 	} catch {
 		fail(`the package ${name} is missing. Install again without \`--omit=optional\`, and on this kind of machine if node_modules comes from another one.`);
 	}
@@ -39,7 +39,7 @@ function can_start() {
 }
 
 // Node aborts if the program can't be started, instead of saying why.
-if (process.execve && can_start()) {
+if (process.platform !== 'win32' && process.execve && can_start()) {
 	// The program takes the place of Node, so signals and the exit code need no help. Node would warn that
 	// this function is new.
 	process.emitWarning = () => {};

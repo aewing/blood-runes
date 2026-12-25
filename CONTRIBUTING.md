@@ -184,10 +184,19 @@ npm accepts the workflow without a token, as a trusted publisher, but only for p
 ```bash
 npx npm@11 login
 node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
-for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli; do
+for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-win32-x64 cli; do
   npm publish out/names/blood-runes-$name-0.0.0.tgz
-  npx npm@11 trust github @blood-runes/$name --file release.yml --repo aewing/blood-runes --allow-publish
+  npx npm@11 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
 done
 ```
 
-If a release finds a name missing, it stops there and fails. Add the name, and run the failed job again. A new platform needs a line in `tools/cli-packages.mjs`, one in `build.yml` and its name in `release.yml`.
+The same in PowerShell, for a single name:
+
+```powershell
+npx npm@11 login
+node tools/cli-packages.mjs out/names --placeholders
+npm publish out/names/blood-runes-cli-win32-x64-0.0.0.tgz
+npx npm@11 trust github "@blood-runes/cli-win32-x64" --file release.yml --repo aewing/blood-runes --allow-publish
+```
+
+A new platform needs a line in `tools/cli-packages.mjs` and one in `build.yml`. As long as npm doesn't have its name, releases leave it out of `@blood-runes/cli` and say so in a warning, because Yarn 1 can't install a package that names a missing one. The archive for GitHub is there anyway.

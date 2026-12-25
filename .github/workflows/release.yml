@@ -53,7 +53,7 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
-      - run: sha256sum blood-runes-*.tgz runes-*.tar.gz | tee SHA256SUMS.txt
+      - run: sha256sum blood-runes-*.tgz runes-*.tar.gz runes-*.zip | tee SHA256SUMS.txt
       # A signed statement that this workflow made these files from this commit: `gh attestation verify`.
       - uses: actions/attest-build-provenance@v4
         with:
@@ -61,7 +61,7 @@ jobs:
       # This step and the next can run again after one of them failed.
       - run: |
           gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" ||
-            gh release create "v$VERSION" blood-runes-*.tgz runes-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+            gh release create "v$VERSION" blood-runes-*.tgz runes-*.tar.gz runes-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
       # npm trusts this workflow, so there is no token. It can only do so once a package exists: see CONTRIBUTING.md.
@@ -79,11 +79,13 @@ jobs:
               *) echo "::error::npm answered $package and $version for $1"; return 1 ;;
             esac
           }
+          # Those that npm knew when `@blood-runes/cli` was packed. Another one waits for the next release.
+          platforms=$(tar -xOf "blood-runes-cli-$VERSION.tgz" package/package.json | node -p 'Object.keys(JSON.parse(fs.readFileSync(0)).optionalDependencies).map((name) => name.replace("@blood-runes/cli-", "")).join(" ")')
           publish blood-runes blood-runes
-          for platform in linux-x64 linux-arm64 darwin-arm64; do
+          for platform in $platforms; do
             publish "@blood-runes/cli-$platform" "blood-runes-cli-$platform"
           done
-          for platform in linux-x64 linux-arm64 darwin-arm64; do
+          for platform in $platforms; do
             for try in $(seq 1 30); do
               [ "$(status "@blood-runes/cli-$platform/$VERSION")" = 200 ] && continue 2
               sleep 10

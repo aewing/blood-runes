@@ -30,14 +30,14 @@ jobs:
       - run: node --test npm/test/*.test.js
       - run: npm pack
         working-directory: npm
-      - run: node tools/cli-packages.mjs npm
+      - run: node tools/cli-packages.mjs npm --known
       - uses: actions/upload-artifact@v4
         with:
           name: release-npm
           path: npm/*.tgz
           if-no-files-found: error
 
-  # The native command. Every platform also builds the npm package's compiler again, which has to give the
+  # The native command. Linux and macOS also build the npm package's compiler again, which has to give the
   # same bytes: otherwise nobody could check a release.
   command:
     name: command for ${{ matrix.name }}
@@ -62,6 +62,9 @@ jobs:
           - name: macos-arm64
             package: darwin-arm64
             runner: macos-15
+          - name: windows-x64
+            package: win32-x64
+            runner: windows-latest
     defaults:
       run:
         shell: bash
@@ -73,35 +76,44 @@ jobs:
         with:
           node-version: 24
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
-      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$HOME/.blood/bin"; else echo "$HOME/.blood/bin"; fi >> "$GITHUB_PATH"
       # Blood's default is a CPU from 2013 or newer, and older ones stop at the first instruction they
       # don't have. This is just as fast.
-      - run: mkdir -p out && BLOOD_CPU=generic blood build runes.cli.main --release -o out/runes
+      - run: mkdir -p out && BLOOD_CPU=generic blood build runes.cli.main --release -o out/runes$SUFFIX
+        env:
+          SUFFIX: ${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: |
           svelte="$RUNNER_TEMP/svelte/packages/svelte"
           cd "$svelte/tests"
           node "$GITHUB_WORKSPACE/tests/command.mjs" "$svelte" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
       - run: |
           mkdir -p out/pack
-          cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
-          tar -czf "out/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp out/runes.exe LICENSE THIRD_PARTY_NOTICES.md out/pack
+            # the `tar` of Windows, which can write a zip
+            "$SYSTEMROOT/System32/tar.exe" -a -cf "out/runes-${{ matrix.name }}.zip" -C out/pack runes.exe LICENSE THIRD_PARTY_NOTICES.md
+          else
+            cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
+            tar -czf "out/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
+          fi
       # The package of this platform, and a test of it with the one that everybody installs.
-      - run: node tools/cli-packages.mjs out/npm ${{ matrix.package }} out/runes
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-npm
-          path: out/install
+      - run: node tools/cli-packages.mjs out/npm ${{ matrix.package }} out/runes${{ runner.os == 'Windows' && '.exe' || '' }}
+      # The one in the release can lack a platform that npm doesn't know yet.
+      - run: node tools/cli-packages.mjs out/install
       - run: npm ci --prefix tests/check --ignore-scripts
       - run: cp out/npm/*.tgz out/install && node tests/cli-package.mjs out/install
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
           path: |
-            out/runes-${{ matrix.name }}.tar.gz
+            out/runes-${{ matrix.name }}.*
             out/npm/*.tgz
           if-no-files-found: error
-      - run: tools/build-wasm.sh
-      - run: |
+      # Its linker script needs links and paths of Unix.
+      - if: runner.os != 'Windows'
+        run: tools/build-wasm.sh
+      - if: runner.os != 'Windows'
+        run: |
           sum=$(node -p "crypto.createHash('sha256').update(fs.readFileSync('npm/dist/runes.wasm')).digest('hex')")
           echo "here $sum, in the npm package $WASM"
           [ "$sum" = "$WASM" ]

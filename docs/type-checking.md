@@ -9,7 +9,7 @@ It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,2
 Your project needs Svelte 5, in any version. Install the checker, and a TypeScript that is a native program:
 
 ```bash
-npm install --save-dev @blood-runes/cli tsrs
+npm install --save-dev "@blood-runes/cli" tsrs
 ```
 
 [`tsrs`](https://github.com/oxc-project/tsrs) is a port of TypeScript 7 to Rust, and the fastest. It can stay next to the TypeScript that you have. `typescript` 7.1 works too, also under the name `@typescript/native`, and then you don't need `tsrs`. Take it on a Linux with glibc 2.28, such as RHEL 8, where `tsrs` doesn't start.
