@@ -46,7 +46,16 @@ if (process.platform !== 'win32' && process.execve && can_start()) {
 	process.execve(file, [file, ...args], process.env);
 }
 
-const child = require('node:child_process').spawn(file, args, { stdio: 'inherit' });
+function start() {
+	try {
+		return require('node:child_process').spawn(file, args, { stdio: 'inherit' });
+	} catch (error) {
+		// Windows can say at once that it won't start a file.
+		fail(`${file} can't be started: ${error.message}`);
+	}
+}
+
+const child = start();
 // It decides what a signal means. One from the keyboard reaches it without us.
 process.on('SIGINT', () => {});
 for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
