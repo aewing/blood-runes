@@ -1,6 +1,7 @@
 // Types components letter by letter into the converter that TypeScript starts, which must not stop at any of them,
 // and must give a map that TypeScript takes: ranges in order, and copies that are the same on both sides. The same
-// texts go through `runes lsp` without TypeScript, which compiles them.
+// texts go through `runes lsp` without TypeScript, which compiles them, and answers
+// about each.
 // usage: node tests/typing.mjs DIR|FILE... [--every N]. Needs out/runes.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -22,10 +23,10 @@ function* states() {
 		const text = fs.readFileSync(file, 'utf8');
 		for (let end = 1; end <= text.length; end++) {
 			if (index++ % every || /[\ud800-\udbff]/.test(text[end - 1])) continue;
-			yield { name: `${file}, ${end} characters`, text: text.slice(0, end) };
+			yield { name: `${file}, ${end} characters`, text: text.slice(0, end), end };
 			// What comes after the line stays, as when it is typed in the middle.
 			const next = text.indexOf('\n', end);
-			if (next > end) yield { name: `${file}, ${end} characters and the lines after`, text: text.slice(0, end) + text.slice(next) };
+			if (next > end) yield { name: `${file}, ${end} characters and the lines after`, text: text.slice(0, end) + text.slice(next), end };
 		}
 	}
 }
@@ -105,7 +106,7 @@ function alone(text) {
 const workers = Math.min(4, os.cpus().length);
 await Promise.all(Array.from({ length: workers }, work));
 
-/** Types into a server, which compiles each text and asks for the outline. */
+/** Types into a server, which compiles each text, and asks it what an editor asks after each letter. */
 async function serve(folder, queue) {
 	for (;;) {
 		const client = new Client(runes, ['lsp'], { cwd: folder });
@@ -121,7 +122,16 @@ async function serve(folder, queue) {
 				compiled++;
 				const shown = client.next((message) => message.method === 'textDocument/publishDiagnostics' && message.params.version === version, 10000);
 				client.notify('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text: value.text }] });
-				await Promise.race([shown, client.closed.then(() => Promise.reject(new Error('it stopped')))]);
+				const before = value.text.slice(0, value.end);
+				const about = { textDocument: { uri }, position: { line: before.split('\n').length - 1, character: value.end - before.lastIndexOf('\n') - 1 } };
+				const asked = ['completion', 'linkedEditingRange', 'documentSymbol', 'foldingRange'].map((method) => client.request(`textDocument/${method}`, about));
+				const [{ params }, ...answers] = await Promise.race([Promise.all([shown.then(() => ({ params: client.diagnostics.get(uri) })), ...asked]), client.closed.then(() => Promise.reject(new Error('it stopped')))]);
+				const diagnostics = params.diagnostics.slice(0, 3);
+				if (diagnostics.length) answers.push(await Promise.race([client.request('textDocument/codeAction', { textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics } }), client.closed.then(() => Promise.reject(new Error('it stopped')))]));
+				const lines = value.text.split('\n');
+				const isBad = ({ start, end }) => [start, end].some(({ line, character }) => line >= lines.length || character > lines[line].length) || start.line > end.line || (start.line === end.line && start.character > end.character);
+				const ranges = JSON.stringify(answers).match(/\{"start":\{[^}]*\},"end":\{[^}]*\}\}/g) ?? [];
+				if (ranges.some((range) => isBad(JSON.parse(range)))) wrong.push({ ...value, found: 'the server: a range is not in the text' });
 			}
 		} catch {
 			client.child.kill('SIGKILL');

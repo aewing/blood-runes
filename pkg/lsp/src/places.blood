@@ -7,12 +7,20 @@ namespace runes.lsp
 @derive(Copy, Eq)
 struct Reach { start: u64, end: u64 }
 
+/// Whether a place is in it or right behind it.
+fn Reach.has(reach: Reach, place: u64) -> bool { reach.start <= place && place <= reach.end }
+
 priv fn reach_of(text: [u8], range: std.json.Cursor) -> Reach fails { std.json.Bad } { Reach { start: offset_of(text, range.field("start")?)?, end: offset_of(text, range.field("end")?)? } }
 
 priv fn write_reach(mut w: std.json.Writer, text: [u8], reach: Reach) {
+  w.key("range")
+  write_place_pair(mut w, text, reach)
+}
+
+/// The start and end of a range.
+priv fn write_place_pair(mut w: std.json.Writer, text: [u8], reach: Reach) {
   let (line, column) = runes.check.position_of(text, reach.start)
   let (end_line, end_column) = runes.check.position_of(text, reach.end)
-  w.key("range")
   w.begin_object()
   write_place(mut w, "start", line, column)
   write_place(mut w, "end", end_line, end_column)

@@ -65,7 +65,7 @@ async function scripts() {
 	client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(app, 'src/lib/shapes.ts')), languageId: 'typescript', version: 1, text: client.text('src/lib/shapes.ts').replace('name: string;', 'title: string;') } });
 	check('unsaved scripts count in components', await client.settle('src/App.svelte', [2339, 2339, 2339, 2551]).then((codes) => codes.filter((code) => typeof code === 'number').length > 0), true);
 	check('problems of scripts are left to others', client.diagnostics.has(uri(path.join(app, 'src/lib/shapes.ts'))), false);
-	check('an unknown request is refused', await client.request('textDocument/foldingRange', {}).catch((error) => error.code), -32601);
+	check('an unknown request is refused', await client.request('textDocument/codeLens', {}).catch((error) => error.code), -32601);
 	check('it ends with 0', await client.stop(), 0);
 
 	const all = await open(path.join(root, 'tests/check/app'), ['src/lib/numbers.ts'], ['--scripts']);

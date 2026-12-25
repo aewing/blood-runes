@@ -193,3 +193,21 @@ priv fn add_ranges(mut places: Vec<(str, str)>, uri: str, edits: std.json.Cursor
   let list = edits
   while list.next_elem()? is .Some(edit) { places.push((uri.clone(), text_of(edit.field("range")?.raw()?))) }
 }
+
+/// The answer to a rename of an element: both of its tags.
+priv fn rename_tags(text: [u8], uri: str, pair: Pair, name: str) -> str {
+  let edits = [edit_of(text, pair.open, name)].to_vec()
+  if pair.close is .Some(close) { edits.push(edit_of(text, close, name)) }
+  "{\"changes\":{${std.json.encode(uri)}:[${std.text.join(edits, ",")}]}}"
+}
+
+/// What an editor shows when a rename of an element begins.
+priv fn tag_name(text: [u8], pair: Pair, offset: u64) -> str {
+  let place = if pair.close is .Some(close) && close.has(offset) { close } else { pair.open }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_reach(mut w, text, place)
+  w.field_str("placeholder", text_of(text[place.start..place.end]))
+  w.end_object()
+  w.finish()
+}

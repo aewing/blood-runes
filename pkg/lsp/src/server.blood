@@ -23,6 +23,9 @@ priv struct Question {
   only_components: bool
   /// Completions for a single letter.
   is_short: bool = false
+  /// Completions of which some are known already.
+  aim: Option<Aim> = .None
+  words: Vec<Word> = []
   method: str
   params: str
   /// Answers that this one belongs to, as JSON.
@@ -31,7 +34,7 @@ priv struct Question {
 
 /// How an answer has to be reworked.
 @derive(Copy, Eq)
-priv enum Kind { Places, Rename, Name, Highlights, Completion, Details, Other }
+priv enum Kind { Places, Rename, Name, Highlights, Completion, Details, Actions, Other }
 
 @derive(Copy, Eq)
 priv enum Phase {
@@ -219,8 +222,60 @@ fn Server.take_from_editor(mut s: Server, body: [u8], launches: std.sync.Channel
       let wanted = text_of(message.field("params")?.field("id")?.raw()?)
       for number in s.purposes.keys_view().to_vec() { if s.purposes.get_view(number) is .Some(.Editor(question)) && question.id == wanted { s.tell_typescript(call("", method, "{\"id\":$number}")) } }
     }
-    _ => if id != "" { s.pass_on(id, method, message)? }
+    _ => if id != "" {
+      // Whatever is wrong with it, a request has to have an answer.
+      try { s.pass_on(id, method, message)? } catch { std.json.Bad { .. } => s.tell_editor(refusal(id, -32602, "The parameters of $method can't be read")) }
+    }
   }
+  true
+}
+
+/// Answers what can be answered without TypeScript, and gives `false` for the rest.
+fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+  let text = document.text.view_of()
+  match method {
+    "textDocument/documentSymbol" => {
+      s.tell_editor(answer(id, outline(text, document.uri, has(s.abilities, "textDocument", "documentSymbol", "hierarchicalDocumentSymbolSupport"))))
+      return true
+    }
+    "textDocument/foldingRange" => {
+      s.tell_editor(answer(id, folds(text)))
+      return true
+    }
+    "textDocument/linkedEditingRange" | "textDocument/prepareRename" | "textDocument/rename" => {
+      let offset = offset_of(text, params.field("position")?)?
+      if method == "textDocument/linkedEditingRange" { s.tell_editor(answer(id, linked(text, offset))) } else {
+        // A component is a name of the script.
+        let pair = pair_at(text, offset) ?? return false
+        if pair.is_component { return false }
+        s.tell_editor(answer(id, if method == "textDocument/rename" { rename_tags(text, document.uri, pair, params.str_or("newName", "")?) } else { tag_name(text, pair, offset) }))
+      }
+      return true
+    }
+    "textDocument/codeAction" => {
+      if s.phase is .Starting | .Ready { return false }
+      s.tell_editor(answer(id, "[${std.text.join(ignore_actions(text, params)?, ",")}]"))
+      return true
+    }
+    "textDocument/completion" => {}
+    _ => return false
+  }
+  let offset = offset_of(text, params.field("position")?)?
+  let has_snippets = has_snippets(s.abilities)
+  if words_at(text, offset) is .Some(words) {
+    s.tell_editor(answer(id, write_words(words, has_snippets, text, .None, [], false)?))
+    return true
+  }
+  let has_types = s.phase is .Starting | .Ready && !runes.check.is_blood(text)
+  let plan = plan_of(text, offset, has_types) ?? return false
+  let .Some(kind) = plan.aim else {
+    s.tell_editor(answer(id, write_words(plan.words, has_snippets, text, .Some(plan.reach), [], false)?))
+    return true
+  }
+  let (line, column) = runes.check.position_of(text, plan.at)
+  let wanted = "{\"textDocument\":{\"uri\":${std.json.encode(document.uri)}},\"position\":{\"line\":$line,\"character\":$column},\"context\":{\"triggerKind\":1}}"
+  let question = Question { id: id.clone(), kind: .Completion, path: document.path.clone(), store: .None, only_components: false, is_short: offset == plan.reach.start + 1 && kind is .Tags | .Names, aim: .Some(Aim { kind, is_element: plan.is_element, reach: plan.reach }), words: plan.words.clone(), method: method.clone(), params: text_of(params.raw()?) }
+  let _ = s.ask_typescript(plan.method, wanted, .Editor(move question))
   true
 }
 
@@ -234,20 +289,19 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     "textDocument/documentHighlight" => .Highlights
     "textDocument/completion" => .Completion
     "completionItem/resolve" => .Details
-    "textDocument/hover" | "textDocument/signatureHelp" => .Other
+    "textDocument/codeAction" => .Actions
+    "textDocument/hover" | "textDocument/signatureHelp" | "textDocument/documentSymbol" | "textDocument/foldingRange" => .Other
+    "textDocument/linkedEditingRange" => .Name
     _ => return s.tell_editor(refusal(id, -32601, "$method is not supported"))
   }
   // Svelte's own words have nothing more to them.
   if method == "completionItem/resolve" && params.opt_field("data")? is .None { return s.tell_editor(answer(id, text_of(params.raw()?))) }
   let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { data.str_or("fileName", "")? } else { "" } } else { s.path_in(params)? ?? "" }
   let is_script = kind != .Details && path != "" && !is_component(path)
+  if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
+  if method == "textDocument/linkedEditingRange" { return s.tell_editor(answer(id, "null")) }
   // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
   if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
-  if kind == .Completion && is_component(path) && s.documents.get_view(path) is .Some(document) {
-    if words_at(document.text, offset_of(document.text, params.field("position")?)?) is .Some(words) {
-      return s.tell_editor(answer(id, write_words(words, has_snippets(s.abilities))))
-    }
-  }
   let wanted = text_of(params.raw()?)
   let is_short = false
   if kind == .Completion && is_component(path) && s.documents.get_view(path) is .Some(document) {
@@ -256,7 +310,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     if length > 1 { wanted = aim_into_name(params)? }
   }
   let store: Option<str> = .None
-  if is_component(path) && !(kind is .Other | .Completion | .Details) && s.documents.get_view(path) is .Some(document) {
+  if is_component(path) && !(kind is .Other | .Completion | .Details | .Actions) && s.documents.get_view(path) is .Some(document) {
     if aim_at_store(document.text, params)? is .Some(aimed) {
       wanted = aimed
       store = store_name(document.text, params)?
@@ -277,13 +331,33 @@ fn Server.fix_answer(s: Server, q: Question, result: std.json.Cursor) -> str nee
     }
     .Name => if q.store is .Some(name) && result.kind()? is .Object { name.clone() } else { text_of(result.raw()?) }
     .Highlights => if is_component(q.path) { fix_highlights(s.text_at(q.path), result)? } else { text_of(result.raw()?) }
-    .Completion => if is_component(q.path) { fix_completion(result, q.is_short)? } else { text_of(result.raw()?) }
+    .Completion => if q.aim is .Some(aim) {
+      let text = s.text_at(q.path)
+      let typed = text_of(text[std.num.min(aim.reach.start, text.len())..std.num.min(aim.reach.end, text.len())])
+      let words = q.words.clone()
+      let others: Vec<str> = []
+      if aim.kind == .Legacy { words = s.legacy_words_of(result, if typed.starts_with("let") { "let" } else { "on" })? } else { others = fix_items(result, text, aim, typed)? }
+      write_words(words, has_snippets(s.abilities), text, .Some(aim.reach), others, q.is_short)?
+    } else if is_component(q.path) { fix_completion(result, q.is_short)? } else { text_of(result.raw()?) }
     .Details => {
       let is_typed = if s.sites.get_view(std.path.parent(q.path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false }
       if is_component(q.path) { fix_imports(s.text_at(q.path), result, is_typed)? } else { text_of(result.raw()?) }
     }
+    .Actions => s.fix_actions(q, result)?
     .Other => text_of(result.raw()?)
   }
+}
+
+/// Events or slot values of the component that TypeScript found.
+fn Server.legacy_words_of(s: Server, places: std.json.Cursor, prefix: str) -> Vec<Word> needs { std.sys.Fs } fails { std.json.Bad } {
+  if !(places.kind()? is .Array) { return [] }
+  let list = places
+  while list.next_elem()? is .Some(item) {
+    let uri = if item.get_field("targetUri")? is .Some(found) { found.as_str()? } else { item.str_or("uri", "")? }
+    let path = path_of(uri) ?? continue
+    if is_component(path) { return legacy_words(s.text_at(path), prefix) }
+  }
+  []
 }
 
 fn Server.read_editor(mut s: Server, params: std.json.Cursor) fails { std.json.Bad } {

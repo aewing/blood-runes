@@ -9,5 +9,7 @@ Package {
         Dep { name: "runes.template" }
         Dep { name: "runes.tsx" }
         Dep { name: "runes.js" }
+        Dep { name: "runes.css" }
+        Dep { name: "runes.blood" }
     ]
 }

@@ -70,6 +70,15 @@ const METHODS = {
 	completion: { send: 'textDocument/completion', atEnd: true, read: (result, own) => (result?.items ?? result ?? []).map((item) => item.label.replace(/\.ts$/, '')).filter((label) => own.has(label.replace('?', ''))).sort() }
 };
 
+const symbols = (list, before = '') => (list ?? []).flatMap((item) => [`${place(item.range.start)} ${before}${item.name}`, ...symbols(item.children, `${before}${item.name} > `)]);
+
+/** What is asked once about each component. */
+const WHOLE = {
+	outline: { send: 'textDocument/documentSymbol', read: (result) => symbols(result) },
+	// The official server also folds what is in one line, and the lines that the end of something is in.
+	folding: { send: 'textDocument/foldingRange', read: (result) => [...new Set(result.filter((item) => item.endLine > item.startLine).map((item) => `line ${item.startLine + 1}${item.kind ? ` ${item.kind}` : ''}`))] }
+};
+
 /** The words of a component, but not those in styles. */
 function words(source) {
 	const found = [];
@@ -88,7 +97,8 @@ const DAMAGED = {
 	'an attribute without its end': '<script lang="ts">\n\tlet n: string = 1;\n</script>\n\n<p class={n.}>{n}</p>\n',
 	'a script that breaks off': '<script lang="ts">\n\tlet n: string = ;\n</script>\n\n<p>{n}</p>\n',
 	'styles that break off': '<script lang="ts">\n\tlet n: string = 1;\n</script>\n\n<p>{n}</p>\n\n<style>\n\tp { color: red;\n</style>\n',
-	'types and warnings': '<script lang="ts">\n\timport Row from "./lib/Row.svelte";\n\tlet n: string = 1;\n</script>\n\n<Row shape={n} />\n<img src={n}>\n'
+	'types and warnings': '<script lang="ts">\n\timport Row from "./lib/Row.svelte";\n\tlet n: string = 1;\n</script>\n\n<Row shape={n} />\n<img src={n}>\n',
+	'names to import': '<script lang="ts">\n\timport { total } from "./lib/shapes";\n\tconst shape = make("a");\n\tlet count = 0;\n\tfunction add() {\n\t\tcount += 1;\n\t}\n</script>\n\n<div>\n\t<Row {shape} />\n\t<img src="a.png">\n\t<button onclick={add}>{$total} {count}</button>\n</div>\n'
 };
 
 /** The problems of one component after the other, without the hints. */
@@ -102,11 +112,29 @@ async function damage(client) {
 		await new Promise((resolve) => setTimeout(resolve, 1000));
 		const problems = client.diagnostics.get(address).diagnostics.filter((item) => item.severity <= 2);
 		answers.push([`problems ${title}`, problems.map((item) => `${place(item.range.start)}-${place(item.range.end)} ${item.severity === 1 ? 'error' : 'warning'} ${item.code}`).sort()]);
+		if (title !== 'names to import') continue;
+		for (const item of problems) {
+			const actions = await client.request('textDocument/codeAction', { textDocument: { uri: address }, range: item.range, context: { diagnostics: [item], only: ['quickfix'] } });
+			answers.push([`fixes ${item.code} at ${place(item.range.start)}`, actions.filter((action) => action.edit).map((action) => apply(text, Object.values(action.edit.changes ?? {})[0] ?? action.edit.documentChanges[0].edits)).sort()]);
+		}
+		const [organized] = await client.request('textDocument/codeAction', { textDocument: { uri: address }, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, context: { diagnostics: [], only: ['source.organizeImports'] } });
+		answers.push(['fixes imports', organized ? apply(text, Object.values(organized.edit.changes ?? {})[0] ?? organized.edit.documentChanges[0]?.edits ?? []) : '']);
 	}
 	return answers;
 }
 
-async function ask(command, options, asked = files) {
+/** The lines that are new in a text after some edits, without the space around them. */
+function apply(text, edits) {
+	const lines = text.split('\n');
+	const offset = ({ line, character }) => lines.slice(0, line).reduce((sum, item) => sum + item.length + 1, 0) + character;
+	let result = text;
+	for (const { range, newText } of edits.toReversed().sort((a, b) => offset(b.range.start) - offset(a.range.start))) result = result.slice(0, offset(range.start)) + newText + result.slice(offset(range.end));
+	const after = result.split('\n').map((line) => line.trim()).filter(Boolean);
+	const before = lines.map((line) => line.trim());
+	return after.flatMap((line, i) => (before.includes(line) ? [] : [`${line} (before ${after[i + 1]})`])).join(', ') || `gone: ${before.filter((line) => line && !after.includes(line)).join(', ')}`;
+}
+
+async function ask(command, options, asked = files, hasDamage = true) {
 	const started = performance.now();
 	const client = new Client(command, options, { cwd: project });
 	await client.start({ initializationOptions: { isTrusted: true } });
@@ -123,14 +151,15 @@ async function ask(command, options, asked = files) {
 				answers.set(`${method} ${file}:${line + 1}:${character + 1} ${word}`, read(result, own));
 			}
 		}
+		for (const [method, { send, read }] of Object.entries(WHOLE)) answers.set(`${method} ${file}`, read(await client.request(send, { textDocument: { uri: uri(file) } })));
 	}
-	if (asked.includes(files[0])) for (const [key, value] of await damage(client)) answers.set(key, value);
+	if (hasDamage) for (const [key, value] of await damage(client)) answers.set(key, value);
 	await client.stop();
 	if (args.includes('--timings')) console.log(`${path.basename(command)} ${asked.join(' ')}: ${((performance.now() - started) / 1000).toFixed(1)} s`);
 	return answers;
 }
 
-/** The official server takes most of the time, so there is one for each component. */
+/** The official server takes most of the time, so there is one for each component and one for the damaged ones. */
 async function askOfficial() {
 	const inputs = fs.readdirSync(project, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)).sort();
 	const hash = createHash('sha256');
@@ -138,7 +167,7 @@ async function askOfficial() {
 	const cache = path.join(out, `official-${hash.digest('hex').slice(0, 16)}.json`);
 	if (fs.existsSync(cache)) return new Map(JSON.parse(fs.readFileSync(cache, 'utf8')));
 	const server = path.join(root, 'tests/lsp/node_modules/svelte-language-server/bin/server.js');
-	const parts = await Promise.all(files.map((file) => ask('node', [server, '--stdio'], [file])));
+	const parts = await Promise.all([[], ...files.map((file) => [file])].map((asked) => ask('node', [server, '--stdio'], asked, !asked.length)));
 	const answers = parts.flatMap((part) => [...part]);
 	fs.writeFileSync(cache, JSON.stringify(answers));
 	return new Map(answers);
@@ -151,7 +180,7 @@ let failed = false;
 for (const [i, answers] of ours.entries()) {
 	const label = typescripts[i];
 	const report = [];
-	for (const method of ['problems', ...Object.keys(METHODS)]) {
+	for (const method of ['problems', 'fixes', ...Object.keys(WHOLE), ...Object.keys(METHODS)]) {
 		const counts = { same: 0, more: 0, less: 0, other: 0, none: 0 };
 		for (const [key, actual] of answers) {
 			if (!key.startsWith(`${method} `)) continue;

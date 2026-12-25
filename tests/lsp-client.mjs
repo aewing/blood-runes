@@ -109,6 +109,8 @@ export class Client {
 					hover: { contentFormat: ['markdown', 'plaintext'] },
 					completion: { completionItem: { snippetSupport: true, labelDetailsSupport: true, documentationFormat: ['markdown'], resolveSupport: { properties: ['documentation', 'detail', 'additionalTextEdits'] } }, contextSupport: true },
 					rename: { prepareSupport: true },
+					documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+					codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix', 'source'] } }, dataSupport: true, resolveSupport: { properties: ['edit'] } },
 					definition: { linkSupport: true },
 					synchronization: { didSave: true }
 				},

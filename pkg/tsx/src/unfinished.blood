@@ -54,7 +54,7 @@ priv fn open_tag(source: [u8]) -> Option<u64> {
 }
 
 /// The place behind a pair of braces, over those in it and over texts.
-priv fn after_braces(source: [u8], start: u64) -> Option<u64> {
+pub fn after_braces(source: [u8], start: u64) -> Option<u64> {
   let depth: u64 = 0
   let at = start
   while at < source.len {
@@ -104,6 +104,14 @@ priv fn convert_dotted(source: [u8], options: Options) -> Output fails { runes.d
     } catch {
       runes.diagnostics.Diagnostic { code, message, start, end, .. } => failure = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
       _ => ?
+    }
+    if failure is .Some(found) && found.code == "directive_missing_name" && found.end > found.start && found.end.to_u64() <= text.len() {
+      // `bind:` before there is a name
+      for i in found.start.to_u64()..found.end.to_u64() {
+        text[i] = ' '
+        removed.push(i)
+      }
+      continue
     }
     let .Some(problem) = failure else { return convert(source, options)? }
     let dot: Option<u64> = if problem.code == "js_parse_error" && removed.len() < 4 { dot_before(text, problem.start.to_u64()) } else { .None }

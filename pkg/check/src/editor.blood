@@ -63,6 +63,8 @@ pub fn Component.judge(c: Component, items: [u8]) -> Vec<Finding> fails { std.js
   let problems = read_items(items)?
   // Then nothing can be said about code that nobody wrote either.
   if is_broken { problems.retain { problem => problem.finding.source != "svelte" && !problem.is_virtual } }
+  // After `bind:` without a name, TypeScript misses something as well.
+  for item in c.findings { if item.code == "directive_missing_name" { problems.retain { problem => !(problem.finding.line == item.line && problem.finding.code.len() == 4 && problem.finding.code.starts_with("1")) } } }
   for item in settle(problems, c, c.findings) { add_finding(mut findings, item) }
   findings
 }

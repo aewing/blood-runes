@@ -1,0 +1,489 @@
+namespace runes.lsp
+
+// What a component looks like from far away: its outline, what can be folded, and which tags belong together.
+// This doesn't need TypeScript, and it also works for components with Blood.
+
+/// A component as far as it can be read. What can't be is taken out: expressions in Blood, and then the
+/// content of scripts or styles with a mistake. Every place stays the same.
+struct Shape {
+  component: Option<runes.template.Component>
+  tags: Vec<runes.tsx.Tag>
+}
+
+priv fn shape_of(text: [u8]) -> Shape {
+  let tags = runes.tsx.find_tags(text)
+  let source = text.to_vec()
+  if runes.check.is_blood(text) {
+    let code = runes.blood.Code { source: text.to_vec() }
+    source = try { runes.blood.find_holes(mut code)?.masked.clone() } catch { runes.diagnostics.Diagnostic { .. } => source }
+    blank(mut source, tags, "script")
+  }
+  let component = parse_loosely(source)
+  if component is .None {
+    let without_scripts = source.clone()
+    blank(mut without_scripts, tags, "script")
+    component = parse_loosely(without_scripts)
+  }
+  if component is .None {
+    let without_styles = source.clone()
+    blank(mut without_styles, tags, "style")
+    component = parse_loosely(without_styles)
+  }
+  if component is .None {
+    blank(mut source, tags, "script")
+    blank(mut source, tags, "style")
+    component = parse_loosely(source)
+  }
+  Shape { component, tags }
+}
+
+priv fn parse_loosely(source: [u8]) -> Option<runes.template.Component> {
+  try { .Some(runes.template.parse(source, runes.template.ParseOptions { keep_types: true, loose: true })?) } catch { runes.diagnostics.Diagnostic { .. } => .None }
+}
+
+priv fn blank(mut source: Vec<u8>, tags: [runes.tsx.Tag], name: str) {
+  for tag in tags {
+    if tag.name != name { continue }
+    for i in tag.start..tag.end { if source[i] != '\n' { source[i] = ' ' } }
+  }
+}
+
+/// A place that the parser gave, or nothing if the text ended before.
+priv fn known_reach(text: [u8], start: u32, end: u32) -> Option<Reach> {
+  if start == runes.js.NOWHERE || end == runes.js.NOWHERE || end < start || end.to_u64() > text.len { return .None }
+  .Some(Reach { start: start.to_u64(), end: end.to_u64() })
+}
+
+struct Symbol {
+  name: str
+  /// As in the protocol.
+  kind: u64
+  reach: Reach
+  /// The name.
+  choice: Reach
+  children: Vec<Symbol> = []
+}
+
+priv const MODULE: u64 = 2
+priv const CLASS: u64 = 5
+priv const METHOD: u64 = 6
+priv const PROPERTY: u64 = 7
+priv const FIELD: u64 = 8
+priv const ENUM: u64 = 10
+priv const INTERFACE: u64 = 11
+priv const FUNCTION: u64 = 12
+priv const VARIABLE: u64 = 13
+priv const CONSTANT: u64 = 14
+priv const ENUM_MEMBER: u64 = 22
+priv const STRUCT: u64 = 23
+priv const TYPE: u64 = 26
+
+/// The outline of a component, in the order of the file.
+priv fn symbols_of(text: [u8]) -> Vec<Symbol> {
+  let shape = shape_of(text)
+  let result: Vec<Symbol> = []
+  if shape.component is .Some(c) { add_elements(mut result, text, c, c.fragment) }
+  for tag in shape.tags {
+    let start = tag_before(text, tag.start)
+    let end = std.num.min(std.bytes.find_byte(text, tag.end, text.len, '>') + 1, text.len)
+    let children: Vec<Symbol> = []
+    if tag.name == "style" { if shape.component is .Some(c) && c.css is .Some(css) { add_rules(mut children, text, css, css.root) } } else if tag.language == "blood" { add_blood(mut children, text, tag) } else if shape.component is .Some(c) { add_script(mut children, text, c, if tag.is_module { c.module } else { c.instance }) }
+    result.push(Symbol { name: tag.name.clone(), kind: FIELD, reach: Reach { start, end }, choice: Reach { start: start + 1, end: start + 1 + tag.name.len() }, children })
+  }
+  result.sort_by_key { symbol => symbol.reach.start }
+  result
+}
+
+/// Where the tag starts whose content starts at a place.
+priv fn tag_before(text: [u8], content: u64) -> u64 {
+  let at = content
+  while at > 0 && text[at] != '<' || at == content && at > 0 { at -= 1 }
+  at
+}
+
+/// The elements of a fragment. Those in blocks count as if the block wasn't there.
+priv fn add_elements(mut list: Vec<Symbol>, text: [u8], c: runes.template.Component, fragment: u32) {
+  if fragment == runes.template.NONE { return }
+  for id in c.siblings(c.first(fragment)) {
+    let node = c.node(id)
+    match node.data {
+      .Element(element) => {
+        let children: Vec<Symbol> = []
+        add_elements(mut children, text, c, element.fragment)
+        let reach = known_reach(text, node.start, node.end) ?? continue
+        let choice = known_reach(text, element.name.start, element.name.end) ?? continue
+        list.push(Symbol { name: element_title(text, c, element), kind: FIELD, reach, choice, children })
+      }
+      .SnippetBlock(block) => {
+        let children: Vec<Symbol> = []
+        add_elements(mut children, text, c, block.body)
+        let name = c.js.node(block.name).span
+        let reach = known_reach(text, node.start, node.end) ?? continue
+        let choice = known_reach(text, name.start, name.end) ?? continue
+        if choice.end == choice.start { continue }
+        list.push(Symbol { name: text_of(text[choice.start..choice.end]), kind: FUNCTION, reach, choice, children })
+      }
+      _ => for inner in fragments_of(node.data) { add_elements(mut list, text, c, inner) }
+    }
+  }
+}
+
+priv fn fragments_of(data: runes.template.Data) -> Vec<u32> {
+  match data {
+    .IfBlock(block) => [block.consequent, block.alternate]
+    .EachBlock(block) => [block.body, block.fallback]
+    .AwaitBlock(block) => [block.pending, block.fulfilled, block.rejected]
+    .KeyBlock { fragment, .. } => [fragment]
+    .SnippetBlock(block) => [block.body]
+    .Element(element) => [element.fragment]
+    _ => []
+  }
+}
+
+/// `div#id.class`, as in the outline of HTML.
+priv fn element_title(text: [u8], c: runes.template.Component, element: runes.template.Element) -> str {
+  let title = text_of(c.slice(element.name))
+  let classes = ""
+  for id in c.siblings(element.attributes) {
+    let .Attribute(attribute) = c.node(id).data else { continue }
+    let .Parts(first) = attribute.value else { continue }
+    if first == runes.template.NONE || !(c.node(first).data is .Text(_)) || c.node(first).next != runes.template.NONE { continue }
+    let value = text_of(c.data(first)).trim()
+    let name = c.slice(attribute.name)
+    if name.eq("id") && value != "" { title = "$title#$value" }
+    if name.eq("class") { for word in words_of(value) { classes = "$classes.$word" } }
+  }
+  "$title$classes"
+}
+
+priv fn add_rules(mut list: Vec<Symbol>, text: [u8], css: runes.css.Tree, id: u32) {
+  for child in css.children(id) {
+    let node = css.node(child)
+    if !(node.kind is .Rule | .Atrule) { continue }
+    let reach = known_reach(text, node.start, node.end) ?? continue
+    let block = if node.kind == .Rule { node.b } else { node.c }
+    let end = if block == runes.css.NONE { reach.end } else { css.node(block).start.to_u64() }
+    let name = text_of(text[reach.start..end]).trim()
+    let children: Vec<Symbol> = []
+    if block != runes.css.NONE { add_rules(mut children, text, css, block) }
+    list.push(Symbol { name: std.text.join(words_of(name), " "), kind: CLASS, reach, choice: Reach { start: reach.start, end: reach.start + name.len() }, children })
+  }
+}
+
+priv fn add_script(mut list: Vec<Symbol>, text: [u8], c: runes.template.Component, script: u32) {
+  if script == runes.template.NONE { return }
+  let .Script(data) = c.node(script).data else { return }
+  if data.program == runes.js.NONE { return }
+  for id in c.js.list(c.js.node(data.program).a) { add_statement(mut list, text, c.js, id) }
+}
+
+/// What a statement declares.
+priv fn add_statement(mut list: Vec<Symbol>, text: [u8], js: runes.js.Tree, id: u32) {
+  if id == runes.js.NONE { return }
+  let node = js.node(id)
+  let children: Vec<Symbol> = []
+  match node.kind {
+    .ExportNamed | .ExportDefault => add_statement(mut list, text, js, node.a)
+    .VariableDeclaration => for declarator in js.list(node.a) {
+      let one = js.node(declarator)
+      let is_function = one.b != runes.js.NONE && js.node(one.b).kind is .Arrow | .FunctionExpression
+      let is_pattern = js.node(one.a).kind != .Identifier
+      for name in js.identifiers(one.a) { add_symbol(mut list, text, js, name, if is_pattern { js.node(name).span } else { one.span }, if is_function { FUNCTION } else if node.op == .Const { CONSTANT } else { VARIABLE }, []) }
+    }
+    // `$$: double = count * 2`
+    .Labeled => if js.slice(js.node(node.a).span).eq("$$") && js.node(node.b).kind == .ExpressionStatement && js.node(js.node(node.b).a).kind == .Assign {
+      for name in js.identifiers(js.node(js.node(node.b).a).a) { add_symbol(mut list, text, js, name, node.span, VARIABLE, []) }
+    }
+    .FunctionDeclaration | .DeclareFunction => add_symbol(mut list, text, js, node.a, node.span, FUNCTION, [])
+    .ClassDeclaration => {
+      if node.c != runes.js.NONE { for member in js.list(js.node(node.c).a) {
+        let one = js.node(member)
+        if one.kind is .Method | .Field { add_symbol(mut children, text, js, one.a, one.span, if one.kind == .Method { METHOD } else { PROPERTY }, []) }
+      } }
+      add_symbol(mut list, text, js, node.a, node.span, CLASS, children)
+    }
+    .InterfaceDeclaration | .TypeAlias => {
+      if node.b != runes.js.NONE && js.node(node.b).kind is .InterfaceBody | .TypeLiteral { for member in js.list(js.node(node.b).a) {
+        let one = js.node(member)
+        if one.kind is .PropertySignature | .MethodSignature { add_symbol(mut children, text, js, one.a, one.span, if one.kind == .PropertySignature { PROPERTY } else { METHOD }, []) }
+      } }
+      add_symbol(mut list, text, js, node.a, node.span, if node.kind == .TypeAlias { TYPE } else { INTERFACE }, children)
+    }
+    .EnumDeclaration => {
+      for member in js.list(node.b) { add_symbol(mut children, text, js, js.node(member).a, js.node(member).span, ENUM_MEMBER, []) }
+      add_symbol(mut list, text, js, node.a, node.span, ENUM, children)
+    }
+    .ModuleDeclaration => add_symbol(mut list, text, js, node.a, node.span, MODULE, [])
+    _ => {}
+  }
+}
+
+priv fn add_symbol(mut list: Vec<Symbol>, text: [u8], js: runes.js.Tree, name: u32, span: runes.js.Span, kind: u64, children: [Symbol]) {
+  if name == runes.js.NONE { return }
+  let at = js.node(name).span
+  let choice = known_reach(text, at.start, at.end) ?? return
+  let reach = known_reach(text, span.start, span.end) ?? return
+  if choice.start == choice.end || choice.start < reach.start || choice.end > reach.end { return }
+  let own: Vec<Symbol> = []
+  for child in children { own.push(child.clone()) }
+  // The span of a name with a type has the type in it.
+  let end = choice.start
+  while end < choice.end && (is_word(text[end]) || text[end] == '#') { end += 1 }
+  if end == choice.start { end = choice.end }
+  list.push(Symbol { name: text_of(text[choice.start..end]), kind, reach, choice: Reach { start: choice.start, end }, children: own })
+}
+
+/// Functions, types and variables of a script in Blood.
+priv fn add_blood(mut list: Vec<Symbol>, text: [u8], tag: runes.tsx.Tag) {
+  let code = runes.blood.Code { source: text.to_vec() }
+  let from = tag.start
+  let range = code.read(mut from, tag.end) ?? return
+  let at = range.from
+  while at < range.to {
+    let first = at
+    // The definition goes on to the end of its line, over all brackets.
+    while at < range.to && code.token(at).kind != .Line { at = if code.token(at).pair > at { code.token(at).pair + 1 } else { at + 1 } }
+    let last = at
+    at += 1
+    let word = first
+    while word < last && (code.is(word, last, "priv") || code.is(word, last, "pub")) { word += 1 }
+    if word + 1 >= last { continue }
+    let kind = match code.text(word) {
+      "fn" => FUNCTION
+      "struct" => STRUCT
+      "enum" => ENUM
+      "let" => VARIABLE
+      "const" => CONSTANT
+      _ => continue
+    }
+    let reach = Reach { start: code.token(first).start.to_u64(), end: code.token(last - 1).end.to_u64() }
+    let end = word
+    for name in word + 1..last {
+      // What is in the brackets of a type belongs to it.
+      if name < end { continue }
+      if name > word + 1 && code.token(name).kind == .Symbol && code.token(name).pair > name { end = code.token(name).pair }
+      if code.is(name, last, "=") || code.is(name, last, ":") && code.kind(word + 1, last) == .Word { break }
+      if code.token(name).kind != .Word { continue }
+      // `$props()` in braces gives several.
+      if code.is(name - 1, last, ":") { continue }
+      let one = code.token(name)
+      let choice = Reach { start: one.start.to_u64(), end: one.end.to_u64() }
+      list.push(Symbol { name: code.text(name), kind, reach, choice })
+      if code.kind(word + 1, last) == .Word { break }
+    }
+  }
+}
+
+priv fn write_symbols(mut w: std.json.Writer, lines: Lines, text: [u8], symbols: [Symbol], uri: str, has_children: bool) {
+  for symbol in symbols {
+    w.begin_object()
+    w.field_str("name", symbol.name)
+    w.field_u64("kind", symbol.kind)
+    if has_children {
+      lines.write(mut w, "range", text, symbol.reach)
+      lines.write(mut w, "selectionRange", text, symbol.choice)
+      w.key("children")
+      w.begin_array()
+      write_symbols(mut w, lines, text, symbol.children, uri, true)
+      w.end_array()
+    } else {
+      w.key("location")
+      w.begin_object()
+      w.field_str("uri", uri)
+      lines.write(mut w, "range", text, symbol.reach)
+      w.end_object()
+    }
+    w.end_object()
+    if !has_children { write_symbols(mut w, lines, text, symbol.children, uri, false) }
+  }
+}
+
+/// The answer about the outline. Older editors only take a flat list.
+priv fn outline(text: [u8], uri: str, has_children: bool) -> str {
+  let w = std.json.Writer.new()
+  w.begin_array()
+  write_symbols(mut w, Lines { starts: line_starts(text) }, text, symbols_of(text), uri, has_children)
+  w.end_array()
+  w.finish()
+}
+
+/// Lines that can be folded: the first stays, and so does the one after the last.
+@derive(Eq)
+struct Fold { first: u32, last: u32, kind: str }
+
+priv fn folds_of(text: [u8]) -> Vec<Fold> {
+  let result: Vec<Fold> = []
+  let lines = Lines { starts: line_starts(text) }
+  let shape = shape_of(text)
+  for tag in shape.tags {
+    lines.add(mut result, tag_before(text, tag.start), tag.end, "")
+    if tag.language == "blood" {
+      let code = runes.blood.Code { source: text.to_vec() }
+      let from = tag.start
+      let range = code.read(mut from, tag.end) ?? continue
+      for at in range.from..range.to {
+        let token = code.token(at)
+        if token.pair > at && token.kind == .Symbol { lines.add(mut result, token.start.to_u64(), code.token(token.pair).start.to_u64(), "") }
+      }
+    }
+  }
+  if shape.component is .Some(c) {
+    for node in c.nodes { add_folds(mut result, lines, text, c, node) }
+    add_script_folds(mut result, lines, text, c.js)
+    if c.css is .Some(css) {
+      for node in css.nodes { if node.kind == .Block && known_reach(text, node.start, node.end) is .Some(reach) { lines.add(mut result, reach.start, reach.end - 1, "") } }
+      for comment in css.comments { if known_reach(text, comment.start, comment.end) is .Some(reach) { lines.add_whole(mut result, reach, "comment") } }
+    }
+  }
+  // Two that start in the same line are one for an editor: the longer.
+  result.sort_by { (a: Fold, b: Fold) -> Ordering => if a.first == b.first { b.last.cmp(a.last) } else { a.first.cmp(b.first) } }
+  let kept: Vec<Fold> = []
+  for fold in result { if kept.is_empty() || kept[kept.len() - 1].first != fold.first { kept.push(fold.clone()) } }
+  kept
+}
+
+struct Lines { starts: Vec<u64> }
+
+priv fn line_starts(text: [u8]) -> Vec<u64> {
+  let starts = [0u64].to_vec()
+  for i in 0..text.len { if text[i] == '\n' { starts.push(i + 1) } }
+  starts
+}
+
+/// The number of the line that a place is in.
+fn Lines.at(l: Lines, place: u64) -> u32 {
+  let low: u64 = 0
+  let high = l.starts.len()
+  while high - low > 1 {
+    let middle = (low + high) / 2
+    if l.starts[middle] <= place { low = middle } else { high = middle }
+  }
+  low.to_u32()
+}
+
+/// Like `write_reach`, for many of them in one text.
+fn Lines.write(l: Lines, mut w: std.json.Writer, name: str, text: [u8], reach: Reach) {
+  w.key(name)
+  w.begin_object()
+  for (key, place) in [("start", reach.start), ("end", reach.end)] {
+    let line = l.at(place)
+    let (_, column) = runes.check.position_of(text[l.starts[line.to_u64()]..], place - l.starts[line.to_u64()])
+    write_place(mut w, key, line, column)
+  }
+  w.end_object()
+}
+
+/// Up to the line before `end`, which is where the closing part is.
+fn Lines.add(l: Lines, mut list: Vec<Fold>, start: u64, end: u64, kind: str) {
+  let first = l.at(start)
+  let last = l.at(end)
+  if last > first + 1 { list.push(Fold { first, last: last - 1, kind: kind.clone() }) }
+}
+
+fn Lines.add_whole(l: Lines, mut list: Vec<Fold>, reach: Reach, kind: str) {
+  let first = l.at(reach.start)
+  let last = l.at(std.num.max(reach.start, reach.end.saturating_sub(1)))
+  if last > first { list.push(Fold { first, last, kind: kind.clone() }) }
+}
+
+priv fn add_folds(mut list: Vec<Fold>, lines: Lines, text: [u8], c: runes.template.Component, node: runes.template.Node) {
+  let reach = known_reach(text, node.start, node.end) ?? return
+  match node.data {
+    .Comment(_) => lines.add_whole(mut list, reach, "comment")
+    .Element(_) => lines.add(mut list, reach.start, reach.end.saturating_sub(1), "")
+    .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } | .SnippetBlock(_) => {
+      // One for each branch
+      let start = reach.start
+      for fragment in fragments_of(node.data) {
+        if fragment == runes.template.NONE { continue }
+        let first = c.first(fragment)
+        if first == runes.template.NONE { continue }
+        let at = c.node(first).start.to_u64()
+        if !(c.node(first).data is .IfBlock(block) && block.elseif) { at = rfind(text, start, at, b"{:") ?? continue }
+        if at <= start { continue }
+        lines.add(mut list, start, at, "")
+        start = at
+      }
+      if node.data is .IfBlock(block) && block.alternate != runes.template.NONE && c.first(block.alternate) != runes.template.NONE && c.node(c.first(block.alternate)).data is .IfBlock(inner) && inner.elseif { return }
+      lines.add(mut list, start, reach.end.saturating_sub(1), "")
+    }
+    _ => {}
+  }
+}
+
+priv fn add_script_folds(mut list: Vec<Fold>, lines: Lines, text: [u8], js: runes.js.Tree) {
+  for node in js.nodes {
+    let reach = known_reach(text, node.span.start, node.span.end) ?? continue
+    if reach.end <= reach.start { continue }
+    match node.kind {
+      .Block | .ClassBody | .StaticBlock | .ModuleBlock | .InterfaceBody | .TypeLiteral | .Object | .Array | .ObjectPattern | .ArrayPattern | .Switch | .EnumDeclaration | .Call | .New | .TupleType => lines.add(mut list, reach.start, reach.end - 1, "")
+      .Program => {
+        // Imports that follow each other
+        let first: Option<Reach> = .None
+        for id in js.list(node.a) {
+          let one = js.node(id)
+          let is_import = one.kind == .Import && known_reach(text, one.span.start, one.span.end) is .Some(_)
+          if is_import { first = .Some(Reach { start: if first is .Some(known) { known.start } else { one.span.start.to_u64() }, end: one.span.end.to_u64() }) } else {
+            if first is .Some(known) { lines.add_whole(mut list, known, "imports") }
+            first = .None
+          }
+        }
+        if first is .Some(known) { lines.add_whole(mut list, known, "imports") }
+      }
+      _ => {}
+    }
+  }
+  for comment in js.comments { if comment.block && known_reach(text, comment.span.start, comment.span.end) is .Some(reach) { lines.add_whole(mut list, reach, "comment") } }
+}
+
+priv fn folds(text: [u8]) -> str {
+  let w = std.json.Writer.new()
+  w.begin_array()
+  for fold in folds_of(text) {
+    w.begin_object()
+    w.field_u64("startLine", fold.first.to_u64())
+    w.field_u64("endLine", fold.last.to_u64())
+    if fold.kind != "" { w.field_str("kind", fold.kind) }
+    w.end_object()
+  }
+  w.end_array()
+  w.finish()
+}
+
+/// The names in the tags of an element.
+@derive(Copy)
+struct Pair { open: Reach, close: Option<Reach>, is_component: bool }
+
+/// The tags of the element whose name a place is in.
+priv fn pair_at(text: [u8], offset: u64) -> Option<Pair> {
+  let c = shape_of(text).component ?? return .None
+  for node in c.nodes {
+    let .Element(element) = node.data else { continue }
+    let reach = known_reach(text, node.start, node.end) ?? continue
+    if offset < reach.start || offset > reach.end { continue }
+    let open = known_reach(text, element.name.start, element.name.end) ?? continue
+    let close: Option<Reach> = .None
+    let slash = rfind(text, open.end, reach.end, b"</") ?? 0
+    if slash > 0 {
+      let end = slash + 2 + (open.end - open.start)
+      if end < reach.end && text[slash + 2..end].eq(text[open.start..open.end]) && std.slice.all(text[end..reach.end - 1], { byte => std.text.is_ascii_space(byte) }) { close = .Some(Reach { start: slash + 2, end }) }
+    }
+    if open.has(offset) || close is .Some(place) && place.has(offset) { return .Some(Pair { open, close, is_component: element.kind.is_component() }) }
+  }
+  .None
+}
+
+/// Where an editor changes both names at once.
+priv fn linked(text: [u8], offset: u64) -> str {
+  let pair = pair_at(text, offset) ?? return "null"
+  let close = pair.close ?? return "null"
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.key("ranges")
+  w.begin_array()
+  for reach in [pair.open, close] { write_place_pair(mut w, text, reach) }
+  w.end_array()
+  w.field_str("wordPattern", "[A-Za-z][\\w:.-]*")
+  w.end_object()
+  w.finish()
+}
