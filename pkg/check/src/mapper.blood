@@ -134,7 +134,7 @@ priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>)
       let handle = params.str_or("projectHandle", "")?
       let path = params.field("fileName")?.as_str()?
       let options = projects.with { mut list => options_of(list, handle) }
-      options.filename = std.path.file_name(path) ?? path
+      options.filename = std.path.file_name(path) ?? path.clone()
       let is_editor = setup.tsconfig == ""
       options.is_unchecked = !is_editor && !is_own(path)
       write_component(mut w, params.field("content")?.as_str()?, options, is_editor)
