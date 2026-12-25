@@ -208,3 +208,13 @@ test "a program has its own names and leads back to the component" {
   assert plain_blood("rejected dot_call: no method `.x` on `std.Vec<runes_component.c0a1b2.Point>` in `runes_component.c0a1b2.runes_run_0`") == "no method `.x` on `std.Vec<Point>` in `runes_run_0`"
   assert plain_blood("rejected trait: `runes_s.a` has no impl of `runes.bridge.Put` for `std.Map<str, u8>`") == "a value of the type `std.Map<str, u8>` can't go to JavaScript. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums made of them can"
 }
+
+test "a tag gets its end when it is missing" {
+  let shown: Vec<str> = []
+  for marked in ["<div>^", "<div><div>^</div>", "<div>^</div>", "<br>^", "<Row a={1 > 2}>^", "<b/>^", "</b>^", "a > b >^", "<p>a ^ b >", "<script>a>^</script>", "{a >^ b}", "<p title=\"a\">^x", "<p>a >^", "<p onclick={() =>^"] {
+    let bytes = std.bytes.of_str(marked)
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+    shown.push(missing_end(std.bytes.of_str(marked.replace("^", "")), at) ?? "-")
+  }
+  assert std.text.join(shown, " ") == "</div> </div> - - </Row> - - - - - - </p> - -"
+}

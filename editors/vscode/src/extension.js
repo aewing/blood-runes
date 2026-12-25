@@ -9,6 +9,7 @@ function command() {
 	const settings = vscode.workspace.getConfiguration('runes');
 	const args = ['lsp'];
 	if (settings.get('typescript')) args.push('--typescript', settings.get('typescript'));
+	if (settings.get('blood')) args.push('--blood', settings.get('blood'));
 	const warnings = Object.entries(settings.get('compilerWarnings') ?? {}).map(([code, level]) => `${code}:${level}`);
 	if (warnings.length) args.push('--compiler-warnings', warnings.join(','));
 	return { command: settings.get('path') || 'runes', args };
@@ -32,6 +33,19 @@ async function start() {
 	}
 }
 
+/** Adds the end of a tag when its `>` is typed. */
+async function closeTag({ document, contentChanges: [change], reason }) {
+	const editor = vscode.window.activeTextEditor;
+	if (!client || !change?.text.endsWith('>') || reason !== undefined || document.languageId !== 'svelte' || editor?.document !== document || editor.selections.length > 1) return;
+	const position = document.positionAt(change.rangeOffset + change.text.length);
+	const { version } = document;
+	// The client hears of the change after this function does.
+	await new Promise((resolve) => setTimeout(resolve));
+	const text = await client?.sendRequest('runes/closeTag', { textDocument: { uri: document.uri.toString() }, position }).catch(() => null);
+	// Someone who types on has gone past it.
+	if (text && document.version === version) await editor.insertSnippet(new vscode.SnippetString(`$0${text}`), position, { undoStopBefore: false, undoStopAfter: true });
+}
+
 async function stop() {
 	const old = client;
 	client = undefined;
@@ -48,6 +62,7 @@ function warnAboutOthers() {
 
 exports.activate = async (context) => {
 	context.subscriptions.push(
+		vscode.workspace.onDidChangeTextDocument(closeTag),
 		vscode.commands.registerCommand('runes.restart', async () => {
 			await stop();
 			await start();

@@ -19,7 +19,8 @@ const ANYTHING = '<script lang="ts">\n\tlet props: any = $props();\n</script>\n'
 /**
  * What changes in each project, one after the other: a file and its new text. The last one names files with a
  * syntax error. `tsc` says nothing about types while there is one, and editors go on. After that comes what such a
- * component is for others, if it isn't what it was before.
+ * component is for others, if it isn't what it was before. The very last is what Blood says about the types of its
+ * code. `runes check` leaves that to the build.
  */
 const STEPS = {
 	app: [
@@ -39,7 +40,7 @@ const STEPS = {
 		['a component of the other one', 'app/src/B.svelte', (text) => `${text}\n<img src="a.png">\n`]
 	],
 	blood: [
-		['a prop with another type, in Blood', 'src/Typed.svelte', (text) => text.replace('size: i64', 'size: str')],
+		['a prop with another type, in Blood', 'src/Typed.svelte', (text) => text.replace('size: i64', 'size: str'), undefined, undefined, ['3:23 expected `str`, found `u64`', '11:24 expected `i64`, found `str`']],
 		['a mistake in Blood', 'src/Counter.svelte', (text) => text.replace('$state(', '$stat('), ['src/Counter.svelte'], ANYTHING],
 		['something that Blood components don\'t support', 'src/Counter.svelte', () => '<script lang="blood">\n\tlet count: i64 = $state(0)\n</script>\n\n{#await count}{/await}\n'],
 		['the same in one with props', 'src/Typed.svelte', (text) => `${text}{#await points}{/await}\n`]
@@ -103,6 +104,11 @@ async function test(project, compiler) {
 		for (const file of texts.keys()) for (const item of client.diagnostics.get(uri(file))?.diagnostics ?? []) if (item.severity <= 2) lines.push(line(path.relative(folder, file), item));
 		return lines.sort();
 	};
+	/** What Blood says is known for each file. The rest is compared with a check. */
+	const wrong = new Map();
+	const isOfBlood = (item) => JSON.parse(item)[6] === 'blood';
+	const ofBlood = () => all().filter(isOfBlood).map((item) => JSON.parse(item)).map(([file, line, character, , , , , , message]) => `${file}:${line + 1}:${character + 1} ${message}`).sort().join('\n');
+	const expectedOfBlood = () => [...wrong].flatMap(([file, items]) => items.map((item) => `${file}:${item}`)).sort().join('\n');
 	const matches = async (name, broken = []) => {
 		const started = performance.now();
 		let expected = await fresh(saved, compiler);
@@ -118,11 +124,12 @@ async function test(project, compiler) {
 			// The types in a component with a syntax error are compared with the official server.
 			ignores = (item) => isBroken(item) && !expected.includes(item) && typeof JSON.parse(item)[7] === 'number';
 		}
-		const shown = () => all().filter((item) => !ignores(item));
+		const shown = () => all().filter((item) => !ignores(item) && !isOfBlood(item));
 		let took = 0;
-		while (performance.now() - started < 10000 && shown().join('\n') !== expected.join('\n')) await sleep(10);
+		while (performance.now() - started < 10000 && (shown().join('\n') !== expected.join('\n') || ofBlood() !== expectedOfBlood())) await sleep(10);
 		await sleep(400);
 		const actual = shown();
+		if (ofBlood() !== expectedOfBlood()) check(`${project}, ${compiler}: ${name}, in Blood`, false, `expected:\n${expectedOfBlood()}\nactual:\n${ofBlood()}`);
 		const only = (some, others) => some.filter((item) => !others.includes(item));
 		check(`${project}, ${compiler}: ${name} (${expected.length} problems)`, actual.join('\n') === expected.join('\n'), [...only(expected, actual).map((item) => `  - ${item}`), ...only(actual, expected).map((item) => `  + ${item}`), ...client.log].join('\n'));
 	};
@@ -130,12 +137,13 @@ async function test(project, compiler) {
 	const sound = new Map();
 	await matches('as opened', project === 'broken' ? ['src/Broken.svelte'] : []);
 	let version = 1;
-	for (const [name, relative, change, broken, substitute] of STEPS[project]) {
+	for (const [name, relative, change, broken, substitute, inBlood = []] of STEPS[project]) {
 		const file = path.join(folder, relative);
 		const before = texts.get(file);
 		const after = change(before);
 		if (after === before) throw new Error(`${name}: nothing changed`);
 		texts.set(file, after);
+		wrong.set(relative, inBlood);
 		if (broken && !sound.has(path.join(saved, relative))) sound.set(path.join(saved, relative), substitute ?? before);
 		if (!broken) sound.delete(path.join(saved, relative));
 		fs.writeFileSync(path.join(saved, relative), after);

@@ -242,8 +242,17 @@ priv fn is_component_name(name: str) -> bool { name != "" && std.text.is_ascii_u
 
 /// The innermost element that has no end before a place.
 priv fn open_element(text: [u8], end: u64) -> Option<str> {
+  let open = open_elements(text, end)
+  if open.is_empty() { .None } else { .Some(open[open.len() - 1].name.clone()) }
+}
+
+/// An element, and the place behind its first tag.
+struct OpenElement { name: str, start: u64 }
+
+/// The elements around a place, from the outermost.
+priv fn open_elements(text: [u8], end: u64) -> Vec<OpenElement> {
   let hidden = runes.tsx.find_tags(text)
-  let open: Vec<str> = []
+  let open: Vec<OpenElement> = []
   let at: u64 = 0
   while at < end {
     for tag in hidden { if at >= tag.start && at < tag.end { at = tag.end } }
@@ -268,7 +277,7 @@ priv fn open_element(text: [u8], end: u64) -> Option<str> {
       // What was left open inside of it ends as well.
       for i in 0..open.len() {
         let one = open.len() - 1 - i
-        if open[one] == name {
+        if open[one].name == name {
           open.truncate(one)
           break
         }
@@ -276,11 +285,33 @@ priv fn open_element(text: [u8], end: u64) -> Option<str> {
       continue
     }
     while at < end && text[at] != '>' {
-      if text[at] == '{' { at = runes.tsx.after_braces(text, at) ?? return .None } else if text[at] is '"' | '\'' { at = std.bytes.find_byte(text, at + 1, text.len, text[at]) + 1 } else { at += 1 }
+      if text[at] == '{' { at = runes.tsx.after_braces(text, at) ?? return open } else if text[at] is '"' | '\'' { at = std.bytes.find_byte(text, at + 1, text.len, text[at]) + 1 } else { at += 1 }
     }
-    if at < end && text[at - 1] != '/' && !runes.template.is_void(std.bytes.of_str(name)) { open.push(name) }
+    if at < end && text[at - 1] != '/' && !runes.template.is_void(std.bytes.of_str(name)) { open.push(OpenElement { name, start: at + 1 }) }
   }
-  if open.is_empty() { .None } else { .Some(open[open.len() - 1].clone()) }
+  open
+}
+
+/// `</name>` for a tag that ends at a place, if one is missing.
+priv fn missing_end(text: [u8], offset: u64) -> Option<str> {
+  let around = open_elements(text, offset)
+  if around.is_empty() || around[around.len() - 1].start != offset { return .None }
+  let name = around[around.len() - 1].name.clone()
+  let hidden = runes.tsx.find_tags(text)
+  let opened: u64 = 0
+  let closed: u64 = 0
+  for is_end in [false, true] {
+    let wanted = std.bytes.of_str(if is_end { "</$name" } else { "<$name" })
+    let at: u64 = 0
+    loop {
+      at = std.bytes.find(text, at, text.len, wanted)
+      if at >= text.len { break }
+      let end = at + wanted.len()
+      if (end == text.len || !is_name_byte(text[end])) && !std.slice.any(hidden, { tag => tag.start <= at && at < tag.end }) { if is_end { closed += 1 } else { opened += 1 } }
+      at = end
+    }
+  }
+  if opened > closed { .Some("</$name>") } else { .None }
 }
 
 /// The names that the scripts have at the top, without types. Those of classes and components have a kind of

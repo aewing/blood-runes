@@ -44,6 +44,10 @@
 				"embeddedLanguages": { "source.blood": "blood" }
 			}
 		],
+		"configurationDefaults": {
+			"emmet.includeLanguages": { "svelte": "html" },
+			"[svelte]": { "editor.linkedEditing": true }
+		},
 		"commands": [{ "command": "runes.restart", "title": "Restart the language server", "category": "Blood Runes" }],
 		"configuration": {
 			"title": "Blood Runes",
@@ -58,6 +62,12 @@
 					"type": "string",
 					"default": "",
 					"markdownDescription": "The package with TypeScript 7.1: `tsrs`, `typescript`, `@typescript/native` or `@typescript/native-preview`. Without this it is the first of them that is installed and new enough."
+				},
+				"runes.blood": {
+					"type": "string",
+					"default": "",
+					"scope": "machine-overridable",
+					"markdownDescription": "The program of Blood, for code in components with Blood. Without this it is `blood` on the `PATH` or in `~/.blood`."
 				},
 				"runes.compilerWarnings": {
 					"type": "object",

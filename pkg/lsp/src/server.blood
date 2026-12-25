@@ -264,6 +264,11 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
       }
       return true
     }
+    // Only our extension for VS Code asks this. The protocol has nothing for it.
+    "runes/closeTag" => {
+      s.tell_editor(answer(id, if missing_end(text, offset_of(text, params.field("position")?)?) is .Some(end) { std.json.encode(end) } else { "null" }))
+      return true
+    }
     "textDocument/codeAction" => {
       if s.phase is .Starting | .Ready { return false }
       s.tell_editor(answer(id, "[${std.text.join(ignore_actions(text, params)?, ",")}]"))
@@ -311,7 +316,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     "completionItem/resolve" => .Details
     "textDocument/codeAction" => .Actions
     "textDocument/hover" | "textDocument/signatureHelp" | "textDocument/documentSymbol" | "textDocument/foldingRange" => .Other
-    "textDocument/linkedEditingRange" => .Name
+    "textDocument/linkedEditingRange" | "runes/closeTag" => .Name
     _ => return s.tell_editor(refusal(id, -32601, "$method is not supported"))
   }
   // Svelte's own words have nothing more to them.
@@ -319,7 +324,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { data.str_or("fileName", "")? } else { "" } } else { s.path_in(params)? ?? "" }
   let is_script = kind != .Details && path != "" && !is_component(path)
   if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
-  if method == "textDocument/linkedEditingRange" { return s.tell_editor(answer(id, "null")) }
+  if method is "textDocument/linkedEditingRange" | "runes/closeTag" { return s.tell_editor(answer(id, "null")) }
   // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
   if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
   let wanted = text_of(params.raw()?)

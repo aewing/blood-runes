@@ -50,8 +50,50 @@ exports.run = async () => {
 	assert.match(scopes('button'), /entity\.name\.tag/);
 	console.log('right: Blood has its colours');
 
+	const symbols = await until('the outline', async () => (await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', typed.uri))?.length && (await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', typed.uri)));
+	assert.deepEqual(symbols.map((item) => item.name), ['script', 'button']);
+	const folds = await vscode.commands.executeCommand('vscode.executeFoldingRangeProvider', typed.uri);
+	assert.ok(folds.length >= 2);
+	console.log('right: outline and folding');
+
+	const [known] = await vscode.commands.executeCommand('vscode.executeHoverProvider', typed.uri, at(typed, 'points.len'));
+	assert.match(known.contents.map((part) => part.value).join('\n'), /points: Vec<Point>/);
+	const typing = vscode.window.activeTextEditor;
+	const place = typed.getText().indexOf('.len()}');
+	await typing.edit((edit) => edit.insert(typed.positionAt(place + 4), 'gth'));
+	const [wrong] = await until('the problem of Blood', () => problems(typed).length === 1 && problems(typed));
+	assert.match(wrong.message, /no method `.length` on `std.Vec<Point>`/);
+	console.log(`right: types in Blood code: ${wrong.message}`);
+	await vscode.commands.executeCommand('workbench.action.files.revert');
+
+	const warned = await open('Counter.svelte');
+	const end = () => warned.positionAt(warned.getText().length);
+	const type = async (text) => {
+		await vscode.window.activeTextEditor.edit((edit) => edit.insert(end(), text));
+		vscode.window.activeTextEditor.selection = new vscode.Selection(end(), end());
+	};
+	await type('\n<img src="a.png">\n');
+	await until('a warning', () => problems(warned).some((item) => code(item) === 'a11y_missing_attribute'));
+	const missing = problems(warned).find((item) => code(item) === 'a11y_missing_attribute');
+	const actions = await vscode.commands.executeCommand('vscode.executeCodeActionProvider', warned.uri, missing.range);
+	const ignore = actions.find((item) => item.title === 'Ignore a11y_missing_attribute here');
+	await vscode.workspace.applyEdit(ignore.edit);
+	await until('the warning to go away', () => !problems(warned).some((item) => code(item) === 'a11y_missing_attribute'));
+	console.log('right: a quick fix');
+	await type('ul>li.a*2');
+	await vscode.commands.executeCommand('editor.emmet.action.expandAbbreviation');
+	await until('what Emmet makes', () => (warned.getText().match(/<li class="a"><\/li>/g) ?? []).length === 2);
+	console.log('right: Emmet');
+	await type('\n<section class="a"');
+	await vscode.commands.executeCommand('type', { text: '>' });
+	await until('the end of the tag', () => warned.getText().endsWith('<section class="a"></section>'));
+	await vscode.commands.executeCommand('type', { text: 'x' });
+	assert.ok(warned.getText().endsWith('<section class="a">x</section>'));
+	console.log('right: a tag gets its end');
+	await vscode.commands.executeCommand('workbench.action.files.revert');
+
 	const counter = await open('Counter.svelte');
-	assert.deepEqual(problems(counter), []);
+	await until('a component without problems', () => problems(counter).length === 0);
 	const editor = vscode.window.activeTextEditor;
 	await editor.edit((edit) => edit.insert(counter.positionAt(counter.getText().length), '\n{#await count}{/await}\n'));
 	await until('the problem in Blood', () => problems(counter).length === 1);
