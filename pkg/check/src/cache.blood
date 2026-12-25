@@ -28,6 +28,7 @@ priv struct Known {
 }
 
 priv fn open_cache(a: Arguments, plan: Plan) -> Option<Cache> needs { std.sys.Fs, std.sys.Process } {
+  if plan.launch.programs.is_empty() { return .None }
   let root = plan.launch.programs[0]
   // TypeScript gets the project's own tsconfig if we can't read it, and a cache would be next to that.
   if std.slice.any(plan.launch.programs, { program => program.overlay == program.tsconfig }) { return .None }
@@ -83,7 +84,9 @@ priv fn run_with_cache(launch: Launch, index: u64, cache: Cache) -> Run needs { 
   program.info = "${cache.base}.$index.tsbuildinfo"
   program.is_incremental = true
   let kept = "${program.info}.kept"
-  let before = read_kept(kept, cache.key) ?? []
+  // With `--no-tsconfig` this one can have other components than the last time.
+  let key = std.hash.xxh64(std.bytes.of_str(read_text(program.overlay) ?? ""), cache.key)
+  let before = read_kept(kept, key) ?? []
   remove(program.info)
   let knew = !before.is_empty() && is_written(program.info, before)
   let run = run_typescript(launch, program)
@@ -94,7 +97,7 @@ priv fn run_with_cache(launch: Launch, index: u64, cache: Cache) -> Run needs { 
   }
   let after = try { std.sys.Fs.read(program.info)? } catch { std.sys.IoError { .. } => [] }
   remove(program.info)
-  if run.failure != "" || after.is_empty() { remove(kept) } else if !after.view_of().eq(before) { keep(kept, cache.key, after) }
+  if run.failure != "" || after.is_empty() { remove(kept) } else if !after.view_of().eq(before) { keep(kept, key, after) }
   run
 }
 

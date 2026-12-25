@@ -441,6 +441,8 @@ As with runes mode, there is no list of known failures.
 
 `--incremental` keeps TypeScript's build information, and the compiler's findings with a hash of each component. A result must be the one of a new check, so both files start with a checksum and a key. The key has the hash of `runes` itself, the TypeScript, the version of Svelte, and the tsconfigs and Svelte config. With another key or a wrong checksum, the check starts from nothing. Two checks at once can't share the files, so the second one does without them. Without the option, build information of earlier checks is removed, because TypeScript believes it even if another version of `runes` converted the components.
 
+`--no-tsconfig` runs the same programs, one for each tsconfig that is nearest to a component, and keeps only what they say about components. The components that turn out to be in none of them get a program with default options after that.
+
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
 A component with Blood becomes the declaration of a component with the types of its props.
