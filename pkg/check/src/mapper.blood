@@ -207,10 +207,10 @@ priv fn write_error(mut w: std.json.Writer, code: i64, message: str) {
 priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx.Options, is_editor: bool) {
   let source = std.bytes.of_str(content)
   let problem: Option<runes.diagnostics.Diagnostic> = .None
-  let output = try { if runes.blood.is_blood(source) { blood_component(source, options)? } else { runes.tsx.convert(source, options)? } } catch {
+  let output = try { if runes.blood.is_blood(source) { blood_component(source, options)? } else if is_editor { runes.tsx.convert_unfinished(source, options)? } else { runes.tsx.convert(source, options)? } } catch {
     runes.diagnostics.Diagnostic { code, message, start, end, .. } => {
       problem = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
-      if runes.blood.is_blood(source) { unknown_component() } else { runes.tsx.convert_script(source) }
+      if runes.blood.is_blood(source) { unknown_component() } else { runes.tsx.convert_script(source, options) }
     }
     runes.draft.Broken { message } => return write_error(mut w, -32603, message)
   }

@@ -1,0 +1,65 @@
+namespace runes.tsx
+
+// Scripts that someone is typing in. TypeScript copes with `value.` before there is a name behind it, but the
+// parser here doesn't, and without the rest of the component everything would be converted again from nothing.
+
+/// Turns a component into TypeScript for an editor. Where a script stops at a dot, that is left out for the
+/// conversion and put back into the output.
+pub fn convert_unfinished(source: [u8], options: Options) -> Output fails { runes.diagnostics.Diagnostic, runes.draft.Broken } {
+  let text = source.to_vec()
+  let removed: Vec<u64> = []
+  loop {
+    let failure: Option<runes.diagnostics.Diagnostic> = .None
+    try {
+      let output = convert(text, options)?
+      if restore(mut output, source, removed) { return output }
+      return convert(source, options)?
+    } catch {
+      runes.diagnostics.Diagnostic { code, message, start, end, .. } => failure = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
+      _ => ?
+    }
+    let .Some(problem) = failure else { return convert(source, options)? }
+    let dot: Option<u64> = if problem.code == "js_parse_error" && removed.len() < 4 { dot_before(text, problem.start.to_u64()) } else { .None }
+    let .Some(at) = dot else { fail problem }
+    text[at] = ' '
+    removed.push(at)
+    if at > 0 && text[at - 1] == '?' {
+      text[at - 1] = ' '
+      removed.push(at - 1)
+    }
+  }
+}
+
+/// The dot that a script stops at, if that is why there is an error: right before it, or at the end of the line
+/// above. There the first word of the next line was taken for the name.
+priv fn dot_before(text: [u8], error: u64) -> Option<u64> {
+  let at = before_space(text, std.num.min(error, text.len))
+  if ends_with_dot(text, at) { return .Some(at - 1) }
+  while at > 0 && is_word_byte(text[at - 1]) { at -= 1 }
+  let end = before_space(text, at)
+  if ends_with_dot(text, end) && std.bytes.find_byte(text, end, at, '\n') < at { .Some(end - 1) } else { .None }
+}
+
+priv fn before_space(text: [u8], end: u64) -> u64 {
+  let at = end
+  while at > 0 && std.text.is_ascii_space(text[at - 1]) { at -= 1 }
+  at
+}
+
+/// Not the dots of a spread or a number.
+priv fn ends_with_dot(text: [u8], end: u64) -> bool { end > 1 && text[end - 1] == '.' && text[end - 2] != '.' && !std.text.is_ascii_digit(text[end - 2]) }
+
+/// Puts characters back into the output. Gives `false` if one of them isn't in it.
+priv fn restore(mut output: Output, source: [u8], removed: [u64]) -> bool {
+  for position in removed {
+    let is_found = false
+    for mapping in output.mappings {
+      let from = mapping.from.to_u64()
+      if mapping.atom || position < from || position >= from + mapping.original.to_u64() { continue }
+      output.code[mapping.at.to_u64() + position - from] = source[position]
+      is_found = true
+    }
+    if !is_found { return false }
+  }
+  true
+}

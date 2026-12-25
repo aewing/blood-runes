@@ -377,25 +377,49 @@ fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.os.Libc } {
     let site = runes.check.site_of(folder, s.preferences)
     if site.tsconfig != "" { for overlay in runes.check.overlays_of(site.tsconfig, s.mapper) { s.place(overlay) } }
     s.sites.insert(folder.clone(), move site)
+    for path in s.documents.keys_view().to_vec() {
+      if (std.path.parent(path) ?? "/") != folder { continue }
+      let document = s.documents.remove(path) ?? continue
+      document.is_changed = true
+      s.documents.insert(path.clone(), move document)
+    }
   }
 }
 
 /// Looks for the problems of a document. They are shown once TypeScript has answered.
+///
+/// There is one request for each document at a time. Taking one back would make TypeScript throw its type
+/// checker away, and the next completion would have to wait for a new one.
 fn Server.check(mut s: Server, path: str) needs { std.sys.Stdio, std.os.Libc } {
-  let document = s.documents.lookup(path) ?? return
-  if !document.is_component && !s.answers_for_scripts { return }
-  if document.is_component && s.sites.get_view(std.path.parent(path) ?? "/") is .Some(site) { document.component = .Some(site.examine(path, document.text)) }
+  let document = s.documents.remove(path) ?? return
+  if document.is_component || s.answers_for_scripts { s.look_at(mut document) }
+  s.documents.insert(path.clone(), move document)
+}
+
+fn Server.look_at(mut s: Server, mut document: Document) needs { std.sys.Stdio, std.os.Libc } {
+  if document.is_component && document.is_changed && s.sites.get_view(std.path.parent(document.path) ?? "/") is .Some(site) { document.component = .Some(site.examine(document.path, document.text)) }
+  document.is_changed = false
   if document.asked != 0 {
-    let _ = s.purposes.remove(document.asked)
-    s.tell_typescript(call("", "$$/cancelRequest", "{\"id\":${document.asked}}"))
-    document.asked = 0
+    document.is_behind = true
+    return
   }
   let has_types = s.phase is .Starting | .Ready && !(document.component is .Some(component) && component.is_blood())
-  if has_types { document.asked = s.ask_typescript("textDocument/diagnostic", "{\"textDocument\":{\"uri\":${std.json.encode(document.uri)}}}", .Problems { path: path.clone() }) }
   // The first time, TypeScript has the whole project to read.
-  if !has_types || !document.is_shown { s.publish(document, []) }
-  document.is_shown = true
-  s.documents.insert(path.clone(), move document)
+  if !has_types || document.shown == "" { s.publish(mut document, []) }
+  if has_types { document.asked = s.ask_typescript("textDocument/diagnostic", "{\"textDocument\":{\"uri\":${std.json.encode(document.uri)}}}", .Problems { path: document.path.clone() }) }
+}
+
+/// Takes the problems that TypeScript found.
+fn Server.take_problems(mut s: Server, mut document: Document, message: std.json.Cursor) needs { std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+  document.asked = 0
+  if document.is_behind {
+    document.is_behind = false
+    return s.look_at(mut document)
+  }
+  if message.opt_field("result")? is .Some(result) && result.opt_field("items")? is .Some(items) { s.publish(mut document, items.raw()?) } else {
+    // It gave up because something changed that it needed.
+    s.refresh_at = .Some(std.sys.Clock.now() + SETTLING)
+  }
 }
 
 fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
@@ -411,14 +435,10 @@ fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, st
       for text in std.mem.take(mut s.waiting) { s.write_typescript(text) }
     }
     .Problems { path } => {
-      let document = s.documents.lookup(path) ?? return
-      if document.asked != id { return }
-      document.asked = 0
-      s.documents.insert(path.clone(), document.clone())
-      if message.opt_field("result")? is .Some(result) && result.opt_field("items")? is .Some(items) { s.publish(document, items.raw()?) } else {
-        // It gave up because something changed that it needed.
-        s.refresh_at = .Some(std.sys.Clock.now() + SETTLING)
-      }
+      let document = s.documents.remove(path) ?? return
+      // It can have been closed and opened again.
+      if document.asked == id { s.take_problems(mut document, message) ?? () }
+      s.documents.insert(path, move document)
     }
     .Editor(question) => {
       if message.opt_field("error")? is .Some(error) { return s.tell_editor("{\"jsonrpc\":\"2.0\",\"id\":${question.id},\"error\":${text_of(error.raw()?)}}") }
@@ -465,7 +485,8 @@ fn Server.take_question(mut s: Server, message: std.json.Cursor, method: str, bo
     }
     "workspace/diagnostic/refresh" => {
       s.tell_typescript(answer(id, "null"))
-      s.refresh_at = .Some(std.sys.Clock.now())
+      // This also comes after each change of a document, when the next request is on its way already.
+      if s.refresh_at is .None { s.refresh_at = .Some(std.sys.Clock.now() + SETTLING) }
     }
     "textDocument/publishDiagnostics" => {
       // These are about tsconfigs. A problem with our content mapper means that there are no types.
@@ -485,6 +506,12 @@ fn Server.lose_typescript(mut s: Server, reason: str) needs { std.sys.Stdio, std
   if s.phase == .Gone { return }
   s.phase = .Gone
   s.show("Types are not checked any more. $reason")
+  for path in s.documents.keys_view().to_vec() {
+    let document = s.documents.remove(path) ?? continue
+    document.asked = 0
+    document.is_behind = false
+    s.documents.insert(path.clone(), move document)
+  }
   for number in s.purposes.keys_view().to_vec() { if s.purposes.remove(number) is .Some(.Editor(question)) { s.tell_editor(refusal(question.id, -32803, reason)) } }
   s.refresh_at = .Some(std.sys.Clock.now())
 }

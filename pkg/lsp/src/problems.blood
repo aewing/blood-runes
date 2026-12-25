@@ -1,17 +1,17 @@
 namespace runes.lsp
 
 /// Shows the problems of a document. `items` are the ones of TypeScript.
-fn Server.publish(s: Server, document: Document, items: [u8]) needs { std.sys.Stdio } {
+fn Server.publish(s: Server, mut document: Document, items: [u8]) needs { std.sys.Stdio } {
   let w = std.json.Writer.new()
-  w.begin_object()
-  w.field_str("uri", document.uri)
-  w.field_i64("version", document.version)
-  w.key("diagnostics")
   try {
     if document.component is .Some(component) { write_problems(mut w, component, items)? } else if items.len == 0 { w.raw("[]")? } else { w.raw(text_of(items))? }
   } catch { std.json.Bad { .. } => return }
-  w.end_object()
-  s.tell_editor(call("", "textDocument/publishDiagnostics", w.finish()))
+  let problems = w.finish()
+  let shown = "{\"uri\":${std.json.encode(document.uri)},\"version\":${document.version},\"diagnostics\":$problems}"
+  // A check for the sake of another document often changes nothing.
+  if shown == document.shown { return }
+  s.tell_editor(call("", "textDocument/publishDiagnostics", shown))
+  document.shown = shown
 }
 
 priv fn write_problems(mut w: std.json.Writer, component: runes.check.Component, items: [u8]) fails { std.json.Bad } {

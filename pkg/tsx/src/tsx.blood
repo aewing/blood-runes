@@ -180,7 +180,7 @@ priv fn check_comments(text: [u8]) -> str {
 
 /// Only the script of a component, for one that can't be read. Its problems are ignored, because without
 /// the template they would be guesses: everything that only the template uses looks unused.
-pub fn convert_script(source: [u8]) -> Output {
+pub fn convert_script(source: [u8], options: Options) -> Output {
   let script: Option<Verbatim> = .None
   let is_module = true
   let is_ts = false
@@ -200,5 +200,26 @@ pub fn convert_script(source: [u8]) -> Output {
       output.ignored.push(Ignored { from: tag.content_start.to_u32(), start: 0, end: length.to_u32() })
     }
   }
+  if options.is_editor {
+    // The same references as always, so that TypeScript can keep the rest of the project, and something for others
+    // to import.
+    let head = references(options)
+    let code = head.clone()
+    code.push_bytes(output.code)
+    output.code = move code
+    for mapping in mut output.mappings { mapping.at += head.len().to_u32() }
+    for part in mut output.ignored {
+      part.start += head.len().to_u32()
+      part.end += head.len().to_u32()
+    }
+    output.code.push_bytes(std.bytes.of_str("\nexport default ${if is_ts { "null as any" } else { "/** @type {any} */ (null)" }};\n"))
+  }
   output
+}
+
+priv fn references(options: Options) -> Vec<u8> {
+  let head: Vec<u8> = []
+  head.push_bytes(b"///<reference types=\"svelte\" />\n")
+  for path in options.shims { head.push_bytes(std.bytes.of_str("///<reference path=\"$path\" />\n")) }
+  head
 }
