@@ -100,6 +100,24 @@ const STEPS = {
 			at.edit('tsconfig.json', (text) => text.replace('{', '{ "extends": "./base.json",').replace(/"strict":\s*false,/, '').replace('"noUnusedLocals": true,', ''));
 		}, NEW],
 		['the one that it extends', (at) => at.write('base.json', '{ "compilerOptions": { "strict": false, "noUnusedLocals": false, "exactOptionalPropertyTypes": false } }')],
+		// TypeScript compares the options that come of it with those in its build information.
+		['a package with the tsconfig that it extends', (at) => {
+			at.write('node_modules/shared/package.json', '{ "name": "shared", "version": "1.0.0" }');
+			at.write('node_modules/shared/tsconfig.json', '{ "extends": "./more.json", "compilerOptions": { "strict": true } }');
+			at.write('node_modules/shared/more.json', '{ "compilerOptions": { "noUnusedLocals": true } }');
+			at.edit('tsconfig.json', (text) => text.replace('"./base.json"', '"shared/tsconfig.json"'));
+		}, NEW],
+		['fewer checks in the package', (at) => at.write('node_modules/shared/tsconfig.json', '{ "extends": "./more.json", "compilerOptions": { "strict": false } }')],
+		['fewer checks in what that one extends', (at) => at.write('node_modules/shared/more.json', '{ "compilerOptions": { "noUnusedLocals": false } }')],
+		['more checks in both', (at) => {
+			at.write('node_modules/shared/tsconfig.json', '{ "extends": "./more.json", "compilerOptions": { "strict": true, "noImplicitReturns": true } }');
+			at.write('node_modules/shared/more.json', '{ "compilerOptions": { "noUnusedLocals": true, "noUncheckedIndexedAccess": true, "exactOptionalPropertyTypes": true } }');
+		}],
+		['another library in the package', (at) => at.write('node_modules/shared/more.json', '{ "compilerOptions": { "noUnusedLocals": true, "lib": ["es2015"] } }')],
+		['other modules in the package', (at) => {
+			at.write('node_modules/shared/other.d.ts', 'export const thing: boolean;\n');
+			at.write('node_modules/shared/more.json', '{ "compilerOptions": { "noUnusedLocals": true, "paths": { "thing": ["./other.d.ts"] } } }');
+		}],
 		['fewer files', (at) => at.edit('tsconfig.json', (text) => text.replace('"include": ["src"]', '"include": ["src/lib"]')), NEW],
 		['all of them', (at) => at.edit('tsconfig.json', (text) => text.replace('"include": ["src/lib"]', '"include": ["src"]')), NEW],
 		['a tsconfig that is broken', (at) => at.write('tsconfig.json', '{ "compilerOptions": '), NEW],
