@@ -44,7 +44,7 @@ pub fn find_config(folder: str) -> SvelteConfig needs { std.sys.Fs } {
       read_svelte(mut config, file)
       return config
     }
-    let above = std.path.parent(current) ?? current
+    let above = folder_of(current) ?? current
     if above == current { return config }
     current = above
   }
@@ -54,7 +54,7 @@ pub fn find_config(folder: str) -> SvelteConfig needs { std.sys.Fs } {
 pub fn read_config(path: str) -> SvelteConfig needs { std.sys.Fs } {
   let config = SvelteConfig {}
   let name = std.path.file_name(path) ?? path
-  let file = read_first(mut config, std.path.parent(path) ?? ".", [name.clone()])
+  let file = read_first(mut config, folder_of(path) ?? ".", [name.clone()])
   if file is .Some(found) { if name.starts_with("svelte.config.") || !read_vite(mut config, found, .None) { read_svelte(mut config, found) } }
   config
 }

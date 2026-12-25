@@ -1,0 +1,164 @@
+namespace runes.check
+
+// `--watch` for a TypeScript that can't watch, which is `tsrs` on Windows. Here we look for changes in the
+// files ourselves, and start it again after each. It is quick enough for that.
+
+/// How `tsrs` says it.
+priv const CANT_WATCH: str = "watch mode (--watch) on this platform is not supported"
+
+priv const LOOK_EVERY: u64 = 300 * MILLISECOND
+priv const LOOK_AT_LEAST_EVERY: u64 = 1500 * MILLISECOND
+
+/// Files that show that packages were installed. Most other changes in `node_modules` are not for us.
+priv const INSTALLED: [str; 3] = ["node_modules/.package-lock.json", "node_modules/.modules.yaml", "node_modules/.yarn-state.yml"]
+
+/// What TypeScript found in one round, or the signal that came before it was done.
+priv enum Round {
+  Done { reports: Vec<TypeReport>, failure: str }
+  Stopped(std.sys.Signal)
+}
+
+/// Reports after each change, until something ends it.
+priv fn follow_files(mut printer: Printer, plan: Plan, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
+  let folders: Vec<str> = []
+  let extended: Vec<str> = []
+  for program in plan.launch.programs {
+    let folder = folder_of(program.tsconfig) ?? "/"
+    if !folders.contains(folder) { folders.push(folder) }
+    list_extended(program.tsconfig, mut extended)
+  }
+  let all = configs.clone()
+  all.append_cloned(extended)
+  let known = before.clone()
+  known.append_move(stamps_of(extended))
+
+  let shown = begin(plan)
+  loop {
+    // Before TypeScript begins, so that a change while it is at work counts for the next round.
+    let inside = print_of_folders(folders)
+    let reports = match run_all(plan, signals) {
+      .Stopped(signal) => return .Stopped(signal)
+      .Done { reports, failure } => {
+        if !show_round(mut printer, plan, reports, failure, mut shown) { return .Failed(failure) }
+        reports.clone()
+      }
+    }
+    let outside = files_outside(reports, folders)
+    let stamps = stamps_of(outside)
+    loop {
+      let began = std.sys.Clock.now()
+      let has_changes = print_of_folders(folders) != inside || stamps_of(outside) != stamps
+      if stamps_of(all) != known { return .Changed }
+      if has_changes { break }
+      // A big project takes a while to look through, and that shouldn't keep the machine busy.
+      let took = std.sys.Clock.now() - began
+      if next_signal(signals, std.num.clamp(took * 5, LOOK_EVERY, LOOK_AT_LEAST_EVERY)) is .Some(signal) { return .Stopped(signal) }
+    }
+  }
+}
+
+/// Runs TypeScript for every program at the same time.
+priv fn run_all(plan: Plan, signals: std.sys.SignalWatcher) -> Round needs { std.sys.Process, std.sys.Signals } {
+  let children: Vec<std.sys.IoChild> = []
+  let failure = ""
+  for program in plan.launch.programs {
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .MergeStdout
+    try { children.push(std.sys.spawn_io(typescript_command(plan.launch, program), options)?) } catch {
+      std.sys.IoError { kind, .. } => failure = "${plan.launch.typescript} can't be started: ${kind.message()}"
+    }
+    if failure != "" { break }
+  }
+  let reports: Vec<TypeReport> = []
+  let stopped: Option<std.sys.Signal> = .None
+  let i: u64 = 0
+  for child in move children {
+    let output = std.bytes.Bytes.new()
+    while failure == "" && stopped is .None {
+      let is_over = try { child.read_stdout_within(mut output, 50 * MILLISECOND)? == 0 } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => false
+        std.sys.IoError { kind, .. } => {
+          failure = "The output of TypeScript can't be read: ${kind.message()}"
+          true
+        }
+      }
+      if is_over { break }
+      stopped = next_signal(signals, 0)
+    }
+    if failure != "" || stopped is .Some(_) {
+      std.sys.IoChild.abort(move child)
+      continue
+    }
+    let program = plan.launch.programs[i]
+    i += 1
+    try {
+      let status = std.sys.IoChild.close_exit(move child)?
+      let run = read_run(output.view_of(), "", status, folder_of(program.tsconfig) ?? "/", program, 0)
+      failure = run.failure.clone()
+      reports.push(run.report.clone())
+    } catch { std.sys.IoError { kind, .. } => failure = "TypeScript did not end: ${kind.message()}" }
+  }
+  if stopped is .Some(signal) { return .Stopped(signal) }
+  .Done { reports, failure }
+}
+
+/// The tsconfigs that one extends. Those of packages don't change.
+priv fn list_extended(tsconfig: str, mut found: Vec<str>) needs { std.sys.Fs } {
+  let text = read_text(tsconfig) ?? return
+  let names = try { names_extended(plain_json(std.bytes.of_str(text)))? } catch { std.json.Bad { .. } => return }
+  for name in names {
+    if !(name.starts_with(".") || is_absolute(name)) { continue }
+    let path = placed(folder_of(tsconfig) ?? "/", name, HOST)
+    if !path.ends_with(".json") { path = "$path.json" }
+    if found.contains(path) { continue }
+    found.push(path.clone())
+    list_extended(path, mut found)
+  }
+}
+
+priv fn names_extended(json: [u8]) -> Vec<str> fails { std.json.Bad } {
+  let names: Vec<str> = []
+  let value = std.json.Cursor.new(json).get_field("extends")? ?? return names
+  if value.raw()?.starts_with(b"[") { while value.next_elem()? is .Some(item) { names.push(item.as_str()?) } } else { names.push(value.as_str()?) }
+  names
+}
+
+/// Files of the program that `print_of_folders` doesn't see, such as those of linked packages.
+priv fn files_outside(reports: [TypeReport], folders: [str]) -> Vec<str> {
+  let files: Vec<str> = []
+  for report in reports { for path in report.files {
+    if !path.contains("/node_modules/") && !std.slice.any(folders, { folder => path.starts_with("$folder/") }) { files.push(path.clone()) }
+  } }
+  files
+}
+
+/// A number that is another one after every change in the folders that could matter to TypeScript.
+priv fn print_of_folders(folders: [str]) -> u64 needs { std.sys.Fs } {
+  let print: u64 = 0
+  for folder in folders {
+    add_folder(mut print, folder)
+    for name in INSTALLED { if nearest(folder, name) is .Some(path) { add_file(mut print, path) } }
+  }
+  print
+}
+
+priv fn add_folder(mut print: u64, folder: str) needs { std.sys.Fs } {
+  let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return }
+  for entry in entries {
+    // SvelteKit generates types in a hidden folder.
+    if entry.name == "node_modules" || entry.name.starts_with(".") && entry.name != ".svelte-kit" { continue }
+    let path = std.path.join(folder, entry.name)
+    if entry.kind == .Dir { add_folder(mut print, path) } else if can_matter(entry.name) { add_file(mut print, path) }
+  }
+}
+
+priv fn can_matter(name: str) -> bool {
+  for ending in [".svelte", ".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"] { if name.ends_with(ending) { return true } }
+  false
+}
+
+priv fn add_file(mut print: u64, path: str) needs { std.sys.Fs } {
+  let stamp = stamp_of(path)
+  let text = "$path ${stamp.modified} ${stamp.len} ${stamp.inode}\n"
+  for byte in std.bytes.of_str(text) { print = mix(print, byte) }
+}

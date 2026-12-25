@@ -39,16 +39,17 @@ function pieces(text, format) {
 	if (format.startsWith('machine')) return text.replace(/^\d+ /gm, '').trim().split('\n').sort();
 	const [body, end] = text.split(/^=+$/m);
 	// The first lines say what it is about to do.
-	return [...body.replace(/^Loading[^]*?\n\n/, '').split(/\n(?=\/)/), end ?? ''].map((part) => part.trim()).filter(Boolean).sort();
+	return [...body.replace(/^Loading[^]*?\n\n/, '').split(/\n(?=\/|[a-z]:\\)/), end ?? ''].map((part) => part.trim()).filter(Boolean).sort();
 }
 
 let failed = false;
 for (const project of projects) {
-	const bin = [project, fixtures].map((folder) => path.join(folder, 'node_modules/.bin/svelte-check')).find((file) => fs.existsSync(file));
+	const bin = [project, fixtures].map((folder) => path.join(folder, 'node_modules/svelte-check/bin/svelte-check')).find((file) => fs.existsSync(file));
 	for (const format of FORMATS) {
 		const [output, , color] = format.split(' ');
 		const options = ['--output', output, ...(tsconfig ? ['--tsconfig', tsconfig] : [])];
-		const official = await run(bin, ['--tsgo', ...options], project, color && '1');
+		// On Windows it would use colors for files too.
+		const official = await run(process.execPath, [bin, '--tsgo', ...options, ...(color ? [] : ['--no-color'])], project, color && '1');
 		const expected = pieces(official.text, format);
 		for (const compiler of compilers) {
 			const ours = await run(path.join(root, 'out/runes'), ['check', ...options, ...(compiler ? ['--typescript', compiler] : [])], project, color && '1');
@@ -70,7 +71,7 @@ for (const project of projects) {
 // Only we can check how components with Blood are used, so this one has its expected output.
 if (!args.length) {
 	const project = path.join(fixtures, 'blood');
-	const expected = fs.readFileSync(path.join(project, 'expected.txt'), 'utf8');
+	const expected = fs.readFileSync(path.join(project, 'expected.txt'), 'utf8').replaceAll('"src/', JSON.stringify(`src${path.sep}`).slice(0, -1));
 	for (const compiler of compilers) {
 		const { text } = await run(path.join(root, 'out/runes'), ['check', '--output', 'machine', '--typescript', compiler], project);
 		const actual = text.replace(/^\d+ /gm, '').replace(/^START.*\n/m, '');

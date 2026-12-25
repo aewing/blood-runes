@@ -35,8 +35,8 @@ fn Printer.colored(p: Printer, code: u32, text: str) -> str { if p.has_colors &&
 
 fn Printer.start(mut p: Printer) {
   if p.clears_screen && !p.is_machine() { p.out.push("\x1b[2J\x1b[H") }
-  if p.is_machine() { p.out.push("${p.now} START ${quoted(p.workspace)}\n") } else if p.format == .HumanVerbose {
-    p.out.push("Loading svelte-check in workspace: ${p.workspace}\nGetting Svelte diagnostics...\n\n")
+  if p.is_machine() { p.out.push("${p.now} START ${quoted(shown_folder(p.workspace, HOST))}\n") } else if p.format == .HumanVerbose {
+    p.out.push("Loading svelte-check in workspace: ${shown_folder(p.workspace, HOST)}\nGetting Svelte diagnostics...\n\n")
   }
 }
 
@@ -48,7 +48,7 @@ priv fn quoted(text: str) -> str {
 
 fn Printer.finding(mut p: Printer, path: str, text: str, f: Finding) {
   if p.only_errors && !f.is_error { return }
-  let name = std.path.relative(p.workspace, path)
+  let name = shown_file(p.workspace, path, HOST)
   match p.format {
     .Machine => p.out.push("${p.now} ${if f.is_error { "ERROR" } else { "WARNING" }} ${quoted(name)} ${f.line + 1}:${f.column + 1} ${quoted(f.message)}\n")
     .MachineVerbose => {
@@ -77,7 +77,7 @@ fn Printer.finding(mut p: Printer, path: str, text: str, f: Finding) {
     }
     .Human | .HumanVerbose => {
       let source = if f.source == "" { "" } else { "(${f.source})" }
-      p.out.push("${p.workspace}/${p.colored(32, name)}:${f.line + 1}:${f.column + 1}\n")
+      p.out.push("${shown_folder(p.workspace, HOST)}${separator()}${p.colored(32, name)}:${f.line + 1}:${f.column + 1}\n")
       p.out.push("${if f.is_error { p.colored(31, "Error") } else { p.colored(33, "Warn") }}: ${f.message} $source\n")
       if p.format == .HumanVerbose { p.out.push("${p.colored(36, p.code_around(text, f))}\n") }
       p.out.push("\n")
