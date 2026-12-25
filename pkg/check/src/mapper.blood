@@ -257,9 +257,29 @@ priv fn blood_component(source: [u8], options: runes.tsx.Options) -> runes.tsx.O
   for byte in std.bytes.of_str(name) { if byte < 128 && is_word(byte) && byte != '$' { identifier.push_byte(byte) } }
   if identifier == "" || std.text.is_ascii_digit(std.bytes.of_str(identifier)[0]) { identifier = "Component" }
   let code: Vec<u8> = []
-  code.push_bytes(std.bytes.of_str(runes.blood.typings(source, identifier)?))
-  runes.tsx.Output { code, is_ts: true, mappings: [], ignored: [] }
+  let typings = try { runes.blood.typings(source, identifier)? } catch {
+    // A mistake in the template changes nothing about the props.
+    runes.diagnostics.Diagnostic { .. } => runes.blood.typings(without_template(source), identifier)?
+  }
+  code.push_bytes(std.bytes.of_str(typings))
+  let mappings = if options.is_editor { map_typings(source, code) } else { [] }
+  runes.tsx.Output { code, is_ts: true, mappings, ignored: [] }
 }
+
+priv fn without_template(source: [u8]) -> Vec<u8> {
+  let text = source.to_vec()
+  let at: u64 = 0
+  for tag in runes.tsx.find_tags(source) {
+    if tag.name != "script" { continue }
+    blank(mut text, at, script_start(source, tag.start))
+    at = std.num.min(std.bytes.find_byte(source, tag.end, source.len, '>') + 1, source.len)
+  }
+  blank(mut text, at, text.len())
+  text
+}
+
+/// Where the tag begins that a script belongs to.
+priv fn script_start(source: [u8], content: u64) -> u64 { std.bytes.rfind(source[0..content], b"<script") ?? content }
 
 /// If the script can't be read, nothing can be said about the props.
 priv fn unknown_component() -> runes.tsx.Output {

@@ -1,0 +1,19 @@
+# Blood Runes for Svelte
+
+Type errors, compiler warnings, completions, definitions, references and renames in Svelte components, also in those with `<script lang="blood">`.
+
+It runs [`runes lsp`](https://runes.vibes.dev/docs/editors/), which you have to [download](https://runes.vibes.dev/docs/command/#download-it). Put `runes` on your `PATH`, or set `runes.path`. Your project also needs a TypeScript 7.1 that is a native program:
+
+```bash
+npm install --save-dev tsrs
+```
+
+Disable the extension "Svelte for VS Code" in the workspaces where you use this one, because both would show the same problems. [What it leaves out](https://runes.vibes.dev/docs/editors/#what-it-leaves-out) helps you to choose.
+
+## Settings
+
+| Setting | What it does |
+|---|---|
+| `runes.path` | Where the `runes` program is |
+| `runes.typescript` | Which TypeScript to use, if there are several |
+| `runes.compilerWarnings` | Warnings to leave out or to show as errors, such as `{ "css_unused_selector": "ignore" }` |

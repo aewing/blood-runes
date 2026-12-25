@@ -630,9 +630,6 @@ less completion src/App.svelte:20:43 open
   - title
 more completion src/App.svelte:21:3 snippet
   + await
-less completion src/App.svelte:21:36 boolean
-  - Snippet
-  - ts
 less completion src/App.svelte:22:3 td
   - b
   - button
@@ -1326,17 +1323,59 @@ more completion src/lib/Old.svelte:9:8 click
   + children
   + color
 less completion src/lib/Old.svelte:10:2 slot
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - as
+  - await
   - b
   - button
+  - catch
+  - class
+  - const
+  - count
+  - createEventDispatcher
+  - dispatch
+  - double
+  - else
+  - event
+  - export
+  - false
+  - function
   - h1
   - h2
+  - if
+  - import
   - input
+  - interface
   - label
+  - length
+  - let
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
   - p
+  - render
   - script
+  - shapes
   - slot
   - style
   - td
+  - this
+  - title
+  - total
+  - ts
+  - type
+  - undefined
+  - void
 less completion src/lib/Row.svelte:1:2 script
   - $bindable
   - $derived
@@ -1566,56 +1605,13 @@ less completion src/lib/Row.svelte:20:9 class
   - value
   - value?
 other completion src/lib/Row.svelte:20:15 open
-  - $bindable
-  - $derived
-  - $props
-  - $state
   - Old
-  - Promise
-  - Row
-  - as
-  - await
-  - catch
-  - children
-  - class
-  - const
-  - else
-  - event
-  - export
-  - false
-  - function
-  - if
-  - import
-  - interface
-  - label
   - lang
-  - length
-  - let
-  - name
-  - oninput
-  - onpick
-  - open
-  - reset
-  - shape
   - slot
   - style
-  - this
   - title
-  - type
-  - undefined
   - value
-  - void
-  + children?
-  + class?
-  + color?
-  + lang?
-  + name?
-  + oninput?
-  + slot?
-  + style?
-  + title?
-  + type?
-  + value?
+  + onclick
 less completion src/lib/Row.svelte:21:2 input
   - b
   - button

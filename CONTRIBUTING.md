@@ -43,6 +43,9 @@ node tests/watch.mjs                            # `runes check --watch` against 
 node tests/lsp.mjs                              # `runes lsp` with unsaved text against a new `runes check`
 node tests/lsp-official.mjs                     # and its answers against svelte-language-server. `npm ci --prefix tests/lsp --ignore-scripts` first. Known differences are in tests/lsp/differences.txt, and `--update` writes them again
 node tests/lsp-session.mjs                      # configs that change, scripts, missing packages
+node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
+(cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
+node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
 node tests/tsx.mjs tests/check DIR...           # components as TypeScript, against svelte2tsx
 node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
 node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub
@@ -132,6 +135,12 @@ Every pull request, and every push to `master`, runs the type checks, the tests 
 ## Memory
 
 A build of everything can need a few gigabytes. Prefer `blood check` and targeted `blood test`. Don't run two builds at once.
+
+## The extension for VS Code
+
+`editors/vscode` starts `runes lsp` and colours components. Its grammars are generated: change `make-grammar.mjs` and run it. `npm run package` makes a file to install, with the version of the npm package.
+
+Nothing publishes it. That needs a publisher in the [Visual Studio Marketplace](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) whose name goes into `package.json`, a token for it, an icon, and `private` taken out. Then `npx vsce publish --packagePath FILE` uploads the file. [Open VSX](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), for editors such as VSCodium and Cursor, has accounts and tokens of its own and takes the same file with `npx ovsx publish FILE`.
 
 ## The site
 

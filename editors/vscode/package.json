@@ -1,0 +1,82 @@
+{
+	"name": "blood-runes",
+	"displayName": "Blood Runes for Svelte",
+	"description": "Type errors, completions and more for Svelte components, also with <script lang=\"blood\">",
+	"version": "0.0.0",
+	"publisher": "aewing",
+	"license": "MIT",
+	"private": true,
+	"repository": { "type": "git", "url": "https://github.com/aewing/blood-runes.git", "directory": "editors/vscode" },
+	"engines": { "vscode": "^1.101.0" },
+	"categories": ["Programming Languages"],
+	"keywords": ["svelte", "blood"],
+	"main": "dist/extension.js",
+	"files": ["dist", "syntaxes", "language-configuration.json", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+	"activationEvents": ["onLanguage:svelte"],
+	"capabilities": {
+		"untrustedWorkspaces": { "supported": false, "description": "The server runs the TypeScript of the project." },
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"languages": [
+			{ "id": "svelte", "aliases": ["Svelte"], "extensions": [".svelte"], "configuration": "./language-configuration.json" },
+			{ "id": "blood", "aliases": ["Blood"] }
+		],
+		"grammars": [
+			{
+				"language": "svelte",
+				"scopeName": "source.svelte",
+				"path": "./syntaxes/svelte.tmLanguage.json",
+				"embeddedLanguages": {
+					"source.blood": "blood",
+					"source.ts": "typescript",
+					"source.js": "javascript",
+					"source.css": "css",
+					"source.css.scss": "scss",
+					"source.css.less": "less"
+				}
+			},
+			{ "scopeName": "source.blood", "path": "./syntaxes/blood.tmLanguage.json" },
+			{
+				"scopeName": "source.svelte.blood",
+				"path": "./syntaxes/svelte-blood.tmLanguage.json",
+				"injectTo": ["source.svelte"],
+				"embeddedLanguages": { "source.blood": "blood" }
+			}
+		],
+		"commands": [{ "command": "runes.restart", "title": "Restart the language server", "category": "Blood Runes" }],
+		"configuration": {
+			"title": "Blood Runes",
+			"properties": {
+				"runes.path": {
+					"type": "string",
+					"default": "runes",
+					"scope": "machine-overridable",
+					"markdownDescription": "The [`runes` program](https://runes.vibes.dev/docs/command/#download-it). Without folders it is looked up on the `PATH`."
+				},
+				"runes.typescript": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "The package with TypeScript 7.1: `tsrs`, `typescript`, `@typescript/native` or `@typescript/native-preview`. Without this it is the first of them that is installed and new enough."
+				},
+				"runes.compilerWarnings": {
+					"type": "object",
+					"default": {},
+					"additionalProperties": { "type": "string", "enum": ["ignore", "error"] },
+					"markdownDescription": "Warnings of the compiler to leave out or to show as errors, such as `{ \"css_unused_selector\": \"ignore\" }`."
+				}
+			}
+		}
+	},
+	"scripts": {
+		"build": "esbuild src/extension.js --bundle --platform=node --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+		"package": "npm run build && node pack.mjs",
+		"test": "npm run build && node test/run.mjs"
+	},
+	"devDependencies": {
+		"@vscode/test-electron": "3.1.0",
+		"@vscode/vsce": "4.1.1",
+		"esbuild": "0.28.2",
+		"vscode-languageclient": "12.0.0"
+	}
+}

@@ -10,7 +10,7 @@ export const groups = [
 			{ slug: 'blood-components', title: 'Blood components', description: 'Write the script of a Svelte component in Blood and compile it to WebAssembly. With live examples, sizes, speeds and limits.' },
 			{ slug: 'command', title: 'The runes command', description: 'Compile whole folders of Svelte components with one native program that uses every CPU thread and does not need Node.' },
 			{ slug: 'type-checking', title: 'Type checking', description: 'Check the types in Svelte components with runes check. It finds what svelte-check finds, and takes seconds where that takes minutes.' },
-			{ slug: 'editors', title: 'Editors', description: 'See type errors and compiler warnings in Svelte components as you type, also in components with Blood, with the language server runes lsp.' },
+			{ slug: 'editors', title: 'Editors', description: 'Type errors, completions, definitions and renames in Svelte components as you type, also with Blood. For VS Code, Neovim and other editors.' },
 			{ slug: 'api', title: 'API', description: 'The functions of the blood-runes package. They match svelte/compiler, take the same options, and work in Node and in browsers.' }
 		]
 	},

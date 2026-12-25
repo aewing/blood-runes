@@ -426,6 +426,12 @@ We tried two arrangements on the projects in `tests/check`:
 | Compile in the server, on each change | Leave it to the mapper | The mapper doesn't get the config, and the warnings belong to the text that is open, not to a file |
 | `settle` for problems of both | Show TypeScript's messages as they are | Editor and CI have to agree. It also moves problems with a store to the places that use it. |
 | The input of TypeScript is a socket, and threads read | Look at both pipes in turns | It wakes up at once, and does nothing while nobody types |
+| One check at a time for each document, and none is taken back | Cancel the old one on each key | TypeScript throws its type checker away with a check that it cancels |
+| Keep the template while a script stops at a dot | Only convert the script | Without the template and its references, TypeScript builds the program again. In Immich that made a completion take 95 ms instead of 16. |
+| More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
+| Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
+
+For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## Build order
 

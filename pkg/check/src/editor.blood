@@ -75,6 +75,9 @@ pub fn Component.has_use_for(c: Component, code: str, message: str, start: u64) 
   !(code == "7028" && text[start..].starts_with(b"$")) && !message.contains("'$$$$_")
 }
 
+/// Whether a component has its script in Blood.
+pub fn is_blood(text: [u8]) -> bool { runes.blood.is_blood(text) }
+
 pub fn Component.is_blood(c: Component) -> bool { c.script_language == "blood" }
 
 priv fn read_items(items: [u8]) -> Vec<TypeProblem> fails { std.json.Bad } {

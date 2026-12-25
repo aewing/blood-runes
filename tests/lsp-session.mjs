@@ -74,6 +74,31 @@ async function scripts() {
 	await all.stop();
 }
 
+/** Completions with an import, and the component after accepting them. */
+async function imports() {
+	const client = await open(app, []);
+	const cases = [
+		['a name in the script', '<script lang="ts">\n\tlet a = 1;\n\toutl|\n</script>\n', 'outline', /^<script lang="ts">\n+\s+import \{ outline \} from "\.\/lib\/shapes";\n[^]*outline\n<\/script>\n$/],
+		['a name in the template', '<script lang="ts">\n\tlet a = 1;\n</script>\n\n<p>{a}{outl|}</p>\n', 'outline', /^<script lang="ts">\n+\s+import \{ outline \} from "\.\/lib\/shapes";\n[^]*<p>\{a\}\{outline\}<\/p>\n$/],
+		['a component', '<script lang="ts">\n\tlet a = 1;\n</script>\n\n<Ro| />\n', 'Row', /^<script lang="ts">\n+\s+import Row from "\.\/lib\/Row\.svelte";\n[^]*<Row \/>\n$/],
+		['a component where there is no script', '<Ro| />\n', 'Row', /^<script lang="ts">\n\timport Row from "\.\/lib\/Row\.svelte";\n<\/script>\n\n<Row \/>\n$/]
+	];
+	for (const [i, [name, marked, label, expected]] of cases.entries()) {
+		const address = uri(path.join(app, `src/New${i}.svelte`));
+		const cursor = marked.indexOf('|');
+		const text = marked.replace('|', '');
+		const before = text.slice(0, cursor);
+		client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
+		const list = await client.request('textDocument/completion', { textDocument: { uri: address }, position: { line: before.split('\n').length - 1, character: cursor - before.lastIndexOf('\n') - 1 } });
+		const item = await client.request('completionItem/resolve', list.items.find((item) => item.label === label));
+		const offset = ({ line, character }) => text.split('\n').slice(0, line).join('\n').length + (line ? 1 : 0) + character;
+		let result = before.replace(/\w*$/, label) + text.slice(cursor);
+		for (const edit of item.additionalTextEdits) result = result.slice(0, offset(edit.range.start)) + edit.newText + result.slice(offset(edit.range.end));
+		check(`${name} is imported`, expected.test(result) || result, true);
+	}
+	await client.stop();
+}
+
 /** A copy of a project that can be changed. The packages are found from there. */
 function copy(name) {
 	const folder = path.join(root, `tests/lsp/.session-${name}`);
@@ -151,5 +176,24 @@ async function endings() {
 	check('it ends when the editor is gone', await Promise.race([client.closed, sleep(5000).then(() => 'still running')]), 1);
 }
 
-await Promise.all([scripts(), configs(), poor(), endings()]);
+async function blood() {
+	const client = await open(path.join(root, 'tests/check/blood'), ['src/Parent.svelte', 'src/Typed.svelte']);
+	const place = async (method, word, more) => {
+		const found = await client.request(`textDocument/${method}`, { ...client.at('src/Parent.svelte', word), ...more });
+		return found.map((item) => `${path.basename(fileURLToPath(item.uri ?? item.targetUri))}:${(item.range ?? item.targetSelectionRange).start.line + 1}`).sort();
+	};
+	check('a component with Blood is found', await place('definition', 'Typed'), ['Typed.svelte:1']);
+	check('and so are its props', await place('definition', 'size='), ['Typed.svelte:3']);
+	check('and where others use them', (await place('references', 'size=', { context: { includeDeclaration: true } })).includes('Typed.svelte:3'), true);
+	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(root, 'tests/check/blood/src/Typed.svelte')), version: 2 }, contentChanges: [{ text: `${client.text('src/Typed.svelte')}{#` }] });
+	const blocks = await client.request('textDocument/completion', { ...client.at('src/Typed.svelte', 'nothing'), position: { line: 12, character: 2 } });
+	const block = blocks.items.find((item) => item.label === 'each');
+	check('blocks are completed, and have no more details', await client.request('completionItem/resolve', block), block);
+	const refused = await client.request('textDocument/rename', { ...client.at('src/Parent.svelte', 'size='), newName: 'x' }).catch((error) => error.message);
+	check('but they keep their names', refused, 'textDocument/rename: This name belongs to a component with Blood, and can only be changed there.');
+	check('scripts in Blood have no hovers', await client.request('textDocument/hover', client.at('src/Typed.svelte', 'points')), null);
+	await client.stop();
+}
+
+await Promise.all([blood(), imports(), scripts(), configs(), poor(), endings()]);
 process.exit(failed ? 1 : 0);

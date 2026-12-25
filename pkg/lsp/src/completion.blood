@@ -88,13 +88,37 @@ priv fn write_words(words: [Word], has_snippets: bool) -> str {
   w.finish()
 }
 
+/// How long the name in front of a position is, if it stands in the template and isn't a property.
+priv fn name_before(text: [u8], offset: u64) -> u64 {
+  let start = std.num.min(offset, text.len)
+  while start > 0 && is_word(text[start - 1]) { start -= 1 }
+  if start == offset || std.text.is_ascii_digit(text[start]) || start > 0 && text[start - 1] == '.' { return 0 }
+  if std.slice.any(runes.tsx.find_tags(text), { tag => tag.start <= start && start <= tag.end }) { return 0 }
+  offset - start
+}
+
+/// The parameters for the names that fit a letter earlier. At the very end of an expression, TypeScript leaves out
+/// the names that it would have to import. The editor compares with what is written in any case.
+priv fn aim_into_name(params: std.json.Cursor) -> str fails { std.json.Bad } {
+  let position = params.field("position")?
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_place(mut w, "position", position.u64_or("line", 0)?.to_u32(), position.u64_or("character", 0)?.to_u32() - 1)
+  w.field_raw("textDocument", text_of(params.field("textDocument")?.raw()?))?
+  w.field_raw("context", "{\"triggerKind\":1}")?
+  w.end_object()
+  w.finish()
+}
+
 /// Leaves out names that only the converted component has.
-priv fn fix_completion(result: std.json.Cursor) -> str fails { std.json.Bad } {
+priv fn fix_completion(result: std.json.Cursor, is_short: bool) -> str fails { std.json.Bad } {
   if !(result.kind()? is .Object) { return text_of(result.raw()?) }
   let w = std.json.Writer.new()
   w.begin_object()
   let fields = result
   while fields.next_field()? is .Some(field) {
+    // With one letter there are no names to import yet, so the editor has to ask again.
+    if field.key_eq("isIncomplete") && is_short { continue }
     if !field.key_eq("items") {
       w.field_raw(field.key_str()?, text_of(field.value.raw()?))?
       continue
@@ -104,8 +128,42 @@ priv fn fix_completion(result: std.json.Cursor) -> str fails { std.json.Bad } {
     while list.next_elem()? is .Some(item) { if !is_generated(item.str_or("label", "")?) { kept.push(text_of(item.raw()?)) } }
     w.field_raw("items", "[${std.text.join(kept, ",")}]")?
   }
+  if is_short { w.field_bool("isIncomplete", true) }
   w.end_object()
   w.finish()
 }
 
 priv fn is_generated(name: str) -> bool { name.starts_with("$$$$") && !(name is "$$$$props" | "$$$$restProps" | "$$$$slots") || name.starts_with("__sveltets_") || name == "svelteHTML" }
+
+/// Puts the import that comes with a name into a script. TypeScript has one file without tags, where the first
+/// place for an import can be in the middle of the template.
+priv fn fix_imports(text: [u8], item: std.json.Cursor, is_typed: bool) -> str fails { std.json.Bad } {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = item
+  while fields.next_field()? is .Some(field) {
+    if !field.key_eq("additionalTextEdits") || !(field.value.kind()? is .Array) {
+      w.field_raw(field.key_str()?, text_of(field.value.raw()?))?
+      continue
+    }
+    let kept: Vec<str> = []
+    let list = field.value
+    while list.next_elem()? is .Some(edit) { kept.push(fix_import(text, edit, is_typed)?) }
+    w.field_raw("additionalTextEdits", "[${std.text.join(kept, ",")}]")?
+  }
+  w.end_object()
+  w.finish()
+}
+
+priv fn fix_import(text: [u8], edit: std.json.Cursor, is_typed: bool) -> str fails { std.json.Bad } {
+  let reach = reach_of(text, edit.field("range")?)?
+  let script: Option<u64> = .None
+  for tag in runes.tsx.find_tags(text) {
+    if tag.name != "script" || tag.language == "blood" { continue }
+    if tag.start <= reach.start && reach.end <= tag.end { return text_of(edit.raw()?) }
+    if script is .None || !tag.is_module { script = .Some(tag.start) }
+  }
+  let new = edit.str_or("newText", "")?.trim()
+  if script is .Some(start) { return edit_of(text, Reach { start, end: start }, "\n\t$new") }
+  edit_of(text, Reach { start: 0, end: 0 }, "<script${if is_typed { " lang=\"ts\"" } else { "" }}>\n\t$new\n</script>\n\n")
+}

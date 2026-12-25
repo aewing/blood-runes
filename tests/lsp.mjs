@@ -41,7 +41,8 @@ const STEPS = {
 	blood: [
 		['a prop with another type, in Blood', 'src/Typed.svelte', (text) => text.replace('size: i64', 'size: str')],
 		['a mistake in Blood', 'src/Counter.svelte', (text) => text.replace('$state(', '$stat('), ['src/Counter.svelte'], ANYTHING],
-		['something that Blood components don\'t support', 'src/Counter.svelte', () => '<script lang="blood">\n\tlet count: i64 = $state(0)\n</script>\n\n{#await count}{/await}\n', ['src/Counter.svelte'], ANYTHING]
+		['something that Blood components don\'t support', 'src/Counter.svelte', () => '<script lang="blood">\n\tlet count: i64 = $state(0)\n</script>\n\n{#await count}{/await}\n'],
+		['the same in one with props', 'src/Typed.svelte', (text) => `${text}{#await points}{/await}\n`]
 	]
 };
 

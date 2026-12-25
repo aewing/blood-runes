@@ -80,6 +80,7 @@ fn Server.fix_edits(s: Server, change: Change) -> str needs { std.sys.Fs } fails
   if path.contains("/node_modules/") { fail runes.check.Refusal { message: "This name belongs to a package, so it can't be changed." } }
   let is_known = is_component(path)
   let text = if is_known { s.text_at(path) } else { [] }
+  if is_known && runes.check.is_blood(text) { fail runes.check.Refusal { message: "This name belongs to a component with Blood, and can only be changed there." } }
   let shorts = if is_known { shorts_of(text) } else { [] }
   let kept: Vec<str> = []
   for edits in change.edits {
