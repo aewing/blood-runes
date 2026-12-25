@@ -84,7 +84,7 @@ priv const SETTLING: u64 = 200 * 1000000
 /// Serves an editor until it leaves. Gives what the program ends with.
 pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
   if std.os.target() is .Windows {
-    std.sys.Stdio.eprintln("runes: `runes lsp` doesn't run on Windows yet. It does in WSL")
+    std.sys.Stdio.eprintln("runes: `runes lsp` doesn't run on Windows yet. Try it in WSL")
     return 1
   }
   // An editor or a TypeScript that is gone shows in what a write gives.
