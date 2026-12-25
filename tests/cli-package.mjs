@@ -46,7 +46,8 @@ const version = JSON.parse(fs.readFileSync(path.join(root, 'npm/package.json'), 
 const npx = run('npx', ['--no-install', 'runes', '--version']);
 check('npx runes --version', npx.stdout === `${version}\n` && npx.stderr === '' && npx.status === 0, JSON.stringify(npx));
 
-const options = ['check', '--output', 'machine'];
+// `tsrs` needs glibc 2.29, and the builds for Linux are on a system with 2.28.
+const options = ['check', '--output', 'machine', '--typescript', 'typescript'];
 const expected = run(program, options);
 check('the program finds problems', expected.status === 1 && expected.stdout.includes(' ERROR '), expected.stdout + expected.stderr);
 for (const [name, env] of Object.entries(NODES)) {
@@ -67,7 +68,7 @@ for (const [name, env] of Object.entries(NODES)) {
 		const left = run('ps', ['-eo', 'pid,args']).stdout.split('\n').filter((line) => line.includes(`${folder}/`));
 		check(`${name}: nothing stays behind`, left.length === 0, left.join('\n'));
 	}
-	const pipe = run('sh', ['-c', `"${launcher}" check | head -n 1`], { env, timeout: 30000 });
+	const pipe = run('sh', ['-c', `"${launcher}" ${options.join(' ')} | head -n 1`], { env, timeout: 30000 });
 	check(`${name}: a reader that stops early`, pipe.status === 0, `${pipe.signal} ${pipe.stderr}`);
 }
 
