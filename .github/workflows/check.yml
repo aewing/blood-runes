@@ -145,6 +145,22 @@ jobs:
           tar -xzf nvim.tar.gz -C "$RUNNER_TEMP"
       - run: node tests/lsp-neovim.mjs "$RUNNER_TEMP/nvim-linux-x86_64/bin/nvim"
 
+  # `runes lsp` on a Mac: how it starts TypeScript and listens to it depends on the system.
+  editors-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts && npm ci --prefix tests/lsp --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:
     uses: ./.github/workflows/build.yml
