@@ -1,6 +1,8 @@
 // Compares components with Blood to the same ones in plain Svelte: the size of what a page loads, and the
 // time from an event until the page has changed, before the browser draws it.
-// usage: npm ci && node bench.js [--rounds 5] [--optimize z] [--write]
+// usage: npm ci && node bench.js [--rounds 5] [--optimize s] [--apart] [--sizes | --only NAME,NAME] [--write]
+// With --apart, components share nothing. With --sizes, it stops before the times. --only measures
+// just these matches.
 // With --write, the matches of bench/matches.svelte.js go to ../../bench/blood.json, which the documentation shows.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism, cpus, tmpdir } from 'node:os';
@@ -14,10 +16,11 @@ import { build, preview } from 'vite';
 
 const option = (name, fallback) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : fallback);
 const rounds = Number(option('--rounds', 5));
-const optimize = option('--optimize', 'z');
+const optimize = option('--optimize', 's');
 const root = import.meta.dirname;
 const examples = join(root, '../../docs/examples');
-const plugins = () => [blood({ optimize }), svelte({ compiler, configFile: false })];
+const share = !process.argv.includes('--apart');
+const plugins = (is_shared = share) => [blood({ optimize, share: is_shared }), svelte({ compiler, configFile: false })];
 
 /** What is compared, as [name, plain Svelte, Blood]. The later ones are only for their size. */
 const pairs = [
@@ -30,20 +33,33 @@ const pairs = [
 
 // size: everything but Svelte's own runtime, which an app has anyway
 const kb = (bytes) => (bytes / 1000).toFixed(1);
-async function size(path) {
-	const { output } = await build({ root, configFile: false, logLevel: 'error', plugins: plugins(), build: { write: false, target: 'esnext', rolldownOptions: { input: path, preserveEntrySignatures: 'strict', external: /^svelte(\/|$)/ } } });
+async function size(input, is_shared) {
+	const { output } = await build({ root, configFile: false, logLevel: 'error', plugins: plugins(is_shared), build: { write: false, target: 'esnext', rolldownOptions: { input, preserveEntrySignatures: 'strict', external: /^svelte(\/|$)/ } } });
 	const sizes = { js: 0, wasm: 0 };
 	for (const file of output) if (!file.fileName.endsWith('.css')) sizes[file.type === 'chunk' ? 'js' : 'wasm'] += gzipSync(file.code ?? file.source, { level: 9 }).length;
 	return sizes;
 }
+const only = option('--only', '').split(',').filter(Boolean);
 const sizes = {};
-for (const [name, plain, other] of pairs) {
-	const a = await size(plain);
-	const b = await size(other);
-	sizes[name] = { 'Svelte, kB': kb(a.js), 'Blood, JavaScript': kb(b.js), 'Blood, WebAssembly': kb(b.wasm), 'Blood, both': kb(b.js + b.wasm) };
+if (only.length === 0) {
+	for (const [name, plain, other] of pairs) {
+		const a = await size(plain);
+		const b = await size(other);
+		sizes[name] = { 'Svelte, kB': kb(a.js), 'Blood, JavaScript': kb(b.js), 'Blood, WebAssembly': kb(b.wasm), 'Blood, both': kb(b.js + b.wasm) };
+	}
+	console.log('Size with gzip, without the runtime of Svelte');
+	console.table(sizes);
+
+	console.log('Download of an app with the first ones, in kB with gzip');
+	const together = {};
+	for (let count = 1; count <= pairs.length; count++) {
+		const input = pairs.slice(0, count).map(([, , other]) => other);
+		const [shared, apart] = [await size(input, true), await size(input, false)];
+		together[count] = { shared: kb(shared.js + shared.wasm), apart: kb(apart.js + apart.wasm) };
+	}
+	console.table(together);
+	if (process.argv.includes('--sizes')) process.exit();
 }
-console.log('Size with gzip, without the runtime of Svelte');
-console.table(sizes);
 
 // time
 const entry = `
@@ -138,7 +154,7 @@ async function fresh(name, job, ...args) {
 const found = {};
 const shown = {};
 for (let round = 0; round < rounds; round++) {
-	const names = ['Counter', 'CounterBlood', 'Groceries', 'GroceriesBlood', 'Rows', 'RowsRaw', 'RowsBlood', 'Numbers', 'NumbersBlood'];
+	const names = only.length > 0 ? [] : ['Counter', 'CounterBlood', 'Groceries', 'GroceriesBlood', 'Rows', 'RowsRaw', 'RowsBlood', 'Numbers', 'NumbersBlood'];
 	for (const name of round % 2 ? names.toReversed() : names) {
 		const kind = name.replace(/Blood|Raw/, '');
 		const results = await fresh(name, ([name, kind]) => window.time(name, kind), [name, kind]);
@@ -153,6 +169,7 @@ const median = (list) => list.toSorted((a, b) => a - b)[list.length >> 1];
 const files = { numbers: 'Numbers', search: 'Search', route: 'Route', rows: 'Rows', switches: 'Switch', orders: 'Orders' };
 const results = {};
 for (const name of await fresh('names', () => window.names)) {
+	if (only.length > 0 && !only.includes(name)) continue;
 	const turns = [];
 	for (let round = 0; round < rounds; round++) {
 		const { turns: more, shown } = await fresh(name, (name) => window.match(name), name);
@@ -165,7 +182,7 @@ for (const name of await fresh('names', () => window.names)) {
 		plain: +median(turns.map(({ plain }) => plain)).toFixed(3),
 		blood: +median(turns.map(({ blood }) => blood)).toFixed(3),
 		turns: turns.map(({ plain, blood }) => +(plain / blood).toPrecision(3)),
-		kilobytes: { plain: +size['Svelte, kB'], blood: +size['Blood, both'] }
+		...(size && { kilobytes: { plain: +size['Svelte, kB'], blood: +size['Blood, both'] } })
 	};
 }
 await browser.close();
@@ -177,8 +194,10 @@ for (const label in found) {
 	table[label] = {};
 	for (const column in found[label]) table[label][column] = +found[label][column].sort((a, b) => a - b)[rounds >> 1].toFixed(3);
 }
-console.log(`Median time in ms, ${rounds} rounds, Chromium ${browser.version()}, optimized for ${optimize}`);
-console.table(table);
+if (only.length === 0) {
+	console.log(`Median time in ms, ${rounds} rounds, Chromium ${browser.version()}, optimized for ${optimize}`);
+	console.table(table);
+}
 console.log('The matches: milliseconds for a step, and how many times as fast Blood is');
 console.table(Object.fromEntries(Object.entries(results).map(([name, { plain, blood }]) => [name, { JavaScript: plain, Blood: blood, times: +(plain / blood).toPrecision(2) }])));
 if (process.argv.includes('--write')) {
