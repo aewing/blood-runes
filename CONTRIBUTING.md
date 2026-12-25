@@ -188,4 +188,4 @@ for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli; do
 done
 ```
 
-If a release finds a name missing, it publishes the others and fails. Add the name, and run the failed job again. A new platform needs a line in `tools/cli-packages.mjs`, one in `build.yml` and its name in `release.yml`.
+If a release finds a name missing, it stops there and fails. Add the name, and run the failed job again. A new platform needs a line in `tools/cli-packages.mjs`, one in `build.yml` and its name in `release.yml`.
