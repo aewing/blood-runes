@@ -26,7 +26,7 @@ test('one shared file, and a small one for each component', async () => {
 	const names = ['Counter', 'Todos', 'Long', 'Child'];
 	const together = await files(names);
 	const apart = await files(names, { share: false });
-	const named = (output) => programs(output).map(({ fileName }) => /assets\/(.*)-/.exec(fileName)[1]).sort();
+	const named = (output) => programs(output).map(({ fileName }) => /assets\/(.*)-.{8}\.wasm$/.exec(fileName)[1]).sort();
 	assert.deepEqual(named(together), ['Child', 'Counter', 'Long', 'Todos', 'blood-shared']);
 	assert.equal(programs(apart).length, 4);
 	assert.ok(bytes(together) < bytes(apart) * 0.7, `${bytes(together)} and ${bytes(apart)} bytes`);

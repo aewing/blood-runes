@@ -44,7 +44,7 @@ test('a counter', async () => {
 
 test('a page only loads what it shows', async () => {
 	const loaded = [];
-	page.on('request', (request) => /[^/]*\.wasm$/.test(request.url()) && loaded.push(/([^/]*)-[^/]*$/.exec(request.url())[1]));
+	page.on('request', (request) => /[^/]*\.wasm$/.test(request.url()) && loaded.push(/([^/]*)-.{8}\.wasm$/.exec(request.url())[1]));
 	await show('Counter');
 	assert.deepEqual(loaded.sort(), ['Counter', 'blood-shared']);
 	await page.evaluate(async () => void (await window.show('Child', { label: 'x' }).catch(() => {})));
