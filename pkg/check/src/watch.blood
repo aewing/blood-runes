@@ -19,6 +19,14 @@ priv struct Watcher {
   failure: str = ""
 }
 
+/// What was shown last, and what is known about the components.
+priv struct Shown {
+  components: std.Map<str, Component>
+  stamps: std.Map<str, Stamp>
+  last: str = ""
+  is_first: bool = true
+}
+
 /// Why watching a project ended.
 priv enum Ending {
   Stopped(std.sys.Signal)
@@ -120,19 +128,13 @@ priv fn watch_project(a: Arguments, mut printer: Printer, signals: std.sys.Signa
   }
   let ending = if failure != "" { .Failed(failure) } else { follow(mut printer, plan, mut watchers, signals, configs, before) }
   for watcher in move watchers { std.sys.IoChild.abort(move watcher.child) }
+  if ending is .Failed(message) && message.contains(CANT_WATCH) { return follow_files(mut printer, plan, signals, configs, before) }
   ending
 }
 
 /// Reports after each round, until something ends it.
 priv fn follow(mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
-  let components = std.Map<str, Component>.new()
-  let stamps = std.Map<str, Stamp>.new()
-  let last = ""
-  let paths: Vec<str> = []
-  list_components(plan.folder, mut paths)
-  compile_changed(paths, plan.lints, mut components, mut stamps)
-
-  let is_first = true
+  let shown = begin(plan)
   let is_new = false
   let ended = std.sys.Clock.now()
   let looked = ended
@@ -161,36 +163,51 @@ priv fn follow(mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, sig
     // A tsconfig that changed starts a round as well, and everything after it.
     if stamps_of(configs) != before { return .Changed }
 
-    printer.now = std.sys.Clock.wall().ns / 1000000
     let failure = ""
     let reports: Vec<TypeReport> = []
     for watcher in watchers {
       if failure == "" { failure = watcher.failure.clone() }
       reports.push(watcher.report.clone())
     }
-    if failure != "" {
-      if is_first { return .Failed(failure) }
-      if failure != last { write_failure(printer, failure) }
-      last = failure
-      continue
-    }
-    let own: Vec<str> = []
-    for report in reports { for path in report.files { if !path.contains("/node_modules/") { own.push(path.clone()) } } }
-    let has_changes = compile_changed(own, plan.lints, mut components, mut stamps)
-    printer.out = ""
-    let time = printer.now
-    printer.now = 0
-    write_report(mut printer, plan, reports, components)
-    // TypeScript also starts a round for files that don't matter, such as those that a build writes.
-    if is_first || has_changes || printer.out != last {
-      last = printer.out.clone()
-      printer.now = time
-      printer.out = ""
-      write_report(mut printer, plan, reports, components)
-      write_all(printer.out)
-    }
-    is_first = false
+    if !show_round(mut printer, plan, reports, failure, mut shown) { return .Failed(failure) }
   }
+}
+
+/// Compiles all components, while TypeScript begins as well.
+priv fn begin(plan: Plan) -> Shown needs { std.sys.Fs, std.tasks.Tasks } {
+  let shown = Shown { components: std.Map<str, Component>.new(), stamps: std.Map<str, Stamp>.new() }
+  let paths: Vec<str> = []
+  list_components(plan.folder, mut paths)
+  compile_changed(paths, plan.lints, mut shown.components, mut shown.stamps)
+  shown
+}
+
+/// Shows what a round found, if it is something new. Gives `false` if there was no use in starting.
+priv fn show_round(mut printer: Printer, plan: Plan, reports: [TypeReport], failure: str, mut shown: Shown) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+  printer.now = std.sys.Clock.wall().ns / 1000000
+  if failure != "" {
+    if shown.is_first { return false }
+    if failure != shown.last { write_failure(printer, failure) }
+    shown.last = failure.clone()
+    return true
+  }
+  let own: Vec<str> = []
+  for report in reports { for path in report.files { if !path.contains("/node_modules/") { own.push(path.clone()) } } }
+  let has_changes = compile_changed(own, plan.lints, mut shown.components, mut shown.stamps)
+  printer.out = ""
+  let time = printer.now
+  printer.now = 0
+  write_report(mut printer, plan, reports, shown.components)
+  // TypeScript also starts a round for files that don't matter, such as those that a build writes.
+  if shown.is_first || has_changes || printer.out != shown.last {
+    shown.last = printer.out.clone()
+    printer.now = time
+    printer.out = ""
+    write_report(mut printer, plan, reports, shown.components)
+    write_all(printer.out)
+  }
+  shown.is_first = false
+  true
 }
 
 /// Compiles the components among `paths` that are new or changed. Gives whether any file did.

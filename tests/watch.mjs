@@ -127,7 +127,9 @@ async function watch(project, compiler) {
 
 	// Windows has no SIGTERM: Node ends the program at once, and it can't do anything about it.
 	const { below } = descendants(child.pid);
-	check(`${project}, ${compiler}: TypeScript and our mapper are at work`, below.length >= 2, below.map(([line]) => line).join('\n'));
+	// `tsrs` can't watch on Windows, so there it only runs after a change.
+	const count_at_work = isWindows && compiler === 'tsrs' ? 0 : 2;
+	check(`${project}, ${compiler}: ${count_at_work} or more processes of TypeScript`, below.length >= count_at_work, below.map(([line]) => line).join('\n'));
 	const [stop, code] = compiler === 'tsrs' ? ['Ctrl+C', 130] : ['SIGTERM', isWindows ? 'SIGTERM' : 143];
 	if (stop === 'SIGTERM') child.kill(stop);
 	else press_ctrl_c(child);

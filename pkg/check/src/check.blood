@@ -290,14 +290,20 @@ priv fn run_typescript(launch: Launch, program: Program) -> Run needs { std.sys.
       return Run { report: TypeReport {}, failure, milliseconds: 0 }
     }
   }
-  let run = Run { report: read_types(std.bytes.of_str(output.stdout), folder), milliseconds: output.elapsed_ms }
+  read_run(std.bytes.of_str(output.stdout), output.stderr, output.status, folder, program, output.elapsed_ms)
+}
+
+/// What came of TypeScript, once it has ended.
+priv fn read_run(output: [u8], errors: str, status: std.sys.Exit, folder: str, program: Program, milliseconds: u64) -> Run {
+  let run = Run { report: read_types(output, folder), milliseconds }
   // 1 and 2 mean that there are problems.
-  let is_done = match output.status {
+  let is_done = match status {
     .Code { code } => code == 0 || code <= 2 && !run.report.problems.is_empty()
     _ => false
   }
   if !is_done {
-    run.failure = "TypeScript failed for ${program.tsconfig} (${output.status}):\n${std.text.trim_end(if output.stderr == "" { output.stdout } else { output.stderr })}"
+    let text = if errors == "" { std.text.from_utf8_lossy(output) } else { errors.clone() }
+    run.failure = "TypeScript failed for ${program.tsconfig} ($status):\n${std.text.trim_end(text)}"
     return run
   }
   run.failure = mapper_failure(run.report)
