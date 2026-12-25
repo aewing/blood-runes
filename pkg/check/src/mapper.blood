@@ -152,7 +152,7 @@ priv fn options_of(projects: [Project], handle: str) -> runes.tsx.Options {
 
 priv fn open_project(handle: str, path: str, is_isolated: bool, setup: Setup) -> Project needs { std.sys.Fs } {
   let tsconfig = if setup.tsconfig == "" { path } else { setup.tsconfig }
-  let folder = std.path.parent(tsconfig) ?? "."
+  let folder = folder_of(tsconfig) ?? "."
   let config = if setup.config == "" { find_config(folder) } else { read_config(setup.config) }
   let options = runes.tsx.Options {
     typings: typings_of(tsconfig),
@@ -187,22 +187,25 @@ priv fn place_shims(folder: str) -> Vec<str> needs { std.sys.Fs } {
       if keep_file(path, text) { paths.push(path) }
     }
   }
-  if nearest(folder, "node_modules/svelte/svelte-html.d.ts") is .Some(path) { paths.push(try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path }) }
+  if nearest(folder, "node_modules/svelte/svelte-html.d.ts") is .Some(path) { paths.push(try { real_path(path)? } catch { std.sys.IoError { .. } => path }) }
   paths
 }
 
 /// Writes a file if it has another content. It appears as a whole, as several checks can run at once.
 priv fn keep_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+  if has_content(path, text) { return true }
   try {
-    let same = try { std.sys.Fs.read(path)?.view_of().eq(std.bytes.of_str(text)) } catch { std.sys.IoError { .. } => false }
-    if !same {
-      std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
-      std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
-    }
+    std.sys.Fs.make_dir_all(folder_of(path) ?? ".")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
     true
   } catch {
-    std.sys.IoError { .. } => false
+    // Windows doesn't replace a file that somebody has open, such as another check that wrote the same.
+    std.sys.IoError { .. } => has_content(path, text)
   }
+}
+
+priv fn has_content(path: str, text: str) -> bool needs { std.sys.Fs } {
+  try { std.sys.Fs.read(path)?.view_of().eq(std.bytes.of_str(text)) } catch { std.sys.IoError { .. } => false }
 }
 
 /// A file or folder with this name in the folder or in one above.
@@ -211,7 +214,7 @@ priv fn nearest(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
   loop {
     let path = std.path.join(current, name)
     if exists(path) { return .Some(path) }
-    let above = std.path.parent(current) ?? current
+    let above = folder_of(current) ?? current
     if above == current { return .None }
     current = above
   }

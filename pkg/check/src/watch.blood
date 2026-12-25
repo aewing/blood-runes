@@ -71,12 +71,12 @@ priv fn next_signal(signals: std.sys.SignalWatcher, nanoseconds: u64) -> Option<
 /// tsconfigs that these extend.
 priv fn config_files(a: Arguments, workspace: str) -> Vec<str> needs { std.sys.Fs } {
   let files: Vec<str> = []
-  let tsconfig = if a.tsconfig is .Some(path) { std.path.normalize(std.path.join(workspace, path)) } else {
+  let tsconfig = if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else {
     try { find_tsconfig(workspace)? } catch { Refusal { .. } => std.path.join(workspace, "tsconfig.json") }
   }
-  let folder = std.path.parent(tsconfig) ?? "/"
+  let folder = folder_of(tsconfig) ?? "/"
   files.push(tsconfig)
-  if a.config is .Some(path) { files.push(std.path.normalize(std.path.join(workspace, path))) } else {
+  if a.config is .Some(path) { files.push(placed(workspace, path, HOST)) } else {
     let found = find_config(folder).path
     if found != "" { files.push(found) }
     for name in SVELTE_FILES { files.push(std.path.join(folder, name)) }
@@ -226,7 +226,7 @@ priv fn listen(mut w: Watcher, program: Program, nanoseconds: u64) -> bool fails
     if is_end {
       has_ended = true
       let round = w.output.view_range(0, end).to_vec()
-      w.report = read_types(round, std.path.parent(program.tsconfig) ?? "/")
+      w.report = read_types(round, folder_of(program.tsconfig) ?? "/")
       w.failure = mapper_failure(w.report)
       let text = std.text.from_utf8_lossy(without_colors(round)).trim_end().clone()
       // A tsconfig that only has references has no files, and that's fine.

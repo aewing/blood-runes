@@ -1,0 +1,54 @@
+# Experiments on Windows. It goes away before this is merged.
+name: windows-try
+on:
+  push:
+    branches: [lane/windows]
+permissions:
+  contents: read
+concurrency:
+  group: windows-try
+  cancel-in-progress: true
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: clang --version; lld-link --version; wasm-ld --version; which clang wasm-ld bash; pwd; echo "$HOME $RUNNER_TEMP"; git config core.autocrlf; nproc
+      - name: get Blood
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.zip" https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip
+          mkdir -p "$HOME/.blood" && unzip -q "$RUNNER_TEMP/blood.zip" -d "$HOME/.blood/default"
+          echo "$(cygpath -w "$HOME/.blood/default/bin")" >> "$GITHUB_PATH"
+      - run: blood -V
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - name: build
+        run: mkdir -p out && time BLOOD_CPU=generic blood build runes.cli.main --release -o out/runes.exe && ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runes-exe
+          path: out/runes.exe
+      - name: first look
+        continue-on-error: true
+        run: |
+          cd tests/check/app
+          ../../../out/runes.exe --version
+          time ../../../out/runes.exe check --timings --output human | head -40
+          npx svelte-check --tsgo --output human | head -40
+          ../../../out/runes.exe check --timings --output machine --typescript typescript | head -5
+          npx svelte-check --tsgo --output machine | head -5
+      - name: the check
+        if: always()
+        run: node tests/check.mjs
+      - name: the watcher
+        if: always()
+        run: node tests/watch.mjs
+      - name: unit tests
+        if: always()
+        run: blood test runes.check; blood test runes.cli

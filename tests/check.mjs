@@ -39,16 +39,16 @@ function pieces(text, format) {
 	if (format.startsWith('machine')) return text.replace(/^\d+ /gm, '').trim().split('\n').sort();
 	const [body, end] = text.split(/^=+$/m);
 	// The first lines say what it is about to do.
-	return [...body.replace(/^Loading[^]*?\n\n/, '').split(/\n(?=\/)/), end ?? ''].map((part) => part.trim()).filter(Boolean).sort();
+	return [...body.replace(/^Loading[^]*?\n\n/, '').split(/\n(?=\/|[a-z]:\\)/), end ?? ''].map((part) => part.trim()).filter(Boolean).sort();
 }
 
 let failed = false;
 for (const project of projects) {
-	const bin = [project, fixtures].map((folder) => path.join(folder, 'node_modules/.bin/svelte-check')).find((file) => fs.existsSync(file));
+	const bin = [project, fixtures].map((folder) => path.join(folder, 'node_modules/svelte-check/bin/svelte-check')).find((file) => fs.existsSync(file));
 	for (const format of FORMATS) {
 		const [output, , color] = format.split(' ');
 		const options = ['--output', output, ...(tsconfig ? ['--tsconfig', tsconfig] : [])];
-		const official = await run(bin, ['--tsgo', ...options], project, color && '1');
+		const official = await run(process.execPath, [bin, '--tsgo', ...options], project, color && '1');
 		const expected = pieces(official.text, format);
 		for (const compiler of compilers) {
 			const ours = await run(path.join(root, 'out/runes'), ['check', ...options, ...(compiler ? ['--typescript', compiler] : [])], project, color && '1');
