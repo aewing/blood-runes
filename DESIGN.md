@@ -14,7 +14,7 @@ Status: the compiler works, and passes Svelte's own tests through the npm wrappe
 
 | Finding | Effect on the design |
 |---|---|
-| Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.22, with a Linux arm64 build. | We can start now. |
+| Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.23, with a Linux arm64 build. | We can start now. |
 | Blood is pre-alpha and promises no compatibility before 1.0. | Pin the compiler version and upgrade on purpose. |
 | Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and numbers instead. |
 | Blood has one owner per value and no hidden reference counting. | Trees are flat arrays with `u32` ids, never linked objects. |
