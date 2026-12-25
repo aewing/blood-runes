@@ -6,6 +6,7 @@ import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { split } from './split.js';
 
 /** The version of Blood that the programs are written for. */
 export const BLOOD_VERSION = '0.0.23';
@@ -88,6 +89,8 @@ export class BloodError extends Error {
 	loc;
 	/** @type {string | undefined} */
 	frame;
+	/** @type {string | undefined} */
+	filename;
 }
 
 export class Builder {
@@ -105,7 +108,7 @@ export class Builder {
 	constructor(options) {
 		this.#options = options;
 		this.#folder = options.folder;
-		this.#optimize = options.optimize ?? 'z';
+		this.#optimize = options.optimize ?? 's';
 	}
 
 	/** The toolchain, which is only looked for when a component needs it. */
@@ -131,16 +134,46 @@ export class Builder {
 		return next;
 	}
 
+	/**
+	 * Builds the programs of an app together. What they have in common is in `shared`, and `parts` has what each adds
+	 * to it, by the name of the unit. A single program has nothing to share.
+	 * @param {Unit[]} units
+	 * @returns {Promise<{ shared?: Buffer, parts: Map<string, Buffer> }>}
+	 */
+	async build_together(units) {
+		if (units.length === 1) return { parts: new Map([[units[0].name, await readFile(await this.build(units[0]))]]) };
+		const sorted = [...units].sort((a, b) => (a.name < b.name ? -1 : 1));
+		const next = this.#queue.then(() => this.#compile(sorted));
+		this.#queue = next.catch(() => {});
+		const whole = await readFile(await next);
+		let result;
+		try {
+			result = split(whole, sorted.map((unit) => `component_${unit.name}`));
+		} catch (error) {
+			throw new Error(`The WebAssembly of the components could not be split: ${/** @type {Error} */ (error).message}. \`blood({ share: false })\` builds each on its own`, { cause: error });
+		}
+		return { shared: result.shared, parts: new Map(sorted.map((unit) => [unit.name, /** @type {Buffer} */ (result.parts.get(`component_${unit.name}`))])) };
+	}
+
 	/** @param {Unit} unit */
-	async #build(unit) {
+	#build(unit) {
+		return this.#compile([unit]);
+	}
+
+	/**
+	 * Gives the path of a module with these programs. The exports of several have the names of their units in them.
+	 * @param {Unit[]} units
+	 */
+	async #compile(units) {
 		const { blood, clang, version } = await this.toolchain();
 		const key = createHash('sha256');
-		for (const part of [version, this.#optimize, readFileSync(linker, 'utf8'), unit.code]) key.update(part).update('\0');
+		for (const part of [version, this.#optimize, readFileSync(linker, 'utf8'), ...units.map((unit) => unit.code)]) key.update(part).update('\0');
 		for (const file of ['package.blood', 'src/out.blood', 'src/take.blood']) key.update(await readFile(join(bridge, file)));
-		const path = join(this.#folder, `${key.digest('hex').slice(0, 16)}.wasm`);
+		const name = key.digest('hex').slice(0, 16);
+		const path = join(this.#folder, `${name}.wasm`);
 		if (existsSync(path)) return path;
 
-		const folder = join(this.#folder, `build-${process.pid}-${unit.name}`);
+		const folder = join(this.#folder, `build-${process.pid}-${name}`);
 		await rm(folder, { recursive: true, force: true });
 		await mkdir(join(folder, 'component/src'), { recursive: true });
 		try {
@@ -148,13 +181,14 @@ export class Builder {
 			await writeFile(join(folder, 'workspace.blood'), 'Workspace {\n    members: ["bridge", "component"]\n}\n');
 			await writeFile(
 				join(folder, 'component/package.blood'),
-				'Package {\n    name: "runes_component"\n    entry: "runes_component.root"\n    caps: []\n    ffi: Ffi { symbols: ["component_*"] }\n    deps: [Dep { name: "runes.bridge", source: .Path { path: "../bridge" } }]\n}\n'
+				`Package {\n    name: "runes_component"\n    entry: "runes_component${units.length > 1 ? '.main' : ''}.root"\n    caps: []\n    ffi: Ffi { symbols: ["component_*"] }\n    deps: [Dep { name: "runes.bridge", source: .Path { path: "../bridge" } }]\n}\n`
 			);
-			await writeFile(join(folder, 'component/src/component.blood'), unit.code);
+			if (units.length > 1) await writeFile(join(folder, 'component/src/main.blood'), 'namespace runes_component.main\n\npub fn root() -> u64 { 0 }\n');
+			for (const unit of units) await writeFile(join(folder, `component/src/${file_of(unit)}`), units.length > 1 ? apart(unit) : unit.code);
 			const args = ['--json', 'build', 'runes_component', '--release', '--opt', this.#optimize, '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', 'component.wasm'];
 			const env = { ...process.env, BLOOD_CC: clang, BLOOD_WASM_LD: process.env.BLOOD_WASM_LD ?? linker, RUNES_STACK_SIZE: String(1 << 20) };
 			const { code, output } = await run(blood, args, { cwd: folder, env });
-			if (code !== 0) throw explain(unit, output);
+			if (code !== 0) throw explain(units, output);
 			await rename(join(folder, 'component.wasm'), path);
 			return path;
 		} finally {
@@ -163,12 +197,24 @@ export class Builder {
 	}
 }
 
+/** @param {Unit} unit */
+const file_of = (unit) => `component_${unit.name}.blood`;
+
+/**
+ * The program with a namespace and exports of its own. Every line keeps its place.
+ * @param {Unit} unit
+ */
+const apart = (unit) =>
+	unit.code
+		.replace(/^namespace runes_component$/m, `namespace runes_component.c${unit.name}`)
+		.replace(/^@export\("component_(\w+)"\)(?=\npub fn runes_export_)/gm, `@export("component_${unit.name}_$1")`);
+
 /**
  * Turns what Blood says about the program into an error about the component.
- * @param {Unit} unit
+ * @param {Unit[]} units
  * @param {string} output
  */
-export function explain(unit, output) {
+export function explain(units, output) {
 	/** @type {string[]} */
 	let messages = [];
 	for (const line of output.split('\n')) {
@@ -178,42 +224,45 @@ export function explain(unit, output) {
 			messages = answer.diagnostics ?? (answer.message ? [answer.message] : messages);
 		} catch {}
 	}
-	const file = unit.filename ?? 'the component';
+	const file = units.length > 1 ? 'the components' : (units[0].filename ?? 'the component');
 	if (messages.length === 0) return new BloodError(`Blood could not build ${file}: ${output.trim()}`);
-	const found = messages.map((message) => place(unit, message));
+	const found = messages.map((message) => place(units, message));
 	// one in the user's code says more than one in generated code
 	const first = found.find((item) => item.loc) ?? found[0];
-	const others = found.filter((item) => item !== first && item.loc && item.loc.line !== first.loc?.line);
+	const others = found.filter((item) => item !== first && item.loc && (item.unit !== first.unit || item.loc.line !== first.loc?.line));
 	let text = first.text;
-	if (others.length > 0) text += `\n\nAnd also:\n${others.map((item) => `${item.loc?.line}:${item.loc?.column} ${item.text}`).join('\n')}`;
+	if (others.length > 0) text += `\n\nAnd also:\n${others.map((item) => `${item.unit === first.unit ? '' : `${item.unit?.filename}:`}${item.loc?.line}:${item.loc?.column} ${item.text}`).join('\n')}`;
 	const error = new BloodError(text);
 	error.loc = first.loc;
 	error.frame = first.frame;
+	error.filename = first.unit?.filename;
 	return error;
 }
 
 /**
- * @param {Unit} unit
+ * @param {Unit[]} units
  * @param {string} message
+ * @returns {{ text: string, unit?: Unit, loc?: { line: number, column: number }, frame?: string }}
  */
-function place(unit, message) {
+function place(units, message) {
 	const [first, ...rest] = message.split('\n');
 	const parts = /^(?:\[\w+\] )?(?:rejected )?(.*?)(?: \([\w.:# ]+\))*(?: at (\S+?):(\d+):(\d+)(?: \(expr \d+\))?)?$/s.exec(first);
 	const hints = rest.filter((line) => line.startsWith('  hint: ')).map((line) => line.trim());
-	let text = [parts?.[1] ?? first, ...hints].join('\n').replace(/runes_s\./g, '').replace(/`runes_s`/g, 'the state').replace(/ \((?:component|bridge)\/src\/[^)]*\)/g, '');
+	let text = [parts?.[1] ?? first, ...hints].join('\n').replace(/runes_s\./g, '').replace(/`runes_s`/g, 'the state').replace(/\brunes_component\.(c[0-9a-f]{16}\.)?/g, '').replace(/ \((?:component|bridge)\/src\/[^)]*\)/g, '');
 	if (/runes\.bridge\.Put/.test(text)) {
 		text = text.replace(/\n.*/s, '').replace(/.*for `(.*?)`.*/, 'a value of the type `$1` can\'t go to JavaScript. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums made of them can');
 	} else if (/runes\.bridge\.Take/.test(text)) {
 		text = text.replace(/\n.*/s, '').replace(/.*for `(.*?)`.*/, 'a value of the type `$1` can\'t come from JavaScript. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums made of them can');
 	}
-	if (!parts?.[2]?.includes('component.blood')) return { text };
+	const unit = units.find((unit) => parts?.[2]?.includes(file_of(unit)));
+	if (!parts || !unit) return { text };
 	const at = offset_of(unit.code, Number(parts[3]), Number(parts[4]));
 	const mark = mark_at(unit.marks, at);
 	if (!mark) return { text };
 	const source = Buffer.from(unit.source);
 	const before = source.subarray(0, mark).toString().split('\n');
 	const loc = { line: before.length, column: before[before.length - 1].length };
-	return { text, loc, frame: frame_of(unit.source, loc) };
+	return { text, unit, loc, frame: frame_of(unit.source, loc) };
 }
 
 /** The byte offset of a line and a column, which both count from 1. */
