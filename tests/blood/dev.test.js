@@ -45,7 +45,8 @@ const counter = await readFile(join(root, 'src/Counter.svelte'), 'utf8');
 
 test('hot reload, and errors at their place', () => develop({ 'App.svelte': counter }, async (dev) => {
 	const { page } = dev;
-	await page.goto(dev.url);
+	// The first build with a toolchain compiles Blood's standard library too.
+	await page.goto(dev.url, { timeout: 90_000 });
 	await page.getByText('0 doubled is 0').click();
 	await page.getByText('1 doubled is 2').waitFor();
 	await page.evaluate(() => (window.same_page = true));
