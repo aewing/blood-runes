@@ -162,7 +162,8 @@ test('the components in Blood run next to their source', async () => {
 	await page.goto(`${start}docs/benchmarks/`, { waitUntil: 'networkidle' });
 	assert.equal(programs.size, 0);
 	await page.goto(`${start}docs/blood-components/`, { waitUntil: 'networkidle' });
-	assert.equal(programs.size, 3);
+	const loaded = [...programs].map((url) => /([^/]*)\.[^/.]*\.wasm$/.exec(url)[1]);
+	assert.deepEqual(loaded.sort(), ['Counter', 'Groceries', 'Numbers', 'blood-shared']);
 	page.off('response', note);
 
 	for (const name of ['Counter', 'Groceries', 'Numbers']) {
