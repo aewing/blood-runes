@@ -131,6 +131,10 @@ jobs:
       - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: npm ci --prefix tests/check --ignore-scripts
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes.exe
+      # It has to start on a Windows without Visual C++.
+      - run: |
+          llvm-readobj --coff-imports out/runes.exe | grep '  Name:' | sort -u | tee out/imports.txt
+          ! grep -i 'vcruntime\|msvcp' out/imports.txt
       - run: blood test runes.check && blood test runes.cli
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
