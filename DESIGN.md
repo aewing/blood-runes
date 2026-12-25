@@ -437,6 +437,8 @@ As with runes mode, there is no list of known failures.
 | Leave out warnings that the project's Svelte lacks | All that 5.63.0 has | A check shouldn't ask for changes that the installed version doesn't know. `tools/since.mjs` finds the versions. |
 | Turn off garbage collection in TypeScript when written in Go | Its default | Collecting took almost a third of its time. There is a limit of half the free memory for each run. With `--watch` it stays on, because the process does. |
 | Watch with TypeScript's own `--watch` | Watch files and start again | It checks only what a change can reach, and already knows which files matter. That is half the time of a new check. We read its report when a round ends, and start over when a config changes. |
+| Start `tsrs` again after each change on Windows | Its `--watch` | It has none there. We look for changes in the files ourselves, and `typescript` still watches. |
+| Paths with `/` inside, also on Windows | Those of the system | TypeScript writes them that way. The output has `\`, and drives in lower case, as `svelte-check` does. |
 
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
@@ -466,6 +468,16 @@ We tried two arrangements on the projects in `tests/check`:
 | Give a tag its end for the conversion, and take it out of the map | What `svelte2tsx` makes of `<Card ti` | There the code of the component is torn apart, so nothing can be completed while someone types a tag |
 | More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
 | Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
+
+Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list.
+
+**Blood code** is checked by `blood lsp`, a third program, which sees the program that comes of each component. The marks of that program lead back to the component. Three things about it are not obvious:
+
+| Decision | Why |
+|---|---|
+| All components are in one package, each with a namespace of its own | One Blood for each would take 170 MB each |
+| Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
+| A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 

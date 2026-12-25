@@ -155,7 +155,7 @@ priv fn references_of(json: [u8], folder: str) -> Vec<str> fails { std.json.Bad 
   if std.json.Cursor.new(json).get_field("references")? is .Some(found) {
     let list = found
     while list.next_elem()? is .Some(item) {
-      let path = std.path.normalize(std.path.join(folder, item.str_or("path", "")?))
+      let path = placed(folder, item.str_or("path", "")?, HOST)
       result.push(if path.ends_with(".json") { path } else { std.path.join(path, "tsconfig.json") })
     }
   }

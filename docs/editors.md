@@ -1,6 +1,6 @@
 # Editors
 
-`runes lsp` is a language server for Svelte. It shows type errors, and errors and warnings of the compiler, as you type, and it answers hovers, completions, definitions, references and renames. It follows the same rules as [`runes check`](type-checking.md), so your editor and your CI agree. It also understands [components with Blood](blood-components.md), which other tools report as broken JavaScript.
+`runes lsp` is a language server for Svelte. It shows type errors, and errors and warnings of the compiler, as you type, and it answers hovers, completions, definitions, references, renames and quick fixes. It follows the same rules as [`runes check`](type-checking.md), so your editor and your CI agree. It also understands [components with Blood](blood-components.md), which other tools report as broken JavaScript.
 
 It is young. [What it leaves out](#what-it-leaves-out) says whether it can replace the official extension for you.
 
@@ -10,6 +10,8 @@ You need two things, the same as for `runes check`:
 
 - [the `runes` command](command.md#install-it), on your `PATH`. `npm install --global @blood-runes/cli` puts it there
 - in your project, a TypeScript that is a native program: `npm install --save-dev tsrs`
+
+It runs on Linux and macOS. On Windows, use it in WSL.
 
 You don't have to change your `tsconfig.json`.
 
@@ -50,6 +52,7 @@ Any editor with a client for language servers can start `runes lsp`, which talks
 | Option | What it does |
 |---|---|
 | `--typescript PACKAGE` | Which TypeScript to use, if there are several |
+| `--blood PATH` | Which Blood to use for [Blood code](#components-with-blood). Without this it is `blood` on the `PATH`, or the one in `~/.blood` |
 | `--compiler-warnings LIST` | Warnings to leave out or to treat as errors, such as `css_unused_selector:ignore,a11y_autofocus:error` |
 | `--scripts` | Answer everything in `.ts` and `.js` files as well, for editors without another TypeScript server |
 
@@ -67,23 +70,34 @@ The times are medians of 15. In a component with 756 lines, `runes lsp` with `ts
 
 After the start, the first types appear in 0.6 seconds with `tsrs`, and in 10.5 seconds with the official server. To repeat the measurement, run `node bench/editor.mjs PROJECT`.
 
+## What you get
+
+- **Problems**, the same as in `runes check`, with quick fixes: missing imports, and a comment that turns off a warning.
+- **Completions** in scripts and expressions with imports, for elements, components, props and attributes, after `bind:`, `class:`, `style:`, `on:`, `use:` and the like, for blocks, and in styles.
+- **Hovers, definitions, references and renames** across components and scripts, also for `$store` and for `{name}` in a tag.
+- **Tags** that change together, an outline, and folding.
+- In VS Code also Emmet, and the end of a tag when you type its `>`.
+
 ## Components with Blood
 
-- You see what the compiler finds while you type, such as something that Blood components don't support.
+They need [Blood itself](blood-components.md#what-you-need), as building them does.
+
+- You see type errors in Blood code while you type, next to what the compiler finds. `runes check` leaves these to the build.
+- Hovers show the types of props, state, functions and Blood's own library. "Go to definition" leads to what the script defines.
+- Completions know the names around, and after a dot the fields and methods of the value.
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
-There are no types, hovers or completions inside of Blood code yet. Those errors come when it is built. Names of props can't be changed from a parent.
+An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet.
 
 ## What it leaves out
 
 The official extension has these and `runes lsp` doesn't:
 
-- **HTML and CSS.** There are no completions for tags and styles, no Emmet, and no renaming of tags. Attributes are completed, and so are their values where TypeScript knows them. Unused selectors and errors in the CSS are reported.
+- **Explanations of HTML and CSS.** Their names are completed without the texts from MDN. There are no hovers and colour pickers in styles, and names in Sass and Less are not known.
 - **Formatting.** Use Prettier with `prettier-plugin-svelte`.
-- **Quick fixes**, such as adding a missing import. Imports are added when you accept a completion.
-- **Outline, folding and code lenses.** Editors fold by indentation without it.
-- **Names after a colon**, as in `bind:`, `class:` and `on:`.
+- **Some quick fixes and refactorings.** TypeScript 7 can't write a missing function yet, and `runes lsp` offers no refactorings.
+- **Code lenses, and the calls and types above and below.**
 - **Your preprocessors**, as [in `runes check`](type-checking.md#what-it-leaves-out).
 
 It also needs a `tsconfig.json` or `jsconfig.json`. Without one you only get what the compiler says.

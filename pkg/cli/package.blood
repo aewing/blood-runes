@@ -5,7 +5,8 @@ Package {
     entry: "runes.cli.main"
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
     // Before glibc 2.34, threads and `dlsym` were in libraries of their own, and Blood doesn't name them.
-    ffi: Ffi { symbols: [], linux: Link { libs: ["pthread", "dl"] } }
+    // Windows has all of the C library but this part, which people would have to install.
+    ffi: Ffi { symbols: [], linux: Link { libs: ["pthread", "dl"] }, windows: Link { libs: ["libvcruntime"] } }
     deps: [
         Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
         Dep { name: "runes.lsp", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }

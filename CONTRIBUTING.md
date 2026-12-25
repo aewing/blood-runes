@@ -10,6 +10,8 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 Use Node 24 for the comparisons. After some thousands of errors, V8 in Node 22 hides the `message` of those of Svelte when they are copied, and that shows up as a difference.
 
+On Windows, run the scripts in the Bash of [Git for Windows](https://gitforwindows.org). Blood also needs LLVM, and the Visual Studio Build Tools with C++ and a Windows SDK.
+
 Clang has to be version 16 or newer. For WebAssembly, `tools/build-wasm.sh` gets a Clang and a linker of its own into `~/.cache/blood-runes`.
 
 ## Commands
@@ -63,6 +65,7 @@ node bench/build.mjs                    # the same for a whole Vite build
 node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/shims.mjs tests/check        # type definitions of svelte2tsx, and `node tools/since.mjs FOLDER` which version brought each warning
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
+node tools/web-names.mjs                # the names of HTML and CSS for `runes lsp`, and tools/bridge.mjs its copy of pkg/bridge
 ```
 
 `tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the build of `pkg/phases` in `out/phases` instead. A new phase needs one `match` arm in `pkg/phases/src/main.blood` and one comparison script in `tests/`.

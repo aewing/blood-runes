@@ -36,12 +36,12 @@ priv fn find_typescript(folder: str, wanted: str) -> str needs { std.sys.Fs } fa
       seen.push("$name $version")
       continue
     }
-    let real = try { std.path.parent(std.sys.Fs.resolve(path)?) ?? "" } catch { std.sys.IoError { .. } => continue }
+    let real = try { folder_of(real_path(path)?) ?? "" } catch { std.sys.IoError { .. } => continue }
     // The package for this machine is next to it or inside of it. Others aren't installed.
     let current = real.clone()
     loop {
       if find_binary(std.path.join(current, "node_modules"), name) is .Some(binary) { return binary }
-      let above = std.path.parent(current) ?? current
+      let above = folder_of(current) ?? current
       if above == current { break }
       current = above
     }
@@ -115,7 +115,7 @@ priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { st
 /// Writes a tsconfig that extends another one and has our content mapper. It is in `node_modules/.runes`,
 /// so the project stays as it is and no setup is needed.
 priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
-  let folder = std.path.parent(tsconfig) ?? "/"
+  let folder = folder_of(tsconfig) ?? "/"
   let json = try { plain_json(std.sys.Fs.read(tsconfig)?) } catch { std.sys.IoError { kind, .. } => fail Refusal { message: "$tsconfig can't be read: ${kind.message()}" } }
   let home = std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes")
   let is_written = place_mapper(home)?
@@ -210,7 +210,7 @@ priv fn overlay_of(json: [u8], origin: Origin, mut references: Vec<str>) -> str 
   if !has_exclude && output != "" {
     w.key("exclude")
     w.begin_array()
-    for name in ["node_modules", "bower_components", "jspm_packages", output] { w.str(std.path.normalize(std.path.join(folder, name))) }
+    for name in ["node_modules", "bower_components", "jspm_packages", output] { w.str(placed(folder, name, HOST)) }
     w.end_array()
   }
   // Nothing is written, and TypeScript would compare the folder for the output with this one.

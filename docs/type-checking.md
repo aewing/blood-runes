@@ -83,7 +83,7 @@ It exits with 0 if there are no errors, 1 if there are some, and 2 if the argume
 
 Other checkers report [a script in Blood](blood-components.md) as broken JavaScript. This one knows the types of its props. A parent gets an error for a wrong or missing prop, for `bind:` on a prop that isn't bindable, and for wrong use of a callback's or a snippet's parameters.
 
-Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built.
+Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built, and in [your editor](editors.md#components-with-blood) while you type.
 
 ## What it leaves out
 

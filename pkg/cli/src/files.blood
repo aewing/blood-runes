@@ -1,5 +1,7 @@
 namespace runes.cli
 
+priv const HOST: std.path.PathFlavor = std.path.host_flavor()
+
 /// A file to compile, and where its results go.
 priv struct Job {
   path: str
@@ -36,7 +38,7 @@ priv fn find_jobs(paths: [str], out: str) -> Vec<Job> needs { std.sys.Fs } fails
     if std.sys.Fs.stat(path)?.kind == .Dir {
       search(path, "", out, mut jobs)?
     } else {
-      jobs.push(job(path, std.path.file_name(path) ?? path))
+      jobs.push(job(path, std.path.file_name_in(HOST, path) ?? path))
     }
   }
   let seen = std.Map<str, u64>.new()
@@ -44,7 +46,7 @@ priv fn find_jobs(paths: [str], out: str) -> Vec<Job> needs { std.sys.Fs } fails
   for item in jobs {
     if seen.lookup(item.target) is .Some(index) {
       // The same file can be in two of the folders.
-      if std.path.normalize(once[index].path) == std.path.normalize(item.path) { continue }
+      if std.path.normalize_in(HOST, once[index].path) == std.path.normalize_in(HOST, item.path) { continue }
       fail Clash { first: once[index].path.clone(), second: item.path.clone() }
     }
     seen.insert(item.target.clone(), once.len())
@@ -54,12 +56,12 @@ priv fn find_jobs(paths: [str], out: str) -> Vec<Job> needs { std.sys.Fs } fails
 }
 
 priv fn search(root: str, inside: str, skipped: str, mut jobs: Vec<Job>) needs { std.sys.Fs } fails { std.sys.IoError } {
-  let entries = std.sys.Fs.list(if inside.is_empty() { root } else { std.path.join(root, inside) })?
+  let entries = std.sys.Fs.list(if inside.is_empty() { root } else { std.path.join_in(HOST, root, inside) })?
   entries.sort_by_key { entry => entry.name.clone() }
   for entry in entries {
     if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
-    let place = if inside.is_empty() { entry.name.clone() } else { std.path.join(inside, entry.name) }
-    let path = std.path.join(root, place)
+    let place = if inside.is_empty() { entry.name.clone() } else { std.path.join_in(HOST, inside, entry.name) }
+    let path = std.path.join_in(HOST, root, place)
     if entry.kind == .Dir {
       if skipped.is_empty() || std.path.resolve(path)? != skipped { search(root, place, skipped, mut jobs)? }
     } else if is_component(entry.name) || is_module(entry.name) {
