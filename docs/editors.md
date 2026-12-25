@@ -8,7 +8,7 @@ It is young. [What it leaves out](#what-it-leaves-out) says whether it can repla
 
 You need two things, the same as for `runes check`:
 
-- [the `runes` command](command.md#download-it), on your `PATH`
+- [the `runes` command](command.md#install-it), on your `PATH`. `npm install --global @blood-runes/cli` puts it there
 - in your project, a TypeScript that is a native program: `npm install --save-dev tsrs`
 
 You don't have to change your `tsconfig.json`.

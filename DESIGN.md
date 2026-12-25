@@ -169,7 +169,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package, and the `runes` command for Linux x64, Linux arm64 and macOS arm64.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64 and macOS arm64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -181,11 +181,17 @@ A release has the npm package, and the `runes` command for Linux x64, Linux arm6
 
 **The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
+**`@blood-runes/cli` installs the command with npm.** Each platform has a package with the program, and npm only installs the one that fits. A small script starts it, which adds 26 ms. It is not a part of `blood-runes`, for two reasons:
+
+- `blood-runes` needs the exact version of Svelte that it is a port of. `runes check` works with any Svelte 5, and npm would refuse to install it in most projects.
+- Everybody who only uses the Vite plugin would download 2.3 MB more, on top of 1.5 MB.
+
+There is no install script that puts the program in the place of the starting one, as `esbuild` has. It would save those 26 ms, but many projects don't allow install scripts.
+
 | Not done | Why |
 |---|---|
 | A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
 | Windows | Blood has a compiler for it since 0.0.21, marked experimental. We have not tried it yet |
-| `npx` | It takes a package per platform and one for the command, each published by hand the first time and then released together with the others. Putting them into `blood-runes` would add 3 MB for everybody who only uses the Vite plugin. People with npm have the compiler already, so the command is for those without Node. |
 
 ### Using it
 
@@ -249,7 +255,7 @@ A counter and a keyed list, written by hand in each shape, with the same operati
 - **A DOM host of our own**, the command buffer this design first had, saves about 2 ms per 1,000 rows. It would have to rebuild transitions, bindings, hydration, server rendering, snippets and everything else of Svelte's runtime, and JavaScript components could not be used inside it.
 - **Size** is where Blood is worse: a small component is 30 to 35 KB of WebAssembly, 13 to 15 KB with gzip, before it does anything. The same component in Svelte is under 1 KB.
 
-So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#when-to-use-it): 13 to 25 KB with gzip, and lists close to `$state.raw`.
+So the snapshot was chosen. The numbers from generated code are in [the docs](docs/blood-components.md#when-to-use-it): 13 to 26 KB with gzip for a component alone, and lists close to `$state.raw`.
 
 ### Pipeline
 
@@ -288,8 +294,8 @@ What an expression depends on is known from the source and not from running it. 
 | Who runs `blood build`? | A Vite plugin, `blood()` from `blood-runes/vite`. The compiler stays WebAssembly without imports and only writes the Blood source. | Compiling a component must stay synchronous and work everywhere. |
 | What do users install? | Blood, Clang 21 or newer and a `wasm-ld` at least as new as it. Only where the app is built: the output needs none of them. | They are what Blood itself needs. |
 | No toolchain? | The build stops with an error that says what is missing. There is no fallback. | Any other result would be a component that doesn't work. |
-| One module per component, or one for the app? | One per component | It keeps code splitting and quick rebuilds. It repeats about 13 KB of Blood's runtime (gzip) in each. |
-| Which build? | Always `--release`, for size (`--opt z`) unless the plugin is told otherwise | `--dev` makes invalid WebAssembly in Blood 0.0.19. |
+| One module per component, or one for the app? | One per component in development. In a build, one that they share and a small one for each, see [Sharing](#sharing). | Quick rebuilds, code splitting, and Blood's library once. |
+| Which build? | Always `--release`, with `--opt s` unless the plugin is told otherwise | `--dev` makes invalid WebAssembly in Blood 0.0.19. |
 | How do values cross? | In a small binary format that describes itself. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums of the script. | It is smaller and faster than JSON, and keeps big integers exact. A value of the wrong type is an error that names it. |
 | Props | Declared with types: `let { start, label = "x" }: { start: i64, label: str } = $props()`. They are copied in when they change. | Blood needs types, and has no view of JavaScript objects. |
 | Events and callbacks | A handler is a function of the script or an arrow with Blood inside. A callback prop has a type such as `(i64) -> ()`. Fields of the event, such as `event.key`, are read in JavaScript and passed in. | It looks like Svelte. |
@@ -301,6 +307,23 @@ What an expression depends on is known from the source and not from running it. 
 | Hot reload | A change makes a new module with a new name, and Svelte's own hot reload replaces the component. State starts again, as in Svelte. | |
 | A trap, such as an index out of range | An error with the reason. That instance of the program is given up, and components created later get a new one. | After a trap its memory can't be trusted. |
 | Something not supported | A compile error at its place | Never wrong output without a word. |
+
+### Sharing
+
+A counter is 21 KB of WebAssembly, and 4 KB of it is the counter. The rest is memory management, texts and numbers from Blood's library, which is the same in every component. So `vite build` builds the programs of an app together, as namespaces of one package, and `npm/src/split.js` takes the linked module apart:
+
+- A function goes into the shared module if three components can reach it, and at least an eighth of all. The other functions go to each component that reaches them, so a few exist twice. With a limit of two instead of three, the shared module of 19 components is 21% larger and the total only 4% smaller.
+- Functions that are called through the table are always shared, because who calls them can't be seen. Shared code therefore never needs a component's module, and imports only go one way.
+- All data stays in the shared module.
+- An instruction that the splitter doesn't know stops the build, because what follows it can't be read with certainty.
+
+**Each program still has a memory of its own.** The shared module is loaded and compiled once, and each component's program creates its own instance of it. A program that stops doesn't take others with it, as before.
+
+With `--opt z`, 19 components went from 300 to 105 KB with gzip, and one build of 5 seconds replaces 19 builds.
+
+**Why `--opt s`.** With `--opt z`, sorting 200,000 numbers took 7.7 ms in a component alone and 10.9 ms in an app, with the same code. Calls between the modules were not the reason: the joint module was as slow before it was split. The code calls a small function for each number, and V8 only inlines it when enough other functions in the module are small. Without V8's inlining, all variants took 10.6 ms. `--opt s` inlines it in the build. That costs 7% in size and takes about 7.5 ms everywhere.
+
+The names of the files depend on their content, which is only known when all components have been read. Until then the code holds a placeholder with the length of Vite's own.
 
 The packages are `runes.blood`, which lowers, and `runes.bridge`, a small Blood library with the format of the values that every program is built with.
 

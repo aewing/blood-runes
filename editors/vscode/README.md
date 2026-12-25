@@ -2,7 +2,7 @@
 
 Type errors, compiler warnings, completions, definitions, references and renames in Svelte components, also in those with `<script lang="blood">`.
 
-It runs [`runes lsp`](https://runes.vibes.dev/docs/editors/), which you have to [download](https://runes.vibes.dev/docs/command/#download-it). Put `runes` on your `PATH`, or set `runes.path`. Your project also needs a TypeScript 7.1 that is a native program:
+It runs [`runes lsp`](https://runes.vibes.dev/docs/editors/), which you have to [install](https://runes.vibes.dev/docs/command/#install-it), for example with `npm install --global @blood-runes/cli`. If `runes` isn't on your `PATH`, set `runes.path`. Your project also needs a TypeScript 7.1 that is a native program:
 
 ```bash
 npm install --save-dev tsrs

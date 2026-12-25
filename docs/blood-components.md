@@ -34,10 +34,10 @@ We wrote six components twice, in JavaScript and in Blood. Three of them suit Bl
 
 [The six matches, as numbers](../bench/blood.json)
 
-- **Blood is faster when it can keep working.** It sorts 200,000 numbers at 4.6 times the speed of JavaScript, and searches 20,000 words with typos at 4.6 times. Finding a route on a map is closer, at 1.3 times.
+- **Blood is faster when it can keep working.** It sorts 200,000 numbers at 4.2 times the speed of JavaScript, and searches 20,000 words with typos at 3.9 times. Finding a route on a map is closer, at 1.2 times.
 - **Lists are about even.** Most of that time is the browser's work on the page.
-- **Many small components are slower.** Creating 500 switches takes 8.0 ms instead of 2.8 ms, because each one crosses between JavaScript and WebAssembly several times. A single click on a counter takes about 0.01 ms in both.
-- **Big props are the worst case.** Values are copied when they cross, so 10,000 objects take 4.2 ms to arrive. JavaScript reads them where they are, in 0.02 ms. Create or load the data inside the component if you can, or pass only the fields that it needs.
+- **Many small components are slower.** Creating 500 switches takes 8.1 ms instead of 3.7 ms, because each one crosses between JavaScript and WebAssembly several times. A single click on a counter takes about 0.01 ms in both.
+- **Big props are the worst case.** Values are copied when they cross, so 10,000 objects take 4.1 ms to arrive. JavaScript reads them where they are, in 0.02 ms. Create or load the data inside the component if you can, or pass only the fields that it needs.
 
 The JavaScript versions are written to be fast: they use typed arrays, and `$state.raw` for the list. Each time covers everything from the event until the page has changed, before the browser draws it. To repeat the measurement, run `node bench.js` in `tests/blood`.
 
@@ -47,11 +47,20 @@ This is what the browser downloads for one component, in kB with gzip and withou
 
 | Component | In JavaScript | In Blood | WebAssembly part |
 |---|---:|---:|---:|
-| Counter | 0.3 | 12.7 | 8.9 |
-| Groceries | 1.1 | 24.9 | 20.4 |
-| Numbers | 1.0 | 21.4 | 17.2 |
+| Counter | 0.3 | 13.0 | 9.1 |
+| Groceries | 1.1 | 26.0 | 21.4 |
+| Numbers | 1.0 | 23.0 | 18.7 |
 
-About 3.6 kB of the Blood version is JavaScript that all Blood components share. The WebAssembly isn't shared: each component includes the parts of Blood's library that it uses, even if another component has them too.
+Most of that is Blood's library, and your app only needs it once. When Vite builds an app with several Blood components, it puts what they have in common into one shared file, and each component adds a small file of its own:
+
+| Blood components in the app | Download, in kB | If nothing were shared |
+|---:|---:|---:|
+| 1 | 13.0 | 13.0 |
+| 2 | 30.3 | 35.7 |
+| 4 | 54.0 | 72.4 |
+| 8 | 72.1 | 133.0 |
+
+A page only loads the shared file and the components that it shows. The next page loads just the components that are new. The shared file grows with your app, so a page with a single small component can download more than it would alone. If most of your pages are like that, use `blood({ share: false })`.
 
 ## What you need
 
@@ -88,12 +97,13 @@ export default defineConfig({
 
 Without SvelteKit, write `svelte({ compiler })` instead of `sveltekit({ compiler })`.
 
-The first build of a component takes a few seconds. After that, only the components you change are built again.
+The first start takes a few seconds. After that, only the components you change are built again. `vite build` builds them all together, which takes about 4 seconds for ten components.
 
-`blood()` takes two options:
+`blood()` takes three options:
 
 - `blood` is the path of the Blood program.
-- `optimize` is `'z'` by default, which gives the smallest result. You can also set `'s'`, `'1'`, `'2'` or `'3'`. In our examples `'3'` was larger and no faster.
+- `optimize` is `'s'` by default, for small and fast code. `'z'` is about 7% smaller, but sorting took 40% longer with it. You can also set `'1'`, `'2'` or `'3'`. In our examples they were larger and no faster.
+- `share` is `true` by default. With `false`, each component has its own copy of Blood's library.
 
 **The playground on this site can't run Blood components.** Turning Blood into WebAssembly takes Clang and a linker, and those are native programs. The playground only shows the JavaScript that surrounds the Blood code.
 

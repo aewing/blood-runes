@@ -52,7 +52,7 @@
 					"type": "string",
 					"default": "runes",
 					"scope": "machine-overridable",
-					"markdownDescription": "The [`runes` program](https://runes.vibes.dev/docs/command/#download-it). Without folders it is looked up on the `PATH`."
+					"markdownDescription": "The [`runes` program](https://runes.vibes.dev/docs/command/#install-it). Without folders it is looked up on the `PATH`."
 				},
 				"runes.typescript": {
 					"type": "string",

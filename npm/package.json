@@ -1,6 +1,6 @@
 {
 	"name": "blood-runes",
-	"version": "0.4.0",
+	"version": "0.5.1",
 	"description": "The Svelte 5 compiler, written in Blood. The same output as svelte/compiler, in about a quarter of the time",
 	"keywords": [
 		"svelte",

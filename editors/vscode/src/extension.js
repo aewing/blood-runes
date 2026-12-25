@@ -26,8 +26,8 @@ async function start() {
 	} catch (error) {
 		client = undefined;
 		const missing = /ENOENT/.test(String(error));
-		const choice = await vscode.window.showErrorMessage(missing ? `The program "${server.command}" was not found. Download it, and set "runes.path" if it isn't on your PATH.` : `Blood Runes can't be started: ${error}`, ...(missing ? ['Download', 'Settings'] : []));
-		if (choice === 'Download') vscode.env.openExternal(vscode.Uri.parse('https://runes.vibes.dev/docs/command/#download-it'));
+		const choice = await vscode.window.showErrorMessage(missing ? `The program "${server.command}" was not found. Install it, and set "runes.path" if it isn't on your PATH.` : `Blood Runes can't be started: ${error}`, ...(missing ? ['How to install it', 'Settings'] : []));
+		if (choice === 'How to install it') vscode.env.openExternal(vscode.Uri.parse('https://runes.vibes.dev/docs/command/#install-it'));
 		if (choice === 'Settings') vscode.commands.executeCommand('workbench.action.openSettings', 'runes.path');
 	}
 }

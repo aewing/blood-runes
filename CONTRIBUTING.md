@@ -46,6 +46,7 @@ node tests/lsp-session.mjs                      # configs that change, scripts, 
 node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
 node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
+node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs
 node tests/tsx.mjs tests/check DIR...           # components as TypeScript, against svelte2tsx
 node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
 node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub
@@ -167,7 +168,7 @@ The peer range stays one exact version, even when the output didn't change, beca
 
 ## Releasing
 
-Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm package and the `runes` command for every platform, makes a GitHub release with them, and publishes the package on npm. It does nothing when the version has a release already.
+Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm packages and the `runes` command for every platform, makes a GitHub release with them, and publishes the packages on npm. It does nothing when the version has a release already.
 
 The builds are in [`build.yml`](.github/workflows/build.yml), which also runs for every pull request. Only the last job of the release may write, and it runs nothing from the repository.
 
@@ -186,8 +187,17 @@ This works for versions after 0.1.0, which was built before Clang was pinned.
 
 ### npm
 
-npm accepts the workflow without a token, as a trusted publisher. This sets that up. Do it shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon:
+There are five packages: `blood-runes`, `@blood-runes/cli` with the `runes` command, and one for each platform with the program, such as `@blood-runes/cli-linux-x64`. All have the version of `npm/package.json`. `tools/cli-packages.mjs` packs those of the command.
+
+npm accepts the workflow without a token, as a trusted publisher, but only for packages that exist. A new name needs these steps by hand, shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon. The scope `@blood-runes` has to exist as an [organization](https://www.npmjs.com/org/create) first.
 
 ```bash
-npx npm@11 trust github blood-runes --file release.yml --repo aewing/blood-runes --allow-publish
+npx npm@11 login
+node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
+for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli; do
+  npm publish out/names/blood-runes-$name-0.0.0.tgz
+  npx npm@11 trust github @blood-runes/$name --file release.yml --repo aewing/blood-runes --allow-publish
+done
 ```
+
+If a release finds a name missing, it stops there and fails. Add the name, and run the failed job again. A new platform needs a line in `tools/cli-packages.mjs`, one in `build.yml` and its name in `release.yml`.

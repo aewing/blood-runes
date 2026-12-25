@@ -6,19 +6,21 @@ It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,2
 
 ## Set it up
 
-It is part of [the `runes` command](command.md#download-it). Your project needs Svelte 5 and a TypeScript that is a native program. The fastest is [`tsrs`](https://github.com/oxc-project/tsrs), a port of TypeScript 7 to Rust:
+Your project needs Svelte 5, in any version. Install the checker, and a TypeScript that is a native program:
 
 ```bash
-npm install --save-dev tsrs
+npm install --save-dev @blood-runes/cli tsrs
 ```
 
-It can stay next to the TypeScript that you have. `typescript` 7.1 works too, also under the name `@typescript/native`.
+[`tsrs`](https://github.com/oxc-project/tsrs) is a port of TypeScript 7 to Rust, and the fastest. It can stay next to the TypeScript that you have. `typescript` 7.1 works too, also under the name `@typescript/native`, and then you don't need `tsrs`. Take it on a Linux with glibc 2.28, such as RHEL 8, where `tsrs` doesn't start.
 
 Then run it in the folder of your `tsconfig.json`. There is nothing to configure:
 
 ```bash
-./runes check
+npx runes check
 ```
+
+In the scripts of your `package.json`, `runes check` is enough. Without npm, [download the program](command.md#download-it).
 
 With SvelteKit, run `svelte-kit sync` first, as you do for `svelte-check`.
 
@@ -45,7 +47,7 @@ For Immich, every line of its output is the same as from `svelte-check --tsgo`. 
 ## Check while you edit
 
 ```bash
-./runes check --watch
+npx runes check --watch
 ```
 
 This stays open and checks again after each change, also when you change a config. Press Ctrl+C to end it. Seconds from saving a component to the result:
