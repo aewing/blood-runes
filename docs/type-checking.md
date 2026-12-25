@@ -67,7 +67,7 @@ npx runes check --incremental
 
 This keeps what it found out in `node_modules/.runes`, so the next check only looks at what a change can reach. Seconds with `tsrs`:
 
-| | Immich | Windmill |
+| Check | Immich | Windmill |
 |---|---:|---:|
 | Without `--incremental` | 0.9 | 4.2 |
 | Nothing changed | 0.5 | 2.1 |
