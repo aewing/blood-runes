@@ -30,6 +30,7 @@ jobs:
       - run: node --test npm/test/*.test.js
       - run: npm pack
         working-directory: npm
+      - run: node tools/cli-packages.mjs npm
       - uses: actions/upload-artifact@v4
         with:
           name: release-npm
@@ -51,19 +52,22 @@ jobs:
       matrix:
         include:
           - name: linux-x64
+            package: linux-x64
             runner: ubuntu-latest
             container: almalinux:8
           - name: linux-arm64
+            package: linux-arm64
             runner: ubuntu-24.04-arm
             container: almalinux:8
           - name: macos-arm64
+            package: darwin-arm64
             runner: macos-15
     defaults:
       run:
         shell: bash
     steps:
       - if: matrix.container
-        run: dnf install -y clang lld git tar gzip findutils diffutils
+        run: dnf install -y clang lld git tar gzip findutils diffutils procps-ng
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -81,10 +85,20 @@ jobs:
           mkdir -p out/pack
           cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
           tar -czf "out/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
+      # The package of this platform, and a test of it with the one that everybody installs.
+      - run: node tools/cli-packages.mjs out/npm ${{ matrix.package }} out/runes
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-npm
+          path: out/install
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: cp out/npm/*.tgz out/install && node tests/cli-package.mjs out/install
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
-          path: out/runes-${{ matrix.name }}.tar.gz
+          path: |
+            out/runes-${{ matrix.name }}.tar.gz
+            out/npm/*.tgz
           if-no-files-found: error
       - run: tools/build-wasm.sh
       - run: |
