@@ -8,10 +8,28 @@ priv enum Purpose {
   Start
   /// The problems of a document.
   Problems { path: str }
-  /// The editor asked, under this id.
-  Editor { id: str }
+  Editor(Question)
   End
 }
+
+/// A request of the editor.
+priv struct Question {
+  id: str
+  kind: Kind
+  path: str
+  /// For a rename of `$store`: what to show, as JSON.
+  store: Option<str>
+  /// The document is a script, and the editor has another server for those.
+  only_components: bool
+  method: str
+  params: str
+  /// Answers that this one belongs to, as JSON.
+  earlier: Vec<str> = []
+}
+
+/// How an answer has to be reworked.
+@derive(Copy, Eq)
+priv enum Kind { Places, Rename, Name, Highlights, Completion, Other }
 
 @derive(Copy, Eq)
 priv enum Phase {
@@ -197,11 +215,60 @@ fn Server.take_from_editor(mut s: Server, body: [u8], launches: std.sync.Channel
     }
     "$$/cancelRequest" => {
       let wanted = text_of(message.field("params")?.field("id")?.raw()?)
-      for number in s.purposes.keys_view().to_vec() { if s.purposes.get_view(number) is .Some(.Editor { id: other }) && other == wanted { s.tell_typescript(call("", method, "{\"id\":$number}")) } }
+      for number in s.purposes.keys_view().to_vec() { if s.purposes.get_view(number) is .Some(.Editor(question)) && question.id == wanted { s.tell_typescript(call("", method, "{\"id\":$number}")) } }
     }
-    _ => if id != "" { s.tell_editor(refusal(id, -32601, "$method is not supported")) }
+    _ => if id != "" { s.pass_on(id, method, message)? }
   }
   true
+}
+
+/// Lets TypeScript answer a request.
+fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor) needs { std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+  let params = message.field("params")?
+  let kind: Kind = match method {
+    "textDocument/definition" | "textDocument/typeDefinition" | "textDocument/implementation" | "textDocument/references" => .Places
+    "textDocument/rename" => .Rename
+    "textDocument/prepareRename" => .Name
+    "textDocument/documentHighlight" => .Highlights
+    "textDocument/completion" => .Completion
+    "textDocument/hover" | "completionItem/resolve" | "textDocument/signatureHelp" => .Other
+    _ => return s.tell_editor(refusal(id, -32601, "$method is not supported"))
+  }
+  let path = if method == "completionItem/resolve" { "" } else { s.path_in(params)? ?? "" }
+  let is_script = path != "" && !is_component(path)
+  // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
+  if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
+  if kind == .Completion && is_component(path) && s.documents.get_view(path) is .Some(document) {
+    if words_at(document.text, offset_of(document.text, params.field("position")?)?) is .Some(words) {
+      return s.tell_editor(answer(id, write_words(words, has_snippets(s.abilities))))
+    }
+  }
+  let wanted = text_of(params.raw()?)
+  let store: Option<str> = .None
+  if is_component(path) && !(kind is .Other | .Completion) && s.documents.get_view(path) is .Some(document) {
+    if aim_at_store(document.text, params)? is .Some(aimed) {
+      wanted = aimed
+      store = store_name(document.text, params)?
+    }
+  }
+  let only_components = is_script && kind == .Places && !s.answers_for_scripts
+  let _ = s.ask_typescript(method, wanted, .Editor(Question { id: id.clone(), kind, path, store, only_components, method: method.clone(), params: wanted.clone() }))
+}
+
+/// Puts an answer of TypeScript into the terms of components.
+fn Server.fix_answer(s: Server, q: Question, result: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+  match q.kind {
+    .Places => s.fix_places(q.earlier, result, q.only_components)?
+    .Rename => {
+      let results = q.earlier.clone()
+      results.push(text_of(result.raw()?))
+      s.fix_rename(results)?
+    }
+    .Name => if q.store is .Some(name) && result.kind()? is .Object { name.clone() } else { text_of(result.raw()?) }
+    .Highlights => if is_component(q.path) { fix_highlights(s.text_at(q.path), result)? } else { text_of(result.raw()?) }
+    .Completion => if is_component(q.path) { fix_completion(result)? } else { text_of(result.raw()?) }
+    .Other => text_of(result.raw()?)
+  }
 }
 
 fn Server.read_editor(mut s: Server, params: std.json.Cursor) fails { std.json.Bad } {
@@ -331,7 +398,7 @@ fn Server.check(mut s: Server, path: str) needs { std.sys.Stdio, std.os.Libc } {
   s.documents.insert(path.clone(), move document)
 }
 
-fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
   let message = std.json.Cursor.new(body)
   let method = message.str_or("method", "")?
   if method != "" { return s.take_question(message, method, body)? }
@@ -353,10 +420,19 @@ fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Stdio,
         s.refresh_at = .Some(std.sys.Clock.now() + SETTLING)
       }
     }
-    .Editor { id: wanted } => {
-      if message.opt_field("error")? is .Some(error) { s.tell_editor("{\"jsonrpc\":\"2.0\",\"id\":$wanted,\"error\":${text_of(error.raw()?)}}") } else {
-        s.tell_editor(answer(wanted, if message.get_field("result")? is .Some(result) { text_of(result.raw()?) } else { "null" }))
+    .Editor(question) => {
+      if message.opt_field("error")? is .Some(error) { return s.tell_editor("{\"jsonrpc\":\"2.0\",\"id\":${question.id},\"error\":${text_of(error.raw()?)}}") }
+      let result = message.opt_field("result")? ?? return s.tell_editor(answer(question.id, "null"))
+      if question.earlier.is_empty() && question.method is "textDocument/references" | "textDocument/rename" && s.next_question(question, result)? is .Some(params) {
+        let method = question.method.clone()
+        question.earlier.push(text_of(result.raw()?))
+        let _ = s.ask_typescript(method, params, .Editor(move question))
+        return
       }
+      s.tell_editor(try { answer(question.id, s.fix_answer(question, result)?) } catch {
+        runes.check.Refusal { message: reason } => refusal(question.id, -32803, reason)
+        std.json.Bad { .. } => answer(question.id, "null")
+      })
     }
     .End => {}
   }
@@ -409,7 +485,7 @@ fn Server.lose_typescript(mut s: Server, reason: str) needs { std.sys.Stdio, std
   if s.phase == .Gone { return }
   s.phase = .Gone
   s.show("Types are not checked any more. $reason")
-  for number in s.purposes.keys_view().to_vec() { if s.purposes.remove(number) is .Some(.Editor { id }) { s.tell_editor(refusal(id, -32803, reason)) } }
+  for number in s.purposes.keys_view().to_vec() { if s.purposes.remove(number) is .Some(.Editor(question)) { s.tell_editor(refusal(question.id, -32803, reason)) } }
   s.refresh_at = .Some(std.sys.Clock.now())
 }
 

@@ -1,0 +1,194 @@
+namespace runes.lsp
+
+/// An attribute or directive that is short for one with a value: `{name}`, `bind:name`.
+@derive(Copy)
+struct Short {
+  /// The whole of it, with the braces. For a directive it starts behind the colon.
+  reach: Reach
+  has_braces: bool
+}
+
+priv fn shorts_of(text: [u8]) -> Vec<Short> {
+  let result: Vec<Short> = []
+  let component = runes.template.parse(text, runes.template.ParseOptions { keep_types: true, loose: true }) ?? return result
+  for node in component.nodes {
+    if node.start == runes.js.NOWHERE || node.end == runes.js.NOWHERE { continue }
+    let reach = Reach { start: node.start.to_u64(), end: node.end.to_u64() }
+    let is_directive = match node.data {
+      .Attribute(attribute) => if attribute.shorthand { false } else { continue }
+      .Directive(directive) => if directive.shorthand || directive.kind == .Let && directive.expression == runes.template.NONE { true } else { continue }
+      .StyleDirective(directive) => if directive.value is .True { true } else { continue }
+      _ => continue
+    }
+    if is_directive { reach.start = std.bytes.find_byte(text, reach.start, reach.end, ':') + 1 }
+    result.push(Short { reach, has_braces: !is_directive })
+  }
+  result
+}
+
+/// The edits of one file.
+struct Change {
+  uri: str
+  /// The document as JSON, with its version.
+  document: str
+  /// Lists of edits, as JSON.
+  edits: Vec<str>
+}
+
+priv fn add_change(mut list: Vec<Change>, uri: str, document: str, edits: str) {
+  for i in 0..list.len() {
+    if list[i].uri == uri {
+      list[i].edits.push(edits.clone())
+      return
+    }
+  }
+  list.push(Change { uri: uri.clone(), document: document.clone(), edits: [edits.clone()] })
+}
+
+/// Turns the edits of a rename into ones that are right for components. Fails with a message if it would
+/// change a package. `results` has an answer for each symbol that shares the name.
+fn Server.fix_rename(s: Server, results: [str]) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+  let list: Vec<Change> = []
+  let has_documents = false
+  for text in results {
+    let result = std.json.Cursor.new(std.bytes.of_str(text))
+    if !(result.kind()? is .Object) { continue }
+    if result.opt_field("documentChanges")? is .Some(changes) {
+      has_documents = true
+      let items = changes
+      while items.next_elem()? is .Some(change) {
+        let document = change.field("textDocument")?
+        add_change(mut list, document.str_or("uri", "")?, text_of(document.raw()?), text_of(change.field("edits")?.raw()?))
+      }
+    }
+    if result.opt_field("changes")? is .Some(changes) {
+      let fields = changes
+      while fields.next_field()? is .Some(field) { add_change(mut list, field.key_str()?, "", text_of(field.value.raw()?)) }
+    }
+  }
+  if list.is_empty() { return "null" }
+  let parts: Vec<str> = []
+  for change in list {
+    let edits = s.fix_edits(change)?
+    parts.push(if has_documents { "{\"textDocument\":${change.document},\"edits\":$edits}" } else { "${std.json.encode(change.uri)}:$edits" })
+  }
+  if has_documents { "{\"documentChanges\":[${std.text.join(parts, ",")}]}" } else { "{\"changes\":{${std.text.join(parts, ",")}}}" }
+}
+
+fn Server.fix_edits(s: Server, change: Change) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+  let path = path_of(change.uri) ?? ""
+  if path.contains("/node_modules/") { fail runes.check.Refusal { message: "This name belongs to a package, so it can't be changed." } }
+  let is_known = is_component(path)
+  let text = if is_known { s.text_at(path) } else { [] }
+  let shorts = if is_known { shorts_of(text) } else { [] }
+  let kept: Vec<str> = []
+  for edits in change.edits {
+    let list = std.json.Cursor.new(std.bytes.of_str(edits))
+    while list.next_elem()? is .Some(edit) {
+      if is_known { fix_edit(mut kept, text, shorts, edit)? } else { add_once(mut kept, text_of(edit.raw()?)) }
+    }
+  }
+  "[${std.text.join(kept, ",")}]"
+}
+
+priv fn fix_edit(mut kept: Vec<str>, text: [u8], shorts: [Short], edit: std.json.Cursor) fails { std.json.Bad } {
+  let reach = reach_of(text, edit.field("range")?)?
+  let name = edit.str_or("newText", "")?
+  if spread_store(text, reach) is .Some(reads) {
+    for read in reads { add_once(mut kept, edit_of(text, read, "$$$name")) }
+    return
+  }
+  for short in shorts {
+    if reach.start < short.reach.start || reach.end > short.reach.end { continue }
+    let old = text_of(text[reach.start..reach.end])
+    // What is behind a directive's name are modifiers.
+    let rest = if short.has_braces { "" } else { text_of(text[reach.end..short.reach.end]) }
+    let outside = old.clone()
+    let inside = name.clone()
+    if name.starts_with("$old: ") { inside = name[old.len() + 2..name.len()].clone() } else if name.ends_with(": $old") {
+      outside = name[0..name.len() - old.len() - 2].clone()
+      inside = old.clone()
+    }
+    add_once(mut kept, edit_of(text, short.reach, "$outside$rest={$inside}"))
+    return
+  }
+  add_once(mut kept, text_of(edit.raw()?))
+}
+
+priv fn edit_of(text: [u8], reach: Reach, new: str) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_reach(mut w, text, reach)
+  w.field_str("newText", new)
+  w.end_object()
+  w.finish()
+}
+
+/// What an editor shows when a rename of `$store` begins: only the name.
+priv fn store_name(text: [u8], params: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+  let found = store_at(text, offset_of(text, params.field("position")?)?) ?? return .None
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_reach(mut w, text, found)
+  w.field_str("placeholder", text_of(text[found.start..found.end]))
+  w.end_object()
+  .Some(w.finish())
+}
+
+/// Whether a name is one that the script exports: a prop in legacy mode, or a method. TypeScript sees two
+/// symbols there, the variable and what the component has for others, and only follows one of them from outside.
+priv fn is_exported(text: [u8], at: u64) -> bool {
+  let words: Vec<str> = []
+  let end = at
+  while words.len() < 3 {
+    while end > 0 && std.text.is_ascii_space(text[end - 1]) { end -= 1 }
+    let start = end
+    while start > 0 && is_word(text[start - 1]) { start -= 1 }
+    if start == end { break }
+    words.push(text_of(text[start..end]))
+    end = start
+  }
+  if words.is_empty() || !(words[0] is "let" | "const" | "var" | "function" | "class") { return false }
+  words.len() > 1 && words[1] == "export" || words.len() > 2 && words[1] == "async" && words[2] == "export"
+}
+
+/// The first place of an exported name in an answer, other than where the question was, as parameters for the
+/// same question there.
+fn Server.next_question(s: Server, q: Question, result: std.json.Cursor) -> Option<str> needs { std.sys.Fs } fails { std.json.Bad } {
+  let places: Vec<(str, str)> = []
+  if result.kind()? is .Array {
+    let list = result
+    while list.next_elem()? is .Some(item) { if item.get_field("range")? is .Some(range) { places.push((item.str_or("uri", "")?, text_of(range.raw()?))) } }
+  } else if result.kind()? is .Object {
+    if result.opt_field("documentChanges")? is .Some(changes) {
+      let list = changes
+      while list.next_elem()? is .Some(change) { add_ranges(mut places, change.field("textDocument")?.str_or("uri", "")?, change.field("edits")?)? }
+    }
+    if result.opt_field("changes")? is .Some(changes) {
+      let fields = changes
+      while fields.next_field()? is .Some(field) { add_ranges(mut places, field.key_str()?, field.value)? }
+    }
+  }
+  for (uri, range) in places {
+    let path = path_of(uri) ?? ""
+    if !is_component(path) { continue }
+    let text = s.text_at(path)
+    let reach = reach_of(text, std.json.Cursor.new(std.bytes.of_str(range)))?
+    let params = std.json.Cursor.new(std.bytes.of_str(q.params))
+    if !is_exported(text, reach.start) || path == q.path && offset_of(text, params.field("position")?)? == reach.start { continue }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_raw("textDocument", "{\"uri\":${std.json.encode(uri)}}")?
+    w.field_raw("position", text_of(std.json.Cursor.new(std.bytes.of_str(range)).field("start")?.raw()?))?
+    let fields = params
+    while fields.next_field()? is .Some(field) { if !field.key_eq("position") && !field.key_eq("textDocument") { w.field_raw(field.key_str()?, text_of(field.value.raw()?))? } }
+    w.end_object()
+    return .Some(w.finish())
+  }
+  .None
+}
+
+priv fn add_ranges(mut places: Vec<(str, str)>, uri: str, edits: std.json.Cursor) fails { std.json.Bad } {
+  let list = edits
+  while list.next_elem()? is .Some(edit) { places.push((uri.clone(), text_of(edit.field("range")?.raw()?))) }
+}

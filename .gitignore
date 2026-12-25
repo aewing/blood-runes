@@ -13,3 +13,4 @@ dev-*/
 tests/blood/dist/
 tests/check/.watch-*
 tests/check/.lsp-*
+tests/lsp/.session-*

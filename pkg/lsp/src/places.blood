@@ -1,0 +1,135 @@
+namespace runes.lsp
+
+// What TypeScript says about places, put into the terms of components. For it, `$store` is a variable of its
+// own that is made from `store` in one place, and `{name}` in a tag is part of an object.
+
+/// A range in a text, in bytes.
+@derive(Copy, Eq)
+struct Reach { start: u64, end: u64 }
+
+priv fn reach_of(text: [u8], range: std.json.Cursor) -> Reach fails { std.json.Bad } { Reach { start: offset_of(text, range.field("start")?)?, end: offset_of(text, range.field("end")?)? } }
+
+priv fn write_reach(mut w: std.json.Writer, text: [u8], reach: Reach) {
+  let (line, column) = runes.check.position_of(text, reach.start)
+  let (end_line, end_column) = runes.check.position_of(text, reach.end)
+  w.key("range")
+  w.begin_object()
+  write_place(mut w, "start", line, column)
+  write_place(mut w, "end", end_line, end_column)
+  w.end_object()
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte is '_' | '$' || byte >= 128 }
+
+/// The name in a `$name` that a position is in, if it can be a store.
+priv fn store_at(text: [u8], offset: u64) -> Option<Reach> {
+  let start = std.num.min(offset, text.len)
+  while start > 0 && is_word(text[start - 1]) { start -= 1 }
+  let end = offset
+  while end < text.len && is_word(text[end]) { end += 1 }
+  if end < start + 2 || text[start] != '$' || text[start + 1] == '$' { return .None }
+  let name = text_of(text[start + 1..end])
+  if name is "state" | "derived" | "effect" | "props" | "bindable" | "inspect" | "host" { return .None }
+  .Some(Reach { start: start + 1, end })
+}
+
+/// Each `$name` in a component, with the `$`.
+priv fn reads_of(text: [u8], name: str) -> Vec<Reach> {
+  let result: Vec<Reach> = []
+  let wanted = std.bytes.of_str("$$$name")
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(text, at, text.len, wanted)
+    if at >= text.len { return result }
+    let end = at + wanted.len()
+    if (at == 0 || !is_word(text[at - 1])) && (end == text.len || !is_word(text[end])) { result.push(Reach { start: at, end }) }
+    at = end
+  }
+}
+
+/// All places that use a store, if a place is the one that stands for them. It has the `$` in front of it.
+priv fn spread_store(text: [u8], reach: Reach) -> Option<Vec<Reach>> {
+  let found = store_at(text, reach.start) ?? return .None
+  if found.start != reach.start || found.end != reach.end { return .None }
+  .Some(reads_of(text, text_of(text[found.start..found.end])))
+}
+
+/// The parameters for a request about `$store`, which is about the store itself: at the place that stands for it.
+priv fn aim_at_store(text: [u8], params: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+  let found = store_at(text, offset_of(text, params.field("position")?)?) ?? return .None
+  let reads = reads_of(text, text_of(text[found.start..found.end]))
+  if reads.is_empty() { return .None }
+  let (line, column) = runes.check.position_of(text, reads[0].start + 1)
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_place(mut w, "position", line, column)
+  let fields = params
+  while fields.next_field()? is .Some(field) { if !field.key_eq("position") { w.field_raw(field.key_str()?, text_of(field.value.raw()?))? } }
+  w.end_object()
+  .Some(w.finish())
+}
+
+/// The text of a file, as the editor has it or from the disk.
+fn Server.text_at(s: Server, path: str) -> Vec<u8> needs { std.sys.Fs } {
+  if s.documents.get_view(path) is .Some(document) { return document.text.clone() }
+  std.sys.Fs.read(path) ?? []
+}
+
+/// Whether a file is one that this program wrote for TypeScript.
+priv fn is_made_up(path: str) -> bool { path.contains("/node_modules/.runes/") }
+
+/// Reworks a list of `Location` or `LocationLink`.
+fn Server.fix_places(s: Server, earlier: [str], result: std.json.Cursor, only_components: bool) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+  // A single place comes without a list.
+  let whole = if result.kind()? is .Object { "[${text_of(result.raw()?)}]" } else if result.kind()? is .Array { text_of(result.raw()?) } else { return "null" }
+  let kept: Vec<str> = []
+  for text in earlier { s.add_places(mut kept, text, only_components)? }
+  s.add_places(mut kept, whole, only_components)?
+  "[${std.text.join(kept, ",")}]"
+}
+
+fn Server.add_places(s: Server, mut kept: Vec<str>, whole: str, only_components: bool) needs { std.sys.Fs } fails { std.json.Bad } {
+  let list = std.json.Cursor.new(std.bytes.of_str(whole))
+  while list.next_elem()? is .Some(item) {
+    let uri = item.str_or("uri", item.str_or("targetUri", "")?)?
+    let path = path_of(uri) ?? ""
+    if is_made_up(path) || only_components && !is_component(path) { continue }
+    if is_component(path) && item.get_field("range")? is .Some(range) {
+      let text = s.text_at(path)
+      if spread_store(text, reach_of(text, range)?) is .Some(reads) {
+        for reach in reads {
+          let w = std.json.Writer.new()
+          w.begin_object()
+          w.field_str("uri", uri)
+          write_reach(mut w, text, reach)
+          w.end_object()
+          add_once(mut kept, w.finish())
+        }
+        continue
+      }
+    }
+    add_once(mut kept, text_of(item.raw()?))
+  }
+}
+
+/// Reworks the highlights in one component.
+priv fn fix_highlights(text: [u8], result: std.json.Cursor) -> str fails { std.json.Bad } {
+  if !(result.kind()? is .Array) { return "null" }
+  let kept: Vec<str> = []
+  let list = result
+  while list.next_elem()? is .Some(item) {
+    if spread_store(text, reach_of(text, item.field("range")?)?) is .Some(reads) {
+      for reach in reads {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        write_reach(mut w, text, reach)
+        w.field_u64("kind", item.u64_or("kind", 1)?)
+        w.end_object()
+        add_once(mut kept, w.finish())
+      }
+    } else { add_once(mut kept, text_of(item.raw()?)) }
+  }
+  "[${std.text.join(kept, ",")}]"
+}
+
+priv fn add_once(mut list: Vec<str>, item: str) { if !list.contains(item) { list.push(item.clone()) } }

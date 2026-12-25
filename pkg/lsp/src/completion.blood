@@ -1,0 +1,111 @@
+namespace runes.lsp
+
+// Svelte's own words: blocks, tags and elements. What can go into expressions comes from TypeScript.
+
+/// A word to complete: what it is called, and what is written, with places for the cursor.
+struct Word { label: str, text: str }
+
+priv fn word(label: str, text: str) -> Word { Word { label: label.clone(), text: text.clone() } }
+
+priv fn blocks() -> Vec<Word> {
+  [
+    word("if", "if $${1:condition}}\n\t$$2\n{/if"),
+    word("each", "each $${1:items} as $${2:item}}\n\t$$3\n{/each"),
+    word("await", "await $${1:promise}}\n\t$$2\n{:then $${3:value}}\n\t$$4\n{/await"),
+    word("key", "key $${1:value}}\n\t$$2\n{/key"),
+    word("snippet", "snippet $${1:name}($$2)}\n\t$$3\n{/snippet"),
+  ]
+}
+
+priv fn tags() -> Vec<Word> { [word("render", "render $${1:snippet}($$2)"), word("html", "html $$1"), word("attach", "attach $$1"), word("const", "const $${1:name} = $$2"), word("debug", "debug $$1")] }
+
+/// Without those that are only for legacy mode.
+priv const ELEMENTS: [str; 7] = ["head", "window", "document", "body", "element", "boundary", "options"]
+
+/// The words that can come at a position, or nothing if it isn't at the start of one of Svelte's.
+priv fn words_at(text: [u8], offset: u64) -> Option<Vec<Word>> {
+  let start = std.num.min(offset, text.len)
+  while start > 0 && std.text.is_ascii_alpha(text[start - 1]) { start -= 1 }
+  let before = text[0..start]
+  let is_element = before.ends_with(b"<svelte:")
+  if !is_element && !(before.ends_with(b"{#") || before.ends_with(b"{@") || before.ends_with(b"{:") || before.ends_with(b"{/")) { return .None }
+  if std.slice.any(runes.tsx.find_tags(text), { tag => tag.start <= start && start <= tag.end }) { return .None }
+  let words: Vec<Word> = []
+  if is_element {
+    for name in ELEMENTS { words.push(word(name, name)) }
+    return .Some(words)
+  }
+  let mark = before[before.len - 1]
+  if mark == '#' { return .Some(blocks()) }
+  if mark == '@' { return .Some(tags()) }
+  let block = open_block(before[0..before.len - 2]) ?? return .Some(words)
+  if mark == '/' {
+    words.push(word(block, block))
+    return .Some(words)
+  }
+  if block is "if" | "each" { words.push(word("else", "else")) }
+  if block == "if" { words.push(word("else if", "else if $$1")) }
+  if block == "await" { for name in ["then", "catch"] { words.push(word(name, name)) } }
+  .Some(words)
+}
+
+/// The innermost block that is open at the end of a text.
+priv fn open_block(text: [u8]) -> Option<str> {
+  let open: Vec<str> = []
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find_byte(text, at, text.len, '{') + 1
+    if at >= text.len { break }
+    if !(text[at] is '#' | '/') { continue }
+    let end = at + 1
+    while end < text.len && std.text.is_ascii_alpha(text[end]) { end += 1 }
+    let name = text_of(text[at + 1..end])
+    if !(name is "if" | "each" | "await" | "key" | "snippet") { continue }
+    if text[at] == '#' { open.push(name) } else if !open.is_empty() { open.truncate(open.len() - 1) }
+  }
+  if open.is_empty() { .None } else { .Some(open[open.len() - 1].clone()) }
+}
+
+priv fn write_words(words: [Word], has_snippets: bool) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_bool("isIncomplete", false)
+  w.key("items")
+  w.begin_array()
+  for item in words {
+    w.begin_object()
+    w.field_str("label", item.label)
+    // Keyword
+    w.field_u64("kind", 14)
+    if has_snippets && item.text != item.label {
+      w.field_u64("insertTextFormat", 2)
+      w.field_str("insertText", item.text)
+    }
+    w.end_object()
+  }
+  w.end_array()
+  w.end_object()
+  w.finish()
+}
+
+/// Leaves out names that only the converted component has.
+priv fn fix_completion(result: std.json.Cursor) -> str fails { std.json.Bad } {
+  if !(result.kind()? is .Object) { return text_of(result.raw()?) }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = result
+  while fields.next_field()? is .Some(field) {
+    if !field.key_eq("items") {
+      w.field_raw(field.key_str()?, text_of(field.value.raw()?))?
+      continue
+    }
+    let kept: Vec<str> = []
+    let list = field.value
+    while list.next_elem()? is .Some(item) { if !is_generated(item.str_or("label", "")?) { kept.push(text_of(item.raw()?)) } }
+    w.field_raw("items", "[${std.text.join(kept, ",")}]")?
+  }
+  w.end_object()
+  w.finish()
+}
+
+priv fn is_generated(name: str) -> bool { name.starts_with("$$$$") && !(name is "$$$$props" | "$$$$restProps" | "$$$$slots") || name.starts_with("__sveltets_") || name == "svelteHTML" }

@@ -61,7 +61,8 @@ pub fn Component.judge(c: Component, items: [u8]) -> Vec<Finding> fails { std.js
   // The converter goes on after a mistake in the template, so it can stumble at another place than the compiler.
   let is_broken = std.slice.any(findings, { finding => finding.is_error && finding.source == "svelte" })
   let problems = read_items(items)?
-  if is_broken { problems.retain { problem => problem.finding.source != "svelte" } }
+  // Then nothing can be said about code that nobody wrote either.
+  if is_broken { problems.retain { problem => problem.finding.source != "svelte" && !problem.is_virtual } }
   for item in settle(problems, c, c.findings) { add_finding(mut findings, item) }
   findings
 }

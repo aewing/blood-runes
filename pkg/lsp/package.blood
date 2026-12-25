@@ -6,5 +6,8 @@ Package {
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
     deps: [
         Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
+        Dep { name: "runes.template" }
+        Dep { name: "runes.tsx" }
+        Dep { name: "runes.js" }
     ]
 }

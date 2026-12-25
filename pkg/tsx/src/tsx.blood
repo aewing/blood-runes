@@ -7,7 +7,7 @@ pub struct Options {
   pub typings: str = "svelteHTML"
   /// Keep going after unfinished code, for editors.
   pub loose: bool = false
-  /// Editors get the place of a problem with a store. `tsc` gets the same code without it, as from svelte2tsx.
+  /// The code is the same, but its map also has what editors need to find stores, props and methods.
   pub is_editor: bool = false
   /// The component has accessors.
   pub accessors: bool = false
@@ -35,6 +35,7 @@ pub fn convert(source: [u8], options: Options) -> Output fails { runes.diagnosti
   let tags = find_verbatim(source)
   let page = read_page(source, options.loose, tags)?
   let c = Conversion { d: runes.draft.Draft.new(source), spans: Spans.new(source), p: move page, options: options.clone(), prepends: Map.new(), scopes: [NameScope { parent: 0 }], has_accessors: options.accessors }
+  c.spans.is_editor = options.is_editor
   c.is_ts = are_scripts_typed(c.p, tags, options.isolated)
   c.has_slots = std.slice.any(c.p.items, { item => item.kind == .Slot })
   c.walk(ROOT)?
@@ -76,6 +77,7 @@ pub fn convert(source: [u8], options: Options) -> Output fails { runes.diagnosti
   for name in s.stores.unknown() { if name is "state" | "derived" | "effect" { s.is_runes = true } }
   if s.has_await { s.is_runes = true }
   c.open_function(s, has_script, target)?
+  if options.is_editor { s.link_exports(mut c) }
   c.close_function(s)
   if module is .Some(outer) {
     c.convert_module(outer, StoreValues { used: s.stores.used.clone(), start: render_start })?

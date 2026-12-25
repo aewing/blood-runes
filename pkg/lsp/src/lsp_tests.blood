@@ -14,3 +14,42 @@ test "addresses of files become paths and back" {
   assert path_of("untitled:Untitled-1") == .None
   assert uri_of("/a b/[slug]/x.svelte") == "file:///a%20b/%5Bslug%5D/x.svelte"
 }
+
+priv fn labels(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '|')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..bytes.len()])
+  let words = words_at(source, at) ?? return "none"
+  let out: Vec<str> = []
+  for item in words { out.push(item.label.clone()) }
+  std.text.join(out, " ")
+}
+
+test "blocks complete with what fits" {
+  assert labels("{#|}") == "if each await key snippet"
+  assert labels("{#if a}{#each b as c}{/each}{:e|}{/if}") == "else else if"
+  assert labels("{#if a}{#each b as c}{/|") == "each"
+  assert labels("{#await a}{:|") == "then catch"
+  assert labels("{/|") == ""
+  assert labels("<svelte:w|") == "head window document body element boundary options"
+  assert labels("{a.|}") == "none"
+  assert labels("<script>\n\tlet a = `{#|`;\n</script>") == "none"
+}
+
+test "a store is found by any of its uses" {
+  let text = b"$a.b + $ab + $a; $state(1); $$props"
+  assert store_at(text, 1) == .Some(Reach { start: 1, end: 2 })
+  assert store_at(text, 13) == .Some(Reach { start: 14, end: 15 })
+  assert store_at(text, 20) == .None
+  assert store_at(text, 30) == .None
+  assert reads_of(text, "a").len() == 2
+}
+
+test "names that a script exports" {
+  let text = b"export let a; export async function b() {} let c; export function d() {}"
+  assert is_exported(text, 11)
+  assert is_exported(text, 36)
+  assert !is_exported(text, 47)
+  assert is_exported(text, 66)
+}
