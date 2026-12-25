@@ -212,7 +212,11 @@ priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx
       problem = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
       if runes.blood.is_blood(source) { unknown_component() } else { runes.tsx.convert_script(source, options) }
     }
-    runes.draft.Broken { message } => return write_error(mut w, -32603, message)
+    runes.draft.Broken { message } => {
+      // TypeScript gives up on a program that fails a few times, and someone who types gets there quickly.
+      if !is_editor { return write_error(mut w, -32603, message) }
+      runes.tsx.convert_script(source, options)
+    }
   }
   w.key("result")
   w.begin_object()

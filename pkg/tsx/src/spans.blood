@@ -225,6 +225,7 @@ priv fn derive_mappings(s: Spans, d: runes.draft.Draft, output: [u8]) -> Vec<Map
       continue
     }
     let Run { at, from, .. } = run
+    if from == UNSET { continue }
     if s.skipped[from.to_u64()] != 0 {
       is_open = false
       continue
@@ -248,7 +249,7 @@ priv fn derive_mappings(s: Spans, d: runes.draft.Draft, output: [u8]) -> Vec<Map
           from_end = next.from + second
           done = if next.length > 0 { second } else { 0 }
           // A run that replaced something is over with its first character.
-          if next.length == 0 { runs[i + 1].from = 0xffff_ffff }
+          if next.length == 0 { runs[i + 1].from = UNSET }
           continue
         }
       }

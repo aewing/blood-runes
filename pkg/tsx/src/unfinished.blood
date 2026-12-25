@@ -14,7 +14,7 @@ pub fn convert_unfinished(source: [u8], options: Options) -> Output fails { rune
     let output: Option<Output> = .None
     try { output = .Some(convert_dotted(text, options)?) } catch {
       runes.diagnostics.Diagnostic { .. } => output = .None
-      _ => ?
+      runes.draft.Broken { .. } => output = .None
     }
     if move output is .Some(found) { if take_out(mut found, at.to_u32(), end.len().to_u32()) { return found } }
   }

@@ -114,6 +114,8 @@ jobs:
       - run: node tests/lsp.mjs
       - run: node tests/lsp-session.mjs
       - run: node tests/lsp-official.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
+      - run: node tests/typing.mjs "$SVELTE/tests" --every 11
       # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated

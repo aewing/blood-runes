@@ -43,6 +43,7 @@ node tests/watch.mjs                            # `runes check --watch` against 
 node tests/lsp.mjs                              # `runes lsp` with unsaved text against a new `runes check`
 node tests/lsp-official.mjs                     # and its answers against svelte-language-server. `npm ci --prefix tests/lsp --ignore-scripts` first. Known differences are in tests/lsp/differences.txt, and `--update` writes them again
 node tests/lsp-session.mjs                      # configs that change, scripts, missing packages
+node tests/typing.mjs DIR... [--every N]        # every text that is there while someone types these components, converted and compiled. Nothing may stop
 node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
 node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
