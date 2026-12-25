@@ -12,7 +12,7 @@ priv struct Loose {
 }
 
 /// What `--ignore` leaves out.
-priv struct Ignored {
+struct Ignored {
   /// Starts of paths.
   starts: Vec<str> = []
   /// Parts of paths.
