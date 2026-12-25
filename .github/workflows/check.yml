@@ -114,6 +114,31 @@ jobs:
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
+  # The command on Windows: `runes check` next to `svelte-check`, `--watch`, and whole folders next to the
+  # official compiler. The compiler itself is the same everywhere, so its other tests don't run there.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes.exe
+      - run: blood test runes.check && blood test runes.cli
+      - run: node tests/check.mjs
+      - run: node tests/watch.mjs
+      - run: |
+          svelte="$RUNNER_TEMP/svelte/packages/svelte"
+          cd "$svelte/tests"
+          node "$GITHUB_WORKSPACE/tests/command.mjs" "$svelte" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
+
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:
     uses: ./.github/workflows/build.yml

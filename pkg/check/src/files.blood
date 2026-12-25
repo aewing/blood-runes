@@ -7,6 +7,7 @@ namespace runes.check
 priv const CANT_WATCH: str = "watch mode (--watch) on this platform is not supported"
 
 priv const LOOK_EVERY: u64 = 300 * MILLISECOND
+priv const LOOK_AT_LEAST_EVERY: u64 = 1500 * MILLISECOND
 
 /// Files that show that packages were installed. Most other changes in `node_modules` are not for us.
 priv const INSTALLED: [str; 3] = ["node_modules/.package-lock.json", "node_modules/.modules.yaml", "node_modules/.yarn-state.yml"]
@@ -51,7 +52,7 @@ priv fn follow_files(mut printer: Printer, plan: Plan, signals: std.sys.SignalWa
       if has_changes { break }
       // A big project takes a while to look through, and that shouldn't keep the machine busy.
       let took = std.sys.Clock.now() - began
-      if next_signal(signals, std.num.max(LOOK_EVERY, took * 10)) is .Some(signal) { return .Stopped(signal) }
+      if next_signal(signals, std.num.clamp(took * 5, LOOK_EVERY, LOOK_AT_LEAST_EVERY)) is .Some(signal) { return .Stopped(signal) }
     }
   }
 }

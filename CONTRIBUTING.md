@@ -10,6 +10,8 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 Use Node 24 for the comparisons. After some thousands of errors, V8 in Node 22 hides the `message` of those of Svelte when they are copied, and that shows up as a difference.
 
+On Windows, run the scripts in the Bash of [Git for Windows](https://gitforwindows.org). Blood also needs LLVM, and the Visual Studio Build Tools with C++ and a Windows SDK.
+
 Clang has to be version 16 or newer. For WebAssembly, `tools/build-wasm.sh` gets a Clang and a linker of its own into `~/.cache/blood-runes`.
 
 ## Commands

@@ -42,10 +42,12 @@ function descendants(pid) {
 	const { stdout } = isWindows
 		? spawnSync('powershell', ['-NoProfile', '-Command', command], { encoding: 'utf8', maxBuffer: 1e8 })
 		: spawnSync('ps', ['-eo', 'pid,ppid,args'], { encoding: 'utf8' });
-	const all = stdout.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line)).filter(Boolean);
-	const found = [pid];
-	for (const parent of found) found.push(...all.filter(([, , above]) => Number(above) === parent).map(([, id]) => Number(id)).filter((id) => !found.includes(id)));
-	return { all, below: all.filter(([, id]) => Number(id) !== pid && found.includes(Number(id))) };
+	const all = stdout.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line)).filter(Boolean).map(([line, id, above, rest]) => ({ line, id: Number(id), above: Number(above), rest }));
+	// Windows gives the number of a process that ended to another one, so a parent has to be older.
+	const age = (process) => (isWindows ? BigInt(process.rest.split(' ')[0]) : 0n);
+	const found = all.filter(({ id }) => id === pid);
+	for (const parent of found) found.push(...all.filter((process) => process.above === parent.id && age(process) >= age(parent) && !found.includes(process)));
+	return { all, below: found.slice(1) };
 }
 
 /** What Ctrl+C does in a console: everything in it gets to know. Only a program in that console can do it. */
@@ -129,7 +131,7 @@ async function watch(project, compiler) {
 	const { below } = descendants(child.pid);
 	// `tsrs` can't watch on Windows, so there it only runs after a change.
 	const count_at_work = isWindows && compiler === 'tsrs' ? 0 : 2;
-	check(`${project}, ${compiler}: ${count_at_work} or more processes of TypeScript`, below.length >= count_at_work, below.map(([line]) => line).join('\n'));
+	check(`${project}, ${compiler}: ${count_at_work} or more processes of TypeScript`, below.length >= count_at_work, below.map(({ line }) => line).join('\n'));
 	const [stop, code] = compiler === 'tsrs' ? ['Ctrl+C', 130] : ['SIGTERM', isWindows ? 'SIGTERM' : 143];
 	if (stop === 'SIGTERM') child.kill(stop);
 	else press_ctrl_c(child);
@@ -137,8 +139,8 @@ async function watch(project, compiler) {
 	check(`${project}, ${compiler}: ends with ${stop}`, status === code, String(status));
 	await sleep(200);
 	const { all } = descendants(child.pid);
-	const left = below.filter(([, id, , rest]) => all.some(([, other, , same]) => other === id && same === rest));
-	check(`${project}, ${compiler}: nothing stays behind`, left.length === 0, left.map(([line]) => line).join('\n'));
+	const left = below.filter(({ id, rest }) => all.some((other) => other.id === id && other.rest === rest));
+	check(`${project}, ${compiler}: nothing stays behind`, left.length === 0, left.map(({ line }) => line).join('\n'));
 	fs.rmSync(folder, { recursive: true, force: true });
 }
 
