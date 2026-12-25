@@ -42,6 +42,15 @@ test('a counter', async () => {
 	assert.deepEqual(problems, []);
 });
 
+test('a page only loads what it shows', async () => {
+	const loaded = [];
+	page.on('request', (request) => /[^/]*\.wasm$/.test(request.url()) && loaded.push(/([^/]*)-.{8}\.wasm$/.exec(request.url())[1]));
+	await show('Counter');
+	assert.deepEqual(loaded.sort(), ['Counter', 'blood-shared']);
+	await page.evaluate(async () => void (await window.show('Child', { label: 'x' }).catch(() => {})));
+	assert.deepEqual(loaded.sort(), ['Child', 'Counter', 'blood-shared']);
+});
+
 test('a list that can be edited', async () => {
 	await show('Todos');
 	assert.deepEqual(await texts('li span'), ['Write "Blood"', 'Ship it 😀']);

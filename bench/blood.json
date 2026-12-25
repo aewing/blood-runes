@@ -1,99 +1,99 @@
 {
 	"about": {
-		"date": "2026-12-24",
-		"machine": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads, linux x64",
+		"date": "2026-12-25",
+		"machine": "Intel(R) Xeon(R) Processor @ 2.60GHz, 4 threads, linux x64",
 		"browser": "Chromium 159.0.8154.112",
 		"rounds": 5
 	},
 	"results": {
 		"numbers": {
-			"plain": 33,
-			"blood": 7.25,
+			"plain": 32.7,
+			"blood": 7.7,
 			"turns": [
-				4.43,
-				4.6,
-				4.64,
-				4.7,
-				4.05
+				4.16,
+				4.25,
+				4.35,
+				4.3,
+				4.11
 			],
 			"kilobytes": {
 				"plain": 1,
-				"blood": 21.4
+				"blood": 23
 			}
 		},
 		"search": {
-			"plain": 16.1,
-			"blood": 3.525,
+			"plain": 16,
+			"blood": 4.15,
 			"turns": [
-				4.57,
-				4.35,
-				4.38,
-				4.51,
-				4.55
+				3.88,
+				3.9,
+				3.86,
+				3.74,
+				3.83
 			],
 			"kilobytes": {
 				"plain": 0.8,
-				"blood": 20
+				"blood": 20.9
 			}
 		},
 		"route": {
 			"plain": 14.8,
-			"blood": 11.15,
+			"blood": 12,
 			"turns": [
-				1.32,
-				1.31,
-				1.32,
-				1.33,
-				1.33
+				1.23,
+				1.23,
+				1.23,
+				1.23,
+				1.24
 			],
 			"kilobytes": {
 				"plain": 0.8,
-				"blood": 13.7
+				"blood": 14
 			}
 		},
 		"rows": {
-			"plain": 9,
-			"blood": 7.4,
+			"plain": 9.7,
+			"blood": 8.45,
 			"turns": [
-				1.22,
-				1.21,
-				1.2,
-				1.21,
-				1.25
+				1.14,
+				1.15,
+				1.14,
+				1.17,
+				1.17
 			],
 			"kilobytes": {
 				"plain": 0.8,
-				"blood": 20
+				"blood": 20.6
 			}
 		},
 		"switches": {
-			"plain": 2.75,
-			"blood": 8,
+			"plain": 3.675,
+			"blood": 8.1,
 			"turns": [
-				0.347,
-				0.355,
-				0.344,
-				0.34,
-				0.369
+				0.423,
+				0.438,
+				0.404,
+				0.423,
+				0.454
 			],
 			"kilobytes": {
 				"plain": 0.3,
-				"blood": 18
+				"blood": 18.7
 			}
 		},
 		"orders": {
-			"plain": 0.016,
-			"blood": 4.175,
+			"plain": 0.023,
+			"blood": 4.1,
 			"turns": [
-				0.00386,
-				0.00388,
-				0.00393,
-				0.00379,
-				0.00379
+				0.0055,
+				0.00576,
+				0.00587,
+				0.00553,
+				0.00556
 			],
 			"kilobytes": {
 				"plain": 0.3,
-				"blood": 19.8
+				"blood": 20.7
 			}
 		}
 	}

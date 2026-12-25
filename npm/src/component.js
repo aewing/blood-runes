@@ -29,10 +29,14 @@ class Machine {
 	/**
 	 * @param {WebAssembly.Module} module
 	 * @param {string} name
+	 * @param {WebAssembly.Module} [shared]
 	 */
-	constructor(module, name) {
+	constructor(module, name, shared) {
 		this.name = name;
-		this.wasm = /** @type {any} */ (new WebAssembly.Instance(module, {}).exports);
+		// each program has its own instance of what components share, so that one that stops doesn't stop the others
+		const base = shared && new WebAssembly.Instance(shared, {}).exports;
+		const own = new WebAssembly.Instance(module, base ? { '': base } : {}).exports;
+		this.wasm = /** @type {any} */ ({ ...base, ...own });
 		this.wasm.__wasm_call_ctors?.();
 		/** @type {Error | undefined} */
 		this.stopped = undefined;
@@ -90,44 +94,71 @@ class Machine {
 /** The program of a component. */
 export class Program {
 	#module;
+	#shared;
 	/** @type {Machine | undefined} */
 	#machine;
 
 	/**
 	 * @param {WebAssembly.Module} module
 	 * @param {string} name
+	 * @param {WebAssembly.Module} [shared] what the module imports from
 	 */
-	constructor(module, name) {
+	constructor(module, name, shared) {
 		this.#module = module;
+		this.#shared = shared;
 		this.name = name;
 	}
 
 	/** Components that are made after a trap get a new one. */
 	machine() {
-		if (!this.#machine || this.#machine.stopped) this.#machine = new Machine(this.#module, this.name);
+		if (!this.#machine || this.#machine.stopped) this.#machine = new Machine(this.#module, this.name, this.#shared);
 		return this.#machine;
 	}
+}
+
+/** @type {Map<string, Promise<WebAssembly.Module>>} */
+const known = new Map();
+
+/** @param {string} url @param {string} name */
+async function fetch_module(url, name) {
+	const response = await fetch(url);
+	if (!response.ok) throw new Error(`The program of ${name} could not be loaded: ${response.status} ${url}`);
+	// not `compileStreaming`, which fails on servers that don't know the type of the file
+	return WebAssembly.compile(await response.arrayBuffer());
+}
+
+/** Loads what components share once. After an error the next component tries again. */
+function shared_module(url, name) {
+	let module = known.get(url);
+	if (!module) {
+		known.set(url, (module = fetch_module(url, name)));
+		module.catch(() => known.delete(url));
+	}
+	return module;
 }
 
 /**
  * Loads the program of a component in the browser.
  * @param {string} url
  * @param {string} name
+ * @param {string} [shared] the URL of what the components of the app share
  */
-export async function load(url, name) {
-	const response = await fetch(url);
-	if (!response.ok) throw new Error(`The program of ${name} could not be loaded: ${response.status} ${url}`);
-	// not `compileStreaming`, which fails on servers that don't know the type of the file
-	return new Program(await WebAssembly.compile(await response.arrayBuffer()), name);
+export async function load(url, name, shared) {
+	const [module, base] = await Promise.all([fetch_module(url, name), shared ? shared_module(shared, name) : undefined]);
+	return new Program(module, name, base);
 }
+
+/** A module in base64. @param {string} text */
+export const decode = (text) => new WebAssembly.Module(Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0)));
 
 /**
  * The same for servers, which have the program in their JavaScript.
  * @param {string} text the module as base64
  * @param {string} name
+ * @param {WebAssembly.Module} [shared]
  */
-export function embedded(text, name) {
-	return new Program(new WebAssembly.Module(Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0))), name);
+export function embedded(text, name, shared) {
+	return new Program(decode(text), name, shared);
 }
 
 /** @type {Writer | undefined} */
