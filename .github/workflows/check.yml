@@ -37,47 +37,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: template
-            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests"
-          - name: damaged templates
-            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --damage 3000
-          - name: parser
-            run: node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests"
-          - name: parser without types
-            run: node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests" --erase
-          - name: parser on damaged files
-            run: node tests/js-parser.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests" --damage 3000 && node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt --damage 3000 --erase
-          - name: scopes
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes
+          - name: syntax
+            run: |
+              compare "template" 'node tests/template.mjs "$SVELTE" "$SVELTE/tests"'
+              compare "damaged templates" 'node tests/template.mjs "$SVELTE" "$SVELTE/tests" --damage 3000'
+              compare "parser" 'node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests"'
+              compare "parser without types" 'node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests" --erase'
+              compare "parser on damaged files" 'node tests/js-parser.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests" --damage 3000 && node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt --damage 3000 --erase'
           - name: analysis
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis
-          - name: analysis in dev mode
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev
-          - name: analysis with a custom renderer
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer
-          - name: analysis of custom elements
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element
-          - name: analysis in legacy mode
-            run: for phase in analysis-legacy analysis-legacy-dev analysis-legacy-renderer analysis-legacy-element; do node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done
-          - name: analysis of modules
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module
-          - name: accessibility
-            run: node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis
-          - name: values
-            run: node tests/values.mjs "$SVELTE"
-          - name: printer
-            run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
-          # The results of the npm package are compared in the job below. This is the native build.
-          - name: native output
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev && node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server
-          - name: native output in legacy mode
-            run: for phase in client-legacy client-legacy-dev client-legacy-options client-legacy-element client-legacy-sync server-legacy server-legacy-dev server-legacy-options; do node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done
-          - name: css
-            run: node tests/css-parse.mjs "$SVELTE"
-          - name: css output
-            run: node tests/css-output.mjs "$SVELTE"
-          - name: css pruning
-            run: node tests/css-prune.mjs "$SVELTE"
+            run: |
+              compare "scopes" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes'
+              compare "analysis" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis'
+              compare "analysis in dev mode" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev'
+              compare "analysis with a custom renderer" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer'
+              compare "analysis of custom elements" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element'
+              compare "analysis in legacy mode" 'for phase in analysis-legacy analysis-legacy-dev analysis-legacy-renderer analysis-legacy-element; do node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done'
+              compare "analysis of modules" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module'
+              compare "accessibility" 'node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis'
+              compare "values" 'node tests/values.mjs "$SVELTE"'
+          - name: output
+            run: |
+              compare "printer" 'node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"'
+              # The results of the npm package are compared in the job `package`. This is the native build.
+              compare "native output" 'node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev && node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server'
+              compare "native output in legacy mode" 'for phase in client-legacy client-legacy-dev client-legacy-options client-legacy-element client-legacy-sync server-legacy server-legacy-dev server-legacy-options; do node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done'
+              compare "css" 'node tests/css-parse.mjs "$SVELTE"'
+              compare "css output" 'node tests/css-output.mjs "$SVELTE"'
+              compare "css pruning" 'node tests/css-prune.mjs "$SVELTE"'
     name: compare ${{ matrix.name }}
     env:
       RUNES_BUILT: 1
@@ -90,7 +76,15 @@ jobs:
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: mkdir -p out && blood build runes.phases.main --release -o out/phases
-      - run: ${{ matrix.run }}
+      # All of them run, also after one that fails.
+      - run: |
+          failed=0
+          compare() {
+            echo "::group::$1"
+            if bash -ec "$2"; then echo "::endgroup::"; else failed=1; echo "::endgroup::"; echo "::error::$1 isn't the same"; fi
+          }
+          ${{ matrix.run }}
+          exit $failed
 
   # `runes check`, next to `svelte-check` on whole projects, and the TypeScript that it makes of components.
   types:
