@@ -486,6 +486,8 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
 | A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
 
+**Renames in Blood** are our own, because `blood lsp` has none. They follow the walk over the code with which the compiler finds out what a name means, so nothing is guessed about scopes. After the edits, the component is read again: every use has to lead to the same definition as before, and the compiler has to accept it. Otherwise the rename is refused. `tests/blood-names.mjs` gives each name in all components of the tests another one, and Blood checks the results. For a prop, TypeScript is asked at its place in the types of the component. Components with Blood that use it are looked for in the folder of the tsconfig, because TypeScript never sees their code.
+
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## Build order

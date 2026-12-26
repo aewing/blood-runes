@@ -1,0 +1,318 @@
+namespace runes.lsp
+
+// References and renames for names in components with Blood. `runes.blood` finds the names in one component, and
+// TypeScript the uses of props in components with TypeScript. It never sees the code of components with Blood, so
+// those that use a changed prop or export are looked for in the project.
+
+/// Answers a question about a name in a component with Blood, or asks TypeScript about it. Gives `false` if there
+/// is no such name.
+fn Server.answer_name(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+  let text = document.text.view_of()
+  let offset = offset_of(text, params.field("position")?)?
+  let name = params.str_or("newName", "")?
+  let reason = ""
+  let found: Option<runes.blood.Found> = try { runes.blood.uses_of(text, offset.to_u32())? } catch {
+    runes.blood.Unclear { message } => {
+      reason = message
+      .None
+    }
+    runes.diagnostics.Diagnostic { .. } => {
+      // Tags can still change.
+      if pair_at(text, offset) is .Some(pair) && !pair.is_component { return false }
+      reason = broken_message(document.path)
+      .None
+    }
+  }
+  if reason != "" {
+    s.tell_editor(if method == "textDocument/rename" { refusal(id, -32803, reason) } else { answer(id, "null") })
+    return true
+  }
+  let uses = found ?? return s.ask_about_prop(id, method, params, document, offset)?
+  let places: Vec<Reach> = [Reach { start: place.0.to_u64(), end: place.1.to_u64() } for place in uses.places]
+  let list: Vec<str> = []
+  match method {
+    "textDocument/prepareRename" => s.tell_editor(answer(id, placeholder(text, word_at(text, offset))))
+    "textDocument/documentHighlight" => {
+      for reach in places {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        write_reach(mut w, text, reach)
+        w.end_object()
+        list.push(w.finish())
+      }
+      s.tell_editor(answer(id, "[${std.text.join(list, ",")}]"))
+    }
+    "textDocument/references" => {
+      for reach in places { list.push(place_answer(document, reach)) }
+      let .Some(at) = uses.known else {
+        s.tell_editor(answer(id, "[${std.text.join(list, ",")}]"))
+        return true
+      }
+      let old = text_of(text[at.to_u64()..word_at(text, at.to_u64()).end])
+      for (path, other) in s.blood_components(document.path, old) {
+        for reach in outer_places(path, other, [document.path.clone()], [], old) { list.push(place_in(uri_of(path), other, reach)) }
+      }
+      if !(s.phase is .Starting | .Ready) {
+        s.tell_editor(answer(id, "[${std.text.join(list, ",")}]"))
+        return true
+      }
+      s.ask_at(id, method, params, document.path, text, at.to_u64(), ["[${std.text.join(list, ",")}]"])?
+    }
+    _ => {
+      let renaming = try { runes.blood.rename(text, offset.to_u32(), name)? } catch {
+        runes.blood.Unclear { message } => {
+          s.tell_editor(refusal(id, -32803, message))
+          return true
+        }
+        runes.diagnostics.Diagnostic { .. } => .None
+      }
+      match renaming {
+        .Some(.Edits(edits)) => s.tell_editor(answer(id, "{\"changes\":{${std.json.encode(document.uri)}:[${std.text.join(edits_of(text, edits), ",")}]}}"))
+        .Some(.Known(at)) => if s.phase is .Starting | .Ready { s.ask_at(id, method, params, document.path, text, at.to_u64(), [])? } else { s.tell_editor(refusal(id, -32803, "Other components can use this name, and without TypeScript they can't be found.")) }
+        .None => s.tell_editor(answer(id, "null"))
+      }
+    }
+  }
+  true
+}
+
+priv fn broken_message(path: str) -> str { "${std.path.file_name(path) ?? path} has a syntax error, so not every use of this name can be found. Correct that first." }
+
+priv fn placeholder(text: [u8], reach: Reach) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_reach(mut w, text, reach)
+  w.field_str("placeholder", text_of(text[reach.start..reach.end]))
+  w.end_object()
+  w.finish()
+}
+
+priv fn place_in(uri: str, text: [u8], reach: Reach) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_str("uri", uri)
+  write_reach(mut w, text, reach)
+  w.end_object()
+  w.finish()
+}
+
+priv fn edits_of(text: [u8], edits: [runes.blood.NameEdit]) -> Vec<str> { [edit_of(text, Reach { start: edit.start.to_u64(), end: edit.end.to_u64() }, edit.text) for edit in edits] }
+
+/// Asks TypeScript the same about another place. `earlier` are lists of answers that are known already.
+fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.os.Libc, Handles } fails { std.json.Bad } {
+  let (line, column) = runes.check.position_of(text, at)
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_raw("textDocument", "{\"uri\":${std.json.encode(uri_of(path))}}")?
+  write_place(mut w, "position", line, column)
+  let fields = params
+  while fields.next_field()? is .Some(field) { if !field.key_eq("position") && !field.key_eq("textDocument") { w.field_raw(field.key_str()?, text_of(field.value.raw()?))? } }
+  w.end_object()
+  let wanted = w.finish()
+  let kind: Kind = if method == "textDocument/rename" { .Rename } else { .Places }
+  let _ = s.ask_typescript(method, wanted, .Editor(Question { id: id.clone(), kind, path: path.clone(), store: .None, only_components: false, method: method.clone(), params: wanted.clone(), earlier: earlier.clone(), known: true }))
+}
+
+/// `<Row size={1} />` in a component with Blood: the prop is that of the other component.
+fn Server.ask_about_prop(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document, offset: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+  let text = document.text.view_of()
+  let .Attribute { tag, reach } = spot_at(text, offset) else { return false }
+  let component = text_of(text[tag.start..tag.end])
+  if !is_component_name(component) { return false }
+  // `bind:size`
+  let start = std.num.min(std.bytes.find_byte(text, reach.start, reach.end, ':') + 1, reach.end)
+  if start == reach.end { start = reach.start }
+  let name = text_of(text[start..reach.end])
+  let target = ""
+  for item in runes.blood.imports_of(text) ?? [] { if item.local == component && item.name == "default" { target = found_module(document.path, item.module) } }
+  if target == "" || !(s.phase is .Starting | .Ready) {
+    s.tell_editor(answer(id, "null"))
+    return true
+  }
+  let other = s.text_at(target)
+  let at = prop_in(other, name) ?? {
+    s.tell_editor(answer(id, "null"))
+    return true
+  }
+  if method == "textDocument/prepareRename" { s.tell_editor(answer(id, placeholder(text, Reach { start, end: reach.end }))) } else if method == "textDocument/documentHighlight" { s.tell_editor(answer(id, "null")) } else {
+    let list: Vec<str> = []
+    if method == "textDocument/references" {
+      for (path, source) in s.blood_components(target, name) { for place in outer_places(path, source, [target.clone()], [], name) { list.push(place_in(uri_of(path), source, place)) } }
+    }
+    s.ask_at(id, method, params, target, other, at, if method == "textDocument/rename" { [] } else { ["[${std.text.join(list, ",")}]"] })?
+  }
+  true
+}
+
+/// Where a component defines a prop.
+priv fn prop_in(text: [u8], name: str) -> Option<u64> {
+  if runes.check.is_blood(text) { return .Some((runes.blood.prop_place(text, name) ?? .None)?.to_u64()) }
+  let pattern = props_of(text)
+  let wanted = std.bytes.of_str(name)
+  let at = pattern.start
+  loop {
+    at = std.bytes.find(text, at, pattern.end, wanted)
+    if at >= pattern.end { break }
+    let end = at + wanted.len()
+    if !is_word(text[at - 1]) && !is_word(text[end]) { return .Some(at) }
+    at = end
+  }
+  at = 0
+  loop {
+    at = std.bytes.find(text, at, text.len, wanted)
+    if at >= text.len { return .None }
+    let end = at + wanted.len()
+    if at > 0 && !is_word(text[at - 1]) && end < text.len && !is_word(text[end]) && is_exported(text, at) { return .Some(at) }
+    at = end
+  }
+}
+
+/// The pattern of `let { … }: … = $props()`, with its type.
+priv fn props_of(text: [u8]) -> Reach {
+  let c = shape_of(text).component ?? return Reach { start: 0, end: 0 }
+  for node in c.js.nodes {
+    if node.kind != .Declarator || node.b == runes.js.NONE || c.js.node(node.b).kind != .Call || !c.js.slice(c.js.node(c.js.node(node.b).a).span).eq("$$props") { continue }
+    return Reach { start: node.span.start.to_u64(), end: c.js.node(node.b).span.start.to_u64() }
+  }
+  Reach { start: 0, end: 0 }
+}
+
+/// The components with Blood around a file that have a word in them, with their texts.
+fn Server.blood_components(s: Server, path: str, word: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } {
+  let tsconfig = if s.sites.get_view(runes.check.folder_of(path) ?? "/") is .Some(site) { site.tsconfig.clone() } else { "" }
+  let folder = runes.check.folder_of(if tsconfig == "" { path } else { tsconfig }) ?? "/"
+  let result: Vec<(str, Vec<u8>)> = []
+  let files = runes.check.components_in(folder)
+  // Those that are not saved yet
+  for file in s.documents.keys_view() { if is_component(file) && !files.contains(file) { files.push(file.clone()) } }
+  for file in files {
+    let text = s.text_at(file)
+    if has_word(text, word) && runes.check.is_blood(text) { result.push((file.clone(), text)) }
+  }
+  result
+}
+
+priv fn outer_places(path: str, text: [u8], components: [str], files: [str], name: str) -> Vec<Reach> {
+  let (locals, modules) = links_of(path, text, components, files)
+  [Reach { start: item.start.to_u64(), end: item.end.to_u64() } for item in runes.blood.outer_uses(text, locals, modules, name) ?? []]
+}
+
+/// What a component calls some components, and the modules in its imports that are some files.
+priv fn links_of(path: str, text: [u8], components: [str], files: [str]) -> (Vec<str>, Vec<str>) {
+  let locals: Vec<str> = []
+  let modules: Vec<str> = []
+  for item in runes.blood.imports_of(text) ?? [] {
+    if item.name == "default" && std.slice.any(components, { file => leads_to(path, item.module, file) }) { locals.push(item.local.clone()) }
+    if std.slice.any(files, { file => leads_to(path, item.module, file) }) { modules.push(item.module.clone()) }
+  }
+  (locals, modules)
+}
+
+/// Whether an import in `path` is of `file`. What an alias such as `$lib` stands for isn't looked up, so there the
+/// rest of the path decides.
+priv fn leads_to(path: str, module: str, file: str) -> bool {
+  let endings = ["", ".ts", ".js", ".svelte.ts", ".svelte.js", "/index.ts", "/index.js"]
+  let place = if module.starts_with(".") { runes.check.path_in(runes.check.folder_of(path) ?? "/", module) } else {
+    let bytes = std.bytes.of_str(module)
+    let slash = std.bytes.find_byte(bytes, 0, bytes.len(), '/')
+    if slash >= bytes.len() || !(bytes[0] is '$' | '#' | '~' | '@') { return false }
+    module[slash..bytes.len()].clone()
+  }
+  if place.ends_with(".js") && file.ends_with(".ts") { place = place[0..place.len() - 3].clone() }
+  std.slice.any(endings, { ending => if module.starts_with(".") { file == "$place$ending" } else { file.ends_with("$place$ending") } })
+}
+
+/// The file of an import, or "".
+priv fn found_module(path: str, module: str) -> str needs { std.sys.Fs } {
+  let folder = runes.check.folder_of(path) ?? "/"
+  if module.starts_with(".") {
+    let place = runes.check.path_in(folder, module)
+    return if is_file(place) { place } else { "" }
+  }
+  // SvelteKit's `$lib`, and whatever else has the same layout
+  let bytes = std.bytes.of_str(module)
+  let slash = std.bytes.find_byte(bytes, 0, bytes.len(), '/')
+  if slash >= bytes.len() || !(bytes[0] is '$' | '#' | '~' | '@') { return "" }
+  loop {
+    for start in ["src/lib", "src", "lib"] {
+      let place = std.path.join(folder, "$start${module[slash..bytes.len()]}")
+      if is_file(place) { return place }
+    }
+    folder = runes.check.folder_of(folder) ?? return ""
+  }
+}
+
+/// The edits for a component with Blood, out of those that TypeScript has for what others know of it.
+priv fn blood_edits(path: str, text: [u8], places: [Reach], name: str) -> Vec<str> fails { runes.check.Refusal } {
+  let kept: Vec<str> = []
+  for reach in places {
+    let edits = try { runes.blood.rename_known(text, reach.start.to_u32(), name)? } catch {
+      runes.blood.Unclear { message } => fail runes.check.Refusal { message }
+      runes.diagnostics.Diagnostic { .. } => fail runes.check.Refusal { message: broken_message(path) }
+    }
+    for edit in edits_of(text, edits) { add_once(mut kept, edit) }
+  }
+  kept
+}
+
+/// Adds the components with Blood that use what a rename changes: props of components, and exports of any file.
+fn Server.add_blood_users(s: Server, mut list: Vec<Change>, name: str) needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+  let components: Vec<str> = []
+  let files: Vec<str> = []
+  let old = ""
+  for change in list {
+    let path = path_of(change.uri) ?? ""
+    if path.contains("/node_modules/") { continue }
+    let text = s.text_at(path)
+    for edits in change.edits {
+      let items = std.json.Cursor.new(std.bytes.of_str(edits))
+      while items.next_elem()? is .Some(edit) {
+        let reach = reach_of(text, edit.field("range")?)?
+        let word = without_dollar(text_of(text[reach.start..reach.end]))
+        if is_component(path) && changes_prop(text, reach, edit.str_or("newText", "")?) {
+          components.push(path.clone())
+          old = word.clone()
+        }
+        if is_exported(text, reach.start) {
+          files.push(path.clone())
+          old = word
+        }
+      }
+    }
+  }
+  if old == "" { return }
+  let near = (if components.is_empty() { files } else { components })[0].clone()
+  for (path, text) in s.blood_components(near, old) {
+    let (locals, modules) = links_of(path, text, components, files)
+    if locals.is_empty() && modules.is_empty() { continue }
+    let edits = try { runes.blood.rename_outer(text, locals, modules, old, name)? } catch {
+      runes.blood.Unclear { message } => fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path}: $message" }
+      runes.diagnostics.Diagnostic { .. } => fail runes.check.Refusal { message: broken_message(path) }
+    }
+    if edits.is_empty() { continue }
+    let version = if s.documents.get_view(path) is .Some(document) { "${document.version}" } else { "null" }
+    list.push(Change { uri: uri_of(path), document: "{\"uri\":${std.json.encode(uri_of(path))},\"version\":$version}", edits: ["[${std.text.join(edits_of(text, edits), ",")}]"], is_done: true })
+  }
+}
+
+/// Whether an edit in a component changes what others call a prop.
+priv fn changes_prop(text: [u8], reach: Reach, new: str) -> bool {
+  if runes.check.is_blood(text) {
+    let found = (runes.blood.uses_of(text, reach.start.to_u32()) ?? .None) ?? return false
+    return found.known is .Some(_)
+  }
+  let old = text_of(text[reach.start..reach.end])
+  // `{ old: new }` is a name inside.
+  if new.starts_with("$old: ") { return false }
+  if is_exported(text, reach.start) { return true }
+  let props = props_of(text)
+  if props.start == props.end { return false }
+  if props.start <= reach.start && reach.end <= props.end { return true }
+  // A type of its own: `interface Props { … }`
+  for word in ["interface ", "type "] {
+    let at = std.bytes.rfind(text[0..reach.start], std.bytes.of_str(word)) ?? continue
+    let name = word_at(text, at + word.len())
+    if name.end > name.start && has_word(text[props.start..props.end], text_of(text[name.start..name.end])) { return true }
+  }
+  false
+}

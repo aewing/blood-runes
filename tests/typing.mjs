@@ -124,7 +124,7 @@ async function serve(folder, queue) {
 				client.notify('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text: value.text }] });
 				const before = value.text.slice(0, value.end);
 				const about = { textDocument: { uri }, position: { line: before.split('\n').length - 1, character: value.end - before.lastIndexOf('\n') - 1 } };
-				const asked = ['textDocument/completion', 'textDocument/linkedEditingRange', 'textDocument/documentSymbol', 'textDocument/foldingRange', 'runes/closeTag', 'runes/syntax', 'textDocument/hover', 'textDocument/documentColor'].map((method) => client.request(method, about));
+				const asked = ['textDocument/completion', 'textDocument/linkedEditingRange', 'textDocument/documentSymbol', 'textDocument/foldingRange', 'runes/closeTag', 'runes/syntax', 'textDocument/hover', 'textDocument/documentColor', 'textDocument/references', 'textDocument/documentHighlight', 'textDocument/rename'].map((method) => (method === 'textDocument/rename' ? client.request(method, { ...about, newName: 'other' }).catch(() => null) : client.request(method, about)));
 				const [{ params }, ...answers] = await Promise.race([Promise.all([shown.then(() => ({ params: client.diagnostics.get(uri) })), ...asked]), client.closed.then(() => Promise.reject(new Error('it stopped')))]);
 				const diagnostics = params.diagnostics.slice(0, 3);
 				if (diagnostics.length) answers.push(await Promise.race([client.request('textDocument/codeAction', { textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics } }), client.closed.then(() => Promise.reject(new Error('it stopped')))]));

@@ -85,10 +85,13 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 - You see type errors in Blood code while you type, next to what the compiler finds. `runes check` leaves these to the build.
 - Hovers show the types of props, state, functions and Blood's own library. "Go to definition" leads to what the script defines.
 - Completions know the names around, and after a dot the fields and methods of the value.
+- References and renames work for everything that a component defines, in its script and its template. A prop or a field changes in parents too, whether they have TypeScript or Blood.
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
-An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet.
+An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types.
+
+A rename is refused, with the reason, where not every use can be found: for a field that several types have, for the variants of an enum in a prop, which JavaScript gets as text, and while a component that has the name is broken. JavaScript functions that you import and that get a struct aren't looked at. If you rename a field, change it there by hand.
 
 ## What it leaves out
 
