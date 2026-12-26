@@ -8,6 +8,11 @@ pub struct Component {
   script_language: str = ""
   is_pug: bool = false
   findings: Vec<Finding> = []
+  /// The hash of the text, if `is_read`.
+  content: u64 = 0
+  is_read: bool = false
+  /// It is as in an earlier check, so it wasn't compiled.
+  is_known: bool = false
 }
 
 /// What the options say about warnings of the compiler.
@@ -39,14 +44,21 @@ fn Lints.read_levels(mut l: Lints, list: str) {
   }
 }
 
-priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } {
+priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } { lint_new(path, l, std.Map<str, Known>.new()) }
+
+/// Compiles a component, unless `known` has what comes of it.
+priv fn lint_new(path: str, l: Lints, known: std.Map<str, Known>) -> Component needs { std.sys.Fs } {
   let bytes = try { std.sys.Fs.read(path)? } catch {
     std.sys.IoError { kind, .. } => {
       let finding = Finding { message: "The file can't be read: ${kind.message()}", code: "", source: "svelte", is_nowhere: true }
       return Component { path: path.clone(), text: "", findings: [finding] }
     }
   }
-  lint_text(path, bytes, l)
+  let content = std.hash.xxh64(bytes, 0)
+  if known.get_view(path) is .Some(k) && k.content == content {
+    return Component { path: path.clone(), text: std.text.from_utf8_lossy(bytes), is_ts: k.is_ts, script_language: k.script_language.clone(), is_pug: k.is_pug, findings: k.findings.clone(), content, is_read: true, is_known: true }
+  }
+  Component { content, is_read: true, ..lint_text(path, bytes, l) }
 }
 
 /// What the compiler says about a component with this text.

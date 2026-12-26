@@ -1,6 +1,7 @@
 namespace runes.check
 
 /// A problem in a file. Lines and columns start at 0 and count UTF-16 units, as editors do.
+@derive(std.Json)
 pub struct Finding {
   pub is_error: bool = true
   pub line: u32 = 0

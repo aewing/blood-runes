@@ -113,7 +113,7 @@ priv fn read_items(items: [u8]) -> Vec<TypeProblem> fails { std.json.Bad } {
 }
 
 /// The program that has TypeScript's language server.
-pub fn find_server(folder: str, preferences: Preferences) -> str needs { std.sys.Fs } fails { Refusal } { find_typescript(folder, preferences.typescript)? }
+pub fn find_server(folder: str, preferences: Preferences) -> str needs { std.sys.Fs } fails { Refusal } { find_typescript(folder, preferences.typescript)?.0 }
 
 /// Writes the package that names this program as a content mapper, and gives its folder.
 pub fn place_package(folder: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {

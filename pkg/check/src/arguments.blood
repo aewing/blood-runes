@@ -23,6 +23,8 @@ pub struct Arguments {
   diagnostic_sources: str,
   @cli.Command(help: "Stay, and check again after each change")
   watch: bool,
+  @cli.Command(help: "Keep in node_modules what was found out, so that the next check has less to do. `--watch` doesn't need it")
+  incremental: bool,
   @cli.Command(long: "preserveWatchOutput", help: "Don't clear the screen between checks")
   preserve_watch_output: bool,
   @cli.Command(help: "Use colors, also if the output goes to a file")

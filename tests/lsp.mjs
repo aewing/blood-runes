@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from './lsp-client.mjs';
-import { descendants } from './processes.mjs';
+import { list } from './processes.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const fixtures = path.join(root, 'tests/check');
@@ -127,7 +127,8 @@ async function test(project, compiler) {
 		}
 		const shown = () => all().filter((item) => !ignores(item) && !isOfBlood(item));
 		let took = 0;
-		while (performance.now() - started < 10000 && (shown().join('\n') !== expected.join('\n') || ofBlood() !== expectedOfBlood())) await sleep(10);
+		// It goes on as soon as all is right. Blood takes 10 seconds for its first start on a machine that is busy.
+		while (performance.now() - started < 30000 && (shown().join('\n') !== expected.join('\n') || ofBlood() !== expectedOfBlood())) await sleep(10);
 		await sleep(400);
 		const actual = shown();
 		if (ofBlood() !== expectedOfBlood()) check(`${project}, ${compiler}: ${name}, in Blood`, false, `expected:\n${expectedOfBlood()}\nactual:\n${ofBlood()}`);
@@ -156,7 +157,7 @@ async function test(project, compiler) {
 	check(`${project}, ${compiler}: ends with 0`, code === 0, String(code));
 	await sleep(200);
 	// On Windows, a process keeps the number of its parent when that is gone.
-	const processes = descendants(client.child.pid).all.filter(({ above, line }) => (above === client.child.pid && /runes|blood|tsrs|tsc|tsgo/.test(line)) || line.includes(folder)).map(({ line }) => line);
+	const processes = list().filter(({ above, line }) => (above === client.child.pid && /runes|blood|tsrs|tsc|tsgo/.test(line)) || line.includes(folder)).map(({ line }) => line);
 	check(`${project}, ${compiler}: nothing stays behind`, processes.length === 0, processes.join('\n'));
 	for (const copy of [folder, saved]) fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10 });
 }

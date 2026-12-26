@@ -169,7 +169,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64 and macOS arm64, as archives and as npm packages.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and Windows x64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -177,7 +177,7 @@ A release has the npm package `blood-runes`, and the `runes` command for Linux x
 - Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `tools/wasm-ld` numbers them instead.
 - What Blood keeps from earlier builds can change the result. `tools/build-wasm.sh` always starts from nothing.
 
-`build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
+`build.yml` builds the module on Linux and macOS and compares. On Windows the script for the linker doesn't run. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
 
 **The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
@@ -191,7 +191,7 @@ There is no install script that puts the program in the place of the starting on
 | Not done | Why |
 |---|---|
 | A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
-| Windows | Blood has a compiler for it since 0.0.21, marked experimental. We have not tried it yet |
+| Windows on arm64 | Blood can compile for it, but does not test that on every change, and neither could we |
 
 ### Using it
 
@@ -439,6 +439,8 @@ As with runes mode, there is no list of known failures.
 | Watch with TypeScript's own `--watch` | Watch files and start again | It checks only what a change can reach, and already knows which files matter. That is half the time of a new check. We read its report when a round ends, and start over when a config changes. |
 | Start `tsrs` again after each change on Windows | Its `--watch` | It has none there. We look for changes in the files ourselves, and `typescript` still watches. |
 | Paths with `/` inside, also on Windows | Those of the system | TypeScript writes them that way. The output has `\`, and drives in lower case, as `svelte-check` does. |
+
+`--incremental` keeps TypeScript's build information, and the compiler's findings with a hash of each component. A result must be the one of a new check, so both files start with a checksum and a key. The key has the hash of `runes` itself, the TypeScript, the version of Svelte, and the tsconfigs and Svelte config. With another key or a wrong checksum, the check starts from nothing. Two checks at once can't share the files, so the second one does without them. Without the option, build information of earlier checks is removed, because TypeScript believes it even if another version of `runes` converted the components.
 
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 

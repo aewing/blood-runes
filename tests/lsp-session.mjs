@@ -259,7 +259,7 @@ async function overflow() {
 	for (let i = 0; i < 25; i++) client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(app, `src/Big${i}.svelte`)), languageId: 'svelte', version: 1, text } });
 	let typescript;
 	for (let i = 0; i < 200 && !typescript; i++) {
-		[typescript] = descendants(client.child.pid).below.filter(({ line }) => /--lsp/.test(line));
+		[typescript] = descendants(client.child.pid).filter(({ line }) => /--lsp/.test(line));
 		if (!typescript) await sleep(5);
 	}
 	process.kill(typescript.id, 'SIGKILL');
@@ -397,7 +397,7 @@ async function poor() {
 async function endings() {
 	const client = await open(app, ['src/App.svelte']);
 	await client.request('textDocument/hover', client.at('src/App.svelte', 'shapes'));
-	const [{ id: typescript }] = descendants(client.child.pid).below;
+	const [{ id: typescript }] = descendants(client.child.pid);
 	process.kill(typescript, 'SIGKILL');
 	for (let i = 0; i < 200 && !client.log.some((message) => message.includes('Types are not checked any more')); i++) await sleep(20);
 	check('it goes on if TypeScript is killed', [client.log.filter((message) => message.includes('Types are not checked any more')).length, await client.request('textDocument/hover', client.at('src/App.svelte', 'shapes'))], [1, null]);

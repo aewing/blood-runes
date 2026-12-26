@@ -50,6 +50,7 @@ node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
 node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
 node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs
+node tests/incremental.mjs                      # `runes check --incremental` against a new check, after changes and with a damaged cache. With a PROJECT it makes random changes to that one
 node tests/tsx.mjs tests/check DIR...           # components as TypeScript, against svelte2tsx
 node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
 node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub
@@ -200,10 +201,19 @@ npm accepts the workflow without a token, as a trusted publisher, but only for p
 ```bash
 npx npm@11 login
 node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
-for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli; do
+for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-win32-x64 cli; do
   npm publish out/names/blood-runes-$name-0.0.0.tgz
-  npx npm@11 trust github @blood-runes/$name --file release.yml --repo aewing/blood-runes --allow-publish
+  npx npm@11 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
 done
 ```
 
-If a release finds a name missing, it stops there and fails. Add the name, and run the failed job again. A new platform needs a line in `tools/cli-packages.mjs`, one in `build.yml` and its name in `release.yml`.
+The same in PowerShell, for a single name:
+
+```powershell
+npx npm@11 login
+node tools/cli-packages.mjs out/names --placeholders
+npm publish out/names/blood-runes-cli-win32-x64-0.0.0.tgz
+npx npm@11 trust github "@blood-runes/cli-win32-x64" --file release.yml --repo aewing/blood-runes --allow-publish
+```
+
+A new platform needs a line in `tools/cli-packages.mjs` and one in `build.yml`. As long as npm doesn't have its name, releases leave it out of `@blood-runes/cli` and say so in a warning, because Yarn 1 can't install a package that names a missing one. The archive for GitHub is there anyway.
