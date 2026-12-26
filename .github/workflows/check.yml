@@ -105,15 +105,64 @@ jobs:
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
       - run: node tests/incremental.mjs
+      - run: npm ci --prefix tests/lsp --ignore-scripts
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+      - run: node tests/lsp-official.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
+      - run: node tests/typing.mjs "$SVELTE/tests" --every 11
       # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
-  # `runes check` on Windows, next to `svelte-check`, and `--watch`. `build.yml` compares whole folders there. The
-  # compiler itself is the same everywhere, so its other tests don't run on Windows.
+  # `runes lsp` in VS Code, with our extension, and in Neovim, with the setup from the docs.
+  editors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+        working-directory: editors/vscode
+      - run: node make-grammar.mjs && git diff --exit-code syntaxes
+        working-directory: editors/vscode
+      - run: xvfb-run -a npm test
+        working-directory: editors/vscode
+      - run: npm run package
+        working-directory: editors/vscode
+      - run: |
+          curl -fsSL --retry 3 -o nvim.tar.gz https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz
+          echo "b2f91117be5b5ea39edd7297156dc2a4a8df4add6c95a90809a8df19e7ab6f52  nvim.tar.gz" | sha256sum -c -
+          tar -xzf nvim.tar.gz -C "$RUNNER_TEMP"
+      - run: node tests/lsp-neovim.mjs "$RUNNER_TEMP/nvim-linux-x86_64/bin/nvim"
+
+  # `runes lsp` on a Mac: how it starts TypeScript and listens to it depends on the system.
+  editors-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts && npm ci --prefix tests/lsp --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+
+  # `runes check` on Windows, next to `svelte-check`, `--watch`, and `runes lsp`. `build.yml` compares whole folders
+  # there. The compiler itself is the same everywhere, so its other tests don't run on Windows.
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -130,6 +179,14 @@ jobs:
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
       - run: node tests/incremental.mjs
+      # `runes lsp`, which starts its programs in another way there
+      - run: npm ci --prefix tests/lsp --ignore-scripts
+      - run: blood test runes.lsp
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/blood --every 5
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test
+        working-directory: editors/vscode
 
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:

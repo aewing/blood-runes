@@ -53,8 +53,31 @@ fn StoreValues.unknown(v: StoreValues) -> Vec<str> {
 fn Conversion.store_declarations(mut c: Conversion, names: Vec<str>) -> str {
   let out = ""
   // What is wrong with a store is reported at its name.
-  for name in names { out.push(";let $$$name = __sveltets_2_store_get(${c.spans.kept(name)});") }
+  for name in names {
+    let read = if c.options.is_editor && c.first_read(name) is .Some(start) { c.spans.copied(name, start, LINK_FEATURES) } else { name.clone() }
+    out.push(";let $$$name = __sveltets_2_store_get(${c.spans.kept(read)});")
+  }
   ignored(out)
+}
+
+/// Puts `$name` and `name` apart: the first is a variable of its own in the output. What is about the store
+/// itself goes to the place where it is read, which maps to the first `$name` of the component. Gives where
+/// that is, without the `$`.
+fn Conversion.first_read(mut c: Conversion, name: str) -> Option<i64> {
+  let first: Option<i64> = .None
+  let text = c.d.source.clone()
+  let wanted = std.bytes.of_str("$$$name")
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(text, at, text.len(), wanted)
+    if at >= text.len() { return first }
+    let end = at + wanted.len()
+    if (at == 0 || !is_word_byte(text[at - 1])) && (end == text.len() || !is_word_byte(text[end])) {
+      c.spans.set_apart(at.to_i64(), end.to_i64(), FEATURE_ALL - LINK_FEATURES)
+      if first is .None { first = .Some(at.to_i64() + 1) }
+    }
+    at = end
+  }
 }
 
 /// Declares `$name` for each store, behind the store itself.
@@ -595,5 +618,5 @@ fn Instance.read_function(mut s: Instance, mut c: Conversion, statement: Stateme
   if !statement.is_exported { return }
   let start = c.find("export", statement.start)
   c.d.remove(start, start + 6)?
-  if name != "" && s.find_export(name) is .None { s.add_export(mut c, Export { name }, false)? }
+  if name != "" && s.find_export(name) is .None { s.add_export(mut c, Export { name, position: s.script.start(id) }, false)? }
 }

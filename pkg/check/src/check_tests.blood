@@ -91,6 +91,32 @@ test "a file of the cache needs its key and its checksum" {
   }
 }
 
+priv fn mapped(source: str) -> str { std.text.from_utf8_lossy(with_mapper(std.bytes.of_str(source), "/m") ?? b"none".to_vec()) }
+
+test "a tsconfig gets our content mapper in front of its own" {
+  assert mapped("{}") == r#"{"contentMappers":[{"package":"/m"}]}"#
+  assert mapped("// {\n{ \"a\": 1, }") == "// {\n{\"contentMappers\":[{\"package\":\"/m\"}], \"a\": 1, }"
+  let source = r#"{"b": {"contentMappers": 1}, "contentMappers": [{"package": "@sveltejs/ts-content-mapper"}, {"package": "vue"}]}"#
+  let expected = r#"{"contentMappers":[{"package":"/m"},{"package": "vue"}],"b": {"contentMappers": 1}, "contentMappers_": [{"package": "@sveltejs/ts-content-mapper"}, {"package": "vue"}]}"#
+  assert mapped(source) == expected
+  assert mapped("[]") == "none"
+  assert mapped("{") == "none"
+}
+
+test "the props of a component with Blood lead to its script" {
+  let source = b"<script lang=\"blood\">\n\tstruct P { x: i64 }\n\tlet { points, size = 10, onpick }: {\n\t\tpoints: Vec<P>\n\t\tsize: i64\n\t\tonpick: (P, bool) -> ()\n\t} = $props()\n</script>\n<p>{size}</p>\n"
+  let code = std.bytes.of_str(runes.blood.typings(source, "A")?)
+  let names: Vec<str> = []
+  for m in map_typings(source, code) {
+    let from = m.from.to_u64()
+    let text = std.text.from_utf8_lossy(source[from..from + m.original.to_u64()])
+    if !m.atom { assert text == std.text.from_utf8_lossy(code[m.at.to_u64()..(m.at + m.length).to_u64()]) }
+    names.push(text)
+  }
+  assert names == ["", "points", "size", "onpick"].to_vec()
+  assert map_typings(b"<script lang=\"blood\">\n</script>\n", std.bytes.of_str(runes.blood.typings(b"<script lang=\"blood\">\n</script>\n", "A")?)).len() == 1
+}
+
 test "paths of Windows are compared with `/`, and shown as `svelte-check` does" {
   assert placed("D:/a/app", "src\\App.svelte", .Windows) == "D:/a/app/src/App.svelte"
   assert placed("D:/a/app", "../lib/./tsconfig.json", .Windows) == "D:/a/lib/tsconfig.json"
@@ -104,4 +130,19 @@ test "paths of Windows are compared with `/`, and shown as `svelte-check` does" 
 test "a backslash is part of a name elsewhere" {
   assert placed("/a", "b\\c", .Posix) == "/a/b\\c"
   assert shown_folder("/a/b\\c", .Posix) == "/a/b\\c"
+}
+
+test "places behind the end of a text" {
+  assert offset_at(b"a\nb", 4294967295, 7) == 3
+  assert offset_at(b"a\nb", 1, 7) == 3
+  assert offset_at(b"", 1, 0) == 0
+}
+
+test "headers of messages" {
+  let frames = Frames.new()
+  frames.input.push_str("content-length: 2\r\nOther: 7\r\n\r\n{}Content-Length:99999999999999999999999\r\n\r\nOther: 1\r\nContent-Length: 3\r\n\r\n[1]")
+  assert frames.next() == .Some(b"{}".to_vec())
+  assert (frames.next() ?? b"none".to_vec()).is_empty()
+  assert frames.next() == .Some(b"[1]".to_vec())
+  assert frames.next() is .None
 }

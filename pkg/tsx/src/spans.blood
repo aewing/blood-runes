@@ -61,6 +61,7 @@ enum Note {
 
 @derive(Copy)
 struct Wish {
+  start: i64 = 0
   end: i64
   features: u32
 }
@@ -77,6 +78,10 @@ pub struct Spans {
   priv skipped: Vec<u8>
   priv notes: Vec<Note> = []
   priv marker: str
+  /// Requests of editors must not end up in code that nobody wrote.
+  is_editor: bool = false
+  /// Ranges of the component that editors treat in another way than the code around them.
+  priv apart: Vec<Wish> = []
 }
 
 pub fn Spans.new(source: [u8]) -> Spans {
@@ -89,9 +94,12 @@ pub fn Spans.new(source: [u8]) -> Spans {
 }
 
 /// Says that a name or value from the component belongs together.
-fn Spans.add(mut s: Spans, start: i64, end: i64) { s.wishes.insert(start, Wish { end, features: UNSET }) }
+fn Spans.add(mut s: Spans, start: i64, end: i64) { s.wishes.insert(start, Wish { start, end, features: UNSET }) }
 
-fn Spans.add_for(mut s: Spans, start: i64, end: i64, features: u32) { s.wishes.insert(start, Wish { end, features }) }
+fn Spans.add_for(mut s: Spans, start: i64, end: i64, features: u32) { s.wishes.insert(start, Wish { start, end, features }) }
+
+/// Gives a range features of its own, even in the middle of code that was only copied.
+fn Spans.set_apart(mut s: Spans, start: i64, end: i64, features: u32) { s.apart.push(Wish { start, end, features }) }
 
 fn Spans.skip(mut s: Spans, position: i64) {
   if position >= 0 && position < s.skipped.len().to_i64() { s.skipped[position.to_u64()] = 1 }
@@ -217,6 +225,7 @@ priv fn derive_mappings(s: Spans, d: runes.draft.Draft, output: [u8]) -> Vec<Map
       continue
     }
     let Run { at, from, .. } = run
+    if from == UNSET { continue }
     if s.skipped[from.to_u64()] != 0 {
       is_open = false
       continue
@@ -240,7 +249,7 @@ priv fn derive_mappings(s: Spans, d: runes.draft.Draft, output: [u8]) -> Vec<Map
           from_end = next.from + second
           done = if next.length > 0 { second } else { 0 }
           // A run that replaced something is over with its first character.
-          if next.length == 0 { runs[i + 1].from = 0xffff_ffff }
+          if next.length == 0 { runs[i + 1].from = UNSET }
           continue
         }
       }
@@ -462,12 +471,13 @@ fn Spans.finish(s: Spans, d: runes.draft.Draft) -> Mapped {
     let at = markers.shift(mapping.at)
     let length = markers.shift(mapping.at + mapping.length) - at
     // TypeScript must not format the output: its edits would never be right for the component.
-    let features = (if mapping.features == UNSET { FEATURE_ALL } else { mapping.features }) & (FEATURE_ALL - FEATURE_FORMATTING)
+    let features = (if mapping.features != UNSET { mapping.features } else if s.is_editor && mapping.atom { 0 } else { FEATURE_ALL }) & (FEATURE_ALL - FEATURE_FORMATTING)
     let result = Mapping { at, length, features, ..mapping }
     if length == 0 || !is_valid(d.source, code, result, previous) { continue }
     mappings.push(result)
     previous = at + length
   }
+  if s.is_editor { mappings = s.for_editor(code, mappings) }
   let keep: Vec<Range> = []
   for range in markers.keep { keep.push(markers.shift_range(range)) }
   let ignore: Vec<Range> = []
@@ -486,6 +496,37 @@ fn Spans.finish(s: Spans, d: runes.draft.Draft) -> Mapped {
     ignored.push(Ignored { from: anchor, start: range.start, end: range.end })
   }
   Mapped { code, mappings, ignored }
+}
+
+/// The map with what only matters to editors.
+fn Spans.for_editor(s: Spans, code: [u8], mappings: [Mapping]) -> Vec<Mapping> {
+  let apart = s.apart.clone()
+  apart.sort_by { (a: Wish, b: Wish) -> Ordering => a.start.cmp(b.start) }
+  let out: Vec<Mapping> = []
+  for index in 0..mappings.len {
+    let rest = mappings[index]
+    if rest.atom {
+      out.push(rest)
+      continue
+    }
+    let from = std.slice.partition_point(apart, { wish => wish.start < rest.from.to_i64() })
+    for wish in apart[from..apart.len()] {
+      let end = rest.from + rest.original
+      if wish.end > end.to_i64() { break }
+      if wish.start < rest.from.to_i64() { continue }
+      let first = wish.start.to_u32() - rest.from
+      let length = (wish.end - wish.start).to_u32()
+      if first > 0 { out.push(slice_mapping(rest, rest.at, rest.at + first)) }
+      out.push(Mapping { features: wish.features & rest.features, ..slice_mapping(rest, rest.at + first, rest.at + first + length) })
+      rest = slice_mapping(rest, rest.at + first + length, rest.at + rest.length)
+    }
+    // A position at the end of a range belongs to it. If generated code follows, it would be asked about too.
+    let end = (rest.at + rest.length).to_u64()
+    let is_followed = end < code.len && is_word_byte(code[end]) && !(index + 1 < mappings.len && mappings[index + 1].at.to_u64() == end)
+    if is_followed && rest.length > 1 && code[end - 1] is ' ' | '\t' | '\n' { rest = slice_mapping(rest, rest.at, rest.at + rest.length - 1) }
+    if rest.length > 0 { out.push(rest) }
+  }
+  out
 }
 
 /// TypeScript turns down the whole file for one mapping that is wrong.

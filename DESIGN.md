@@ -146,11 +146,12 @@ pub struct Tree {
 | `runes.tsx` | Turns a component into TypeScript, as `svelte2tsx` does |
 | `runes.draft` | Edits a source text and keeps track of where each piece is from. For `runes.migrate` and `runes.tsx` |
 | `runes.check` | [The type checker](#type-checking) |
+| `runes.lsp` | [The language server](#the-language-server) |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
 | `npm/` | JavaScript wrapper with the `svelte/compiler` API |
 
-Every package except `runes.check` and the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
+Every package except `runes.check`, `runes.lsp` and the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
 
 ### The WebAssembly boundary
 
@@ -444,6 +445,43 @@ As with runes mode, there is no list of known failures.
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
 A component with Blood becomes the declaration of a component with the types of its props.
+
+### The language server
+
+`runes lsp` stands between the editor and TypeScript's own language server, which reads components through our content mapper. `typescript` 7.1 and `tsrs` both have that server, with the same abilities, and both take the mapper there.
+
+We tried two arrangements on the projects in `tests/check`:
+
+| Arrangement | Result |
+|---|---|
+| The editor's TypeScript server uses our mapper, and our server runs next to it | It needs an entry in every tsconfig, and an editor that runs TypeScript 7 and lets it start the mapper. Problems keep the terms of the converted code: a wrong store is "Virtual code produced by the content mapper has problems", at the first character. |
+| Our server starts TypeScript's and passes requests on | It needs no changes to the project, and only a client for language servers in the editor. |
+
+| Decision | Instead of | Why |
+|---|---|---|
+| Stand in between | Two servers next to each other | See above |
+| Give TypeScript each tsconfig as unsaved text, with our mapper added | The tsconfig in `node_modules/.runes` of `runes check` | A server looks for the `tsconfig.json` above a file and takes no other. As an open document it can have any content, and the file stays as it is. |
+| Add only `node_modules/.runes` to the open folders | The folder of `node_modules` | TypeScript starts mappers in open folders only. This one has no other mapper than ours. |
+| Compile in the server, on each change | Leave it to the mapper | The mapper doesn't get the config, and the warnings belong to the text that is open, not to a file |
+| `settle` for problems of both | Show TypeScript's messages as they are | Editor and CI have to agree. It also moves problems with a store to the places that use it. |
+| The input of TypeScript is a socket, or a pipe on Windows, and threads read | Look at both pipes in turns | It wakes up at once, and does nothing while nobody types |
+| One check at a time for each document, and none is taken back | Cancel the old one on each key | TypeScript throws its type checker away with a check that it cancels |
+| Keep the template while a script stops at a dot | Only convert the script | Without the template and its references, TypeScript builds the program again. In Immich that made a completion take 95 ms instead of 16. |
+| Give a tag its end for the conversion, and take it out of the map | What `svelte2tsx` makes of `<Card ti` | There the code of the component is torn apart, so nothing can be completed while someone types a tag |
+| More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
+| Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
+
+Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list.
+
+**Blood code** is checked by `blood lsp`, a third program, which sees the program that comes of each component. The marks of that program lead back to the component. Three things about it are not obvious:
+
+| Decision | Why |
+|---|---|
+| All components are in one package, each with a namespace of its own | One Blood for each would take 170 MB each |
+| Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
+| A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
+
+For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## Build order
 
