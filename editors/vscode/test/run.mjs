@@ -28,5 +28,6 @@ try {
 	console.error(String(error));
 	process.exitCode = 1;
 } finally {
-	fs.rmSync(user, { recursive: true, force: true });
+	// Windows keeps the folder for a moment after VS Code has closed. A program that stays behind keeps it for good.
+	fs.rmSync(user, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
