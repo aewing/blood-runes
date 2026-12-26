@@ -77,6 +77,20 @@ test "a round ends at the line of the watcher, and not at code with the same wor
   assert at == before
 }
 
+test "a file of the cache needs its key and its checksum" {
+  provide { std.sys.MemFs } {
+    keep("/a.kept", 7, b"one\ntwo")
+    assert read_kept("/a.kept", 7) == .Some(b"one\ntwo".to_vec())
+    assert read_kept("/a.kept", 8) is .None
+    let bytes = std.sys.Fs.read("/a.kept")?
+    let last = bytes.len() - 1
+    bytes[last] = 'x'
+    std.sys.Fs.write("/a.kept", bytes)?
+    assert read_kept("/a.kept", 7) is .None
+    assert read_kept("/b.kept", 7) is .None
+  }
+}
+
 test "paths of Windows are compared with `/`, and shown as `svelte-check` does" {
   assert placed("D:/a/app", "src\\App.svelte", .Windows) == "D:/a/app/src/App.svelte"
   assert placed("D:/a/app", "../lib/./tsconfig.json", .Windows) == "D:/a/lib/tsconfig.json"

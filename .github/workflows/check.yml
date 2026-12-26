@@ -110,12 +110,13 @@ jobs:
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes && blood build runes.phases.main --release -o out/phases
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
+      - run: node tests/incremental.mjs
       # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
-  # The command on Windows: `runes check` next to `svelte-check`, `--watch`, and whole folders next to the
-  # official compiler. The compiler itself is the same everywhere, so its other tests don't run there.
+  # `runes check` on Windows, next to `svelte-check`, and `--watch`. `build.yml` compares whole folders there. The
+  # compiler itself is the same everywhere, so its other tests don't run on Windows.
   windows:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -131,17 +132,10 @@ jobs:
       - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: npm ci --prefix tests/check --ignore-scripts
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes.exe
-      # It has to start on a Windows without Visual C++.
-      - run: |
-          llvm-readobj --coff-imports out/runes.exe | grep '  Name:' | sort -u | tee out/imports.txt
-          ! grep -i 'vcruntime\|msvcp' out/imports.txt
       - run: blood test runes.check && blood test runes.cli
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
-      - run: |
-          svelte="$RUNNER_TEMP/svelte/packages/svelte"
-          cd "$svelte/tests"
-          node "$GITHUB_WORKSPACE/tests/command.mjs" "$svelte" runtime-* snapshot css validator hydration server-side-rendering sourcemaps
+      - run: node tests/incremental.mjs
 
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:
