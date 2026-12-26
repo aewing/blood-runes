@@ -184,22 +184,24 @@ There are five packages: `blood-runes`, `@blood-runes/cli` with the `runes` comm
 
 npm accepts the workflow without a token, as a trusted publisher, but only for packages that exist. A new name needs these steps by hand, shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon. The scope `@blood-runes` has to exist as an [organization](https://www.npmjs.com/org/create) first.
 
+Name the exact version of npm. `npx npm@11` runs any npm 11 that is installed, and older ones don't know `trust`. `npm trust list` shows whether it worked.
+
 ```bash
-npx npm@11 login
+npx npm@11.21.3 login
 node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
 for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-win32-x64 cli; do
   npm publish out/names/blood-runes-$name-0.0.0.tgz
-  npx npm@11 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
+  npx npm@11.21.3 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
 done
 ```
 
 The same in PowerShell, for a single name:
 
 ```powershell
-npx npm@11 login
+npx npm@11.21.3 login
 node tools/cli-packages.mjs out/names --placeholders
 npm publish out/names/blood-runes-cli-win32-x64-0.0.0.tgz
-npx npm@11 trust github "@blood-runes/cli-win32-x64" --file release.yml --repo aewing/blood-runes --allow-publish
+npx npm@11.21.3 trust github "@blood-runes/cli-win32-x64" --file release.yml --repo aewing/blood-runes --allow-publish
 ```
 
 A new platform needs a line in `tools/cli-packages.mjs` and one in `build.yml`. As long as npm doesn't have its name, releases leave it out of `@blood-runes/cli` and say so in a warning, because Yarn 1 can't install a package that names a missing one. The archive for GitHub is there anyway.
