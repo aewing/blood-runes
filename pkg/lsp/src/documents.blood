@@ -56,13 +56,32 @@ priv fn path_of(uri: str) -> Option<str> {
   let rest = uri.strip_prefix("file://") ?? return .None
   let path = ""
   try { std.enc.push_percent_decode(mut path, rest)? } catch { std.Malformed { .. } => return .None }
-  .Some(path)
+  .Some(if runes.check.HOST is .Windows { from_drive(path) } else { path })
 }
 
-priv fn uri_of(path: str) -> str {
+/// A path that TypeScript wrote, as we write it. Its drives are in lower case.
+priv fn known_path(path: str) -> str { if runes.check.HOST is .Windows && has_drive(path) { from_drive("/$path") } else { path.clone() } }
+
+priv fn uri_of(path: str) -> str { address_of(path, runes.check.HOST) }
+
+priv fn address_of(path: str, system: std.path.PathFlavor) -> str {
   let uri = "file://"
-  std.enc.push_percent(mut uri, path, .Path)
+  let rest = path.clone()
+  if system is .Windows && has_drive(path) {
+    // `file:///c%3A/a`, as VS Code and TypeScript write it
+    uri = "file:///${std.text.lower(path[0..1])}%3A"
+    rest = path[2..path.len()].clone()
+  }
+  std.enc.push_percent(mut uri, rest, .Path)
   uri
+}
+
+priv fn has_drive(path: str) -> bool { path.len() > 1 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' }
+
+/// `C:/a` for the `/c:/a` of an address, so that a file has one path.
+priv fn from_drive(path: str) -> str {
+  if !path.starts_with("/") || !has_drive(path[1..path.len()]) { return path.clone() }
+  "${std.text.upper(path[1..2])}${path[2..path.len()]}"
 }
 
 priv fn is_component(path: str) -> bool { path.ends_with(".svelte") }

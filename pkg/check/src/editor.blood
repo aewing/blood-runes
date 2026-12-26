@@ -32,7 +32,7 @@ pub struct Overlay {
 pub fn site_of(folder: str, preferences: Preferences) -> Site needs { std.sys.Fs } {
   let tsconfig = find_tsconfig(folder) ?? ""
   // As in `runes check`, the config is the one for the folder of the tsconfig.
-  let home = std.path.parent(tsconfig) ?? folder
+  let home = folder_of(tsconfig) ?? folder
   let config = find_config(home)
   let sources = config.watched.clone()
   if nearest(home, "node_modules/svelte/package.json") is .Some(path) { sources.push(path) }
@@ -119,7 +119,7 @@ pub fn find_server(folder: str, preferences: Preferences) -> str needs { std.sys
 pub fn place_package(folder: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let modules = nearest(folder, "node_modules") ?? fail Refusal { message: "There is no node_modules for $folder. Are the packages installed?" }
   // TypeScript only starts programs from open folders, and compares paths without links.
-  let home = std.path.join(try { std.sys.Fs.resolve(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes")
+  let home = std.path.join(try { real_path(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes")
   if !place_mapper(home)? { fail Refusal { message: "$home can't be written, and TypeScript has to find a package there." } }
   std.path.join(home, "mapper")
 }
@@ -127,7 +127,7 @@ pub fn place_package(folder: str) -> str needs { std.sys.Fs, std.sys.Process } f
 /// Puts files into a folder next to the package of `place_package`, and gives that folder.
 pub fn place_files(folder: str, name: str, files: [(str, str)]) -> str needs { std.sys.Fs } fails { Refusal } {
   let modules = nearest(folder, "node_modules") ?? fail Refusal { message: "There is no node_modules for $folder. Are the packages installed?" }
-  let home = std.path.join(std.path.join(try { std.sys.Fs.resolve(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes"), name)
+  let home = std.path.join(std.path.join(try { real_path(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes"), name)
   for (path, text) in files { if !keep_file(std.path.join(home, path), text) { fail Refusal { message: "$home can't be written." } } }
   home
 }
@@ -144,7 +144,7 @@ pub fn overlays_of(tsconfig: str, mapper: str) -> Vec<Overlay> needs { std.sys.F
     let source = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
     let text = with_mapper(source, mapper) ?? continue
     result.push(Overlay { path: path.clone(), text: std.text.from_utf8_lossy(text) })
-    let folder = std.path.parent(path) ?? "/"
+    let folder = folder_of(path) ?? "/"
     for reference in try { references_of(plain_json(source), folder)? } catch { std.json.Bad { .. } => [] } { if !queue.contains(reference) { queue.push(reference.clone()) } }
   }
   result
@@ -167,7 +167,7 @@ priv fn references_of(json: [u8], folder: str) -> Vec<str> fails { std.json.Bad 
 pub fn blanked_types(folder: str) -> Option<Overlay> needs { std.sys.Fs } {
   let found = nearest(folder, "node_modules/svelte/types/index.d.ts") ?? return .None
   try {
-    let path = std.sys.Fs.resolve(found)?
+    let path = real_path(found)?
     let text = std.sys.Fs.read(path)?
     if blank_module(mut text) { .Some(Overlay { path, text: std.text.from_utf8_lossy(text) }) } else { .None }
   } catch { std.sys.IoError { .. } => .None }

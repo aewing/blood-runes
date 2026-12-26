@@ -47,18 +47,19 @@ priv const PROBE: str = "runes_probe"
 
 priv fn find_blood(wanted: str) -> str needs { std.sys.Env, std.sys.Fs } {
   if wanted != "" { return wanted.clone() }
-  for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
-    let path = std.path.join(folder, "blood")
+  let (separator, name, home) = if runes.check.HOST is .Windows { (";", "blood.exe", "USERPROFILE") } else { (":", "blood", "HOME") }
+  for folder in (std.sys.Env.var("PATH") ?? "").split(separator) {
+    let path = std.path.join(folder, name)
     if folder != "" && is_file(path) { return path }
   }
-  let path = std.path.join(std.sys.Env.var("HOME") ?? "/", ".blood/bin/blood")
+  let path = std.path.join(std.sys.Env.var(home) ?? "/", ".blood/bin/$name")
   if is_file(path) { path } else { "" }
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
 
 /// Starts Blood for the first component that needs it.
-fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
+fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, Handles } {
   if s.blood.phase != .Waiting { return }
   if s.blood.program == "" {
     s.blood.phase = .Gone
@@ -84,9 +85,9 @@ fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sy
   s.write_blood(call("${s.blood.last_id}", "initialize", "{\"processId\":${std.sys.Process.pid()},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"runes\"}],\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"versionSupport\":true},\"hover\":{\"contentFormat\":[\"markdown\"]}}}}"))
 }
 
-fn Server.write_blood(s: Server, message: str) needs { std.os.Libc } { std.os.write_raw_all(s.blood.input, std.bytes.of_str(write_frame(message))) ?? () }
+fn Server.write_blood(s: Server, message: str) needs { std.os.Libc, Handles } { write_input(s.blood.input, std.bytes.of_str(write_frame(message))) }
 
-fn Server.tell_blood(mut s: Server, message: str) needs { std.os.Libc } {
+fn Server.tell_blood(mut s: Server, message: str) needs { std.os.Libc, Handles } {
   match s.blood.phase {
     .Ready => s.write_blood(message)
     .Starting => s.blood.waiting.push(message.clone())
@@ -98,7 +99,7 @@ fn Server.blood_uri(s: Server, name: str) -> str { uri_of("${s.blood.folder}/com
 
 /// Gives Blood a program or its new text, once it is done with the one before. If it gets the next change during
 /// a check, it can keep quiet about that one until something else happens.
-fn Server.place_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc } {
+fn Server.place_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc, Handles } {
   // Of two texts of a program, only the later one counts, unless someone waits for the types in the other.
   let waited: u64 = if s.blood.probe is .Some(probe) { probe.version } else { 0 }
   s.blood.queue.retain { item => item.0 != name || item.1 == waited || version == waited }
@@ -108,7 +109,7 @@ fn Server.place_program(mut s: Server, name: str, version: u64, text: str) needs
   if !s.blood.is_checking { s.place_next() }
 }
 
-fn Server.place_next(mut s: Server) needs { std.sys.Fs, std.os.Libc } {
+fn Server.place_next(mut s: Server) needs { std.sys.Fs, std.os.Libc, Handles } {
   s.blood.is_checking = false
   if s.blood.queue.is_empty() { return }
   // Someone waits for a completion, and nobody for an empty program.
@@ -126,7 +127,7 @@ fn Server.place_next(mut s: Server) needs { std.sys.Fs, std.os.Libc } {
 }
 
 /// A file with only the namespace has its place on the disk.
-fn Server.write_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc } {
+fn Server.write_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc, Handles } {
   let uri = std.json.encode(s.blood_uri(name))
   if s.blood.opened.contains(name) { return s.tell_blood(call("", "textDocument/didChange", "{\"textDocument\":{\"uri\":$uri,\"version\":$version},\"contentChanges\":[{\"text\":${std.json.encode(text)}}]}")) }
   s.blood.opened.push(name.clone())
@@ -134,11 +135,14 @@ fn Server.write_program(mut s: Server, name: str, version: u64, text: str) needs
   s.tell_blood(call("", "textDocument/didOpen", "{\"textDocument\":{\"uri\":$uri,\"languageId\":\"blood\",\"version\":$version,\"text\":${std.json.encode(text)}}}"))
 }
 
+/// An address as we write it. On Windows, there are several ways.
+priv fn same_uri(uri: str) -> str { uri_of(path_of(uri) ?? return uri.clone()) }
+
 priv fn empty_program(name: str) -> str { "namespace runes_component.$name\n" }
 
 /// Gives Blood the program of a document, and waits for what it says. Gives `false` if there is no program,
 /// because the compiler has something to say first.
-fn Server.send_program(mut s: Server, mut document: Document) -> bool needs { std.sys.Fs, std.os.Libc } {
+fn Server.send_program(mut s: Server, mut document: Document) -> bool needs { std.sys.Fs, std.os.Libc, Handles } {
   // Other files change nothing about it.
   if document.program_version != 0 && document.program_text.view_of().eq(document.text) { return false }
   let name = program_name(document.path)
@@ -162,19 +166,19 @@ fn Server.send_program(mut s: Server, mut document: Document) -> bool needs { st
   true
 }
 
-fn Server.forget_program(mut s: Server, document: Document) needs { std.sys.Fs, std.os.Libc } {
+fn Server.forget_program(mut s: Server, document: Document) needs { std.sys.Fs, std.os.Libc, Handles } {
   let name = program_name(document.path)
   if !s.blood.opened.contains(name) { return }
   s.blood.last_id += 1
   s.place_program(name, s.blood.last_id, empty_program(name))
 }
 
-fn Server.take_from_blood(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_from_blood(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   let message = std.json.Cursor.new(body)
   let method = message.str_or("method", "")?
   if method == "textDocument/publishDiagnostics" {
     let params = message.field("params")?
-    let uri = params.str_or("uri", "")?
+    let uri = same_uri(params.str_or("uri", "")?)
     s.blood.said.retain { item => item.0 != uri }
     s.blood.said.push((uri, params.u64_or("version", 0)?, text_of(params.field("diagnostics")?.raw()?)))
     return
@@ -219,7 +223,7 @@ fn Server.fix_lookup(s: Server, path: str, reach: Reach, result: std.json.Cursor
     w.end_object()
     return w.finish()
   }
-  let uri = result.str_or("uri", "")?
+  let uri = same_uri(result.str_or("uri", "")?)
   if uri != s.blood_uri(program_name(path)) { return if uri == "" || uri.contains("/.runes/blood/") { "null" } else { text_of(result.raw()?) } }
   let place = program.reach_in(document.text, reach_of(program.code, result.field("range")?)?) ?? return "null"
   place_answer(document, place)
@@ -234,7 +238,7 @@ priv fn place_answer(document: Document, reach: Reach) -> str {
   w.finish()
 }
 
-fn Server.take_blood_problems(mut s: Server, uri: str, version: u64, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_blood_problems(mut s: Server, uri: str, version: u64, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   if s.blood.probe is .Some(probe) && probe.uri == uri && probe.version == version { return s.take_probe(items)? }
   for path in s.documents.keys_view().to_vec() {
     if uri != s.blood_uri(program_name(path)) { continue }
@@ -276,7 +280,7 @@ priv fn read_blood_problems(document: Document, items: std.json.Cursor) -> Vec<r
 }
 
 /// Answers a hover or a definition in Blood code.
-fn Server.look_up(mut s: Server, id: str, method: str, document: Document, offset: u64) needs { std.sys.Stdio, std.os.Libc } {
+fn Server.look_up(mut s: Server, id: str, method: str, document: Document, offset: u64) needs { std.sys.Stdio, std.os.Libc, Handles } {
   let text = document.text.view_of()
   let word = word_at(text, offset)
   if known_name(text, word) is .Some(name) {
@@ -292,7 +296,7 @@ fn Server.look_up(mut s: Server, id: str, method: str, document: Document, offse
   s.tell_editor(answer(id, "null"))
 }
 
-fn Server.complete_blood(mut s: Server, id: str, document: Document, offset: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+fn Server.complete_blood(mut s: Server, id: str, document: Document, offset: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   let text = document.text.view_of()
   let plan = plan_blood(text, offset, s.blood.library)
   s.drop_probe()
@@ -326,7 +330,7 @@ fn Server.drop_probe(mut s: Server) needs { std.sys.Stdio } {
   if old is .Some(probe) { s.tell_editor(answer(probe.id, "null")) }
 }
 
-fn Server.take_probe(mut s: Server, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_probe(mut s: Server, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   let old: Option<Probe> = std.mem.replace(mut s.blood.probe, .None)
   let probe = old ?? return
   let ty = ""
@@ -347,7 +351,7 @@ fn Server.take_probe(mut s: Server, items: std.json.Cursor) needs { std.sys.Fs, 
 }
 
 /// Goes on without Blood.
-fn Server.lose_blood(mut s: Server, reason: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+fn Server.lose_blood(mut s: Server, reason: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
   if s.blood.phase == .Gone { return }
   s.blood.phase = .Gone
   s.show("Types in Blood code are not checked any more. $reason")
@@ -366,7 +370,7 @@ fn Server.lose_blood(mut s: Server, reason: str) needs { std.sys.Fs, std.sys.Std
   }
 }
 
-fn Server.end_blood(mut s: Server) needs { std.os.Libc } {
+fn Server.end_blood(mut s: Server) needs { std.os.Libc, Handles } {
   if s.blood.phase == .Ready {
     s.blood.last_id += 1
     s.blood.purposes.insert(s.blood.last_id, .End)
@@ -374,5 +378,5 @@ fn Server.end_blood(mut s: Server) needs { std.os.Libc } {
     s.tell_blood(call("", "exit", ""))
   }
   s.blood.phase = .Gone
-  std.os.close_quiet(std.os.from_raw(s.blood.input))
+  close_input(s.blood.input)
 }

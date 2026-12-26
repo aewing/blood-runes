@@ -2,13 +2,13 @@
 // without a tsconfig or TypeScript, and editors that can do less.
 // usage: node tests/lsp-session.mjs. Needs out/runes, `npm ci --prefix tests/lsp --ignore-scripts` and the same
 // for tests/check.
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { bridge, place } from '../tools/bridge.mjs';
 import { Client } from './lsp-client.mjs';
+import { descendants } from './processes.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const runes = path.join(root, 'out/runes');
@@ -44,7 +44,7 @@ async function open(folder, files, options = [], settings = {}) {
 		return client.problems(name);
 	};
 	client.open = (name, text = client.text(name)) => client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(folder, name)), languageId: name.endsWith('.svelte') ? 'svelte' : 'typescript', version: 1, text } });
-	client.names = (list) => [...new Set((list ?? []).map((item) => path.relative(folder, fileURLToPath(item.uri ?? item.targetUri))))].sort();
+	client.names = (list) => [...new Set((list ?? []).map((item) => path.relative(folder, fileURLToPath(item.uri ?? item.targetUri)).replaceAll('\\', '/')))].sort();
 	for (const file of files) client.open(file);
 	return client;
 }
@@ -270,7 +270,7 @@ async function code() {
 /** A copy of a project that can be changed. The packages are found from there. */
 function copy(name) {
 	const folder = path.join(root, `tests/lsp/.session-${name}`);
-	fs.rmSync(folder, { recursive: true, force: true });
+	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 	fs.mkdirSync(path.join(folder, 'src'), { recursive: true });
 	fs.writeFileSync(path.join(folder, 'tsconfig.json'), '{\n\t// strict\n\t"compilerOptions": { "strict": true, "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "types": [] }\n}\n');
 	return folder;
@@ -303,7 +303,7 @@ async function configs() {
 	await strict.settle('src/A.svelte', ['a11y_autofocus']);
 	check('warnings that are ignored or raised', (strict.diagnostics.get(uri(path.join(folder, 'src/A.svelte')))?.diagnostics ?? []).map((item) => [item.code, item.severity]), [['a11y_autofocus', 1]]);
 	await strict.stop();
-	fs.rmSync(folder, { recursive: true, force: true });
+	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 }
 
 async function poor() {
@@ -318,7 +318,7 @@ async function poor() {
 	const bare = await open(folder, ['src/A b[1].svelte']);
 	check('a name with spaces and brackets, and no tsconfig', (await bare.settle('src/A b[1].svelte', ['block_unclosed'])).filter((code) => typeof code === 'string').length, 1);
 	await bare.stop();
-	fs.rmSync(folder, { recursive: true, force: true });
+	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 
 	const alone = fs.mkdtempSync(path.join(os.tmpdir(), 'runes-lsp-'));
 	fs.cpSync(path.join(root, 'tests/lsp/node_modules/svelte/package.json'), path.join(alone, 'node_modules/svelte/package.json'));
@@ -329,14 +329,13 @@ async function poor() {
 	check('and a message why', without.log.some((message) => message.includes('npm install --save-dev tsrs')), true);
 	check('other requests get an empty answer', await without.request('textDocument/hover', without.at('A.svelte', 'img')), null);
 	check('it ends as well', await without.stop(), 0);
-	fs.rmSync(alone, { recursive: true, force: true });
+	fs.rmSync(alone, { recursive: true, force: true, maxRetries: 10 });
 }
 
 async function endings() {
 	const client = await open(app, ['src/App.svelte']);
 	await client.request('textDocument/hover', client.at('src/App.svelte', 'shapes'));
-	const children = () => spawnSync('ps', ['-eo', 'pid,ppid,args'], { encoding: 'utf8' }).stdout.split('\n').filter((line) => line.trim().split(/\s+/)[1] === String(client.child.pid));
-	const [typescript] = children().map((line) => Number(line.trim().split(/\s+/)[0]));
+	const [{ id: typescript }] = descendants(client.child.pid).below;
 	process.kill(typescript, 'SIGKILL');
 	for (let i = 0; i < 200 && !client.log.some((message) => message.includes('Types are not checked any more')); i++) await sleep(20);
 	check('it goes on if TypeScript is killed', [client.log.filter((message) => message.includes('Types are not checked any more')).length, await client.request('textDocument/hover', client.at('src/App.svelte', 'shapes'))], [1, null]);

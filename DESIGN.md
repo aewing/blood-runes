@@ -462,7 +462,7 @@ We tried two arrangements on the projects in `tests/check`:
 | Add only `node_modules/.runes` to the open folders | The folder of `node_modules` | TypeScript starts mappers in open folders only. This one has no other mapper than ours. |
 | Compile in the server, on each change | Leave it to the mapper | The mapper doesn't get the config, and the warnings belong to the text that is open, not to a file |
 | `settle` for problems of both | Show TypeScript's messages as they are | Editor and CI have to agree. It also moves problems with a store to the places that use it. |
-| The input of TypeScript is a socket, and threads read | Look at both pipes in turns | It wakes up at once, and does nothing while nobody types |
+| The input of TypeScript is a socket, or a pipe on Windows, and threads read | Look at both pipes in turns | It wakes up at once, and does nothing while nobody types |
 | One check at a time for each document, and none is taken back | Cancel the old one on each key | TypeScript throws its type checker away with a check that it cancels |
 | Keep the template while a script stops at a dot | Only convert the script | Without the template and its references, TypeScript builds the program again. In Immich that made a completion take 95 ms instead of 16. |
 | Give a tag its end for the conversion, and take it out of the map | What `svelte2tsx` makes of `<Card ti` | There the code of the component is torn apart, so nothing can be completed while someone types a tag |

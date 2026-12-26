@@ -146,7 +146,7 @@ fs.mkdirSync(path.join(folder, 'node_modules/svelte'), { recursive: true });
 fs.writeFileSync(path.join(folder, 'node_modules/svelte/package.json'), '{ "version": "5.63.0" }');
 const texts = states();
 await Promise.all(Array.from({ length: workers }, () => serve(folder, texts)));
-fs.rmSync(folder, { recursive: true, force: true });
+fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 
 const kinds = new Map();
 for (const item of wrong) kinds.set(item.found.replace(/\d{2,}/g, 'N'), [...(kinds.get(item.found.replace(/\d{2,}/g, 'N')) ?? []), item]);

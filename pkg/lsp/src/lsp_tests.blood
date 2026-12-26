@@ -229,3 +229,11 @@ test "where Emmet fits" {
   }
   assert std.text.join(shown, " ") == "html html - - - css - - html - html"
 }
+
+test "addresses on Windows" {
+  assert address_of("C:/a b/x.svelte", .Windows) == "file:///c%3A/a%20b/x.svelte"
+  assert address_of("//server/x", .Windows) == "file:////server/x"
+  assert from_drive("/c:/a b/x.svelte") == "C:/a b/x.svelte"
+  assert from_drive("/C:/x") == "C:/x"
+  assert from_drive("/a/x") == "/a/x"
+}

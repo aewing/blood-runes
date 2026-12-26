@@ -163,11 +163,11 @@ jobs:
       - run: node tests/lsp.mjs
       - run: node tests/lsp-session.mjs
 
-  # The command on Windows: `runes check` next to `svelte-check`, `--watch`, and whole folders next to the
+  # The command on Windows: `runes check` next to `svelte-check`, `--watch`, `runes lsp`, and whole folders next to the
   # official compiler. The compiler itself is the same everywhere, so its other tests don't run there.
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -187,10 +187,14 @@ jobs:
       - run: blood test runes.check && blood test runes.cli
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
-      # The server for editors doesn't run there, and has to say so.
-      - run: |
-          ! out/runes.exe lsp < /dev/null 2> out/lsp.txt
-          grep "doesn't run on Windows yet" out/lsp.txt
+      # `runes lsp`, which starts its programs in another way there
+      - run: npm ci --prefix tests/lsp --ignore-scripts
+      - run: blood test runes.lsp
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/blood --every 5
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test
+        working-directory: editors/vscode
       - run: |
           svelte="$RUNNER_TEMP/svelte/packages/svelte"
           cd "$svelte/tests"

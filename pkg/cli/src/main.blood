@@ -2,7 +2,7 @@ namespace runes.cli
 
 /// Compiles the files that the arguments name. Gives 1 if there are errors, and 2 for wrong arguments.
 pub fn main() -> u8 {
-  provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+  provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, runes.lsp.Handles } {
     // TypeScript starts this one.
     if std.sys.Env.arg(0) is .Some("mapper") {
       runes.check.serve()
@@ -25,7 +25,7 @@ priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
 }
 
 /// `runes lsp`, the server for editors.
-priv fn lsp() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+priv fn lsp() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, runes.lsp.Handles } {
   let arguments = try { cli.parse<runes.lsp.Arguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
   runes.lsp.run(move arguments)
 }

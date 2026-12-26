@@ -1,0 +1,77 @@
+namespace runes.lsp
+
+// Windows has no sockets that a program can take as its input. There we make pipes. A program that starts gets
+// the standard input of ours, which is the pipe for it at that moment.
+
+/// A handle of Windows, which never has more than 32 bits that count.
+@derive(Copy)
+@repr(transparent)
+pub struct Handle { priv raw: u64 }
+
+@target(os: "windows")
+pub shareable extern service Handles {
+  fn standard(which: i32) -> Option<Handle> = "GetStdHandle";
+  fn set_standard(which: i32, handle: Option<Handle>) -> i32 = "SetStdHandle";
+  fn pipe(mut read: u64, mut write: u64, security: Option<Handle>, size: u32) -> i32 = "CreatePipe";
+  fn read(handle: Option<Handle>, @ptr mut into: [u8], size: u32, mut count: u32, overlapped: Option<Handle>) -> i32 = "ReadFile";
+  fn write(handle: Option<Handle>, @ptr bytes: [u8], size: u32, mut count: u32, overlapped: Option<Handle>) -> i32 = "WriteFile";
+  fn close(handle: u64) -> i32 = "CloseHandle";
+}
+
+priv const STANDARD_INPUT: i32 = -10
+
+priv fn handle_of(number: i32) -> Option<Handle> { .Some(Handle { raw: number.to_i64().cast_unsigned() }) }
+
+/// What TypeScript and Blood read on Windows. Only one program starts at a time.
+@derive(Copy)
+struct Inputs { typescript: i32, blood: i32 }
+
+fn Inputs.start(i: Inputs, command: std.sys.RawCommand, options: std.sys.SpawnOptions, is_blood: bool) -> std.sys.ReadPipeChild needs { std.sys.Process, Handles } fails { std.sys.IoError } {
+  if std.os.target() is .Windows { let _ = Handles.set_standard(STANDARD_INPUT, handle_of(if is_blood { i.blood } else { i.typescript })) }
+  std.sys.spawn_stdout_raw(command, options)?
+}
+
+priv fn lay_pipes() -> Wires needs { Handles } fails { std.os.Errno } {
+  if !(std.os.target() is .Windows) { fail std.os.Errno { code: std.os.ENOSYS } }
+  let editor = Handles.standard(STANDARD_INPUT) ?? fail std.os.Errno { code: std.os.EBADF }
+  let (typescript_input, typescript) = make_pipe()?
+  let (blood_input, blood) = make_pipe()?
+  Wires { editor: number_of(editor.raw), typescript, typescript_input, blood, blood_input }
+}
+
+@overflow(wrap)
+priv fn number_of(raw: u64) -> i32 { raw.cast_signed().to_i32() }
+
+/// The end to read, and the one to write.
+priv fn make_pipe() -> (i32, i32) needs { Handles } fails { std.os.Errno } {
+  let read: u64 = 0
+  let write: u64 = 0
+  if std.os.target() is .Windows { if Handles.pipe(mut read, mut write, .None, 1 << 20) == 0 { fail std.os.Errno { code: std.os.ENOSYS } } }
+  (number_of(read), number_of(write))
+}
+
+/// Waits for input of the editor and adds it. Gives 0 at its end.
+priv fn read_input(input: i32, mut into: std.bytes.Bytes) -> u64 needs { std.os.Libc, Handles } fails { std.sys.IoError } {
+  if !(std.os.target() is .Windows) { return std.sys.read_fd_within(input, "the editor", mut into, std.u64.MAX, false)? }
+  let part: Vec<u8> = Vec.filled(1 << 16, 0)
+  let count: u32 = 0
+  if std.os.target() is .Windows { let _ = Handles.read(handle_of(input), mut part, 1 << 16, mut count, .None) }
+  into.push_bytes(part[0..count.to_u64()])
+  count.to_u64()
+}
+
+/// Writes to a program. If it is gone, its output ends as well, so this says nothing.
+priv fn write_input(input: i32, bytes: [u8]) needs { std.os.Libc, Handles } {
+  if !(std.os.target() is .Windows) { return std.os.write_raw_all(input, bytes) ?? () }
+  let at: u64 = 0
+  while at < bytes.len {
+    let count: u32 = 0
+    if std.os.target() is .Windows { let _ = Handles.write(handle_of(input), bytes[at..], std.num.min(bytes.len - at, 1 << 20).to_u32(), mut count, .None) }
+    if count == 0 { return }
+    at += count.to_u64()
+  }
+}
+
+priv fn close_input(input: i32) needs { std.os.Libc, Handles } {
+  if std.os.target() is .Windows { let _ = Handles.close(input.to_i64().cast_unsigned()) } else { std.os.close_quiet(std.os.from_raw(input)) }
+}

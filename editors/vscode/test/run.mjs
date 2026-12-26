@@ -10,7 +10,13 @@ const extension = path.dirname(import.meta.dirname);
 const root = path.dirname(path.dirname(extension));
 const user = fs.mkdtempSync(path.join(os.tmpdir(), 'runes-vscode-'));
 fs.mkdirSync(path.join(user, 'User'));
-fs.writeFileSync(path.join(user, 'User/settings.json'), JSON.stringify({ 'runes.path': path.join(root, 'out/runes'), 'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none', 'extensions.ignoreRecommendations': true, 'chat.disableAIFeatures': true, ...JSON.parse(process.env.VSCODE_SETTINGS ?? '{}') }));
+let runes = path.join(root, 'out/runes');
+if (process.platform === 'win32') {
+	// As npm installs it.
+	fs.writeFileSync(path.join(user, 'runes.cmd'), `@"${runes}.exe" %*\r\n`);
+	runes = path.join(user, 'runes');
+}
+fs.writeFileSync(path.join(user, 'User/settings.json'), JSON.stringify({ 'runes.path': runes, 'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none', 'extensions.ignoreRecommendations': true, 'chat.disableAIFeatures': true, ...JSON.parse(process.env.VSCODE_SETTINGS ?? '{}') }));
 try {
 	await runTests({
 		vscodeExecutablePath: process.env.VSCODE,

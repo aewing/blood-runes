@@ -6,12 +6,10 @@ It is young. [What it leaves out](#what-it-leaves-out) says whether it can repla
 
 ## Set it up
 
-You need two things, the same as for `runes check`:
+It runs on Linux, macOS and Windows. You need two things, the same as for `runes check`:
 
 - [the `runes` command](command.md#install-it), on your `PATH`. `npm install --global @blood-runes/cli` puts it there
 - in your project, a TypeScript that is a native program: `npm install --save-dev tsrs`
-
-It runs on Linux and macOS. It does not run on Windows yet, so try it in WSL there.
 
 You don't have to change your `tsconfig.json`.
 

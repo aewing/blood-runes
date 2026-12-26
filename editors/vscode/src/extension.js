@@ -1,4 +1,6 @@
 // Starts `runes lsp` for Svelte components, and hands on what it says.
+const fs = require('node:fs');
+const path = require('node:path');
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
 const { doComplete } = require('@vscode/emmet-helper');
@@ -13,7 +15,16 @@ function command() {
 	if (settings.get('blood')) args.push('--blood', settings.get('blood'));
 	const warnings = Object.entries(settings.get('compilerWarnings') ?? {}).map(([code, level]) => `${code}:${level}`);
 	if (warnings.length) args.push('--compiler-warnings', warnings.join(','));
-	return { command: settings.get('path') || 'runes', args };
+	return start_with(settings.get('path') || 'runes', args);
+}
+
+/** On Windows, npm puts a `.cmd` file there, which only a shell can start. */
+function start_with(command, args) {
+	if (process.platform !== 'win32') return { command, args };
+	const folders = /[\\/]/.test(command) ? [''] : (process.env.PATH ?? '').split(path.delimiter);
+	const found = folders.flatMap((folder) => ['', '.exe', '.cmd', '.bat'].map((ending) => path.join(folder, command + ending))).find((file) => /\.(exe|cmd|bat)$/i.test(file) && fs.existsSync(file));
+	if (!found || /\.exe$/i.test(found)) return { command: found ?? command, args };
+	return { command: `"${found}"`, args: args.map((word) => `"${word}"`), options: { shell: true } };
 }
 
 async function start() {

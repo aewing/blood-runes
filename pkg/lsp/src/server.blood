@@ -82,11 +82,7 @@ struct Server {
 priv const SETTLING: u64 = 200 * 1000000
 
 /// Serves an editor until it leaves. Gives what the program ends with.
-pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
-  if std.os.target() is .Windows {
-    std.sys.Stdio.eprintln("runes: `runes lsp` doesn't run on Windows yet. Try it in WSL")
-    return 1
-  }
+pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Handles } {
   // An editor or a TypeScript that is gone shows in what a write gives.
   std.sys.Process.ignore_sigpipe()
   let wires = try { lay_wires()? } catch {
@@ -102,7 +98,9 @@ pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Std
     typescript: wires.typescript, documents: std.Map.new(), sites: std.Map.new(), configs: std.Map.new(), purposes: std.Map.new(),
     blood: BloodSide { program: find_blood(a.blood ?? ""), input: wires.blood, purposes: std.Map.new() },
   })
-  std.tasks.parallel_for(5) { task => do_task(task, wires, server, events, starts) }
+  let inputs = std.sync.Mutex.new(Inputs { typescript: wires.typescript_input, blood: wires.blood_input })
+  std.tasks.parallel_for(5) { task => do_task(task, wires, server, events, starts, inputs) }
+  let _ = (move inputs).into_inner()
   let status = if (move server).into_inner().is_ending { 0u8 } else { 1 }
   (move events).release()
   let Starts { typescript, blood, library } = move starts
@@ -113,17 +111,17 @@ pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Std
 }
 
 /// One of the things that happen at the same time.
-priv fn do_task(task: u64, wires: Wires, server: std.sync.Mutex<Server>, events: std.sync.Channel<Event>, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc } {
+priv fn do_task(task: u64, wires: Wires, server: std.sync.Mutex<Server>, events: std.sync.Channel<Event>, starts: Starts, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, Handles } {
   match task {
     0 => server.with { mut s => s.serve(events, starts) }
     1 => listen_to_editor(wires.editor, events)
-    2 => listen_to_program(starts.typescript, events, .None)
-    3 => listen_to_program(starts.blood, events, .Some(wires.blood_input))
+    2 => listen_to_program(starts.typescript, events, .None, inputs)
+    3 => listen_to_program(starts.blood, events, .Some(wires.blood_input), inputs)
     _ => read_library_of(starts.library, events)
   }
 }
 
-fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc } {
+fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, Handles } {
   // Whatever happens, the thread that waits for something to start has to end.
   defer starts.close()
   loop {
@@ -164,7 +162,7 @@ priv fn write_frame(text: str) -> str { "Content-Length: ${text.len()}\r\n\r\n$t
 /// Sends a message to the editor. If the editor is gone, its input ends as well, so this needs no answer.
 fn Server.tell_editor(_s: Server, message: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(write_frame(message))) ?? () }
 
-fn Server.tell_typescript(mut s: Server, message: str) needs { std.os.Libc } {
+fn Server.tell_typescript(mut s: Server, message: str) needs { std.os.Libc, Handles } {
   match s.phase {
     .Ready => s.write_typescript(message)
     .Starting => s.waiting.push(message.clone())
@@ -173,10 +171,10 @@ fn Server.tell_typescript(mut s: Server, message: str) needs { std.os.Libc } {
 }
 
 /// If TypeScript is gone, its output ends as well.
-fn Server.write_typescript(s: Server, message: str) needs { std.os.Libc } { std.os.write_raw_all(s.typescript, std.bytes.of_str(write_frame(message))) ?? () }
+fn Server.write_typescript(s: Server, message: str) needs { std.os.Libc, Handles } { write_input(s.typescript, std.bytes.of_str(write_frame(message))) }
 
 /// Asks TypeScript something. Gives the number of the request.
-fn Server.ask_typescript(mut s: Server, method: str, params: str, move purpose: Purpose) -> u64 needs { std.os.Libc } {
+fn Server.ask_typescript(mut s: Server, method: str, params: str, move purpose: Purpose) -> u64 needs { std.os.Libc, Handles } {
   s.last_id += 1
   let id = s.last_id
   s.purposes.insert(id, move purpose)
@@ -187,7 +185,7 @@ fn Server.ask_typescript(mut s: Server, method: str, params: str, move purpose: 
 fn Server.show(s: Server, message: str) needs { std.sys.Stdio } { s.tell_editor(call("", "window/showMessage", "{\"type\":1,\"message\":${std.json.encode(message)}}")) }
 
 /// Takes a message of the editor. Gives `false` for the last one.
-fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let message = std.json.Cursor.new(body)
   let method = message.str_or("method", "")?
   let id = if message.get_field("id")? is .Some(found) { text_of(found.raw()?) } else { "" }
@@ -215,7 +213,7 @@ fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool ne
       let known = s.documents.remove(path) ?? return true
       known.version = document.i64_or("version", 0)?
       known.change(params.field("contentChanges")?)?
-      if known.is_component && s.blood.phase == .Waiting && runes.check.is_blood(known.text) { s.enter_blood(std.path.parent(path) ?? "/", starts) }
+      if known.is_component && s.blood.phase == .Waiting && runes.check.is_blood(known.text) { s.enter_blood(runes.check.folder_of(path) ?? "/", starts) }
       s.documents.insert(path.clone(), move known)
       s.tell_typescript(text_of(body))
       s.note_change(path)
@@ -247,7 +245,7 @@ fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool ne
 }
 
 /// Answers what can be answered without TypeScript, and gives `false` for the rest.
-fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   let text = document.text.view_of()
   match method {
     "textDocument/documentSymbol" => {
@@ -314,7 +312,7 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
 }
 
 /// Lets TypeScript answer a request.
-fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.json.Bad } {
+fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   let params = message.field("params")?
   let kind: Kind = match method {
     "textDocument/definition" | "textDocument/typeDefinition" | "textDocument/implementation" | "textDocument/references" => .Places
@@ -330,7 +328,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   }
   // Svelte's own words have nothing more to them.
   if method == "completionItem/resolve" && params.opt_field("data")? is .None { return s.tell_editor(answer(id, text_of(params.raw()?))) }
-  let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { data.str_or("fileName", "")? } else { "" } } else { s.path_in(params)? ?? "" }
+  let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { known_path(data.str_or("fileName", "")?) } else { "" } } else { s.path_in(params)? ?? "" }
   let is_script = kind != .Details && path != "" && !is_component(path)
   if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
   if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" { return s.tell_editor(answer(id, "null")) }
@@ -374,7 +372,7 @@ fn Server.fix_answer(s: Server, q: Question, result: std.json.Cursor) -> str nee
       write_words(words, has_snippets(s.abilities), text, .Some(aim.reach), others, q.is_short)?
     } else if is_component(q.path) { fix_completion(result, q.is_short)? } else { text_of(result.raw()?) }
     .Details => {
-      let is_typed = if s.sites.get_view(std.path.parent(q.path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false }
+      let is_typed = if s.sites.get_view(runes.check.folder_of(q.path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false }
       if is_component(q.path) { fix_imports(s.text_at(q.path), result, is_typed)? } else { text_of(result.raw()?) }
     }
     .Actions => s.fix_actions(q, result)?
@@ -411,12 +409,12 @@ fn Server.note_change(mut s: Server, path: str) needs { std.sys.Clock } {
   if s.documents.len() > 1 { s.refresh_at = .Some(std.sys.Clock.now() + SETTLING) }
 }
 
-fn Server.open(mut s: Server, params: std.json.Cursor, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+fn Server.open(mut s: Server, params: std.json.Cursor, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let item = params.field("textDocument")?
   let uri = item.str_or("uri", "")?
   let path = path_of(uri) ?? return
   let text = item.str_or("text", "")?
-  let folder = std.path.parent(path) ?? "/"
+  let folder = runes.check.folder_of(path) ?? "/"
   s.enter(folder, starts)
   s.tell_typescript(call("", "textDocument/didOpen", text_of(params.raw()?)))
   if is_component(path) && runes.check.is_blood(std.bytes.of_str(text)) { s.enter_blood(folder, starts) }
@@ -425,7 +423,7 @@ fn Server.open(mut s: Server, params: std.json.Cursor, starts: Starts) needs { s
 }
 
 /// Gets to know the project of a folder, and starts TypeScript if this is the first one.
-fn Server.enter(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
+fn Server.enter(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, Handles } {
   if s.sites.contains(folder) { return }
   let site = runes.check.site_of(folder, s.preferences)
   if site.failure != "" { s.show(site.failure) }
@@ -452,11 +450,11 @@ fn Server.enter(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, 
 }
 
 /// The first request to TypeScript. The others wait for its answer.
-fn Server.start(mut s: Server, folder: str) needs { std.sys.Process, std.os.Libc } fails { std.json.Bad } {
+fn Server.start(mut s: Server, folder: str) needs { std.sys.Process, std.os.Libc, Handles } fails { std.json.Bad } {
   let folders = s.folders.clone()
   if folders.is_empty() { folders.push(uri_of(folder)) }
   // TypeScript only starts content mappers that are in an open folder. This one holds nothing but ours.
-  folders.push(uri_of(std.path.parent(s.mapper) ?? s.mapper))
+  folders.push(uri_of(runes.check.folder_of(s.mapper) ?? s.mapper))
   let w = std.json.Writer.new()
   w.begin_object()
   w.field_u64("processId", std.sys.Process.pid().to_u64())
@@ -479,7 +477,7 @@ fn Server.start(mut s: Server, folder: str) needs { std.sys.Process, std.os.Libc
 }
 
 /// Shows TypeScript a file with another content than it has on disk, or its new content.
-fn Server.place(mut s: Server, overlay: runes.check.Overlay) needs { std.os.Libc } {
+fn Server.place(mut s: Server, overlay: runes.check.Overlay) needs { std.os.Libc, Handles } {
   let uri = std.json.encode(uri_of(overlay.path))
   let text = std.json.encode(overlay.text)
   if s.configs.get_view(overlay.path) is .Some(known) {
@@ -495,14 +493,14 @@ fn Server.place(mut s: Server, overlay: runes.check.Overlay) needs { std.os.Libc
 }
 
 /// Reads the configs that changed on disk.
-fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.os.Libc } {
+fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.os.Libc, Handles } {
   for folder in s.sites.keys_view().to_vec() {
     if s.sites.get_view(folder) is .Some(site) && !site.is_old() { continue }
     let site = runes.check.site_of(folder, s.preferences)
     if site.tsconfig != "" { for overlay in runes.check.overlays_of(site.tsconfig, s.mapper) { s.place(overlay) } }
     s.sites.insert(folder.clone(), move site)
     for path in s.documents.keys_view().to_vec() {
-      if (std.path.parent(path) ?? "/") != folder { continue }
+      if (runes.check.folder_of(path) ?? "/") != folder { continue }
       let document = s.documents.remove(path) ?? continue
       document.is_changed = true
       s.documents.insert(path.clone(), move document)
@@ -514,14 +512,14 @@ fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.os.Libc } {
 ///
 /// There is one request for each document at a time. Taking one back would make TypeScript throw its type
 /// checker away, and the next completion would have to wait for a new one.
-fn Server.check(mut s: Server, path: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+fn Server.check(mut s: Server, path: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
   let document = s.documents.remove(path) ?? return
   if document.is_component || s.answers_for_scripts { s.look_at(mut document) }
   s.documents.insert(path.clone(), move document)
 }
 
-fn Server.look_at(mut s: Server, mut document: Document) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
-  if document.is_component && document.is_changed && s.sites.get_view(std.path.parent(document.path) ?? "/") is .Some(site) { document.component = .Some(site.examine(document.path, document.text)) }
+fn Server.look_at(mut s: Server, mut document: Document) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
+  if document.is_component && document.is_changed && s.sites.get_view(runes.check.folder_of(document.path) ?? "/") is .Some(site) { document.component = .Some(site.examine(document.path, document.text)) }
   document.is_changed = false
   if document.asked != 0 {
     document.is_behind = true
@@ -539,7 +537,7 @@ fn Server.look_at(mut s: Server, mut document: Document) needs { std.sys.Fs, std
 }
 
 /// Takes the problems that TypeScript found.
-fn Server.take_problems(mut s: Server, mut document: Document, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_problems(mut s: Server, mut document: Document, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   document.asked = 0
   if document.is_behind {
     document.is_behind = false
@@ -551,7 +549,7 @@ fn Server.take_problems(mut s: Server, mut document: Document, message: std.json
   }
 }
 
-fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let message = std.json.Cursor.new(body)
   let method = message.str_or("method", "")?
   if method != "" { return s.take_question(message, method, body)? }
@@ -588,7 +586,7 @@ fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, st
 }
 
 /// Takes a request or notification of TypeScript.
-fn Server.take_question(mut s: Server, message: std.json.Cursor, method: str, body: [u8]) needs { std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { std.json.Bad } {
+fn Server.take_question(mut s: Server, message: std.json.Cursor, method: str, body: [u8]) needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let id = if message.get_field("id")? is .Some(found) { text_of(found.raw()?) } else { "" }
   match method {
     "client/registerCapability" | "client/unregisterCapability" => {
@@ -645,12 +643,12 @@ fn Server.lose_typescript(mut s: Server, reason: str) needs { std.sys.Stdio, std
   s.refresh_at = .Some(std.sys.Clock.now())
 }
 
-fn Server.end_typescript(mut s: Server) needs { std.os.Libc } {
+fn Server.end_typescript(mut s: Server) needs { std.os.Libc, Handles } {
   s.end_blood()
   if s.phase == .Ready {
     let _ = s.ask_typescript("shutdown", "", .End)
     s.tell_typescript(call("", "exit", ""))
   }
   s.phase = .Gone
-  std.os.close_quiet(std.os.from_raw(s.typescript))
+  close_input(s.typescript)
 }

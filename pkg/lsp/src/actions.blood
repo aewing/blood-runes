@@ -59,7 +59,7 @@ fn Server.fix_action(s: Server, action: std.json.Cursor) -> Option<str> needs { 
   .Some(w.finish())
 }
 
-fn Server.is_typed(s: Server, path: str) -> bool { if s.sites.get_view(std.path.parent(path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false } }
+fn Server.is_typed(s: Server, path: str) -> bool { if s.sites.get_view(runes.check.folder_of(path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false } }
 
 /// The edits of a component. New imports go into a script, all of them together.
 priv fn place_edits(text: [u8], edits: str, is_typed: bool) -> Vec<str> fails { std.json.Bad } {

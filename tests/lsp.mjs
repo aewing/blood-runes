@@ -1,11 +1,12 @@
 // Edits components in `runes lsp` without saving them. The problems that it shows have to be the ones of a new
 // `runes check` on files with the same text.
 // usage: node tests/lsp.mjs. Needs out/runes, and `npm ci --prefix tests/check --ignore-scripts`.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from './lsp-client.mjs';
+import { descendants } from './processes.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const fixtures = path.join(root, 'tests/check');
@@ -69,7 +70,7 @@ async function fresh(folder, compiler) {
 	child.stderr.resume();
 	await new Promise((resolve) => child.on('close', resolve));
 	const problems = [...text.matchAll(/^\d+ (\{.*\})$/gm)].map(([, json]) => JSON.parse(json)).filter(({ filename }) => filename.endsWith('.svelte'));
-	return problems.map(({ filename, type, start, end, ...rest }) => line(filename, { ...rest, range: { start, end }, severity: type === 'ERROR' ? 1 : 2 })).sort();
+	return problems.map(({ filename, type, start, end, ...rest }) => line(filename.replaceAll('\\', '/'), { ...rest, range: { start, end }, severity: type === 'ERROR' ? 1 : 2 })).sort();
 }
 
 /** The change from one text to another as an editor sends it: only the part that differs. */
@@ -88,7 +89,7 @@ async function test(project, compiler) {
 	// because the packages are found from there.
 	const [folder, saved] = ['open', 'saved'].map((kind) => path.join(fixtures, `.lsp-${kind}-${project}-${compiler}`));
 	for (const copy of [folder, saved]) {
-		fs.rmSync(copy, { recursive: true, force: true });
+		fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10 });
 		fs.cpSync(original, copy, { recursive: true, filter: (from) => from === original || !from.slice(original.length).includes('node_modules') });
 	}
 	const client = new Client(runes, ['lsp', '--typescript', compiler], { cwd: folder, env });
@@ -101,7 +102,7 @@ async function test(project, compiler) {
 	}
 	const all = () => {
 		const lines = [];
-		for (const file of texts.keys()) for (const item of client.diagnostics.get(uri(file))?.diagnostics ?? []) if (item.severity <= 2) lines.push(line(path.relative(folder, file), item));
+		for (const file of texts.keys()) for (const item of client.diagnostics.get(uri(file))?.diagnostics ?? []) if (item.severity <= 2) lines.push(line(path.relative(folder, file).replaceAll('\\', '/'), item));
 		return lines.sort();
 	};
 	/** What Blood says is known for each file. The rest is compared with a check. */
@@ -154,9 +155,10 @@ async function test(project, compiler) {
 	const code = await client.stop();
 	check(`${project}, ${compiler}: ends with 0`, code === 0, String(code));
 	await sleep(200);
-	const processes = spawnSync('ps', ['-eo', 'pid,ppid,args'], { encoding: 'utf8' }).stdout.split('\n').filter((entry) => entry.trim().split(/\s+/)[1] === String(client.child.pid) || entry.includes(folder));
+	// On Windows, a process keeps the number of its parent when that is gone.
+	const processes = descendants(client.child.pid).all.filter(({ above, line }) => (above === client.child.pid && /runes|blood|tsrs|tsc|tsgo/.test(line)) || line.includes(folder)).map(({ line }) => line);
 	check(`${project}, ${compiler}: nothing stays behind`, processes.length === 0, processes.join('\n'));
-	for (const copy of [folder, saved]) fs.rmSync(copy, { recursive: true, force: true });
+	for (const copy of [folder, saved]) fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10 });
 }
 
 await Promise.all(Object.keys(STEPS).flatMap((project) => ['tsrs', 'typescript'].map((compiler) => test(project, compiler))));
