@@ -76,7 +76,7 @@ On Windows 10 or 11 on x64, these commands in PowerShell install all three. Open
 ```powershell
 winget install --exact --id LLVM.LLVM
 winget install --exact --id Microsoft.VCRedist.2015+.x64
-curl.exe -fLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.ps1
+curl.exe -fLO --retry 5 https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.ps1
 powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.0.23
 ```
 

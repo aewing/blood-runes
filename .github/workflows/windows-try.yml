@@ -44,7 +44,7 @@ jobs:
           "llvm: $LASTEXITCODE"
           winget install --exact --id Microsoft.VCRedist.2015+.x64 --accept-source-agreements --accept-package-agreements --disable-interactivity
           "redist: $LASTEXITCODE"
-          curl.exe -fLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.ps1
+          curl.exe -fLO --retry 5 https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.ps1
           powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.0.23
           "blood: $LASTEXITCODE"
           & "C:\Program Files\LLVM\bin\clang.exe" --version
