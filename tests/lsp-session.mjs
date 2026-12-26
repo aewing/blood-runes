@@ -248,6 +248,10 @@ async function renames() {
 	client.notify('textDocument/didOpen', { textDocument: { uri: broken, languageId: 'svelte', version: 1, text: '<script lang="ts">\n\timport { outline } from "./lib/shapes";\n</script>\n<p>{outline}</p></div>\n' } });
 	client.open('src/lib/shapes.ts');
 	check('no rename from a script if a component is broken', await client.request('textDocument/rename', { ...client.at('src/lib/shapes.ts', 'outline'), newName: 'other' }).catch((error) => error.message.includes('Broken.svelte has a syntax error')), true);
+	const other = uri(path.join(app, 'src/Other.svelte'));
+	client.notify('textDocument/didOpen', { textDocument: { uri: other, languageId: 'svelte', version: 1, text: '<script lang="ts">\n\tlet count = 1;\n\tlet size = 2;\n</script>\n<p>{count}</p></div>\n' } });
+	check('a broken component does not matter for a local name', await rename('<script lang="ts">\n\tlet ^count = 1;\n</script>\n<p>{count}</p>'), '<script lang="ts">\n\tlet other = 1;\n</script>\n<p>{other}</p>');
+	for (const [name, marked] of [['a prop', '<script lang="ts">\n\tlet { ^size }: { size: number } = $props();\n</script>\n{size}'], ['an exported function', '<script lang="ts">\n\texport function ^size() {}\n</script>'], ['a prop in legacy mode', '<script>\n\texport let ^size = 1;\n</script>']]) check(`but it does for ${name}`, /Other\.svelte has a syntax error/.test(await rename(marked)), true);
 	check('a place behind the end of the text', (await client.request('textDocument/completion', { textDocument: { uri: broken }, position: { line: 2147483647, character: 5 } })) !== undefined, true);
 	await client.stop();
 }

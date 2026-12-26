@@ -102,13 +102,40 @@ fn Server.check_readable(s: Server, list: [Change], q: Question) needs { std.sys
   let name = without_dollar(text_of(source[word.start..word.end]))
   let paths = [q.path.clone()].to_vec()
   for change in list { paths.push(path_of(change.uri) ?? "") }
-  for path in s.documents.keys_view() { if s.documents.get_view(path) is .Some(document) && has_word(document.text, name) { paths.push(path.clone()) } }
+  let is_local = is_component(q.path) && !is_known_outside(source, name) && std.slice.all(list, { change => (path_of(change.uri) ?? "") == q.path })
+  if !is_local { for path in s.documents.keys_view() { if s.documents.get_view(path) is .Some(document) && has_word(document.text, name) { paths.push(path.clone()) } } }
   for path in paths {
     if !is_component(path) { continue }
     let text = s.text_at(path)
     if runes.check.is_blood(text) || is_readable(text) { continue }
     fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has a syntax error, so not every use of this name can be found. Correct that first." }
   }
+}
+
+/// Whether other components can use a name: a prop, a member of a type, an export or a value of a slot.
+priv fn is_known_outside(text: [u8], name: str) -> bool {
+  let c = shape_of(text).component ?? return true
+  let js = c.js
+  let wanted = std.bytes.of_str(name)
+  for node in js.nodes {
+    let has_name = match node.kind {
+      .PropertySignature | .MethodSignature => node.a != runes.js.NONE && js.slice(js.node(node.a).span).eq(wanted)
+      .Declarator => if node.b != runes.js.NONE && js.node(node.b).kind == .Call && js.slice(js.node(js.node(node.b).a).span).eq("$$props") { has_word(js.slice(js.node(node.a).span), name) } else { false }
+      .ExportNamed => {
+        let declared: Vec<Symbol> = []
+        add_statement(mut declared, text, js, node.a)
+        std.slice.any(declared, { symbol => symbol.name == name }) || node.b != runes.js.NONE && std.slice.any(js.list(node.b), { item => has_word(js.slice(js.node(item).span), name) })
+      }
+      _ => false
+    }
+    if has_name { return true }
+  }
+  for node in c.nodes {
+    let .Element(element) = node.data else { continue }
+    if element.kind != .Slot { continue }
+    for id in c.siblings(element.attributes) { if c.node(id).data is .Attribute(attribute) && c.slice(attribute.name).eq(wanted) { return true } }
+  }
+  false
 }
 
 priv fn is_readable(text: [u8]) -> bool {
