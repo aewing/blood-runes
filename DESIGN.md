@@ -292,6 +292,7 @@ What an expression depends on is known from the source and not from running it. 
 |---|---|---|
 | Who runs `blood build`? | A Vite plugin, `blood()` from `blood-runes/vite`. The compiler stays WebAssembly without imports and only writes the Blood source. | Compiling a component must stay synchronous and work everywhere. |
 | What do users install? | Blood, Clang 21 or newer and a `wasm-ld` at least as new as it. Only where the app is built: the output needs none of them. | They are what Blood itself needs. |
+| How does it link on Windows? | With `wasm-ld.exe` itself: the one next to Clang, on the PATH, or in a Rust toolchain. `tools/wasm-ld` chooses one elsewhere. | Windows can't start a script as a program. Blood asks for the same stack as the script. |
 | No toolchain? | The build stops with an error that says what is missing. There is no fallback. | Any other result would be a component that doesn't work. |
 | One module per component, or one for the app? | One per component in development. In a build, one that they share and a small one for each, see [Sharing](#sharing). | Quick rebuilds, code splitting, and Blood's library once. |
 | Which build? | Always `--release`, with `--opt s` unless the plugin is told otherwise | `--dev` makes invalid WebAssembly in Blood 0.0.19. |

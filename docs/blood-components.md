@@ -71,7 +71,7 @@ You only need these on the machine that builds your app. The result runs in any 
 - **`wasm-ld`, at least as new as your Clang.** It is part of LLD. If you have a Rust toolchain, the one inside it is found automatically.
 - **Vite 8**, with or without SvelteKit.
 
-On Windows 10 or 11 on x64, these commands in PowerShell install all three. Open a new window afterwards:
+On Windows 10 or 11 on x64, these commands in PowerShell install the first three. Open a new window afterwards:
 
 ```powershell
 winget install --exact --id LLVM.LLVM

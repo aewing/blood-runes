@@ -238,7 +238,7 @@ jobs:
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
       - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
       # the runner has 20, and components need 21
-      - run: choco upgrade llvm --version=21.1.8 --yes --no-progress && clang --version && wasm-ld --version
+      - run: winget install --exact --id LLVM.LLVM --version 22.1.8 --accept-source-agreements --accept-package-agreements --disable-interactivity
       - uses: actions/download-artifact@v4
         with:
           name: runes-wasm
@@ -248,7 +248,11 @@ jobs:
         working-directory: tests/blood
       - run: npx playwright install chromium
         working-directory: tests/blood
-      - run: npm test
+      # The installer of LLVM leaves the PATH alone, so it has to be found without.
+      - run: |
+          PATH=$(echo "$PATH" | tr ':' '\n' | grep -v LLVM | paste -sd ':')
+          if command -v clang; then exit 1; fi
+          npm test
         working-directory: tests/blood
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
