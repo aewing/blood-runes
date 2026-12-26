@@ -3,7 +3,7 @@ namespace runes.check
 // The project as TypeScript gets to see it.
 
 /// Why the project can't be checked.
-priv struct Refusal { message: str }
+pub struct Refusal { pub message: str }
 
 /// A program of the project: its tsconfig, or one that this references.
 priv struct Program {
@@ -13,14 +13,19 @@ priv struct Program {
   /// Where TypeScript has its build information, while it runs.
   info: str
   is_incremental: bool = false
+  /// It has the components without a tsconfig.
+  is_loose: bool = false
 }
 
 /// The nearest `tsconfig.json` or `jsconfig.json`.
 priv fn find_tsconfig(workspace: str) -> str needs { std.sys.Fs } fails { Refusal } {
-  let ts = nearest(workspace, "tsconfig.json")
-  let js = nearest(workspace, "jsconfig.json")
-  if ts is .Some(path) && (js is .None || path.len() >= (js ?? "").len()) { return path }
-  js ?? fail Refusal { message: "There is no tsconfig.json or jsconfig.json in $workspace or above it. TypeScript needs one to know which files belong to the project." }
+  nearest_tsconfig(workspace) ?? fail Refusal { message: "There is no tsconfig.json or jsconfig.json in $workspace or above it. TypeScript needs one to know which files belong to the project." }
+}
+
+priv fn nearest_tsconfig(folder: str) -> Option<str> needs { std.sys.Fs } {
+  let ts = nearest(folder, "tsconfig.json")
+  let js = nearest(folder, "jsconfig.json")
+  if ts is .Some(path) && (js is .None || path.len() >= (js ?? "").len()) { .Some(path) } else { js }
 }
 
 priv const INSTALL: str = "The types need a TypeScript 7.1 that is a native program. It can be next to the TypeScript that the project has:\n    npm install --save-dev tsrs"
@@ -99,10 +104,10 @@ priv fn is_new_enough(version: str) -> bool {
   major > 7 || major == 7 && number_in(parts[1]) >= 1
 }
 
-/// The program of a tsconfig, and those of the tsconfigs that it references.
-priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+/// The programs of tsconfigs, and those of the tsconfigs that they reference.
+priv fn find_programs(tsconfigs: [str], typescript: str) -> Vec<Program> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let programs: Vec<Program> = []
-  let queue = [tsconfig.clone()].to_vec()
+  let queue = tsconfigs.to_vec()
   let next: u64 = 0
   while next < queue.len() {
     let path = queue[next].clone()
@@ -120,7 +125,24 @@ priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { st
 priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let folder = folder_of(tsconfig) ?? "/"
   let json = try { plain_json(std.sys.Fs.read(tsconfig)?) } catch { std.sys.IoError { kind, .. } => fail Refusal { message: "$tsconfig can't be read: ${kind.message()}" } }
-  let home = std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes")
+  let home = home_of(folder)
+  let is_written = place_mapper(home)?
+  let overlay = try { overlay_of(json, Origin { tsconfig: tsconfig.clone(), folder, mapper: std.path.join(home, "mapper"), typescript: typescript.clone() }, mut references)? } catch {
+    // TypeScript says what is wrong with the file.
+    std.json.Bad { .. } => return tsconfig.clone()
+  }
+  let hash: u64 = 0
+  for byte in std.bytes.of_str(tsconfig) { hash = mix(hash, byte) }
+  let path = std.path.join(home, "tsconfig.$hash.json")
+  if !is_written || !keep_file(path, overlay) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
+  path
+}
+
+/// Our folder in the nearest `node_modules`.
+priv fn home_of(folder: str) -> str needs { std.sys.Fs } { std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes") }
+
+/// Writes the package that names this program as a content mapper. Gives whether that worked.
+priv fn place_mapper(home: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let program = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail Refusal { message: "This program can't find its own file, which TypeScript has to start." } }
   let w = std.json.Writer.new()
   w.object { mut w =>
@@ -138,17 +160,7 @@ priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -
       }
     }
   }
-  let mapper = std.path.join(home, "mapper")
-  let is_written = keep_file(std.path.join(mapper, "package.json"), w.finish())
-  let overlay = try { overlay_of(json, Origin { tsconfig: tsconfig.clone(), folder, mapper, typescript: typescript.clone() }, mut references)? } catch {
-    // TypeScript says what is wrong with the file.
-    std.json.Bad { .. } => return tsconfig.clone()
-  }
-  let hash: u64 = 0
-  for byte in std.bytes.of_str(tsconfig) { hash = mix(hash, byte) }
-  let path = std.path.join(home, "tsconfig.$hash.json")
-  if !is_written || !keep_file(path, overlay) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
-  path
+  keep_file(std.path.join(home, "mapper/package.json"), w.finish())
 }
 
 /// What an overlay is made for.
@@ -176,13 +188,10 @@ priv fn overlay_of(json: [u8], origin: Origin, mut references: Vec<str>) -> str 
     while list.next_elem()? is .Some(item) { if item.str_or("package", "")? != "@sveltejs/ts-content-mapper" { w.raw(std.text.from_utf8_lossy(item.raw()?))? } }
   }
   w.end_array()
-  if config.get_field("references")? is .Some(found) {
-    let list = found
+  if config.get_field("references")? is .Some(_) {
     w.key("references")
     w.begin_array()
-    while list.next_elem()? is .Some(item) {
-      let path = placed(folder, item.str_or("path", "")?, HOST)
-      if !path.ends_with(".json") { path = std.path.join(path, "tsconfig.json") }
+    for path in references_of(json, folder)? {
       references.push(path.clone())
       w.begin_object()
       w.field_str("path", path)
@@ -242,15 +251,20 @@ priv fn blank_ambient_module(folder: str) needs { std.sys.Fs, std.sys.Stdio } {
   try {
     let real = std.sys.Fs.resolve(path)?
     let text = std.sys.Fs.read(real)?
-    let start = std.bytes.find(text, 0, text.len(), b"declare module '*.svelte' {")
-    if start >= text.len() { return }
-    let end = std.num.min(std.bytes.find(text, start, text.len(), b"\n}") + 2, text.len())
-    for i in start..end { if !(text[i] is '\n' | '\r') { text[i] = ' ' } }
-    std.sys.Fs.write_atomic(real, text)?
+    if blank_module(mut text) { std.sys.Fs.write_atomic(real, text)? }
   } catch {
     // Imports of components that don't exist go unnoticed then.
     std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: $path can't be changed: ${kind.message()}")
   }
+}
+
+/// Gives whether the module was there.
+priv fn blank_module(mut text: Vec<u8>) -> bool {
+  let start = std.bytes.find(text, 0, text.len(), b"declare module '*.svelte' {")
+  if start >= text.len() { return false }
+  let end = std.num.min(std.bytes.find(text, start, text.len(), b"\n}") + 2, text.len())
+  for i in start..end { if !(text[i] is '\n' | '\r') { text[i] = ' ' } }
+  true
 }
 
 /// All components in a folder, but not those of packages or in hidden folders.

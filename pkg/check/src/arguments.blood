@@ -9,6 +9,10 @@ pub struct Arguments {
   workspace: str,
   @cli.Command(value_name: "FILE", help: "The tsconfig or jsconfig. Without this it is the nearest one")
   tsconfig: Option<str>,
+  @cli.Command(help: "Check all components in the folder of the project, whatever the tsconfig includes, and nothing else")
+  no_tsconfig: bool,
+  @cli.Command(value_name: "LIST", help: "Files and folders to leave out with --no-tsconfig, like `dist,src/old`. `**` at the start of one means anywhere, as in `**/generated`")
+  ignore: Option<str>,
   @cli.Command(value_name: "FILE", help: "The Svelte or Vite config, if it isn't in its usual place")
   config: Option<str>,
   @cli.Command(value_name: "FORMAT", help: "How to show problems: human-verbose, human, machine or machine-verbose")

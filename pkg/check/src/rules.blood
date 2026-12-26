@@ -35,6 +35,12 @@ priv fn settle(problems: [TypeProblem], component: Component, lints: [Finding]) 
       continue
     }
     let start = offset_at(text, finding.line, finding.column)
+    if finding.code is "2769" | "2345" && is_store_read(text, start) {
+      let end = start
+      while end < text.len() && is_word(text[end]) { end += 1 }
+      for place in uses_of(std.text.from_utf8_lossy(text[start..end]), finding, text) { add_finding(mut result, reword(place)) }
+      continue
+    }
     let end = std.num.max(start, offset_at(text, finding.end_line, finding.end_column))
     // The label of a `$:` statement.
     if finding.code == "7028" && text[start..end].eq("$$") { continue }
@@ -95,9 +101,18 @@ priv fn stores_of(problem: TypeProblem, text: [u8]) -> Vec<Finding> {
     at = end
   }
   if names.len() == 1 { chosen = .Some(names[0].clone()) }
-  let store = chosen ?? return result
+  uses_of(chosen ?? return result, problem.finding, text)
+}
+
+/// Whether a place is the name in `$name`. Nothing that people write has a problem there, without the `$`:
+/// it is the call that reads the store, as editors get to see it.
+priv fn is_store_read(text: [u8], at: u64) -> bool { at > 0 && at < text.len && text[at - 1] == '$' && is_word(text[at]) && text[at] != '$' && (at < 2 || !is_word(text[at - 2])) }
+
+/// The same problem at each place that uses a store.
+priv fn uses_of(store: str, finding: Finding, text: [u8]) -> Vec<Finding> {
+  let result: Vec<Finding> = []
   let wanted = std.bytes.of_str("$$$store")
-  at = 0
+  let at: u64 = 0
   loop {
     at = std.bytes.find(text, at, text.len, wanted)
     if at >= text.len { return result }
@@ -105,7 +120,7 @@ priv fn stores_of(problem: TypeProblem, text: [u8]) -> Vec<Finding> {
     if (at == 0 || !is_word(text[at - 1])) && (end == text.len || !is_word(text[end])) {
       let (line, column) = position_of(text, at)
       let (end_line, end_column) = position_of(text, end)
-      result.push(Finding { line, column, end_line, end_column, message: "Cannot use '$store' as a store. '$store' needs to be an object with a subscribe method on it.\n\n${problem.finding.message}", ..problem.finding.clone() })
+      result.push(Finding { line, column, end_line, end_column, message: "Cannot use '$store' as a store. '$store' needs to be an object with a subscribe method on it.\n\n${finding.message}", ..finding.clone() })
     }
     at = end
   }

@@ -42,6 +42,8 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     format, has_colors: !a.no_color && (a.color || has_colors()), only_errors: a.threshold == "error", now: std.sys.Clock.wall().ns / 1000000,
     workspace: try { real_path(a.workspace)? } catch { std.sys.IoError { kind, .. } => return refuse("${a.workspace}: ${kind.message()}") },
   }
+  if a.no_tsconfig && a.tsconfig is .Some(_) { return refuse("`--tsconfig` and `--no-tsconfig` don't go together") }
+  if a.ignore is .Some(_) && !a.no_tsconfig { return refuse("`--ignore` only works with `--no-tsconfig`. Otherwise `exclude` in the tsconfig does that") }
   if a.watch { return watch(a, mut printer) }
   try { check(a, mut printer)? } catch {
     Refusal { message } => {
@@ -72,25 +74,39 @@ priv fn has_colors() -> bool needs { std.sys.Env, std.sys.Stdio } {
 
 /// What is known before the check starts.
 priv struct Plan {
+  /// The one that the command names or finds, or "".
   tsconfig: str
   folder: str
   has_types: bool
   launch: Launch
   lints: Lints
   typescript_version: str
+  /// With `--no-tsconfig`, all that is checked.
+  loose: Option<Vec<Loose>>
+  /// Those of them without a tsconfig, as far as that is known.
+  rest: Vec<str>
 }
 
-/// `keeps_running` is for TypeScript processes that stay, and must not fill the memory.
-priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool) -> Plan needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Refusal } {
+/// `keeps_running` is for TypeScript processes that stay, and must not fill the memory. `rest` has components
+/// without a tsconfig, if that is known already.
+priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool, rest: [str]) -> Plan needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Refusal } {
   let sources = a.diagnostic_sources.split(",")
-  let tsconfig = if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else { find_tsconfig(workspace)? }
-  if !exists(tsconfig) { fail Refusal { message: "There is no $tsconfig." } }
-  let folder = folder_of(tsconfig) ?? "/"
+  let loose: Option<Vec<Loose>> = if a.no_tsconfig { .Some(list_loose(workspace, read_ignored(a.ignore ?? "")?)) } else { .None }
+  let tsconfig = if a.no_tsconfig { "" } else if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else { find_tsconfig(workspace)? }
+  if tsconfig != "" && !exists(tsconfig) { fail Refusal { message: "There is no $tsconfig." } }
+  let folder = if a.no_tsconfig { workspace.clone() } else { folder_of(tsconfig) ?? "/" }
   let config_path = if a.config is .Some(path) { placed(workspace, path, HOST) } else { "" }
   if config_path != "" && !exists(config_path) { fail Refusal { message: "There is no $config_path." } }
 
   let (typescript, typescript_version) = find_typescript(folder, a.typescript ?? "")?
-  let programs = find_programs(tsconfig, typescript)?
+  let tsconfigs: Vec<str> = []
+  let without = rest.to_vec()
+  if loose is .Some(components) {
+    for item in components { if item.tsconfig != "" && !tsconfigs.contains(item.tsconfig) { tsconfigs.push(item.tsconfig.clone()) } }
+    if tsconfigs.is_empty() { without = left_over(components, [], []) }
+  } else { tsconfigs.push(tsconfig.clone()) }
+  let programs = find_programs(tsconfigs, typescript)?
+  if !without.is_empty() { programs.push(loose_program(workspace, without)?) }
   // A project with `incremental` leaves these behind, and TypeScript would believe them whatever happened since.
   for program in programs { if program.overlay != program.tsconfig { remove(program.info) } }
   blank_ambient_module(folder)
@@ -99,13 +115,13 @@ priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool) -> Plan nee
   if filter.is_unclear { std.sys.Stdio.eprintln("runes: `warningFilter` in ${config.path} does more than compare codes, so it is not used. `--compiler-warnings` can leave warnings out.") }
   let lints = Lints { config, filter, is_wanted: sources.contains("svelte"), version: find_svelte(folder)? }
   lints.read_levels(a.compiler_warnings ?? "")
-  let launch = Launch { typescript, environment: environment_for(tsconfig, config_path, programs.len(), keeps_running), programs }
-  Plan { tsconfig, folder, has_types: sources.contains("js"), launch, lints, typescript_version }
+  let launch = Launch { typescript, environment: environment_for(if a.no_tsconfig { tsconfigs.get_cloned(0) ?? std.path.join(workspace, "tsconfig.json") } else { tsconfig.clone() }, config_path, programs.len(), keeps_running), programs }
+  Plan { tsconfig, folder, has_types: sources.contains("js"), launch, lints, typescript_version, loose, rest: without }
 }
 
 priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
   let began = std.sys.Clock.now()
-  let plan = make_plan(a, printer.workspace, false)?
+  let plan = make_plan(a, printer.workspace, false, [])?
   if !a.incremental { return check_plan(a, mut printer, plan, .None, began)? }
   let cache = open_cache(a, plan) ?? return check_plan(a, mut printer, plan, .None, began)?
   // Another check of the project may be using it. Then this one does without.
@@ -146,8 +162,19 @@ priv fn check_plan(a: Arguments, mut printer: Printer, plan: Plan, cache: Option
       .Lints(list) => for component in move list { components.insert(component.path.clone(), move component) }
     }
   }
+  let whole = plan.clone()
+  if plan.loose is .Some(all) {
+    let rest = left_over(all, plan.launch.programs, reports)
+    if !rest.is_empty() && !std.slice.any(plan.launch.programs, { program => program.is_loose }) {
+      whole.launch.programs.push(loose_program(printer.workspace, rest)?)
+      let run = run_program(whole.launch, reports.len(), cache)
+      if run.failure != "" { fail Refusal { message: run.failure } }
+      times.push("${run.milliseconds} ms, for components without a tsconfig")
+      reports.push(run.report.clone())
+    }
+  }
   let finished = std.sys.Clock.now()
-  let total = write_report(mut printer, plan, reports, components)
+  let total = write_report(mut printer, whole, reports, components)
   write_all(printer.out)
   if cache is .Some(c) { keep_known(c, components) }
   if a.timings {
@@ -172,9 +199,12 @@ priv fn write_report(mut printer: Printer, plan: Plan, reports: [TypeReport], co
   let files: Vec<str> = []
   let seen = std.Set<str>.new()
   let by_file = std.Map<str, Vec<TypeProblem>>.new()
+  let owners = if plan.loose is .Some(all) { owners_of(all, programs, reports) } else { std.Map<str, u64>.new() }
+  if plan.loose is .Some(all) { for item in all { if seen.insert(item.path.clone()) { files.push(item.path.clone()) } } }
   for i in 0..reports.len() {
-    for path in reports[i].files { if seen.insert(path.clone()) { files.push(path.clone()) } }
+    if plan.loose is .None { for path in reports[i].files { if seen.insert(path.clone()) { files.push(path.clone()) } } }
     for problem in reports[i].problems {
+      if plan.loose is .Some(_) && !((owners.lookup(problem.path) ?? reports.len()) == i) { continue }
       let path = if problem.path == "" || problem.path == programs[i].overlay { programs[i].tsconfig.clone() } else { problem.path.clone() }
       let list = by_file.lookup(path) ?? []
       list.push(problem.clone())
@@ -183,8 +213,10 @@ priv fn write_report(mut printer: Printer, plan: Plan, reports: [TypeReport], co
   }
   // Problems of the project itself belong to its tsconfig, which is not a file of the program.
   let count = files.len()
-  for report in reports { for problem in report.problems { if problem.path != "" && seen.insert(problem.path.clone()) { files.push(problem.path.clone()) } } }
-  for program in programs { if seen.insert(program.tsconfig.clone()) { files.push(program.tsconfig.clone()) } }
+  if plan.loose is .None {
+    for report in reports { for problem in report.problems { if problem.path != "" && seen.insert(problem.path.clone()) { files.push(problem.path.clone()) } } }
+    for program in programs { if seen.insert(program.tsconfig.clone()) { files.push(program.tsconfig.clone()) } }
+  }
 
   printer.start()
   let total = Total {}
@@ -213,7 +245,7 @@ priv fn write_report(mut printer: Printer, plan: Plan, reports: [TypeReport], co
       printer.finding(path, text, item)
     }
   }
-  if !has_components { std.sys.Stdio.eprintln("runes: no component belongs to ${plan.tsconfig}. If this is the wrong tsconfig, `--tsconfig` takes another one.") }
+  if !has_components && plan.loose is .Some(_) { std.sys.Stdio.eprintln("runes: there are no components in ${plan.folder}.") } else if !has_components { std.sys.Stdio.eprintln("runes: no component belongs to ${plan.tsconfig}. If this is the wrong tsconfig, `--tsconfig` takes another one.") }
   printer.finish(count, total.errors, total.warnings, bad_files)
   total
 }
@@ -247,7 +279,7 @@ priv fn environment_for(tsconfig: str, config: str, programs: u64, keeps_running
   if config != "" { result.push("RUNES_CHECK_CONFIG=$config") }
   // TypeScript spends up to a third of its time on collecting garbage. It ends in a few seconds, so it can
   // as well do without, as long as there is memory.
-  let share = free_memory() / 2 / programs
+  let share = free_memory() / 2 / std.num.max(programs, 1)
   if !has_collector && !keeps_running && share > 2000000000 {
     result.push("GOGC=off")
     result.push("GOMEMLIMIT=$share")
@@ -273,9 +305,13 @@ priv fn number_in(text: str) -> u64 {
   result
 }
 
+priv fn run_program(launch: Launch, index: u64, cache: Option<Cache>) -> Run needs { std.sys.Fs, std.sys.Process } {
+  if cache is .Some(c) { run_with_cache(launch, index, c) } else { run_typescript(launch, launch.programs[index]) }
+}
+
 priv fn work_on(job: Job, launch: Launch, paths: [str], lints: Lints, cache: Option<Cache>, known: std.Map<str, Known>) -> Outcome needs { std.sys.Fs, std.sys.Process } {
   match job {
-    .Types(index) => .Types(if cache is .Some(c) { run_with_cache(launch, index, c) } else { run_typescript(launch, launch.programs[index]) })
+    .Types(index) => .Types(run_program(launch, index, cache))
     .Lints { from, to } => {
       let list: Vec<Component> = []
       for path in paths[from..to] { list.push(lint_new(path, lints, known)) }

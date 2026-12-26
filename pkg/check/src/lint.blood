@@ -1,9 +1,9 @@
 namespace runes.check
 
 /// A component and what the compiler says about it.
-priv struct Component {
+pub struct Component {
   path: str
-  text: str
+  pub text: str
   is_ts: bool = false
   script_language: str = ""
   is_pug: bool = false
@@ -48,19 +48,22 @@ priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } { lint_new(p
 
 /// Compiles a component, unless `known` has what comes of it.
 priv fn lint_new(path: str, l: Lints, known: std.Map<str, Known>) -> Component needs { std.sys.Fs } {
-  let component = Component { path: path.clone(), text: "" }
   let bytes = try { std.sys.Fs.read(path)? } catch {
     std.sys.IoError { kind, .. } => {
-      component.findings.push(Finding { message: "The file can't be read: ${kind.message()}", code: "", source: "svelte", is_nowhere: true })
-      return component
+      let finding = Finding { message: "The file can't be read: ${kind.message()}", code: "", source: "svelte", is_nowhere: true }
+      return Component { path: path.clone(), text: "", findings: [finding] }
     }
   }
-  component.text = std.text.from_utf8_lossy(bytes)
-  component.is_read = true
-  component.content = std.hash.xxh64(bytes, 0)
-  if known.get_view(path) is .Some(k) && k.content == component.content {
-    return Component { is_ts: k.is_ts, script_language: k.script_language.clone(), is_pug: k.is_pug, findings: k.findings.clone(), is_known: true, ..component }
+  let content = std.hash.xxh64(bytes, 0)
+  if known.get_view(path) is .Some(k) && k.content == content {
+    return Component { path: path.clone(), text: std.text.from_utf8_lossy(bytes), is_ts: k.is_ts, script_language: k.script_language.clone(), is_pug: k.is_pug, findings: k.findings.clone(), content, is_read: true, is_known: true }
   }
+  Component { content, is_read: true, ..lint_text(path, bytes, l) }
+}
+
+/// What the compiler says about a component with this text.
+priv fn lint_text(path: str, bytes: [u8], l: Lints) -> Component {
+  let component = Component { path: path.clone(), text: std.text.from_utf8_lossy(bytes) }
   let tags = runes.tsx.find_tags(bytes)
   let has_foreign_script = false
   for tag in tags {
@@ -73,7 +76,7 @@ priv fn lint_new(path: str, l: Lints, known: std.Map<str, Known>) -> Component n
   component.is_pug = runes.tsx.has_pug(bytes)
   if !l.is_wanted || has_foreign_script || component.is_pug { return component }
   // Sass and the like are not CSS. The compiler gets an empty `<style>`, and says nothing about it.
-  let source = bytes.clone()
+  let source = bytes.to_vec()
   for tag in tags { if tag.name == "style" && !(tag.language is "" | "css" | "postcss") { blank(mut source, tag.start, tag.end) } }
   let result = compile_for_lints(source, path, l.config)
   if result.error is .Some(error) && error.code.starts_with("css_") && std.slice.any(tags, { tag => tag.name == "style" && tag.language == "postcss" }) {

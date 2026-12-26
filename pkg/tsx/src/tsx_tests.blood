@@ -1,0 +1,52 @@
+namespace runes.tsx
+
+priv fn unfinished(script: str) -> str {
+  let source = std.bytes.of_str("<script lang=\"ts\">\n$script\n</script>\n\n<p>{after}</p>\n")
+  let output = try { convert_unfinished(source, Options { loose: true, is_editor: true })? } catch {
+    runes.diagnostics.Diagnostic { .. } => return "failed"
+    runes.draft.Broken { message } => return message
+  }
+  // TypeScript turns down a map with ranges that don't match.
+  for m in output.mappings {
+    let at = m.at.to_u64()
+    let from = m.from.to_u64()
+    if !m.atom && !output.code[at..at + m.length.to_u64()].eq(source[from..from + m.original.to_u64()]) { return "a wrong map" }
+  }
+  let text = str_of(output.code)
+  if text.contains("createElement(\"p\"") { "whole" } else { "only the script" }
+}
+
+test "a script that stops at a dot keeps its template" {
+  assert unfinished("let a = 1;\na.;") == "whole"
+  assert unfinished("let a = 1;\na.") == "whole"
+  assert unfinished("let a = 1;\na?.;\na.;") == "whole"
+  assert unfinished("let a = 1;\na.\nconst b = 2;") == "whole"
+  assert unfinished("f(a., b)") == "whole"
+  assert unfinished("let a: = 1;") == "failed"
+  assert unfinished("let a = 1.;") == "whole"
+}
+
+priv fn open_at(text: str) -> str { if open_tag(std.bytes.of_str(text)) is .Some(at) { "${text[0..at]}|" } else { "none" } }
+
+test "a tag without its end is found" {
+  assert open_at("<Row sh") == "<Row sh|"
+  assert open_at("<Row \n\n<p>a</p>") == "<Row |"
+  assert open_at("<div>\n\t<Row a={b > c} sh\n</div>") == "<div>\n\t<Row a={b > c} sh|"
+  assert open_at("<p title=\"<\">{a <b}</p><!-- <a -->") == "none"
+  assert open_at("<script>\n\ta <b;\n</script>\n<Row a={") == "none"
+  assert open_at("a < b") == "none"
+}
+
+test "props can be completed before a tag has its end" {
+  for text in ["<Row sh", "<Row ", "<div>\n\t<Row sh\n</div>\n", "<Row /"] {
+    let source = std.bytes.of_str(text)
+    let output = convert_unfinished(source, Options { loose: true, is_editor: true })?
+    let code = str_of(output.code)
+    assert code.contains("props: {")
+    assert code.contains("ensureComponent(Row)")
+    for m in output.mappings {
+      assert (m.from + m.original).to_u64() <= source.len()
+      if !m.atom { assert output.code[m.at.to_u64()..(m.at + m.length).to_u64()].eq(source[m.from.to_u64()..(m.from + m.original).to_u64()]) }
+    }
+  }
+}

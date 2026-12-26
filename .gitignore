@@ -13,3 +13,10 @@ dev-*/
 tests/blood/dist/
 tests/check/.watch-*
 tests/check/.incremental-*
+tests/check/.loose
+tests/check/.lsp-*
+tests/lsp/.session-*
+editors/vscode/dist/
+editors/vscode/*.vsix
+editors/vscode/.vscode-test/
+editors/vscode/THIRD_PARTY_NOTICES.md

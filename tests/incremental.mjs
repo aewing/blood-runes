@@ -67,6 +67,9 @@ const damage = (ending, change) => (at) => {
 };
 const replaced = (from, to) => (bytes) => Buffer.from(bytes.toString('latin1').replace(from, to), 'latin1');
 
+/** The options that a project needs. */
+const OPTIONS = { loose: ['--no-tsconfig', '--ignore', 'ignored'] };
+
 /** The steps for each project. `new` is for those where nothing may be left of what was known, and `types` or
  * `components` if that goes for one of the two. */
 const NEW = { new: 'types components' };
@@ -154,6 +157,14 @@ const STEPS = {
 		['one project less', (at) => at.write('tsconfig.json', '{ "files": [], "references": [{ "path": "./lib" }] }'), NEW],
 		// What is known about the second project still holds.
 		['all of them', (at) => at.restore('tsconfig.json'), { new: 'components' }]
+	],
+	loose: [
+		['a component without a tsconfig', (at) => at.write('other/New.svelte', '<script lang="ts">\n\tlet n: string = 1;\n</script>\n\n{n}\n')],
+		['one that is left out', (at) => at.write('ignored/New.svelte', '{#if a}\n')],
+		['a tsconfig that wants it', (at) => at.edit('tsconfig.json', (text) => text.replace('"src"', '"src", "other"')), NEW],
+		['another tsconfig that is nearer', (at) => at.write('other/tsconfig.json', '{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "strict": false, "types": [] } }'), NEW],
+		['the component is gone', (at) => at.remove('other/New.svelte')],
+		['a module, which is not checked', (at) => at.edit('src/wrong.ts', (text) => `${text}export const more: number = '';\n`)]
 	]
 };
 
@@ -183,7 +194,7 @@ async function steps(project, compiler) {
 	const other = compiler === 'tsrs' ? 'typescript' : 'tsrs';
 	for (const [name, change, more = {}] of [['the first check', () => {}, NEW], ...STEPS[project]]) {
 		change(at);
-		const options = ['--typescript', more.compiler ? other : compiler, ...(more.options ?? [])];
+		const options = ['--typescript', more.compiler ? other : compiler, ...(OPTIONS[project] ?? []), ...(more.options ?? [])];
 		const [expected, actual] = await Promise.all([run(folder, options), run(folder, [...options, '--incremental', '--timings'])]);
 		const is_new = more.new ?? '';
 		// A cache that nothing uses would pass everything else.
@@ -194,11 +205,12 @@ async function steps(project, compiler) {
 		check(`${project}, ${compiler}: ${name}`, detail === '', detail);
 	}
 
-	const options = ['--typescript', compiler];
+	const options = ['--typescript', compiler, ...(OPTIONS[project] ?? [])];
 	const [expected, ...several] = await Promise.all([run(folder, options), ...Array.from({ length: 3 }, () => run(folder, [...options, '--incremental']))]);
 	check(`${project}, ${compiler}: three checks at once`, several.every((actual) => difference(expected, actual) === ''), several.map((actual) => difference(expected, actual)).join('\n'));
 	const left = fs.readdirSync(at.path('node_modules/.runes')).filter((name) => name.endsWith('.tsbuildinfo'));
-	check(`${project}, ${compiler}: nothing else stays in node_modules/.runes`, left.length === 0 || project === 'references', left.join('\n'));
+	// Projects with `composite` also have build information in a check without the option.
+	if (project === 'app') check(`${project}, ${compiler}: nothing else stays in node_modules/.runes`, left.length === 0, left.join('\n'));
 	fs.rmSync(folder, { recursive: true, force: true });
 }
 

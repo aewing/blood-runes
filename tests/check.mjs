@@ -68,6 +68,42 @@ for (const project of projects) {
 	}
 }
 
+// `--no-tsconfig`. `svelte-check` only has it with TypeScript 6, so it gets a copy of the project with that one.
+if (!args.length) {
+	const copy = path.join(fixtures, '.loose');
+	fs.rmSync(copy, { recursive: true, force: true });
+	fs.cpSync(path.join(fixtures, 'loose'), copy, { recursive: true, filter: (from) => !from.includes(path.join('loose', 'node_modules')) });
+	for (const [name, from] of [['svelte-check', 'svelte-check'], ['typescript', 'typescript6']]) {
+		fs.cpSync(path.join(fixtures, 'node_modules', from), path.join(copy, 'node_modules', name), { recursive: true });
+	}
+	const cases = [
+		['', []],
+		['', ['--ignore', 'ignored,**/generated']],
+		['', ['--ignore', 'deep/**,src/In.svelte,js']],
+		['', ['--diagnostic-sources', 'svelte']],
+		// The nearest tsconfig is above it, and doesn't count.
+		['other', []],
+		['src', []]
+	];
+	for (const [folder, more] of cases) {
+		const options = ['--no-tsconfig', '--output', 'machine-verbose', ...more];
+		const project = path.join(fixtures, 'loose', folder);
+		const official = await run(process.execPath, [path.join(copy, 'node_modules/svelte-check/bin/svelte-check'), ...options], path.join(copy, folder));
+		const expected = pieces(official.text.replaceAll('.loose', 'loose'), 'machine');
+		for (const compiler of compilers) {
+			const ours = await run(path.join(root, 'out/runes'), ['check', ...options, '--typescript', compiler], project);
+			const actual = pieces(ours.text, 'machine');
+			const is_same = expected.join('\n') === actual.join('\n') && ours.status === official.status;
+			console.log(`${is_same ? 'same' : 'DIFFERENT'}: loose/${folder} ${options.join(' ')}, ${compiler}: ${expected.length - 1} lines`);
+			if (is_same) continue;
+			failed = true;
+			for (const line of expected) if (!actual.includes(line)) console.log(`  - ${line}`);
+			for (const line of actual) if (!expected.includes(line)) console.log(`  + ${line}`);
+		}
+	}
+	fs.rmSync(copy, { recursive: true });
+}
+
 // Only we can check how components with Blood are used, so this one has its expected output.
 if (!args.length) {
 	const project = path.join(fixtures, 'blood');
