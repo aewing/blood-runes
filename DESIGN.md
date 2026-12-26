@@ -504,10 +504,11 @@ This is version 0.9.0, in December 2026.
 
 What comes next, roughly in this order:
 
-1. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-2. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
-3. The command for Macs with Intel.
-4. [Template languages](#stage-3-template-languages).
+1. Renames in Blood code. They were written and [taken out again before 0.9.0](https://github.com/aewing/blood-runes/issues/43), because a review found cases that damaged code without an error.
+2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
+3. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
+4. The command for Macs with Intel.
+5. [Template languages](#stage-3-template-languages).
 
 ## Build order
 

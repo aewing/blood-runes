@@ -88,7 +88,7 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
-An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet.
+An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet. If you rename a prop in a component with TypeScript, change its parents with Blood by hand: they keep the old name.
 
 ## What it leaves out
 
