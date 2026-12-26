@@ -20,6 +20,8 @@ priv struct Run {
   /// Why its answers can't be trusted, or "".
   failure: str = ""
   milliseconds: u64
+  /// It started with what an earlier check found.
+  knew: bool = false
 }
 
 /// The settings for running TypeScript.
@@ -75,6 +77,7 @@ priv struct Plan {
   has_types: bool
   launch: Launch
   lints: Lints
+  typescript_version: str
 }
 
 /// `keeps_running` is for TypeScript processes that stay, and must not fill the memory.
@@ -86,8 +89,10 @@ priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool) -> Plan nee
   let config_path = if a.config is .Some(path) { placed(workspace, path, HOST) } else { "" }
   if config_path != "" && !exists(config_path) { fail Refusal { message: "There is no $config_path." } }
 
-  let typescript = find_typescript(folder, a.typescript ?? "")?
+  let (typescript, typescript_version) = find_typescript(folder, a.typescript ?? "")?
   let programs = find_programs(tsconfig, typescript)?
+  // A project with `incremental` leaves these behind, and TypeScript would believe them whatever happened since.
+  for program in programs { if program.overlay != program.tsconfig { remove(program.info) } }
   blank_ambient_module(folder)
   let config = if config_path == "" { find_config(folder) } else { read_config(config_path) }
   let filter = read_filter(config.warning_filter)
@@ -95,13 +100,26 @@ priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool) -> Plan nee
   let lints = Lints { config, filter, is_wanted: sources.contains("svelte"), version: find_svelte(folder)? }
   lints.read_levels(a.compiler_warnings ?? "")
   let launch = Launch { typescript, environment: environment_for(tsconfig, config_path, programs.len(), keeps_running), programs }
-  Plan { tsconfig, folder, has_types: sources.contains("js"), launch, lints }
+  Plan { tsconfig, folder, has_types: sources.contains("js"), launch, lints, typescript_version }
 }
 
 priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
   let began = std.sys.Clock.now()
   let plan = make_plan(a, printer.workspace, false)?
+  if !a.incremental { return check_plan(a, mut printer, plan, .None, began)? }
+  let cache = open_cache(a, plan) ?? return check_plan(a, mut printer, plan, .None, began)?
+  // Another check of the project may be using it. Then this one does without.
+  let status: Option<u8> = try {
+    let lock = std.sys.Fs.open("${cache.base}.lock", .ReadWriteCreate)?
+    defer std.sys.Fs.close(move lock)?
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    .Some(check_plan(a, mut printer, plan, .Some(cache), began)?)
+  } catch { std.sys.IoError { .. } => .None, _ => ? }
+  status ?? check_plan(a, mut printer, plan, .None, began)?
+}
 
+priv fn check_plan(a: Arguments, mut printer: Printer, plan: Plan, cache: Option<Cache>, began: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+  let known = if cache is .Some(c) { read_known(c) } else { std.Map<str, Known>.new() }
   // Which components belong to the project is only known at the end. Most that are there do, so they are
   // compiled while TypeScript is at work.
   let paths: Vec<str> = []
@@ -114,15 +132,15 @@ priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.
     from += COMPONENTS_AT_ONCE
   }
   let started = std.sys.Clock.now()
-  let outcomes = std.tasks.par_map_dynamic(jobs, 1) { job => work_on(job, plan.launch, paths, plan.lints) }
+  let outcomes = std.tasks.par_map_dynamic(jobs, 1) { job => work_on(job, plan.launch, paths, plan.lints, cache, known) }
   let reports: Vec<TypeReport> = []
-  let times: Vec<u64> = []
+  let times: Vec<str> = []
   let components = std.Map<str, Component>.new()
   for outcome in move outcomes {
     match move outcome {
       .Types(run) => {
         if run.failure != "" { fail Refusal { message: run.failure.clone() } }
-        times.push(run.milliseconds)
+        times.push("${run.milliseconds} ms${if run.knew { ", with what it knew" } else { "" }}")
         reports.push(run.report.clone())
       }
       .Lints(list) => for component in move list { components.insert(component.path.clone(), move component) }
@@ -131,8 +149,14 @@ priv fn check(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.
   let finished = std.sys.Clock.now()
   let total = write_report(mut printer, plan, reports, components)
   write_all(printer.out)
+  if cache is .Some(c) { keep_known(c, components) }
   if a.timings {
-    for milliseconds in times { std.sys.Stdio.eprintln("TypeScript $milliseconds ms") }
+    for time in times { std.sys.Stdio.eprintln("TypeScript $time") }
+    if cache is .Some(_) {
+      let count: u64 = 0
+      for path in components.keys_view() { if components.get_view(path) is .Some(c) && c.is_known { count += 1 } }
+      std.sys.Stdio.eprintln("compiled ${components.len() - count} components, and knew $count")
+    }
     std.sys.Stdio.eprintln("getting ready ${(started - began) / 1000000} ms, checking ${(finished - started) / 1000000} ms, reporting ${(std.sys.Clock.now() - finished) / 1000000} ms")
   }
   if total.errors > 0 || a.fail_on_warnings && total.warnings > 0 { 1 } else { 0 }
@@ -249,12 +273,12 @@ priv fn number_in(text: str) -> u64 {
   result
 }
 
-priv fn work_on(job: Job, launch: Launch, paths: [str], lints: Lints) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+priv fn work_on(job: Job, launch: Launch, paths: [str], lints: Lints, cache: Option<Cache>, known: std.Map<str, Known>) -> Outcome needs { std.sys.Fs, std.sys.Process } {
   match job {
-    .Types(index) => .Types(run_typescript(launch, launch.programs[index]))
+    .Types(index) => .Types(if cache is .Some(c) { run_with_cache(launch, index, c) } else { run_typescript(launch, launch.programs[index]) })
     .Lints { from, to } => {
       let list: Vec<Component> = []
-      for path in paths[from..to] { list.push(lint(path, lints)) }
+      for path in paths[from..to] { list.push(lint_new(path, lints, known)) }
       .Lints(list)
     }
   }
@@ -262,10 +286,11 @@ priv fn work_on(job: Job, launch: Launch, paths: [str], lints: Lints) -> Outcome
 
 priv fn typescript_command(launch: Launch, program: Program) -> std.sys.Command {
   let command = std.sys.command(launch.typescript)
-  // The path for build information is only there so that a project with `incremental` keeps its own.
-  for argument in ["--project", program.overlay.clone(), "--runExternalCode", "--noEmit", "--pretty", "true", "--noErrorTruncation", "--locale", "en", "--listFiles", "--explainFiles", "false", "--tsBuildInfoFile", "${program.overlay}.tsbuildinfo"] {
+  // A project with `incremental` keeps its own build information, thanks to the path.
+  for argument in ["--project", program.overlay.clone(), "--runExternalCode", "--noEmit", "--pretty", "true", "--noErrorTruncation", "--locale", "en", "--listFiles", "--explainFiles", "false", "--tsBuildInfoFile", program.info.clone()] {
     std.sys.arg(mut command, argument)
   }
+  if program.is_incremental { std.sys.arg(mut command, "--incremental") }
   std.sys.in_dir(mut command, folder_of(program.tsconfig) ?? "/")
   command.env = .Some(launch.environment.clone())
   command

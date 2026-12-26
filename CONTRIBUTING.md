@@ -43,6 +43,7 @@ node tests/command.mjs SVELTE DIR...            # the `runes` command. Build run
 node tests/check.mjs                            # `runes check` against svelte-check. `npm ci --prefix tests/check --ignore-scripts` first. With a PROJECT it compares that one
 node tests/watch.mjs                            # `runes check --watch` against a new check after each change
 node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs
+node tests/incremental.mjs                      # `runes check --incremental` against a new check, after changes and with a damaged cache. With a PROJECT it makes random changes to that one
 node tests/tsx.mjs tests/check DIR...           # components as TypeScript, against svelte2tsx
 node tests/libraries.mjs out/libraries          # downloads the components of 59 published libraries, to compare with the lines above
 node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub

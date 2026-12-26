@@ -110,6 +110,7 @@ jobs:
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes && blood build runes.phases.main --release -o out/phases
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
+      - run: node tests/incremental.mjs
       # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
@@ -134,6 +135,7 @@ jobs:
       - run: blood test runes.check && blood test runes.cli
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
+      - run: node tests/incremental.mjs
 
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:

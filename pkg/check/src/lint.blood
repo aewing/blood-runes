@@ -8,6 +8,11 @@ priv struct Component {
   script_language: str = ""
   is_pug: bool = false
   findings: Vec<Finding> = []
+  /// The hash of the text, if `is_read`.
+  content: u64 = 0
+  is_read: bool = false
+  /// It is as in an earlier check, so it wasn't compiled.
+  is_known: bool = false
 }
 
 /// What the options say about warnings of the compiler.
@@ -39,7 +44,10 @@ fn Lints.read_levels(mut l: Lints, list: str) {
   }
 }
 
-priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } {
+priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } { lint_new(path, l, std.Map<str, Known>.new()) }
+
+/// Compiles a component, unless `known` has what comes of it.
+priv fn lint_new(path: str, l: Lints, known: std.Map<str, Known>) -> Component needs { std.sys.Fs } {
   let component = Component { path: path.clone(), text: "" }
   let bytes = try { std.sys.Fs.read(path)? } catch {
     std.sys.IoError { kind, .. } => {
@@ -48,6 +56,11 @@ priv fn lint(path: str, l: Lints) -> Component needs { std.sys.Fs } {
     }
   }
   component.text = std.text.from_utf8_lossy(bytes)
+  component.is_read = true
+  component.content = std.hash.xxh64(bytes, 0)
+  if known.get_view(path) is .Some(k) && k.content == component.content {
+    return Component { is_ts: k.is_ts, script_language: k.script_language.clone(), is_pug: k.is_pug, findings: k.findings.clone(), is_known: true, ..component }
+  }
   let tags = runes.tsx.find_tags(bytes)
   let has_foreign_script = false
   for tag in tags {
