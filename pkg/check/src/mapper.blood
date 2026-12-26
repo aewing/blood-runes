@@ -17,26 +17,34 @@ priv struct Setup {
   /// program is for an editor.
   tsconfig: str
   config: str
+  /// Whether TypeScript will ask for most components of the project.
+  is_whole: bool
 }
 
 /// Answers TypeScript until it closes the input. It asks for many files at once, so each worker takes a
 /// message, converts it and writes the answer.
 pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
-  let setup = Setup { tsconfig: std.sys.Env.var("RUNES_CHECK_TSCONFIG") ?? "", config: std.sys.Env.var("RUNES_CHECK_CONFIG") ?? "" }
+  let setup = Setup { tsconfig: std.sys.Env.var("RUNES_CHECK_TSCONFIG") ?? "", config: std.sys.Env.var("RUNES_CHECK_CONFIG") ?? "", is_whole: std.sys.Env.var("RUNES_CHECK_AHEAD") is .Some(_) }
   let intake = std.sync.Mutex.new(Frames.new())
   let projects = std.sync.Mutex.new(no_projects())
   let output = std.sync.Mutex.new(0u64)
-  std.tasks.parallel_for(std.tasks.Tasks.width()) { _ => work(setup, intake, projects, output) }
+  let ahead = std.sync.Mutex.new(nothing_ahead())
+  std.tasks.parallel_for(std.tasks.Tasks.width()) { _ => work(setup, intake, projects, output, ahead) }
   let _ = (move intake).into_inner()
   let _ = (move projects).into_inner()
   let _ = (move output).into_inner()
+  let _ = (move ahead).into_inner()
 }
 
-priv fn work(setup: Setup, intake: std.sync.Mutex<Frames>, projects: std.sync.Mutex<Vec<Project>>, output: std.sync.Mutex<u64>) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn work(setup: Setup, intake: std.sync.Mutex<Frames>, projects: std.sync.Mutex<Vec<Project>>, output: std.sync.Mutex<u64>, ahead: std.sync.Mutex<Ahead>) needs { std.sys.Fs, std.sys.Stdio } {
   loop {
-    let taken = intake.with { mut queue => take_message(mut queue) }
+    let taken = intake.try_with { mut queue => take_message(mut queue) } ?? {
+      // Another worker is waiting for the next message.
+      if work_ahead(ahead) { continue }
+      intake.with { mut queue => take_message(mut queue) }
+    }
     let body = taken ?? return
-    let reply = try { answer(body, setup, projects)? } catch { std.json.Bad { .. } => [] }
+    let reply = try { answer(body, setup, projects, ahead)? } catch { std.json.Bad { .. } => [] }
     if reply.is_empty() { continue }
     let is_open = output.with { mut count =>
       count += 1
@@ -66,7 +74,7 @@ priv fn take_message(mut queue: Frames) -> Option<Vec<u8>> needs { std.sys.Stdio
 }
 
 /// The answer to a message, which is empty for a notification.
-priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>) -> Vec<u8> needs { std.sys.Fs } fails { std.json.Bad } {
+priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>, ahead: std.sync.Mutex<Ahead>) -> Vec<u8> needs { std.sys.Fs } fails { std.json.Bad } {
   let message = std.json.Cursor.new(body)
   let id = message.get_field("id")? ?? return []
   let w = std.json.Writer.new()
@@ -96,6 +104,10 @@ priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>)
       w.end_array()
       w.end_object()
       projects.with { mut list => list.push(project.clone()) }
+      if setup.is_whole {
+        let plan = plan_ahead(project, folder_of(setup.tsconfig) ?? ".")
+        ahead.with { mut a => a = plan.clone() }
+      }
     }
     "closeProject" => {
       let handle = message.field("params")?.str_or("projectHandle", "")?
@@ -108,18 +120,28 @@ priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>)
       let params = message.field("params")?
       let handle = params.str_or("projectHandle", "")?
       let path = params.field("fileName")?.as_str()?
+      let content = params.field("content")?.as_str()?
+      let found = ahead.with { mut a => a.take(handle, path) }
+      if found is .Some(known) && known.source.view_of().eq(std.bytes.of_str(content)) {
+        let reply = b"{\"jsonrpc\":\"2.0\",\"id\":".to_vec()
+        reply.push_bytes(id.raw()?)
+        reply.push_byte(',')
+        reply.push_bytes(known.reply[1..])
+        return reply
+      }
       let options = projects.with { mut list => options_of(list, handle) }
-      options.filename = std.path.file_name(path) ?? path.clone()
       let is_editor = setup.tsconfig == ""
-      options.is_unchecked = !is_editor && !is_own(path)
-      options.loose = is_editor
-      options.is_editor = is_editor
-      write_component(mut w, params.field("content")?.as_str()?, options, is_editor)
+      write_component(mut w, content, options_for(options, path, is_editor), is_editor)
     }
     _ => write_error(mut w, -32601, "there is no method `$method`")
   }
   w.end_object()
   w.finish_bytes().into_vec()
+}
+
+/// The options of a project for one of its components.
+priv fn options_for(options: runes.tsx.Options, path: str, is_editor: bool) -> runes.tsx.Options {
+  runes.tsx.Options { filename: std.path.file_name(path) ?? path.clone(), is_unchecked: !is_editor && !is_own(path), loose: is_editor, is_editor, ..options.clone() }
 }
 
 priv fn options_of(projects: [Project], handle: str) -> runes.tsx.Options {

@@ -1,6 +1,6 @@
 # @blood-runes/cli
 
-Checks [Svelte 5](https://svelte.dev) projects as `svelte-check` does: types in scripts and templates, errors and warnings of the compiler, and unused styles. It is a native program. An app with 2,239 components takes it under 5 seconds, and `svelte-check` more than three minutes.
+Checks [Svelte 5](https://svelte.dev) projects as `svelte-check` does: types in scripts and templates, errors and warnings of the compiler, and unused styles. It is a native program. An app with 2,239 components takes it under 4 seconds, and `svelte-check` almost three minutes.
 
 ```bash
 npm install --save-dev "@blood-runes/cli" tsrs
