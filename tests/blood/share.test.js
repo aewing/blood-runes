@@ -1,7 +1,7 @@
 // The programs of an app are built together, and what they have in common is one file.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import * as compiler from 'blood-runes';
@@ -15,7 +15,7 @@ before(async () => void (folder = await mkdtemp(join(root, 'node_modules/.share-
 after(() => rm(folder, { recursive: true, force: true }));
 
 async function files(names, options) {
-	const input = names.map((name) => (name.startsWith('/') ? name : join(root, 'src', `${name}.svelte`)));
+	const input = names.map((name) => (isAbsolute(name) ? name : join(root, 'src', `${name}.svelte`)));
 	const { output } = await build({ root, configFile: false, logLevel: 'silent', plugins: [blood(options), svelte({ compiler, configFile: false })], build: { write: false, rolldownOptions: { input } } });
 	return output;
 }

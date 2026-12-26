@@ -50,7 +50,7 @@
 	},
 	"scripts": {
 		"build": "../tools/build-wasm.sh",
-		"prepack": "../tools/copy-bridge.sh && cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
+		"prepack": "sh ../tools/copy-bridge.sh && cp ../LICENSE ../THIRD_PARTY_NOTICES.md .",
 		"test": "node --test test/*.test.js"
 	},
 	"dependencies": {
