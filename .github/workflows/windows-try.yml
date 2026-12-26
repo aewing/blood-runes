@@ -1,0 +1,58 @@
+# Experiments on Windows. It goes away before this is merged.
+name: windows-try
+on:
+  push:
+    branches: [lane/windows]
+permissions:
+  contents: read
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runes-wasm
+          path: npm/dist/runes.wasm
+  try:
+    needs: wasm
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: winget install --exact --id LLVM.LLVM --version 22.1.8 --accept-source-agreements --accept-package-agreements --disable-interactivity
+      - uses: actions/download-artifact@v4
+        with:
+          name: runes-wasm
+          path: npm/dist
+      - run: sh tools/copy-bridge.sh && npm ci --prefix site && npm ci --prefix tests/app --ignore-scripts && cd site && npx playwright install chromium
+      - name: site build
+        if: success() || failure()
+        working-directory: site
+        run: npm run build
+      - name: site test
+        if: success() || failure()
+        working-directory: site
+        run: npm test
+      - name: site dev
+        if: success() || failure()
+        working-directory: site
+        run: node --test --test-force-exit dev.test.js
+      - name: app
+        if: success() || failure()
+        run: node tests/app.mjs

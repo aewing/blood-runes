@@ -94,7 +94,7 @@ async function run() {
 			if (!response.ok) throw new Error(`${url} answered ${response.status}`);
 			save(`${file}.html`, await response.text());
 		}
-		for (const file of fs.readdirSync(path.join(app, 'src'), { recursive: true }).filter((file) => /\.(svelte|svx|svelte\.ts)$/.test(file))) {
+		for (const file of fs.readdirSync(path.join(app, 'src'), { recursive: true }).filter((file) => /\.(svelte|svx|svelte\.ts)$/.test(file)).map((file) => file.replaceAll(path.sep, '/'))) {
 			for (const environment of ['client', 'ssr']) {
 				const { code, map } = await server.environments[environment].transformRequest(`/src/${file}`);
 				save(`${environment}/${file}.js`, code);
