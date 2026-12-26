@@ -105,20 +105,16 @@ jobs:
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
       - run: node tests/incremental.mjs
-      - run: npm ci --prefix tests/lsp --ignore-scripts
-      - run: node tests/lsp.mjs
-      - run: node tests/lsp-session.mjs
-      - run: node tests/lsp-official.mjs
-      - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
-      - run: node tests/typing.mjs "$SVELTE/tests" --every 11
       # Those that differ need fixes that svelte2tsx has in its repository, but not in a release yet.
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
-  # `runes lsp` in VS Code, with our extension, and in Neovim, with the setup from the docs.
+  # `runes lsp` next to the official server, in VS Code, with our extension, and in Neovim, with the setup from the docs.
   editors:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -128,6 +124,12 @@ jobs:
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: npm ci --prefix tests/check --ignore-scripts
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: npm ci --prefix tests/lsp --ignore-scripts
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+      - run: node tests/lsp-official.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
+      - run: node tests/typing.mjs "$SVELTE/tests" --every 11
       - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
         working-directory: editors/vscode
       - run: node make-grammar.mjs && git diff --exit-code syntaxes
