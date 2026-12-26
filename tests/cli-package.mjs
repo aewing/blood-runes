@@ -66,14 +66,14 @@ for (const [name, env] of Object.entries(NODES)) {
 		child.stdout.setEncoding('utf8').on('data', (part) => (text += part));
 		const closed = new Promise((resolve) => child.on('exit', (code, signal) => resolve(code ?? signal)));
 		for (let i = 0; i < 300 && !text.includes('COMPLETED'); i++) await sleep(100);
-		const below = descendants(child.pid);
+		const below = await descendants(child.pid);
 		check(`${name}: --watch is at work`, below.length >= 2, below.map(({ line }) => line).join('\n'));
-		if (signal === 'Ctrl+C') press_ctrl_c(child);
+		if (signal === 'Ctrl+C') await press_ctrl_c(child);
 		else child.kill(signal);
 		const status = await Promise.race([closed, sleep(5000).then(() => 'still running')]);
 		check(`${name}: --watch ends with ${signal}`, text.includes('COMPLETED') && status === code, `${status}\n${text}`);
 		await sleep(200);
-		const left = left_of(below);
+		const left = await left_of(below);
 		check(`${name}: nothing stays behind`, left.length === 0, left.join('\n'));
 	}
 	const pipe = run('sh', ['-c', `"${process.execPath}" "${launcher}" ${options.join(' ')} | head -n 1`], { env, timeout: 30000 });

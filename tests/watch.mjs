@@ -96,17 +96,17 @@ async function watch(project, compiler) {
 	check(`${project}, ${compiler}: no check for a file that doesn't matter`, rounds().length === count);
 
 	// Windows has no SIGTERM: Node ends the program at once, and it can't do anything about it.
-	const below = descendants(child.pid);
+	const below = await descendants(child.pid);
 	// `tsrs` can't watch on Windows, so there it only runs after a change.
 	const count_at_work = isWindows && compiler === 'tsrs' ? 0 : 2;
 	check(`${project}, ${compiler}: ${count_at_work} or more processes of TypeScript`, below.length >= count_at_work, below.map(({ line }) => line).join('\n'));
 	const [stop, code] = compiler === 'tsrs' ? ['Ctrl+C', 130] : ['SIGTERM', isWindows ? 'SIGTERM' : 143];
 	if (stop === 'SIGTERM') child.kill(stop);
-	else press_ctrl_c(child);
+	else await press_ctrl_c(child);
 	const status = await Promise.race([closed, sleep(5000).then(() => 'still running')]);
 	check(`${project}, ${compiler}: ends with ${stop}`, status === code, String(status));
 	await sleep(200);
-	const left = left_of(below);
+	const left = await left_of(below);
 	check(`${project}, ${compiler}: nothing stays behind`, left.length === 0, left.join('\n'));
 	fs.rmSync(folder, { recursive: true, force: true });
 }

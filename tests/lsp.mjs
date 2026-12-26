@@ -157,7 +157,7 @@ async function test(project, compiler) {
 	check(`${project}, ${compiler}: ends with 0`, code === 0, String(code));
 	await sleep(200);
 	// On Windows, a process keeps the number of its parent when that is gone.
-	const processes = list().filter(({ above, line }) => (above === client.child.pid && /runes|blood|tsrs|tsc|tsgo/.test(line)) || line.includes(folder)).map(({ line }) => line);
+	const processes = (await list()).filter(({ above, line }) => (above === client.child.pid && /runes|blood|tsrs|tsc|tsgo/.test(line)) || line.includes(folder)).map(({ line }) => line);
 	check(`${project}, ${compiler}: nothing stays behind`, processes.length === 0, processes.join('\n'));
 	for (const copy of [folder, saved]) fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10 });
 }
