@@ -74,9 +74,11 @@ test('hot reload, and errors at their place', () => develop({ 'App.svelte': coun
 }));
 
 test('no toolchain', async () => {
-	const { PATH, HOME, BLOOD_CC } = process.env;
+	// The last three are where Windows has the home folder and programs.
+	const { PATH, HOME, BLOOD_CC, USERPROFILE, LOCALAPPDATA, ProgramFiles } = process.env;
+	const usual = Object.fromEntries(Object.entries({ PATH, HOME, USERPROFILE, LOCALAPPDATA, ProgramFiles }).filter(([, value]) => value));
 	delete process.env.BLOOD_CC;
-	Object.assign(process.env, { PATH: '/nowhere', HOME: '/nowhere' });
+	for (const name in usual) process.env[name] = '/nowhere';
 	try {
 		await develop({ 'App.svelte': counter }, async ({ page, url }) => {
 			await page.goto(url);
@@ -84,6 +86,6 @@ test('no toolchain', async () => {
 			assert.match(await overlay(page), new RegExp(`need Blood ${BLOOD_VERSION.replaceAll('.', '\\.')}, and there is no \`blood\` on the PATH or in ~/\\.blood`));
 		});
 	} finally {
-		Object.assign(process.env, { PATH, HOME, ...(BLOOD_CC && { BLOOD_CC }) });
+		Object.assign(process.env, { ...usual, ...(BLOOD_CC && { BLOOD_CC }) });
 	}
 });

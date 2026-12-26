@@ -293,6 +293,7 @@ What an expression depends on is known from the source and not from running it. 
 |---|---|---|
 | Who runs `blood build`? | A Vite plugin, `blood()` from `blood-runes/vite`. The compiler stays WebAssembly without imports and only writes the Blood source. | Compiling a component must stay synchronous and work everywhere. |
 | What do users install? | Blood, Clang 21 or newer and a `wasm-ld` at least as new as it. Only where the app is built: the output needs none of them. | They are what Blood itself needs. |
+| How does it link on Windows? | With `wasm-ld.exe` itself: the one next to Clang, on the PATH, or in a Rust toolchain. `tools/wasm-ld` chooses one elsewhere. | Windows can't start a script as a program. Blood asks for the same stack as the script. |
 | No toolchain? | The build stops with an error that says what is missing. There is no fallback. | Any other result would be a component that doesn't work. |
 | One module per component, or one for the app? | One per component in development. In a build, one that they share and a small one for each, see [Sharing](#sharing). | Quick rebuilds, code splitting, and Blood's library once. |
 | Which build? | Always `--release`, with `--opt s` unless the plugin is told otherwise | `--dev` makes invalid WebAssembly in Blood 0.0.19. |
@@ -442,7 +443,11 @@ As with runes mode, there is no list of known failures.
 
 `--incremental` keeps TypeScript's build information, and the compiler's findings with a hash of each component. A result must be the one of a new check, so both files start with a checksum and a key. The key has the hash of `runes` itself, the TypeScript, the version of Svelte, and the tsconfigs and Svelte config. With another key or a wrong checksum, the check starts from nothing. Two checks at once can't share the files, so the second one does without them. Without the option, build information of earlier checks is removed, because TypeScript believes it even if another version of `runes` converted the components.
 
+`--no-tsconfig` runs the same programs, one for each tsconfig that is nearest to a component, and keeps only what they say about components. The components that turn out to be in none of them get a program with default options after that.
+
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
+
+**The CSS checks of editors are left out.** `svelte-check` takes them from `vscode-css-languageservice`. In 20,438 components of 20 open source projects they give 54 warnings and no errors: 40 for `@apply`, `@variant` and `@reference`, which Tailwind knows, 9 for a prefix without the standard property, 3 for empty rules and 2 for properties that browsers do know. None is a mistake that changes a page. What they would find is a typo in the name of a property while someone writes it, and editors show that already.
 
 A component with Blood becomes the declaration of a component with the types of its props.
 

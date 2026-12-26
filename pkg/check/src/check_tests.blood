@@ -132,6 +132,15 @@ test "a backslash is part of a name elsewhere" {
   assert shown_folder("/a/b\\c", .Posix) == "/a/b\\c"
 }
 
+test "what `--ignore` leaves out" {
+  let ignored = read_ignored("dist, ./src/old,**/generated/**,")?
+  assert ignored.has("dist/A.svelte") && ignored.has("src/old/A.svelte") && ignored.has("src/generated/A.svelte")
+  assert !ignored.has("src/dist/A.svelte") && !ignored.has("A.svelte")
+  assert !read_ignored("")?.has("A.svelte")
+  let is_refused = try { read_ignored("src/*/old")?.has("") } catch { Refusal { .. } => true }
+  assert is_refused
+}
+
 test "places behind the end of a text" {
   assert offset_at(b"a\nb", 4294967295, 7) == 3
   assert offset_at(b"a\nb", 1, 7) == 3

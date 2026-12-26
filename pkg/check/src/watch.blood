@@ -52,10 +52,12 @@ fn watch(a: Arguments, mut printer: Printer) -> u8 needs { std.sys.Fs, std.sys.S
   let signals = try { std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup].to_vec())? } catch { std.sys.IoError { kind, .. } => return refuse("signals can't be watched: ${kind.message()}") }
   defer { try { signals.close()? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: the signals stay blocked: ${kind.message()}") } }
   let is_first = true
+  // Components without a tsconfig, which TypeScript finds out.
+  let rest: Vec<str> = []
   loop {
     let configs = config_files(a, printer.workspace)
     let before = stamps_of(configs)
-    let ending = try { watch_project(a, mut printer, signals, configs, before)? } catch { Refusal { message } => .Failed(message) }
+    let ending = try { watch_project(a, mut printer, signals, configs, before, mut rest)? } catch { Refusal { message } => .Failed(message) }
     match ending {
       .Stopped(signal) => return 128 + std.sys.Signal.number(signal).to_u8()
       .Changed => {}
@@ -79,7 +81,7 @@ priv fn next_signal(signals: std.sys.SignalWatcher, nanoseconds: u64) -> Option<
 /// tsconfigs that these extend.
 priv fn config_files(a: Arguments, workspace: str) -> Vec<str> needs { std.sys.Fs } {
   let files: Vec<str> = []
-  let tsconfig = if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else {
+  let tsconfig = if a.no_tsconfig { std.path.join(workspace, "tsconfig.json") } else if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else {
     try { find_tsconfig(workspace)? } catch { Refusal { .. } => std.path.join(workspace, "tsconfig.json") }
   }
   let folder = folder_of(tsconfig) ?? "/"
@@ -107,8 +109,8 @@ priv fn stamps_of(paths: [str]) -> Vec<Stamp> needs { std.sys.Fs } {
   stamps
 }
 
-priv fn watch_project(a: Arguments, mut printer: Printer, signals: std.sys.SignalWatcher, roots: [str], known: [Stamp]) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } fails { Refusal } {
-  let plan = make_plan(a, printer.workspace, true)?
+priv fn watch_project(a: Arguments, mut printer: Printer, signals: std.sys.SignalWatcher, roots: [str], known: [Stamp], mut rest: Vec<str>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } fails { Refusal } {
+  let plan = make_plan(a, printer.workspace, true, rest)?
   // References have tsconfigs of their own.
   let configs = roots.to_vec()
   let before = known.to_vec()
@@ -126,16 +128,17 @@ priv fn watch_project(a: Arguments, mut printer: Printer, signals: std.sys.Signa
     }
     if failure != "" { break }
   }
-  let ending = if failure != "" { .Failed(failure) } else { follow(mut printer, plan, mut watchers, signals, configs, before) }
+  let ending = if failure != "" { .Failed(failure) } else { follow(a, mut printer, plan, mut watchers, signals, configs, before, mut rest) }
   for watcher in move watchers { std.sys.IoChild.abort(move watcher.child) }
-  if ending is .Failed(message) && message.contains(CANT_WATCH) { return follow_files(mut printer, plan, signals, configs, before) }
+  if ending is .Failed(message) && message.contains(CANT_WATCH) { return follow_files(a, mut printer, plan, signals, configs, before, mut rest) }
   ending
 }
 
 /// Reports after each round, until something ends it.
-priv fn follow(mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
+priv fn follow(a: Arguments, mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>, mut rest: Vec<str>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
   let shown = begin(plan)
-  let is_new = false
+  // Without components there is no program.
+  let is_new = watchers.is_empty()
   let ended = std.sys.Clock.now()
   let looked = ended
   loop {
@@ -153,10 +156,12 @@ priv fn follow(mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, sig
         ended = std.sys.Clock.now()
       }
     }
+    if watchers.is_empty() && !shown.is_first && next_signal(signals, CONFIGS_EVERY) is .Some(signal) { return .Stopped(signal) }
     let now = std.sys.Clock.now()
     if now - looked > CONFIGS_EVERY {
       looked = now
       if stamps_of(configs) != before { return .Changed }
+      if has_other_components(a, printer.workspace, plan) { return .Changed }
     }
     if !is_new || std.slice.any(watchers, { watcher => watcher.is_busy }) || watchers.len() > 1 && now - ended < SETTLING { continue }
     is_new = false
@@ -169,6 +174,7 @@ priv fn follow(mut printer: Printer, plan: Plan, mut watchers: Vec<Watcher>, sig
       if failure == "" { failure = watcher.failure.clone() }
       reports.push(watcher.report.clone())
     }
+    if failure == "" && has_new_rest(plan, reports, mut rest) { return .Changed }
     if !show_round(mut printer, plan, reports, failure, mut shown) { return .Failed(failure) }
   }
 }

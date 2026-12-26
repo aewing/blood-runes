@@ -13,14 +13,19 @@ priv struct Program {
   /// Where TypeScript has its build information, while it runs.
   info: str
   is_incremental: bool = false
+  /// It has the components without a tsconfig.
+  is_loose: bool = false
 }
 
 /// The nearest `tsconfig.json` or `jsconfig.json`.
 priv fn find_tsconfig(workspace: str) -> str needs { std.sys.Fs } fails { Refusal } {
-  let ts = nearest(workspace, "tsconfig.json")
-  let js = nearest(workspace, "jsconfig.json")
-  if ts is .Some(path) && (js is .None || path.len() >= (js ?? "").len()) { return path }
-  js ?? fail Refusal { message: "There is no tsconfig.json or jsconfig.json in $workspace or above it. TypeScript needs one to know which files belong to the project." }
+  nearest_tsconfig(workspace) ?? fail Refusal { message: "There is no tsconfig.json or jsconfig.json in $workspace or above it. TypeScript needs one to know which files belong to the project." }
+}
+
+priv fn nearest_tsconfig(folder: str) -> Option<str> needs { std.sys.Fs } {
+  let ts = nearest(folder, "tsconfig.json")
+  let js = nearest(folder, "jsconfig.json")
+  if ts is .Some(path) && (js is .None || path.len() >= (js ?? "").len()) { .Some(path) } else { js }
 }
 
 priv const INSTALL: str = "The types need a TypeScript 7.1 that is a native program. It can be next to the TypeScript that the project has:\n    npm install --save-dev tsrs"
@@ -99,10 +104,10 @@ priv fn is_new_enough(version: str) -> bool {
   major > 7 || major == 7 && number_in(parts[1]) >= 1
 }
 
-/// The program of a tsconfig, and those of the tsconfigs that it references.
-priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+/// The programs of tsconfigs, and those of the tsconfigs that they reference.
+priv fn find_programs(tsconfigs: [str], typescript: str) -> Vec<Program> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let programs: Vec<Program> = []
-  let queue = [tsconfig.clone()].to_vec()
+  let queue = tsconfigs.to_vec()
   let next: u64 = 0
   while next < queue.len() {
     let path = queue[next].clone()
@@ -120,10 +125,9 @@ priv fn find_programs(tsconfig: str, typescript: str) -> Vec<Program> needs { st
 priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let folder = folder_of(tsconfig) ?? "/"
   let json = try { plain_json(std.sys.Fs.read(tsconfig)?) } catch { std.sys.IoError { kind, .. } => fail Refusal { message: "$tsconfig can't be read: ${kind.message()}" } }
-  let home = std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes")
+  let home = home_of(folder)
   let is_written = place_mapper(home)?
-  let mapper = std.path.join(home, "mapper")
-  let overlay = try { overlay_of(json, Origin { tsconfig: tsconfig.clone(), folder, mapper, typescript: typescript.clone() }, mut references)? } catch {
+  let overlay = try { overlay_of(json, Origin { tsconfig: tsconfig.clone(), folder, mapper: std.path.join(home, "mapper"), typescript: typescript.clone() }, mut references)? } catch {
     // TypeScript says what is wrong with the file.
     std.json.Bad { .. } => return tsconfig.clone()
   }
@@ -133,6 +137,9 @@ priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -
   if !is_written || !keep_file(path, overlay) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
   path
 }
+
+/// Our folder in the nearest `node_modules`.
+priv fn home_of(folder: str) -> str needs { std.sys.Fs } { std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes") }
 
 /// Writes the package that names this program as a content mapper. Gives whether that worked.
 priv fn place_mapper(home: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Refusal } {

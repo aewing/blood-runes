@@ -75,12 +75,24 @@ This keeps what it found out in `node_modules/.runes`, so the next check only lo
 
 These are medians. How much a change takes depends on how many files use the one that changed. The result is always the one of a new check: after an update of TypeScript, Svelte or this program, or a change of a config, it starts from scratch. `--watch` is faster still, and doesn't need this.
 
+## Check components only
+
+```bash
+npx runes check --no-tsconfig --ignore "dist,**/generated"
+```
+
+This checks every component in the folder, whether a tsconfig includes it or not, and reports nothing about other files. A component gets the options of the nearest tsconfig if it belongs to that one, and default options otherwise.
+
+`--ignore` takes the start of a path, or with `**` in front any part of it. `svelte-check` has both options, but only with TypeScript 5 or 6, so a few type errors can differ between versions of TypeScript.
+
 ## Options
 
 | Option | What it does |
 |---|---|
 | `--workspace DIR` | The folder of the project, instead of the current one |
 | `--tsconfig FILE` | The tsconfig or jsconfig, instead of the nearest one |
+| `--no-tsconfig` | Check [every component in the folder](#check-components-only), and nothing else |
+| `--ignore LIST` | Files and folders to leave out with `--no-tsconfig` |
 | `--config FILE` | The Svelte or Vite config, if it isn't in its usual place |
 | `--output FORMAT` | `human-verbose`, `human`, `machine` or `machine-verbose` |
 | `--threshold LEVEL` | `error` leaves warnings out |
@@ -105,7 +117,7 @@ Inside the Blood component it finds what the compiler finds. Types in the Blood 
 ## What it leaves out
 
 - **Unsaved changes.** For those there is [a server for your editor](editors.md).
-- **The CSS checks of editors**, such as unknown properties and at-rules. Unused selectors and errors in the CSS are reported.
+- **The CSS checks of editors**, such as unknown properties and at-rules. Your editor still shows them. Unused selectors and errors in the CSS are reported.
 - **Your preprocessors.** It never runs them. It understands TypeScript, leaves the content of Sass, Less and similar styles alone, and knows `<style global>` and Melt UI's `use:melt`. It skips the markup of Pug.
 - **Configs that need to run.** It reads `svelte.config.js` and the Vite config without running them. If a `warningFilter` does more than compare codes, it says so and leaves the filter out.
 - **Newer warnings than your Svelte has.** It leaves them out, so an older project doesn't get deprecations early.

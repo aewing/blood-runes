@@ -1,10 +1,10 @@
 // Builds the programs of components with Blood by running `blood build`. Only the Vite plugin uses it.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { split } from './split.js';
 
@@ -13,6 +13,7 @@ export const BLOOD_VERSION = '0.0.23';
 
 const bridge = fileURLToPath(new URL('../blood/bridge', import.meta.url));
 const linker = fileURLToPath(new URL('../tools/wasm-ld', import.meta.url));
+const is_windows = process.platform === 'win32';
 
 /** Something that a user can fix. */
 export class ToolchainError extends Error {
@@ -27,20 +28,26 @@ export class ToolchainError extends Error {
  */
 function run(command, args, options) {
 	return new Promise((done) => {
-		execFile(command, args, { ...options, maxBuffer: 1 << 26, encoding: 'utf8' }, (error, stdout, stderr) => {
+		execFile(command, args, { ...options, maxBuffer: 1 << 26, encoding: 'utf8', windowsHide: true }, (error, stdout, stderr) => {
 			if (error && typeof error.code === 'string') done({ code: -1, output: error.message });
 			else done({ code: error ? Number(error.code ?? 1) : 0, output: `${stdout}\n${stderr}` });
 		});
 	});
 }
 
-/** Where a program is on the PATH. */
-function find(names, env) {
-	for (const name of names) {
-		for (const folder of (env.PATH ?? '').split(delimiter)) {
-			if (folder && existsSync(join(folder, name))) return join(folder, name);
-		}
-	}
+/** Where a program is, in the folders of the PATH and then in others. */
+function find(name, others) {
+	const folders = [...(process.env.PATH ?? '').split(delimiter), ...others].filter(Boolean);
+	return folders.map((folder) => join(folder, is_windows ? `${name}.exe` : name)).filter((path) => existsSync(path));
+}
+
+/** Where the installer of LLVM for Windows puts it. It leaves the PATH alone unless asked. */
+const llvm_folders = () => (is_windows ? [join(process.env.ProgramFiles ?? 'C:\\Program Files', 'LLVM/bin')] : []);
+
+/** Where Blood is without a PATH. Its installer for Windows has a place of its own. */
+function blood_folders() {
+	const local = process.env.LOCALAPPDATA;
+	return [join(homedir(), '.blood/bin'), ...(is_windows && local ? [join(local, 'Programs/Blood/bin')] : [])];
 }
 
 /**
@@ -48,19 +55,17 @@ function find(names, env) {
  * @param {{ blood?: string }} options
  */
 export async function find_toolchain({ blood: wanted }) {
-	const env = process.env;
-	const own = join(homedir(), '.blood/bin/blood');
-	const blood = wanted ?? find(['blood'], env) ?? (existsSync(own) ? own : undefined);
+	const blood = wanted ?? find('blood', blood_folders())[0];
 	const help = 'https://runes.vibes.dev/docs/blood-components/#what-you-need says how to install it';
 	if (!blood) throw new ToolchainError(`Components with \`<script lang="blood">\` need Blood ${BLOOD_VERSION}, and there is no \`blood\` on the PATH or in ~/.blood. ${help}`);
 	const version = await run(blood, ['-V']);
 	const found = /blood (\S+)/.exec(version.output)?.[1];
 	if (!found) throw new ToolchainError(`\`${blood}\` did not run: ${version.output.trim()}`);
-	let clang = env.BLOOD_CC;
+	let clang = process.env.BLOOD_CC;
 	if (!clang) {
 		const newer = Array.from({ length: 10 }, (_, i) => `clang-${30 - i}`);
-		for (const candidate of ['clang', ...newer].map((name) => find([name], env))) {
-			if (candidate && (await clang_version(candidate)) >= 21) {
+		for (const candidate of ['clang', ...newer].flatMap((name) => find(name, llvm_folders()))) {
+			if ((await clang_version(candidate)) >= 21) {
 				clang = candidate;
 				break;
 			}
@@ -70,7 +75,25 @@ export async function find_toolchain({ blood: wanted }) {
 	if (!clang || clang_found < 21) {
 		throw new ToolchainError(`Components with \`<script lang="blood">\` need Clang 21 or newer${clang ? `, and \`${clang}\` is ${clang_found || 'not one'}` : ', and none is on the PATH'}. BLOOD_CC can name one. ${help}`);
 	}
-	return { blood, clang, version: found };
+	return { blood, clang, version: found, ...(await find_linker(clang, clang_found, help)) };
+}
+
+/**
+ * The linker, and what tells it from others. `tools/wasm-ld` looks for one itself, but Windows can't start a script.
+ * Blood asks for a stack of 1 MB, which is what the script wants for components.
+ */
+async function find_linker(clang, wanted, help) {
+	const chosen = process.env.BLOOD_WASM_LD;
+	if (chosen) return { linker: chosen, linked_by: chosen };
+	if (!is_windows) return { linker, linked_by: readFileSync(linker, 'utf8') };
+	const toolchains = join(process.env.RUSTUP_HOME ?? join(homedir(), '.rustup'), 'toolchains');
+	const rust = existsSync(toolchains) ? readdirSync(toolchains).map((name) => join(toolchains, name, 'lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/wasm-ld.exe')) : [];
+	for (const path of [join(dirname(clang), 'wasm-ld.exe'), ...find('wasm-ld', llvm_folders()), ...rust]) {
+		if (!existsSync(path)) continue;
+		const version = /LLD (\d+)\S*/.exec((await run(path, ['--version'])).output);
+		if (Number(version?.[1] ?? 0) >= wanted) return { linker: path, linked_by: version?.[0] ?? '' };
+	}
+	throw new ToolchainError(`Components with \`<script lang="blood">\` need a \`wasm-ld\` for LLVM ${wanted} or newer, and there is none next to \`${clang}\` or on the PATH. BLOOD_WASM_LD can name one. ${help}`);
 }
 
 /** @param {string} path */
@@ -165,9 +188,9 @@ export class Builder {
 	 * @param {Unit[]} units
 	 */
 	async #compile(units) {
-		const { blood, clang, version } = await this.toolchain();
+		const { blood, clang, version, linker, linked_by } = await this.toolchain();
 		const key = createHash('sha256');
-		for (const part of [version, this.#optimize, readFileSync(linker, 'utf8'), ...units.map((unit) => unit.code)]) key.update(part).update('\0');
+		for (const part of [version, this.#optimize, linked_by, ...units.map((unit) => unit.code)]) key.update(part).update('\0');
 		for (const file of ['package.blood', 'src/out.blood', 'src/take.blood']) key.update(await readFile(join(bridge, file)));
 		const name = key.digest('hex').slice(0, 16);
 		const path = join(this.#folder, `${name}.wasm`);
@@ -186,13 +209,14 @@ export class Builder {
 			if (units.length > 1) await writeFile(join(folder, 'component/src/main.blood'), 'namespace runes_component.main\n\npub fn root() -> u64 { 0 }\n');
 			for (const unit of units) await writeFile(join(folder, `component/src/${file_of(unit)}`), units.length > 1 ? apart(unit) : unit.code);
 			const args = ['--json', 'build', 'runes_component', '--release', '--opt', this.#optimize, '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', 'component.wasm'];
-			const env = { ...process.env, BLOOD_CC: clang, BLOOD_WASM_LD: process.env.BLOOD_WASM_LD ?? linker, RUNES_STACK_SIZE: String(1 << 20) };
+			const env = { ...process.env, BLOOD_CC: clang, BLOOD_WASM_LD: linker, RUNES_STACK_SIZE: String(1 << 20) };
 			const { code, output } = await run(blood, args, { cwd: folder, env });
 			if (code !== 0) throw explain(units, output);
 			await rename(join(folder, 'component.wasm'), path);
 			return path;
 		} finally {
-			await rm(folder, { recursive: true, force: true });
+			// On Windows a virus scanner can still have a file open.
+			await rm(folder, { recursive: true, force: true, maxRetries: 5 });
 		}
 	}
 }

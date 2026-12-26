@@ -19,10 +19,12 @@ priv enum Round {
 }
 
 /// Reports after each change, until something ends it.
-priv fn follow_files(mut printer: Printer, plan: Plan, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
+priv fn follow_files(a: Arguments, mut printer: Printer, plan: Plan, signals: std.sys.SignalWatcher, configs: Vec<str>, before: Vec<Stamp>, mut rest: Vec<str>) -> Ending needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
   let folders: Vec<str> = []
   let extended: Vec<str> = []
+  if plan.loose is .Some(_) { folders.push(plan.folder.clone()) }
   for program in plan.launch.programs {
+    if program.is_loose { continue }
     let folder = folder_of(program.tsconfig) ?? "/"
     if !folders.contains(folder) { folders.push(folder) }
     list_extended(program.tsconfig, mut extended)
@@ -39,6 +41,7 @@ priv fn follow_files(mut printer: Printer, plan: Plan, signals: std.sys.SignalWa
     let reports = match run_all(plan, signals) {
       .Stopped(signal) => return .Stopped(signal)
       .Done { reports, failure } => {
+        if failure == "" && has_new_rest(plan, reports, mut rest) { return .Changed }
         if !show_round(mut printer, plan, reports, failure, mut shown) { return .Failed(failure) }
         reports.clone()
       }
@@ -48,7 +51,7 @@ priv fn follow_files(mut printer: Printer, plan: Plan, signals: std.sys.SignalWa
     loop {
       let began = std.sys.Clock.now()
       let has_changes = print_of_folders(folders) != inside || stamps_of(outside) != stamps
-      if stamps_of(all) != known { return .Changed }
+      if stamps_of(all) != known || has_changes && has_other_components(a, printer.workspace, plan) { return .Changed }
       if has_changes { break }
       // A big project takes a while to look through, and that shouldn't keep the machine busy.
       let took = std.sys.Clock.now() - began

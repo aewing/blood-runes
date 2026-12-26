@@ -1,0 +1,117 @@
+namespace runes.check
+
+// `--no-tsconfig`: all components in a folder, and no other files. Each one gets the options of the nearest
+// tsconfig, as long as that is in the folder and the component belongs to it or to a project that it
+// references. The rest has default options.
+
+/// A component, and the nearest tsconfig or "".
+@derive(Eq)
+priv struct Loose {
+  path: str
+  tsconfig: str
+}
+
+/// What `--ignore` leaves out.
+struct Ignored {
+  /// Starts of paths.
+  starts: Vec<str> = []
+  /// Parts of paths.
+  parts: Vec<str> = []
+}
+
+priv fn read_ignored(list: str) -> Ignored fails { Refusal } {
+  let result = Ignored {}
+  for item in list.split(",") {
+    let pattern = slashed(item.trim(), HOST)
+    let rest = pattern.strip_suffix("**") ?? pattern
+    let is_part = rest.starts_with("**")
+    let text = rest[(if is_part { 2 } else { 0 })..rest.len()].clone()
+    if text.contains("*") { fail Refusal { message: "`--ignore` can't take `$pattern`: `**` only works at the start or the end" } }
+    if text == "" { continue }
+    if is_part { result.parts.push(text) } else { result.starts.push((text.strip_prefix("./") ?? text).clone()) }
+  }
+  result
+}
+
+/// `path` is relative to the folder of the project.
+fn Ignored.has(i: Ignored, path: str) -> bool {
+  std.slice.any(i.starts, { start => path.starts_with(start) }) || std.slice.any(i.parts, { part => path.contains(part) })
+}
+
+priv fn list_loose(workspace: str, ignored: Ignored) -> Vec<Loose> needs { std.sys.Fs } {
+  let paths: Vec<str> = []
+  list_components(workspace, mut paths)
+  let configs = std.Map<str, str>.new()
+  let result: Vec<Loose> = []
+  for path in paths {
+    if ignored.has(slashed(std.path.relative(workspace, path), HOST)) { continue }
+    let folder = folder_of(path) ?? "/"
+    let tsconfig = configs.lookup(folder) ?? {
+      let found = nearest_tsconfig(folder) ?? ""
+      if found != "" && !found.starts_with(if workspace == "/" { "/" } else { "$workspace/" }) { found = "" }
+      configs.insert(folder.clone(), found.clone())
+      found
+    }
+    result.push(Loose { path: path.clone(), tsconfig })
+  }
+  result
+}
+
+/// The program that each component belongs to. Those without one are missing.
+priv fn owners_of(components: [Loose], programs: [Program], reports: [TypeReport]) -> std.Map<str, u64> {
+  let result = std.Map<str, u64>.new()
+  let wanted = std.Map<str, str>.new()
+  for item in components { wanted.insert(item.path.clone(), item.tsconfig.clone()) }
+  for i in 0..reports.len() {
+    for path in reports[i].files {
+      let tsconfig = wanted.lookup(path) ?? continue
+      if !result.contains(path) || programs[i].tsconfig == tsconfig { result.insert(path.clone(), i) }
+    }
+  }
+  result
+}
+
+/// The components that don't belong to any tsconfig.
+priv fn left_over(components: [Loose], programs: [Program], reports: [TypeReport]) -> Vec<str> {
+  let owners = owners_of(components, programs, reports)
+  let result: Vec<str> = []
+  for item in components { if owners.lookup(item.path) is .Some(i) && !programs[i].is_loose { continue }; result.push(item.path.clone()) }
+  result
+}
+
+/// The program for components without a tsconfig.
+priv fn loose_program(workspace: str, paths: [str]) -> Program needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+  let home = home_of(workspace)
+  let w = std.json.Writer.new()
+  w.object { mut w =>
+    w.field_array("contentMappers") { mut w => w.object { mut w => w.field_str("package", std.path.join(home, "mapper")) } }
+    w.field_array("files") { mut w => for path in paths { w.str(path) } }
+    w.field_object("compilerOptions") { mut w =>
+      w.field_bool("allowJs", true)
+      w.field_bool("skipLibCheck", true)
+      w.field_u64("maxNodeModuleJsDepth", 2)
+      w.field_str("target", "esnext")
+      w.field_str("module", "esnext")
+      w.field_str("moduleResolution", "bundler")
+    }
+  }
+  let hash = std.hash.xxh64(std.bytes.of_str(workspace), 0)
+  let path = std.path.join(home, "loose.$hash.json")
+  if !place_mapper(home)? || !keep_file(path, w.finish()) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
+  Program { tsconfig: path.clone(), info: "$path.tsbuildinfo", overlay: path, is_loose: true }
+}
+
+/// Whether there are other components or tsconfigs than when TypeScript started.
+priv fn has_other_components(a: Arguments, workspace: str, plan: Plan) -> bool needs { std.sys.Fs } {
+  let all = plan.loose ?? return false
+  list_loose(workspace, read_ignored(a.ignore ?? "") ?? Ignored {}) != all
+}
+
+/// Whether TypeScript found other components to have no tsconfig than the plan has. `rest` gets them.
+priv fn has_new_rest(plan: Plan, reports: [TypeReport], mut rest: Vec<str>) -> bool {
+  let all = plan.loose ?? return false
+  let found = left_over(all, plan.launch.programs, reports)
+  if found == plan.rest { return false }
+  rest = found
+  true
+}
