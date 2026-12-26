@@ -1,0 +1,73 @@
+namespace runes.lsp
+
+/// JSON that another program wrote.
+priv fn text_of(json: [u8]) -> str { std.text.from_utf8_lossy(json) }
+
+/// A request, or a notification if `id` is "". `params` and `id` are JSON.
+priv fn call(id: str, method: str, params: str) -> str {
+  let start = if id == "" { "{\"jsonrpc\":\"2.0\"" } else { "{\"jsonrpc\":\"2.0\",\"id\":$id" }
+  "$start,\"method\":${std.json.encode(method)}${if params == "" { "" } else { ",\"params\":$params" }}}"
+}
+
+priv fn answer(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+
+priv fn refusal(id: str, code: i64, message: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}" }
+
+/// What this server can do.
+priv const ABILITIES: str = r##"{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":true},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"renameProvider":{"prepareProvider":true},"linkedEditingRangeProvider":true,"documentSymbolProvider":{"label":"Svelte"},"foldingRangeProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","source.organizeImports","source.removeUnusedImports","source.sortImports"]},"signatureHelpProvider":{"triggerCharacters":["(",",","<"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".","\"","'","`","/","@","<","#",":","*","|","-"],"resolveProvider":true,"completionItem":{"labelDetailsSupport":true}}}"##
+
+/// The abilities of the editor as TypeScript gets to see them. TypeScript has to believe that it can ask for
+/// components, that positions count UTF-16 units, and that it can say when problems are out of date.
+priv fn capabilities_for_typescript(editor: [u8]) -> str fails { std.json.Bad } {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let abilities = std.json.Cursor.new(editor)
+  let workspace = abilities.get_field("workspace")?
+  let documents = abilities.get_field("textDocument")?
+  let fields = abilities
+  while fields.next_field()? is .Some(field) {
+    let name = field.key_str()?
+    if !(name is "workspace" | "textDocument" | "general" | "experimental") { w.field_raw(name, text_of(field.value.raw()?))? }
+  }
+  w.key("workspace")
+  copy_fields(mut w, workspace, ["diagnostics"], r#""diagnostics":{"refreshSupport":true}"#)?
+  w.key("textDocument")
+  // Completions are sometimes asked for at another place, so the editor has to find the range to replace by itself.
+  let completion = std.json.Writer.new()
+  copy_fields(mut completion, if documents is .Some(found) { found.opt_field("completion")? } else { Option.None }, ["completionList", "contextSupport"], r#""contextSupport":true"#)?
+  let added = r#""synchronization":{"dynamicRegistration":true,"didSave":true},"diagnostic":{"dynamicRegistration":true,"relatedInformation":true,"tagSupport":{"valueSet":[1,2]}},"completion":"#
+  copy_fields(mut w, documents, ["synchronization", "diagnostic", "publishDiagnostics", "completion"], "$added${completion.finish()}")?
+  w.end_object()
+  w.finish()
+}
+
+/// An object without some of its fields, and with others.
+priv fn copy_fields(mut w: std.json.Writer, object: Option<std.json.Cursor>, without: [str], added: str) fails { std.json.Bad } {
+  let parts = [added.clone()].to_vec()
+  if object is .Some(found) {
+    let fields = found
+    while fields.next_field()? is .Some(field) {
+      let name = field.key_str()?
+      if !std.slice.any(without, { other => other == name }) { parts.push("${std.json.encode(name)}:${text_of(field.value.raw()?)}") }
+    }
+  }
+  w.raw("{${std.text.join(parts, ",")}}")?
+}
+
+/// Whether the editor can take completions with places for the cursor.
+priv fn has_snippets(abilities: [u8]) -> bool {
+  try {
+    let documents = std.json.Cursor.new(abilities).opt_field("textDocument")? ?? return false
+    let completion = documents.opt_field("completion")? ?? return false
+    has(completion.raw()?, "completionItem", "snippetSupport", "")
+  } catch { std.json.Bad { .. } => false }
+}
+
+/// Whether an object has `true` in one of its objects.
+priv fn has(json: [u8], object: str, name: str, setting: str) -> bool {
+  try {
+    let outer = std.json.Cursor.new(json).opt_field(object)? ?? return false
+    let inner = outer.opt_field(name)? ?? return false
+    if setting == "" { inner.as_bool()? } else { inner.bool_or(setting, false)? }
+  } catch { std.json.Bad { .. } => false }
+}

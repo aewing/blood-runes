@@ -42,6 +42,13 @@ node tests/runtime.mjs SVELTE [OTHER]...        # the runtime has every function
 node tests/command.mjs SVELTE DIR...            # the `runes` command. Build runes.cli.main into out/runes first
 node tests/check.mjs                            # `runes check` against svelte-check. `npm ci --prefix tests/check --ignore-scripts` first. With a PROJECT it compares that one
 node tests/watch.mjs                            # `runes check --watch` against a new check after each change
+node tests/lsp.mjs                              # `runes lsp` with unsaved text against a new `runes check`
+node tests/lsp-official.mjs                     # and its answers against svelte-language-server. `npm ci --prefix tests/lsp --ignore-scripts` first. Known differences are in tests/lsp/differences.txt, and `--update` writes them again
+node tests/lsp-session.mjs                      # configs that change, scripts, missing packages
+node tests/typing.mjs DIR... [--every N]        # every text that is there while someone types these components, converted and compiled. Nothing may stop
+node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
+(cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
+node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
 node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs
 node tests/incremental.mjs                      # `runes check --incremental` against a new check, after changes and with a damaged cache. With a PROJECT it makes random changes to that one
 node tests/tsx.mjs tests/check DIR...           # components as TypeScript, against svelte2tsx
@@ -59,6 +66,7 @@ node bench/build.mjs                    # the same for a whole Vite build
 node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/shims.mjs tests/check        # type definitions of svelte2tsx, and `node tools/since.mjs FOLDER` which version brought each warning
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
+node tools/web-names.mjs                # the names of HTML and CSS for `runes lsp`, and tools/bridge.mjs its copy of pkg/bridge
 ```
 
 `tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the build of `pkg/phases` in `out/phases` instead. A new phase needs one `match` arm in `pkg/phases/src/main.blood` and one comparison script in `tests/`.
@@ -133,6 +141,12 @@ Every pull request, and every push to `master`, runs the type checks, the tests 
 ## Memory
 
 A build of everything can need a few gigabytes. Prefer `blood check` and targeted `blood test`. Don't run two builds at once.
+
+## The extension for VS Code
+
+`editors/vscode` starts `runes lsp` and colours components. Its grammars are generated: change `make-grammar.mjs` and run it. `npm run package` makes a file to install, with the version of the npm package.
+
+Nothing publishes it. That needs a publisher in the [Visual Studio Marketplace](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) whose name goes into `package.json`, a token for it, an icon, and `private` taken out. Then `npx vsce publish --packagePath FILE` uploads the file. [Open VSX](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), for editors such as VSCodium and Cursor, has accounts and tokens of its own and takes the same file with `npx ovsx publish FILE`.
 
 ## The site
 

@@ -1,0 +1,174 @@
+namespace runes.check
+
+// What a language server needs: the rules of `runes check` for the text of one component, and what makes
+// TypeScript's own language server read components.
+
+/// Settings for all projects.
+pub struct Preferences {
+  /// The package with TypeScript, or "" for the first that is there.
+  pub typescript: str = ""
+  /// As for `--compiler-warnings`.
+  pub compiler_warnings: str = ""
+}
+
+/// The project of a component or script.
+pub struct Site {
+  /// The nearest tsconfig or jsconfig, or "".
+  pub tsconfig: str = ""
+  /// Why there can't be warnings of the compiler, or "".
+  pub failure: str = ""
+  priv lints: Lints
+  /// The files that would change all this, and what they were like.
+  priv sources: Vec<str> = []
+  priv stamps: Vec<Stamp> = []
+}
+
+/// A tsconfig as TypeScript has to see it.
+pub struct Overlay {
+  pub path: str
+  pub text: str
+}
+
+pub fn site_of(folder: str, preferences: Preferences) -> Site needs { std.sys.Fs } {
+  let tsconfig = find_tsconfig(folder) ?? ""
+  // As in `runes check`, the config is the one for the folder of the tsconfig.
+  let home = std.path.parent(tsconfig) ?? folder
+  let config = find_config(home)
+  let sources = config.watched.clone()
+  if nearest(home, "node_modules/svelte/package.json") is .Some(path) { sources.push(path) }
+  sources.push(if tsconfig == "" { std.path.join(folder, "tsconfig.json") } else { tsconfig.clone() })
+  let stamps = stamps_of(sources)
+  let failure = ""
+  let version: (u32, u32) = (999, 0)
+  try { version = find_svelte(home)? } catch { Refusal { message } => failure = message }
+  let lints = Lints { filter: read_filter(config.warning_filter), config, is_wanted: failure == "", version }
+  lints.read_levels(preferences.compiler_warnings)
+  Site { tsconfig, failure, lints, sources, stamps }
+}
+
+/// Whether a config is different from when the site was read.
+pub fn Site.is_old(s: Site) -> bool needs { std.sys.Fs } { stamps_of(s.sources) != s.stamps }
+
+/// What the compiler says about a component.
+pub fn Site.examine(s: Site, path: str, text: [u8]) -> Component { lint_text(path, text, s.lints) }
+
+/// Everything that is wrong with a component, as `runes check` reports it. `items` are the diagnostics of
+/// TypeScript's language server.
+pub fn Component.judge(c: Component, items: [u8]) -> Vec<Finding> fails { std.json.Bad } {
+  let findings: Vec<Finding> = []
+  for item in c.findings { add_finding(mut findings, item) }
+  if items.len == 0 { return findings }
+  // The converter goes on after a mistake in the template, so it can stumble at another place than the compiler.
+  let is_broken = std.slice.any(findings, { finding => finding.is_error && finding.source == "svelte" })
+  let problems = read_items(items)?
+  // Then nothing can be said about code that nobody wrote either.
+  if is_broken { problems.retain { problem => problem.finding.source != "svelte" && !problem.is_virtual } }
+  // After `bind:` without a name, TypeScript misses something as well.
+  for item in c.findings { if item.code == "directive_missing_name" { problems.retain { problem => !(problem.finding.line == item.line && problem.finding.code.len() == 4 && problem.finding.code.starts_with("1")) } } }
+  for item in settle(problems, c, c.findings) { add_finding(mut findings, item) }
+  findings
+}
+
+/// Whether a hint of TypeScript, such as an unused import, says something about what is written.
+pub fn Component.has_use_for(c: Component, code: str, message: str, start: u64) -> bool {
+  if c.script_language is "blood" | "coffee" | "coffeescript" { return false }
+  let text = std.bytes.of_str(c.text)
+  if is_unused(code) && (c.is_pug || std.slice.any(c.findings, { finding => finding.is_error && finding.source == "svelte" })) { return false }
+  !(code == "7028" && text[start..].starts_with(b"$")) && !message.contains("'$$$$_")
+}
+
+/// Whether a component has its script in Blood.
+pub fn is_blood(text: [u8]) -> bool { runes.blood.is_blood(text) }
+
+pub fn Component.is_blood(c: Component) -> bool { c.script_language == "blood" }
+
+priv fn read_items(items: [u8]) -> Vec<TypeProblem> fails { std.json.Bad } {
+  let problems: Vec<TypeProblem> = []
+  let list = std.json.Cursor.new(items)
+  let index: u32 = 0
+  while list.next_elem()? is .Some(item) {
+    index += 1
+    // The others are hints. They are for editors, and `tsc` doesn't have them. It has an error for what is
+    // a warning here, such as unused names if the tsconfig forbids them.
+    if item.u64_or("severity", 1)? > 2 { continue }
+    let range = item.field("range")?
+    let start = range.field("start")?
+    let end = range.field("end")?
+    let code = if item.get_field("code")? is .Some(found) { std.text.from_utf8_lossy(found.raw()?) } else { "" }
+    let own = item.str_or("source", "")?
+    let finding = Finding {
+      line: start.u64_or("line", 0)?.to_u32(), column: start.u64_or("character", 0)?.to_u32(),
+      end_line: end.u64_or("line", 0)?.to_u32(), end_column: end.u64_or("character", 0)?.to_u32(),
+      message: item.str_or("message", "")?, code, source: if own == "svelte" { own } else { "" }, origin: .Some(index - 1),
+    }
+    if finding.code != "18080" {
+      problems.push(TypeProblem { path: "", finding })
+      continue
+    }
+    // One for all the problems in code that nobody wrote.
+    let parts = item.get_field("relatedInformation")? ?? continue
+    while parts.next_elem()? is .Some(part) { problems.push(TypeProblem { path: "", finding: Finding { message: part.str_or("message", "")?, origin: .None, ..finding.clone() }, is_virtual: true }) }
+  }
+  problems
+}
+
+/// The program that has TypeScript's language server.
+pub fn find_server(folder: str, preferences: Preferences) -> str needs { std.sys.Fs } fails { Refusal } { find_typescript(folder, preferences.typescript)?.0 }
+
+/// Writes the package that names this program as a content mapper, and gives its folder.
+pub fn place_package(folder: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+  let modules = nearest(folder, "node_modules") ?? fail Refusal { message: "There is no node_modules for $folder. Are the packages installed?" }
+  // TypeScript only starts programs from open folders, and compares paths without links.
+  let home = std.path.join(try { std.sys.Fs.resolve(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes")
+  if !place_mapper(home)? { fail Refusal { message: "$home can't be written, and TypeScript has to find a package there." } }
+  std.path.join(home, "mapper")
+}
+
+/// Puts files into a folder next to the package of `place_package`, and gives that folder.
+pub fn place_files(folder: str, name: str, files: [(str, str)]) -> str needs { std.sys.Fs } fails { Refusal } {
+  let modules = nearest(folder, "node_modules") ?? fail Refusal { message: "There is no node_modules for $folder. Are the packages installed?" }
+  let home = std.path.join(std.path.join(try { std.sys.Fs.resolve(modules)? } catch { std.sys.IoError { .. } => modules }, ".runes"), name)
+  for (path, text) in files { if !keep_file(std.path.join(home, path), text) { fail Refusal { message: "$home can't be written." } } }
+  home
+}
+
+/// A tsconfig and those that it references, with our content mapper. A file that can't be read is left out:
+/// TypeScript says what is wrong with it.
+pub fn overlays_of(tsconfig: str, mapper: str) -> Vec<Overlay> needs { std.sys.Fs } {
+  let result: Vec<Overlay> = []
+  let queue = [tsconfig.clone()].to_vec()
+  let next: u64 = 0
+  while next < queue.len() {
+    let path = queue[next].clone()
+    next += 1
+    let source = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+    let text = with_mapper(source, mapper) ?? continue
+    result.push(Overlay { path: path.clone(), text: std.text.from_utf8_lossy(text) })
+    let folder = std.path.parent(path) ?? "/"
+    for reference in try { references_of(plain_json(source), folder)? } catch { std.json.Bad { .. } => [] } { if !queue.contains(reference) { queue.push(reference.clone()) } }
+  }
+  result
+}
+
+priv fn references_of(json: [u8], folder: str) -> Vec<str> fails { std.json.Bad } {
+  let result: Vec<str> = []
+  if std.json.Cursor.new(json).get_field("references")? is .Some(found) {
+    let list = found
+    while list.next_elem()? is .Some(item) {
+      let path = placed(folder, item.str_or("path", "")?, HOST)
+      result.push(if path.ends_with(".json") { path } else { std.path.join(path, "tsconfig.json") })
+    }
+  }
+  result
+}
+
+/// The types of Svelte without its `*.svelte` module, which hides imports of components that don't exist.
+/// `runes check` changes the file, but an editor can have other tools that need it.
+pub fn blanked_types(folder: str) -> Option<Overlay> needs { std.sys.Fs } {
+  let found = nearest(folder, "node_modules/svelte/types/index.d.ts") ?? return .None
+  try {
+    let path = std.sys.Fs.resolve(found)?
+    let text = std.sys.Fs.read(path)?
+    if blank_module(mut text) { .Some(Overlay { path, text: std.text.from_utf8_lossy(text) }) } else { .None }
+  } catch { std.sys.IoError { .. } => .None }
+}

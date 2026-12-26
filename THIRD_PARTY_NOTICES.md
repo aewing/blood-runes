@@ -352,7 +352,7 @@ The tables were changed into Blood code. This is the licence:
 
 ## Blood
 
-`site/src/lib/blood.tmLanguage.json` is the grammar of [Blood](https://github.com/anomalyco/blood)'s editor support, released under the MIT licence:
+`site/src/lib/blood.tmLanguage.json`, with a copy in `editors/vscode/syntaxes`, is the grammar of [Blood](https://github.com/anomalyco/blood)'s editor support, released under the MIT licence:
 
 > Copyright (c) 2026 Anomaly
 >

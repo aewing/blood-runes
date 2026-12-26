@@ -7,6 +7,10 @@ struct Export {
   name: str
   /// The name outside, if it is another one or was declared here.
   public: str = ""
+  /// Where the component has the name for the outside, or -1.
+  position: i64 = -1
+  /// That name with a link to this place, for editors.
+  linked: str = ""
   is_let: bool = false
   type_text: str = ""
   type_node: u32 = NONE
@@ -161,7 +165,7 @@ fn Instance.add_names(mut s: Instance, mut c: Conversion, statement: Statement) 
     let declarator = s.script.tree.node(list[index])
     if s.script.kind(declarator.a) == .Identifier {
       let name = s.script.name(declarator.a)
-      let entry = Export { public: name.clone(), name, is_let, type_text: s.script.assigned_type(declarator.a), type_node: s.script.type_of(declarator.a), is_required: declarator.b == NONE, declaration }
+      let entry = Export { public: name.clone(), name, is_let, type_text: s.script.assigned_type(declarator.a), type_node: s.script.type_of(declarator.a), is_required: declarator.b == NONE, declaration, position: s.script.start(declarator.a) }
       if s.documentation_of(statement, declaration, index) is .Some(place) {
         entry.documentation = s.script.source_text(place.start, place.end)
         // The original looks for the tags in the wrong place in any other statement.
@@ -190,7 +194,7 @@ fn Instance.add_possible(mut s: Instance, move entry: Export) {
 }
 
 fn Instance.export_pattern(mut s: Instance, mut c: Conversion, target: u32, is_let: bool) fails { runes.draft.Broken } {
-  if s.script.kind(target) == .Identifier { return s.add_export(mut c, Export { name: s.script.name(target), is_let }, true)? }
+  if s.script.kind(target) == .Identifier { return s.add_export(mut c, Export { name: s.script.name(target), is_let, position: s.script.start(target) }, true)? }
   for inner in s.script.elements(target) { s.export_pattern(mut c, inner, is_let)? }
 }
 
@@ -278,9 +282,10 @@ fn Instance.read_export_list(mut s: Instance, mut c: Conversion, statement: Stat
   let node = s.script.tree.node(statement.node)
   for id in s.script.tree.list(node.b).to_vec() {
     let specifier = s.script.tree.node(id)
-    let entry = Export { name: s.script.name(specifier.a), is_named: true }
+    let entry = Export { name: s.script.name(specifier.a), is_named: true, position: s.script.start(specifier.a) }
     if specifier.b != specifier.a && specifier.b != NONE {
       entry.public = s.script.name(specifier.b)
+      entry.position = s.script.start(specifier.b)
       if s.script.documentation(s.pos_of_specifier(id)) is .Some(remark) {
         entry.documentation = s.script.source_text(remark.start, remark.end)
         entry.documentation_start = remark.start
@@ -520,6 +525,20 @@ fn Instance.copied_comment(s: Instance, text: str, start: i64) -> str {
 
 fn Export.public_name(e: Export) -> str { if e.public == "" { e.name.clone() } else { e.public.clone() } }
 
+fn Export.linked_name(e: Export) -> str { if e.linked == "" { e.public_name() } else { e.linked.clone() } }
+
+/// What leads from a prop or method of a component to its declaration, and back.
+priv const LINK_FEATURES: u32 = FEATURE_DEFINITION | FEATURE_IMPLEMENTATION | FEATURE_REFERENCES | FEATURE_HIGHLIGHTS | FEATURE_RENAME
+
+/// Links the names of the exports with the places where the script has them.
+fn Instance.link_exports(mut s: Instance, mut c: Conversion) {
+  for i in 0..s.exports.len() {
+    let name = s.exports[i].public_name()
+    let start = s.exports[i].position
+    if start >= 0 && c.d.original(start, start + name.len().to_i64()) == name { s.exports[i].linked = c.spans.copied(name, start, LINK_FEATURES) }
+  }
+}
+
 fn Instance.document(s: Instance, entry: Export) -> str { if entry.documentation == "" { "" } else { "\n${s.copied_comment(entry.documentation, entry.documentation_start)}" } }
 
 fn Instance.elements_of(s: Instance, names: Vec<Export>, is_documented: bool, only_typed: bool) -> Vec<str> {
@@ -527,7 +546,7 @@ fn Instance.elements_of(s: Instance, names: Vec<Export>, is_documented: bool, on
   for entry in names {
     if only_typed && entry.type_text == "" { continue }
     // Not in the short form, so that a rename works.
-    out.push("${if is_documented { s.document(entry) } else { "" }}${entry.public_name()}: ${entry.name}")
+    out.push("${if is_documented { s.document(entry) } else { "" }}${entry.linked_name()}: ${entry.name}")
   }
   out
 }
@@ -536,7 +555,7 @@ fn Instance.element_types(s: Instance, names: Vec<Export>, is_documented: bool, 
   let out: Vec<str> = []
   for entry in names {
     let type_text = if entry.type_text == "" { "typeof ${entry.name}" } else { entry.type_text.clone() }
-    out.push("${if is_documented { s.document(entry) } else { "" }}${entry.public_name()}${if entry.is_required || is_required { "" } else { "?" }}: $type_text")
+    out.push("${if is_documented { s.document(entry) } else { "" }}${entry.linked_name()}${if entry.is_required || is_required { "" } else { "?" }}: $type_text")
   }
   out
 }

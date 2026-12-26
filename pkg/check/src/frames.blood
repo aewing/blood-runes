@@ -1,0 +1,35 @@
+namespace runes.check
+
+/// Input with messages of JSON-RPC, each behind a `Content-Length` header.
+pub struct Frames {
+  pub input: std.bytes.Bytes
+  /// How much of `input` has been taken.
+  priv at: u64 = 0
+}
+
+pub fn Frames.new() -> Frames { Frames { input: std.bytes.Bytes.new() } }
+
+/// Takes the next message out of the input, if all of it is there. Otherwise there is room for more.
+pub fn Frames.next(mut f: Frames) -> Option<Vec<u8>> {
+  let from = f.at
+  let input = f.input.view_of()
+  let end = std.bytes.find(input, from, input.len, b"\r\n\r\n")
+  if end < input.len {
+    let length: u64 = 0
+    for i in std.bytes.find(input, from, end, b"Content-Length:") + 15..end {
+      if input[i] >= '0' && input[i] <= '9' { length = length * 10 + (input[i] - '0').to_u64() } else if input[i] != ' ' { break }
+    }
+    let start = end + 4
+    if input.len - start >= length {
+      f.at = start + length
+      return .Some(input[start..start + length].to_vec())
+    }
+  }
+  if from > 0 {
+    let rest = f.input.view_of()[from..].to_vec()
+    f.input.clear()
+    f.input.push_bytes(rest)
+    f.at = 0
+  }
+  .None
+}

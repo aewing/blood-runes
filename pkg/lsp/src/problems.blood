@@ -1,0 +1,66 @@
+namespace runes.lsp
+
+/// Shows the problems of a document. `items` are the ones of TypeScript.
+fn Server.publish(s: Server, mut document: Document, items: [u8]) needs { std.sys.Stdio } {
+  let w = std.json.Writer.new()
+  try {
+    if document.component is .Some(component) { write_problems(mut w, component, items, document.blood_findings)? } else if items.len == 0 { w.raw("[]")? } else { w.raw(text_of(items))? }
+  } catch { std.json.Bad { .. } => return }
+  let problems = w.finish()
+  let shown = "{\"uri\":${std.json.encode(document.uri)},\"version\":${document.version},\"diagnostics\":$problems}"
+  // A check for the sake of another document often changes nothing.
+  if shown == document.shown { return }
+  s.tell_editor(call("", "textDocument/publishDiagnostics", shown))
+  document.shown = shown
+}
+
+priv fn write_problems(mut w: std.json.Writer, component: runes.check.Component, items: [u8], others: [runes.check.Finding]) fails { std.json.Bad } {
+  let parts: Vec<str> = []
+  if items.len > 0 {
+    let list = std.json.Cursor.new(items)
+    while list.next_elem()? is .Some(item) { parts.push(text_of(item.raw()?)) }
+  }
+  w.begin_array()
+  let findings = component.judge(items)?
+  for other in others { findings.push(other.clone()) }
+  for finding in findings {
+    w.begin_object()
+    w.key("range")
+    w.begin_object()
+    write_place(mut w, "start", finding.line, finding.column)
+    write_place(mut w, "end", finding.end_line, finding.end_column)
+    w.end_object()
+    w.field_u64("severity", if finding.is_error { 1 } else { 2 })
+    w.field_str("source", finding.source)
+    if finding.code != "" { if std.text.is_ascii_digit(std.bytes.of_str(finding.code)[0]) { w.field_raw("code", finding.code)? } else { w.field_str("code", finding.code) } }
+    if finding.source == "svelte" && finding.code != "" { w.field_raw("codeDescription", "{\"href\":\"${finding.address()}\"}")? }
+    w.field_str("message", finding.message)
+    if finding.origin is .Some(index) { copy_details(mut w, parts[index.to_u64()])? }
+    w.end_object()
+  }
+  // Hints, such as code that is never used, which editors make pale.
+  let text = std.bytes.of_str(component.text)
+  for part in parts {
+    let item = std.json.Cursor.new(std.bytes.of_str(part))
+    if item.u64_or("severity", 1)? <= 2 { continue }
+    let start = item.field("range")?.field("start")?
+    let code = if item.get_field("code")? is .Some(found) { text_of(found.raw()?) } else { "" }
+    if code == "18080" { continue }
+    let at = runes.check.offset_at(text, start.u64_or("line", 0)?.to_u32(), start.u64_or("character", 0)?.to_u32())
+    if component.has_use_for(code, item.str_or("message", "")?, at) { w.raw(part)? }
+  }
+  w.end_array()
+}
+
+priv fn write_place(mut w: std.json.Writer, name: str, line: u32, column: u32) {
+  w.key(name)
+  w.begin_object()
+  w.field_u64("line", line.to_u64())
+  w.field_u64("character", column.to_u64())
+  w.end_object()
+}
+
+priv fn copy_details(mut w: std.json.Writer, part: str) fails { std.json.Bad } {
+  let item = std.json.Cursor.new(std.bytes.of_str(part))
+  for name in ["tags", "relatedInformation"] { if item.opt_field(name)? is .Some(found) { w.field_raw(name, text_of(found.raw()?))? } }
+}

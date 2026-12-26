@@ -64,7 +64,7 @@ fn Printer.finding(mut p: Printer, path: str, text: str, f: Finding) {
         if f.source == "svelte" && f.code.contains("_") {
           w.key("codeDescription")
           w.begin_object()
-          w.field_str("href", "https://svelte.dev/docs/svelte/compiler-${if f.is_error { "errors" } else { "warnings" }}#${f.code}")
+          w.field_str("href", f.address())
           w.end_object()
         }
       } else {
