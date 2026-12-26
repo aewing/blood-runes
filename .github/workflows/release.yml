@@ -65,7 +65,10 @@ jobs:
       # This step and the next can run again after one of them failed.
       - run: |
           gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" ||
-            gh release create "v$VERSION" blood-runes-*.tgz runes-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+            gh release create "v$VERSION" blood-runes-*.tgz runes-*.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes || {
+              echo "::error::There is no GitHub release, and nothing is on npm. If master got other files in .github/workflows since this commit, GitHub refuses with 403 or 404: run this workflow again on master."
+              exit 1
+            }
         env:
           GH_TOKEN: ${{ github.token }}
       # npm trusts this workflow, so there is no token. It can only do so once a package exists: see CONTRIBUTING.md.

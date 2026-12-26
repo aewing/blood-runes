@@ -174,6 +174,8 @@ The peer range stays one exact version, even when the output didn't change, beca
 
 Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm packages and the `runes` command for every platform, makes a GitHub release with them, and publishes the packages on npm. It does nothing when the version has a release already.
 
+Merge nothing that changes `.github/workflows` while a release runs. GitHub refuses a release of a commit whose workflows are not those of `master`, and the release fails before anything is published. Then run the workflow again on `master`.
+
 The builds are in [`build.yml`](.github/workflows/build.yml), which also runs for every pull request. Only the last job of the release may write, and it runs nothing from the repository.
 
 ### Checking a release
