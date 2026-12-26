@@ -445,7 +445,9 @@ As with runes mode, there is no list of known failures.
 
 `--no-tsconfig` runs the same programs, one for each tsconfig that is nearest to a component, and keeps only what they say about components. The components that turn out to be in none of them get a program with default options after that.
 
-In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
+The mapper converts components before TypeScript asks for them. TypeScript has only a few conversions open at a time and waits for each, so a third of the processor had nothing to do while it read a project. What was converted ahead only counts if TypeScript sends the same text.
+
+In Windmill, TypeScript would take 2.9 seconds even if conversions took no time, and a whole check takes 3.6. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does. Keeping conversions for `--incremental` would save half a second there, for 47 MB in `node_modules` and one more cache that could be wrong.
 
 **The CSS checks of editors are left out.** `svelte-check` takes them from `vscode-css-languageservice`. In 20,438 components of 20 open source projects they give 54 warnings and no errors: 40 for `@apply`, `@variant` and `@reference`, which Tailwind knows, 9 for a prefix without the standard property, 3 for empty rules and 2 for properties that browsers do know. None is a mistake that changes a page. What they would find is a typo in the name of a property while someone writes it, and editors show that already.
 

@@ -2,7 +2,7 @@
 
 `runes check` finds what `svelte-check` finds: type errors in scripts and templates, errors and warnings of the compiler, and unused styles. It prints them in the same format, so it can take its place in your scripts and on CI.
 
-It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,239 components, in under 5 seconds. `svelte-check` needs more than three minutes.
+It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,239 components, in under 4 seconds. `svelte-check` needs almost three minutes.
 
 ## Set it up
 
@@ -26,23 +26,23 @@ With SvelteKit, run `svelte-kit sync` first, as you do for `svelte-check`.
 
 ## How fast it is
 
-Seconds for a whole check, with nothing cached, on a machine with 4 cores:
+Seconds for a whole check, with nothing cached, on a virtual machine with 4 threads of an Intel Xeon at 2.6 GHz. These are medians, measured in December 2026:
 
 | Checker | [Immich](https://github.com/immich-app/immich), 412 components | Windmill, 2,239 components |
 |---|---:|---:|
-| `svelte-check` 4.8.2 | 23.8 | 189 |
-| `svelte-check --tsgo`, TypeScript 7.1 | 11.7 | 76.1 |
-| `svelte-check --tsgo`, `tsrs` | not measured | 66.3 |
-| `svelte-check-native` 2.2.1, TypeScript 7.1 | 5.9 | 12.5 |
-| `svelte-check-native` 2.2.1, `tsrs` | 2.9 | 6.5 |
-| **`runes check`**, TypeScript 7.1 | 2.3 | 10.0 |
-| **`runes check`**, `tsrs` | 1.1 | 4.9 |
+| `svelte-check` 4.8.2 | 21.8 | 168 |
+| `svelte-check --tsgo`, TypeScript 7.1 | 9.8 | 71 |
+| `svelte-check --tsgo`, `tsrs` | 7.5 | 67 |
+| `svelte-check-native` 2.2.1, TypeScript 7.1 | 4.9 | 11.0 |
+| `svelte-check-native` 2.2.1, `tsrs` | 2.5 | 6.3 |
+| **`runes check`**, TypeScript 7.1 | 1.5 | 6.9 |
+| **`runes check`**, `tsrs` | 0.8 | 3.6 |
 
 For Immich, every line of its output is the same as from `svelte-check --tsgo`. For Windmill these differ:
 
 - 47 warnings have newer wording, because they come from Svelte 5.63.0 and the app has 5.57.0.
 - 7 warnings about `@apply` are missing. See [below](#what-it-leaves-out).
-- 2 errors are missing on purpose. They are about names that nobody wrote, and come and go with the order in which TypeScript's threads work.
+- A few errors are missing on purpose, 5 in the last comparison. They are about names that nobody wrote, and come and go with the order in which TypeScript's threads work.
 
 ## Check while you edit
 
@@ -50,14 +50,14 @@ For Immich, every line of its output is the same as from `svelte-check --tsgo`. 
 npx runes check --watch
 ```
 
-This stays open and checks again after each change, also when you change a config. Press Ctrl+C to end it. Seconds from saving a component to the result:
+This stays open and checks again after each change, also when you change a config. Press Ctrl+C to end it. Seconds from saving a component whose props changed to the result:
 
 | Checker | Immich | Windmill |
 |---|---:|---:|
-| `svelte-check --tsgo --watch` | 4.4 | 22.6 |
-| **`runes check --watch`**, `tsrs` | 0.6 | 2.4 |
+| `svelte-check --tsgo --watch` | 4.4 | 25.0 |
+| **`runes check --watch`**, `tsrs` | 0.6 | 3.5 |
 
-These are medians, except that `svelte-check` got the better of two times for Windmill. `svelte-check-native` can't watch.
+These are medians. Changes that other components don't see take less, down to 2 seconds in Windmill. `svelte-check-native` can't watch.
 
 ## Check again
 
@@ -69,9 +69,9 @@ This keeps what it found out in `node_modules/.runes`, so the next check only lo
 
 | Check | Immich | Windmill |
 |---|---:|---:|
-| Without `--incremental` | 0.9 | 4.2 |
-| Nothing changed | 0.5 | 2.1 |
-| One file changed | 0.7 | 3.5 |
+| Without `--incremental` | 0.8 | 3.6 |
+| Nothing changed | 0.5 | 1.7 |
+| One file changed | 0.6 | 3.2 |
 
 These are medians. How much a change takes depends on how many files use the one that changed. The result is always the one of a new check: after an update of TypeScript, Svelte or this program, or a change of a config, it starts from scratch. `--watch` is faster still, and doesn't need this.
 
