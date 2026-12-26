@@ -6,11 +6,12 @@ namespace runes.lsp
 @derive(Copy, Eq)
 priv enum Inside { Rules, Declarations }
 
-/// What can be written at a place in styles, and what it replaces. `start` is where the styles start, and
-/// `is_attribute` is for `style="…"`, which has only declarations.
-priv fn style_words(text: [u8], start: u64, offset: u64, is_attribute: bool) -> (Vec<Word>, Reach) {
-  let words: Vec<Word> = []
-  let nothing = Reach { start: offset, end: offset }
+/// A place in styles. `before` is what the statement has in front of the word there.
+struct StylePlace { before: str, reach: Reach, is_in_declarations: bool }
+
+/// Gives nothing inside of comments and texts. `start` is where the styles start, and `is_attribute` is for
+/// `style="…"`, which has only declarations.
+priv fn style_place(text: [u8], start: u64, offset: u64, is_attribute: bool) -> Option<StylePlace> {
   let open: Vec<Inside> = [if is_attribute { .Declarations } else { .Rules }]
   let statement = start
   let at = start
@@ -19,13 +20,13 @@ priv fn style_words(text: [u8], start: u64, offset: u64, is_attribute: bool) -> 
     let byte = text[at]
     if text[at..].starts_with(b"/*") {
       at = std.bytes.find(text, at + 2, text.len, b"*/") + 2
-      if at > offset { return (words, nothing) }
+      if at > offset { return .None }
       if text_of(text[statement..at]).trim().starts_with("/*") { statement = at }
       continue
     }
     if byte is '"' | '\'' {
       at = std.bytes.find_byte(text, at + 1, text.len, byte) + 1
-      if at > offset { return (words, nothing) }
+      if at > offset { return .None }
       continue
     }
     match byte {
@@ -50,11 +51,20 @@ priv fn style_words(text: [u8], start: u64, offset: u64, is_attribute: bool) -> 
   while reach.start > statement && is_css_word(text[reach.start - 1]) { reach.start -= 1 }
   while reach.end < text.len && is_css_word(text[reach.end]) { reach.end += 1 }
   let before = text_of(text[statement..reach.start]).trim_start().clone()
+  .Some(StylePlace { before, reach, is_in_declarations: open[open.len() - 1] == .Declarations })
+}
+
+/// What can be written at a place in styles, and what it replaces.
+priv fn style_words(text: [u8], start: u64, offset: u64, is_attribute: bool) -> (Vec<Word>, Reach) {
+  let words: Vec<Word> = []
+  let place = style_place(text, start, offset, is_attribute) ?? return (words, Reach { start: offset, end: offset })
+  let before = place.before.clone()
+  let reach = place.reach
   if before.starts_with("@") {
-    if before == "@" { for name in AT_RULES { words.push(Word { label: "@$name", text: name.clone(), filter: name.clone() }) } }
+    if before == "@" { for name in AT_RULES { words.push(Word { label: "@$name", text: name.clone(), filter: name.clone(), about: "at @$name" }) } }
     return (words, reach)
   }
-  if open[open.len() - 1] == .Declarations {
+  if place.is_in_declarations {
     if before == "" {
       let has_colon = std.text.from_utf8_lossy(text[reach.end..std.num.min(reach.end + 2, text.len)]).trim_start().starts_with(":")
       for name in custom_properties(text) { words.push(property_word(name, has_colon, "1")) }
@@ -74,7 +84,7 @@ priv fn style_words(text: [u8], start: u64, offset: u64, is_attribute: bool) -> 
 
 priv fn is_css_word(byte: u8) -> bool { is_word(byte) || byte == '-' }
 
-priv fn property_word(name: str, has_colon: bool, sort: str) -> Word { Word { label: name.clone(), text: if has_colon { name.clone() } else { "$name: $$1;" }, plain: if has_colon { name.clone() } else { "$name: " }, kind: PROPERTY_WORD, sort: sort.clone() } }
+priv fn property_word(name: str, has_colon: bool, sort: str) -> Word { Word { label: name.clone(), text: if has_colon { name.clone() } else { "$name: $$1;" }, plain: if has_colon { name.clone() } else { "$name: " }, kind: PROPERTY_WORD, sort: sort.clone(), about: "property $name" } }
 
 /// The entry of a property in the list, with its values.
 priv fn find_property(name: str) -> Option<str> {
@@ -100,6 +110,7 @@ priv fn add_values(mut words: Vec<Word>, text: [u8], name: str, before: str) {
     if value == name { continue }
     if value == "#" {
       for color in COLORS { words.push(Word { label: color.clone(), text: color.clone(), kind: COLOR_WORD, sort: "1" }) }
+      for name in ["rgb()", "hsl()", "hwb()", "lab()", "lch()", "oklab()", "oklch()", "color-mix()", "light-dark()", "currentColor", "transparent"] { words.push(Word { sort: "2", ..call_word(name) }) }
       continue
     }
     words.push(call_word(value))
@@ -116,7 +127,7 @@ priv fn call_word(value: str) -> Word {
 
 priv fn add_selectors(mut words: Vec<Word>, text: [u8], before: str) {
   if before.ends_with("::") {
-    for name in PSEUDO_ELEMENTS { words.push(Word { label: "::$name", text: name.clone(), filter: name.clone(), kind: FUNCTION_WORD }) }
+    for name in PSEUDO_ELEMENTS { words.push(Word { label: "::$name", text: name.clone(), filter: name.clone(), about: "pseudo ::$name", kind: FUNCTION_WORD }) }
     return
   }
   if before.ends_with(":") {
@@ -124,7 +135,7 @@ priv fn add_selectors(mut words: Vec<Word>, text: [u8], before: str) {
     words.push(Word { label: ":global", text: "global($$1)", plain: "global(", filter: "global", kind: FUNCTION_WORD, sort: "0" })
     for name in PSEUDO_CLASSES {
       let is_call = name.starts_with("nth-") || name is "is" | "not" | "where" | "has" | "lang" | "dir" | "host-context" | "state"
-      words.push(Word { label: ":$name", text: if is_call { "$name($$1)" } else { name.clone() }, plain: if is_call { "$name(" } else { name.clone() }, filter: name.clone(), kind: FUNCTION_WORD, sort: "1" })
+      words.push(Word { label: ":$name", text: if is_call { "$name($$1)" } else { name.clone() }, plain: if is_call { "$name(" } else { name.clone() }, filter: name.clone(), about: "pseudo :$name", kind: FUNCTION_WORD, sort: "1" })
     }
     return
   }

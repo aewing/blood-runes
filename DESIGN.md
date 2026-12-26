@@ -476,7 +476,7 @@ We tried two arrangements on the projects in `tests/check`:
 | More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
 | Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
 
-Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list.
+Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list, and so are the texts that explain them. The texts make the program 0.45 MB larger, and there is no index: finding one by going through all of them takes less than a millisecond.
 
 **Blood code** is checked by `blood lsp`, a third program, which sees the program that comes of each component. The marks of that program lead back to the component. Three things about it are not obvious:
 

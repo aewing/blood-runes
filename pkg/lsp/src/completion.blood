@@ -14,6 +14,8 @@ struct Word {
   sort: str = ""
   /// What stands next to it, such as a type.
   detail: str = ""
+  /// What `explanation` calls it.
+  about: str = ""
 }
 
 // The kinds of completions, as in the protocol.
@@ -53,12 +55,14 @@ priv fn words_at(text: [u8], offset: u64) -> Option<Vec<Word>> {
   if std.slice.any(runes.tsx.find_tags(text), { tag => tag.start <= start && start <= tag.end }) { return .None }
   let words: Vec<Word> = []
   if is_element {
-    for name in ELEMENTS { words.push(word(name, name)) }
+    for name in ELEMENTS { words.push(Word { about: "svelte:$name", ..word(name, name) }) }
     return .Some(words)
   }
   let mark = before[before.len - 1]
-  if mark == '#' { return .Some(blocks()) }
-  if mark == '@' { return .Some(tags()) }
+  if mark is '#' | '@' {
+    for item in if mark == '#' { blocks() } else { tags() } { words.push(Word { about: "${if mark == '#' { "#" } else { "@" }}${item.label}", ..item.clone() }) }
+    return .Some(words)
+  }
   let block = open_block(before[0..before.len - 2]) ?? return .Some(words)
   if mark == '/' {
     words.push(word(block, block))
@@ -102,6 +106,7 @@ priv fn write_words(words: [Word], has_snippets: bool, text: [u8], reach: Option
     w.field_str("label", item.label)
     w.field_u64("kind", item.kind)
     if item.detail != "" { w.field_str("detail", item.detail) }
+    if item.about != "" { w.field_raw("data", "{\"about\":${std.json.encode(item.about)}}")? }
     if item.sort != "" { w.field_str("sortText", item.sort) }
     let is_snippet = has_snippets && item.text.contains("$$")
     if is_snippet { w.field_u64("insertTextFormat", 2) }

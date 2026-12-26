@@ -164,8 +164,8 @@ priv fn plan_of(text: [u8], offset: u64, has_types: bool) -> Option<Plan> {
       // `<a.` and `<svelte:` have answers of their own.
       if std.slice.any(text[reach.start..offset], { byte => byte is '.' | ':' }) { return .None }
       for name in names_in_scripts(text) { if std.text.is_ascii_upper(std.bytes.of_str(name.label)[0]) { plan.words.push(name.clone()) } }
-      for name in TAG_NAMES { plan.words.push(Word { label: name.clone(), text: name.clone(), kind: PROPERTY_WORD, sort: "2" }) }
-      for name in ELEMENTS { plan.words.push(Word { label: "svelte:$name", text: "svelte:$name", kind: PROPERTY_WORD, sort: "3" }) }
+      for name in TAG_NAMES { plan.words.push(Word { label: name.clone(), text: name.clone(), kind: PROPERTY_WORD, sort: "2", about: "element $name" }) }
+      for name in ELEMENTS { plan.words.push(Word { label: "svelte:$name", text: "svelte:$name", kind: PROPERTY_WORD, sort: "3", about: "svelte:$name" }) }
       if has_types && offset > reach.start {
         plan.aim = .Some(.Tags)
         plan.at = if offset > reach.start + 1 { offset - 1 } else { offset }
@@ -238,8 +238,8 @@ priv fn plan_attribute(text: [u8], tag: Reach, reach: Reach, offset: u64, has_ty
         return .Some(plan)
       }
       if is_component { return .Some(plan) }
-      for word in GLOBAL_ATTRIBUTES { plan.words.push(Word { label: word.clone(), text: word.clone(), kind: PROPERTY_WORD, sort: "1" }) }
-      for entry in OWN_ATTRIBUTES { if first_word(entry) == name { for word in words_of(entry) { if word != name || name is "label" | "cite" | "data" | "span" { if !std.slice.any(plan.words, { other => other.label == word }) { plan.words.push(Word { label: word.clone(), text: word.clone(), kind: PROPERTY_WORD, sort: "0" }) } } } } }
+      for word in GLOBAL_ATTRIBUTES { plan.words.push(Word { label: word.clone(), text: word.clone(), about: "attribute * $word", kind: PROPERTY_WORD, sort: "1" }) }
+      for entry in OWN_ATTRIBUTES { if first_word(entry) == name { for word in words_of(entry) { if word != name || name is "label" | "cite" | "data" | "span" { if !std.slice.any(plan.words, { other => other.label == word }) { plan.words.push(Word { label: word.clone(), text: word.clone(), kind: PROPERTY_WORD, sort: "0", about: "attribute $name $word" }) } } } } }
       for word in EVENTS { plan.words.push(Word { label: "on$word", text: "on$word", kind: PROPERTY_WORD, sort: "2" }) }
     }
   }

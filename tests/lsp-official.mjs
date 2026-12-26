@@ -64,6 +64,8 @@ const signature = (type) =>
 
 const METHODS = {
 	hover: { send: 'textDocument/hover', read: (result) => signature(/```typescript\n([^]*?)\n```/.exec(text(result ?? undefined))?.[1] ?? '') },
+	// What a hover says besides the type: which page of MDN it leads to, and how much a selector weighs.
+	explanation: { send: 'textDocument/hover', read: (result) => [...text(result ?? undefined).replaceAll('Web/CSS/Specificity', '').matchAll(/\(https:\/\/developer\.mozilla\.org\/docs\/(Web\/(?:CSS|HTML)\/Reference\/\S+)\)|(?<=: )\(\d+, \d+, \d+\)/g)].map((match) => match[1] ?? match[0]) },
 	definition: { send: 'textDocument/definition', read: locations },
 	references: { send: 'textDocument/references', more: { context: { includeDeclaration: true } }, read: (result) => locations((result ?? []).filter((item) => address(item).includes('/tests/lsp/app/'))) },
 	rename: { send: 'textDocument/rename', more: { newName: 'other' }, read: edits },
@@ -76,8 +78,17 @@ const symbols = (list, before = '') => (list ?? []).flatMap((item) => [`${place(
 const WHOLE = {
 	outline: { send: 'textDocument/documentSymbol', read: (result) => symbols(result) },
 	// The official server also folds what is in one line, and the lines that the end of something is in.
-	folding: { send: 'textDocument/foldingRange', read: (result) => [...new Set(result.filter((item) => item.endLine > item.startLine).map((item) => `line ${item.startLine + 1}${item.kind ? ` ${item.kind}` : ''}`))] }
+	folding: { send: 'textDocument/foldingRange', read: (result) => [...new Set(result.filter((item) => item.endLine > item.startLine).map((item) => `line ${item.startLine + 1}${item.kind ? ` ${item.kind}` : ''}`))] },
+	colors: { send: 'textDocument/documentColor', read: (result) => result.map(({ range, color }) => `${place(range.start)}-${place(range.end)} ${[color.red, color.green, color.blue, color.alpha].map((part) => part.toFixed(2)).join(' ')}`) }
 };
+
+/** How the two write the colours of a component. The official server has its own numbers for `lab` and `oklab`: tests of `pkg/lsp` compare ours with the specification. */
+async function presentations(client, file) {
+	const document = { textDocument: { uri: uri(file) } };
+	const colors = await client.request('textDocument/documentColor', document);
+	const lists = await Promise.all(colors.map(({ color, range }) => client.request('textDocument/colorPresentation', { ...document, color, range })));
+	return lists.flatMap((list, i) => list.map((item) => item.label).filter((label) => /^(#|rgb|hsl|hwb)/.test(label)).map((label) => `${place(colors[i].range.start)} ${label.replace(/0\.\d+/g, (part) => Number(part).toFixed(2))}`));
+}
 
 /** The words of a component, but not those in styles. */
 function words(source) {
@@ -152,6 +163,7 @@ async function ask(command, options, asked = files, hasDamage = true) {
 			}
 		}
 		for (const [method, { send, read }] of Object.entries(WHOLE)) answers.set(`${method} ${file}`, read(await client.request(send, { textDocument: { uri: uri(file) } })));
+		answers.set(`presentations ${file}`, await presentations(client, file));
 	}
 	if (hasDamage) for (const [key, value] of await damage(client)) answers.set(key, value);
 	await client.stop();
@@ -180,7 +192,7 @@ let failed = false;
 for (const [i, answers] of ours.entries()) {
 	const label = typescripts[i];
 	const report = [];
-	for (const method of ['problems', 'fixes', ...Object.keys(WHOLE), ...Object.keys(METHODS)]) {
+	for (const method of ['problems', 'fixes', ...Object.keys(WHOLE), 'presentations', ...Object.keys(METHODS)]) {
 		const counts = { same: 0, more: 0, less: 0, other: 0, none: 0 };
 		for (const [key, actual] of answers) {
 			if (!key.startsWith(`${method} `)) continue;

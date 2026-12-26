@@ -66,7 +66,7 @@ node bench/build.mjs                    # the same for a whole Vite build
 node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/shims.mjs tests/check        # type definitions of svelte2tsx, and `node tools/since.mjs FOLDER` which version brought each warning
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
-node tools/web-names.mjs                # the names of HTML and CSS for `runes lsp`, and tools/bridge.mjs its copy of pkg/bridge
+node tools/web-names.mjs                # the names and texts of HTML and CSS for `runes lsp`, and tools/bridge.mjs its copy of pkg/bridge
 ```
 
 `tests/phase.mjs` runs one compiler phase over many files. It goes through a targeted `blood test`, which needs little memory. Set `RUNES_BUILT=1` to use the build of `pkg/phases` in `out/phases` instead. A new phase needs one `match` arm in `pkg/phases/src/main.blood` and one comparison script in `tests/`.

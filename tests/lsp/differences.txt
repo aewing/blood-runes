@@ -39,12 +39,24 @@ other outline src/App.svelte
   + 21:1 cell
   + 22:2 cell > td
   + 26:3 Row > children
+other outline src/Styled.svelte
+  - 10:11 main#top.page > details > "bind:open"
+  - 27:2 style > #top > .note.big
+  - 28:2 style > #top > .note.big > p:not(.note):hover
+  + 27:2 style > #top > .note.big, p:not(.note):hover
 other outline src/lib/Old.svelte
   - 5:43 script > dispatch > pick
   - 6:5 script > double
   + 6:2 script > double
 less outline src/lib/Row.svelte
   - 21:24 input > "bind:checked"
+more colors src/Styled.svelte
+  + 9:84-9:88 0.00 0.50 0.50 1.00
+more presentations src/Styled.svelte
+  + 9:84 #008080
+  + 9:84 rgb(0, 128, 128)
+  + 9:84 hsl(180, 100%, 25%)
+  + 9:84 hwb(180 0% 50%)
 less hover src/App.svelte:1:15 ts
   - bindings: ""; events: {}; exports: {}; props: Record<string, never>; slots: {}; function $$render(): { }
 other hover src/App.svelte:3:9 Old
@@ -69,6 +81,32 @@ other hover src/App.svelte:35:110 Old
   + double: number; double: number; [evt: string]: CustomEvent<any>; count?: number; default: { default: { pick: CustomEvent<number>; title: string; }; }; const Old: __sveltets_2_IsomorphicComponent<__sveltets_2_PropsWithChildren<{ } & { }, { }, { }, {}, string> }>, {
 more hover src/App.svelte:38:27 oninput
   + (property) oninput?: FormEventHandler<HTMLInputElement> | null | undefined
+less hover src/Styled.svelte:1:15 ts
+  - bindings: ""; events: {}; exports: {}; props: Record<string, never>; slots: {}; function $$render(): { }
+more hover src/Styled.svelte:7:7 class
+  + (property) class?: ClassValue | null | undefined
+more hover src/Styled.svelte:7:20 id
+  + (property) id?: string | null | undefined
+more hover src/Styled.svelte:7:29 tabindex
+  + (property) tabindex?: number | null | undefined
+more hover src/Styled.svelte:8:9 for
+  + (property) for?: string | null | undefined
+more hover src/Styled.svelte:8:20 title
+  + (property) title?: string | null | undefined
+more hover src/Styled.svelte:9:9 id
+  + (property) id?: string | null | undefined
+more hover src/Styled.svelte:9:70 style
+  + (property) style?: string | null | undefined
+less hover src/Styled.svelte:10:11 bind
+  - (property) 'bind:open'?: boolean | null | undefined
+more hover src/Styled.svelte:12:8 src
+  + (property) src?: string | null | undefined
+more hover src/Styled.svelte:12:20 alt
+  + (property) alt?: string | null | undefined
+more hover src/Styled.svelte:12:28 loading
+  + (property) loading?: "eager" | "lazy" | null | undefined
+more hover src/Styled.svelte:14:6 class
+  + (property) class?: ClassValue | null | undefined
 less hover src/lib/Old.svelte:1:15 ts
   - double: number; count?: number; default: { pick: CustomEvent<...>; title: string; }; bindings: string; events: { exports: {}; props: { slots: { }; }; }; function $$render(): { }
 more hover src/lib/Old.svelte:9:8 click
@@ -90,6 +128,32 @@ more hover src/lib/Row.svelte:21:29 checked
 other hover src/lib/Row.svelte:22:10 children
   - let children: Snippet<[Shape]> | undefined
   + '{@render ...} must be called with a Snippet': "import type { Snippet } from 'svelte'"; let children: (this: void, args_0: Shape) => ({ } & unique symbol) | undefined
+less explanation src/Styled.svelte:14:32 b
+  - Web/HTML/Reference/Elements/p
+more explanation src/Styled.svelte:19:3 root
+  + Web/CSS/Reference/Selectors/:root
+more explanation src/Styled.svelte:28:4 not
+  + Web/CSS/Reference/Selectors/:not
+more explanation src/Styled.svelte:28:15 hover
+  + Web/CSS/Reference/Selectors/:hover
+less explanation src/Styled.svelte:29:16 accent
+  - Web/CSS/Reference/Properties/color
+more explanation src/Styled.svelte:32:8 where
+  + Web/CSS/Reference/Selectors/:where
+more explanation src/Styled.svelte:32:44 placeholder
+  + Web/CSS/Reference/Selectors/::placeholder
+more explanation src/Styled.svelte:36:8 is
+  + Web/CSS/Reference/Selectors/:is
+more explanation src/Styled.svelte:36:23 nth
+  + Web/CSS/Reference/Selectors/:nth-child
+more explanation src/Styled.svelte:36:27 child
+  + Web/CSS/Reference/Selectors/:nth-child
+more explanation src/Styled.svelte:40:3 media
+  + Web/CSS/Reference/At-rules/@media
+more explanation src/Styled.svelte:41:9 has
+  + Web/CSS/Reference/Selectors/:has
+more explanation src/lib/Old.svelte:10:2 slot
+  + Web/HTML/Reference/Elements/slot
 less definition src/App.svelte:1:2 script
   - src/App.svelte:start
 less definition src/App.svelte:1:9 lang
@@ -128,6 +192,16 @@ more definition src/Plain.svelte:6:2 let
   + src/Plain.svelte:6:6
 more definition src/Plain.svelte:7:2 const
   + src/Plain.svelte:7:8
+less definition src/Styled.svelte:1:2 script
+  - src/Styled.svelte:start
+less definition src/Styled.svelte:1:9 lang
+  - src/Styled.svelte:start
+less definition src/Styled.svelte:1:15 ts
+  - src/Styled.svelte:start
+more definition src/Styled.svelte:2:2 let
+  + src/Styled.svelte:2:6
+less definition src/Styled.svelte:10:11 bind
+  - svelte/elements.d.ts
 less definition src/lib/Old.svelte:1:2 script
   - src/lib/Old.svelte:start
 less definition src/lib/Old.svelte:1:9 lang
@@ -306,6 +380,25 @@ less rename src/Plain.svelte:1:2 script
 less rename src/Plain.svelte:8:3 script
   - src/Plain.svelte:1 <other>
   - src/Plain.svelte:8 </other>
+less rename src/Styled.svelte:1:2 script
+  - src/Styled.svelte:1 <other lang="ts">
+  - src/Styled.svelte:3 </other>
+less rename src/Styled.svelte:1:9 lang
+  - src/Styled.svelte:1 <othercript lang="ts">
+less rename src/Styled.svelte:1:15 ts
+  - src/Styled.svelte:1 <othercript lang="ts">
+less rename src/Styled.svelte:3:3 script
+  - src/Styled.svelte:1 <other lang="ts">
+  - src/Styled.svelte:3 </other>
+less rename src/Styled.svelte:10:11 bind
+  - src/Styled.svelte:10 <details otherind:open><summary>More</summary></details>
+  - svelte/elements.d.ts changes
+less rename src/Styled.svelte:18:2 style
+  - src/Styled.svelte:18 <other>
+  - src/Styled.svelte:46 </other>
+less rename src/Styled.svelte:46:3 style
+  - src/Styled.svelte:18 <other>
+  - src/Styled.svelte:46 </other>
 less rename src/lib/Old.svelte:1:2 script
   - src/lib/Old.svelte:1 <other lang="ts">
   - src/lib/Old.svelte:7 </other>
@@ -387,6 +480,8 @@ less completion src/App.svelte:1:2 script
   - Old
   - Promise
   - Row
+  - Styled
+  - a
   - as
   - await
   - b
@@ -394,22 +489,31 @@ less completion src/App.svelte:1:2 script
   - button
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
+  - details
   - else
   - event
   - export
   - false
+  - for
   - function
   - h1
   - h2
+  - head
+  - html
   - if
+  - img
   - import
   - input
   - interface
   - label
   - length
   - let
+  - li
+  - linear
+  - main
   - make
   - name
   - number
@@ -425,13 +529,16 @@ less completion src/App.svelte:1:2 script
   - slot
   - string
   - style
+  - summary
   - td
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/App.svelte:1:9 lang
   - $bindable
@@ -441,24 +548,30 @@ less completion src/App.svelte:1:9 lang
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - boolean
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
+  - id
   - if
   - import
   - interface
+  - is
   - lang
   - length
   - let
+  - linear
   - make
   - name
   - number
@@ -470,15 +583,19 @@ less completion src/App.svelte:1:9 lang
   - render
   - shapes
   - slot
+  - src
   - string
   - style
+  - tabindex
   - text
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/App.svelte:1:15 ts
   - $bindable
@@ -488,23 +605,27 @@ less completion src/App.svelte:1:15 ts
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - boolean
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
   - interface
   - length
   - let
+  - linear
   - make
   - name
   - number
@@ -517,10 +638,12 @@ less completion src/App.svelte:1:15 ts
   - shapes
   - string
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 other completion src/App.svelte:18:3 script
   - $bindable
@@ -531,6 +654,7 @@ other completion src/App.svelte:18:3 script
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - attributes
   - await
@@ -538,12 +662,14 @@ other completion src/App.svelte:18:3 script
   - catch
   - cell
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -551,6 +677,7 @@ other completion src/App.svelte:18:3 script
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -563,10 +690,12 @@ other completion src/App.svelte:18:3 script
   - row
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
   + script
 more completion src/App.svelte:20:2 h1
@@ -576,13 +705,18 @@ other completion src/App.svelte:20:21 use
   - children?
   - class?
   - color?
+  - id?
+  - is?
   - lang?
   - onclick?
   - oninput?
+  - placeholder?
   - slot?
   - style?
+  - tabindex?
   - title?
   + color
+  + placeholder
 less completion src/App.svelte:20:25 outline
   - $bindable
   - $derived
@@ -593,15 +727,19 @@ less completion src/App.svelte:20:25 outline
   - await
   - catch
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
+  - id
   - if
   - import
   - interface
+  - is
   - lang
   - length
   - let
@@ -610,13 +748,18 @@ less completion src/App.svelte:20:25 outline
   - oninput
   - slot
   - style
+  - tabindex
   - this
   - title
+  - top
   - type
   - undefined
+  - var
   - void
 less completion src/App.svelte:20:34 2
+  - Styled
   - createEventDispatcher
+  - linear
   - on
   - render
   - ts
@@ -624,13 +767,18 @@ other completion src/App.svelte:20:37 class
   - children?
   - class?
   - color?
+  - id?
+  - is?
   - lang?
   - onclick?
   - oninput?
+  - placeholder?
   - slot?
   - style?
+  - tabindex?
   - title?
   + color
+  + placeholder
 less completion src/App.svelte:20:43 open
   - $bindable
   - $derived
@@ -647,15 +795,19 @@ less completion src/App.svelte:20:43 open
   - catch
   - cell
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
+  - id
   - if
   - import
   - interface
+  - is
   - label
   - lang
   - length
@@ -671,11 +823,14 @@ less completion src/App.svelte:20:43 open
   - shapes
   - slot
   - style
+  - tabindex
   - this
   - title
+  - top
   - total
   - type
   - undefined
+  - var
   - void
 more completion src/App.svelte:20:69 h1
   + h1
@@ -701,6 +856,7 @@ less completion src/App.svelte:24:15 as
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - attributes
   - await
@@ -708,12 +864,14 @@ less completion src/App.svelte:24:15 as
   - catch
   - cell
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -721,6 +879,7 @@ less completion src/App.svelte:24:15 as
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -733,10 +892,12 @@ less completion src/App.svelte:24:15 as
   - row
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 other completion src/App.svelte:25:3 Row
   - $bindable
@@ -753,11 +914,13 @@ other completion src/App.svelte:25:3 Row
   - cell
   - children
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -776,19 +939,28 @@ other completion src/App.svelte:25:3 Row
   - shape
   - shapes
   - this
+  - top
   - total
   - type
   - undefined
   - void
+  + a
   + b
   + button
+  + details
   + h1
   + h2
+  + head
+  + html
+  + img
   + input
+  + li
+  + main
   + p
   + script
   + slot
   + style
+  + summary
   + td
   + title
 less completion src/App.svelte:25:28 open
@@ -820,11 +992,13 @@ less completion src/App.svelte:30:4 Row
   - cell
   - children
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -844,9 +1018,11 @@ less completion src/App.svelte:30:4 Row
   - shape
   - shapes
   - this
+  - top
   - total
   - type
   - undefined
+  - var
   - void
 more completion src/App.svelte:32:3 p
   + Old
@@ -855,34 +1031,60 @@ other completion src/App.svelte:32:5 style
   - children?
   - class?
   - color?
+  - id?
+  - is?
   - lang?
   - onclick?
   - oninput?
+  - placeholder?
   - slot?
   - style?
+  - tabindex?
   - title?
   + color
+  + placeholder
 other completion src/App.svelte:32:11 color
   - children?
   - class
   - class?
   - color?
+  - id
+  - id?
+  - is
+  - is?
   - lang
   - lang?
   - onclick
   - onclick?
   - oninput
   - oninput?
+  - placeholder?
   - slot
   - slot?
   - style
   - style?
+  - tabindex
+  - tabindex?
   - title
   - title?
+  + alt
+  + background
+  + border
   + color
+  + content
+  + display
   + filter
+  + gap
+  + grid
   + outline
+  + page
+  + right
   + size
+  + src
+  + top
+  + width
+  + x
+  + y
 more completion src/App.svelte:32:39 p
   + p
 more completion src/App.svelte:33:3 each
@@ -903,11 +1105,13 @@ other completion src/App.svelte:35:3 Old
   - catch
   - cell
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -924,19 +1128,28 @@ other completion src/App.svelte:35:3 Old
   - row
   - shapes
   - this
+  - top
   - total
   - type
   - undefined
   - void
+  + a
   + b
   + button
+  + details
   + h1
   + h2
+  + head
+  + html
+  + img
   + input
+  + li
+  + main
   + p
   + script
   + slot
   + style
+  + summary
   + td
   + title
 less completion src/App.svelte:35:43 pick
@@ -948,6 +1161,7 @@ less completion src/App.svelte:35:43 pick
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - attributes
   - await
@@ -955,12 +1169,14 @@ less completion src/App.svelte:35:43 pick
   - catch
   - cell
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -968,6 +1184,7 @@ less completion src/App.svelte:35:43 pick
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -980,10 +1197,12 @@ less completion src/App.svelte:35:43 pick
   - row
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 more completion src/App.svelte:35:89 let
   + children
@@ -1006,11 +1225,13 @@ less completion src/App.svelte:35:110 Old
   - catch
   - cell
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1028,9 +1249,11 @@ less completion src/App.svelte:35:110 Old
   - row
   - shapes
   - this
+  - top
   - total
   - type
   - undefined
+  - var
   - void
 more completion src/App.svelte:36:3 if
   + if
@@ -1045,6 +1268,7 @@ less completion src/App.svelte:37:36 then
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - attributes
   - await
@@ -1052,12 +1276,14 @@ less completion src/App.svelte:37:36 then
   - catch
   - cell
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1065,6 +1291,7 @@ less completion src/App.svelte:37:36 then
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1077,10 +1304,12 @@ less completion src/App.svelte:37:36 then
   - row
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/App.svelte:37:61 catch
   - $bindable
@@ -1091,18 +1320,21 @@ less completion src/App.svelte:37:61 catch
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - attributes
   - await
   - big
   - cell
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1110,6 +1342,7 @@ less completion src/App.svelte:37:61 catch
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1122,10 +1355,12 @@ less completion src/App.svelte:37:61 catch
   - row
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/App.svelte:37:86 await
   - $bindable
@@ -1136,18 +1371,21 @@ less completion src/App.svelte:37:86 await
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - attributes
   - big
   - catch
   - cell
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1155,6 +1393,7 @@ less completion src/App.svelte:37:86 await
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1167,42 +1406,62 @@ less completion src/App.svelte:37:86 await
   - row
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 more completion src/App.svelte:38:2 input
   + Old
   + Row
 less completion src/App.svelte:38:8 bind
+  - alt
+  - autocomplete
   - checked
   - children
   - class
   - color
+  - id
+  - is
   - lang
+  - min
   - name
   - onclick
+  - placeholder
   - size
   - slot
+  - src
   - style
+  - tabindex
   - title
   - type
   - value
+  - width
 less completion src/App.svelte:38:13 value
+  - alt
+  - autocomplete
   - checked
   - children
   - class
   - color
+  - id
+  - is
   - lang
+  - min
   - name
   - onclick
+  - placeholder
   - size
   - slot
+  - src
   - style
+  - tabindex
   - title
   - type
   - value
+  - width
 less completion src/App.svelte:38:27 oninput
   - children
 less completion src/Plain.svelte:1:2 script
@@ -1213,27 +1472,38 @@ less completion src/Plain.svelte:1:2 script
   - Old
   - Promise
   - Row
+  - Styled
+  - a
   - as
   - await
   - b
   - button
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
+  - details
   - else
   - event
   - export
   - false
+  - for
   - function
   - h1
   - h2
+  - head
+  - html
   - if
+  - img
   - import
   - input
   - label
   - length
   - let
+  - li
+  - linear
+  - main
   - make
   - name
   - on
@@ -1247,12 +1517,15 @@ less completion src/Plain.svelte:1:2 script
   - shapes
   - slot
   - style
+  - summary
   - td
   - this
   - title
+  - top
   - total
   - ts
   - undefined
+  - var
   - void
 other completion src/Plain.svelte:8:3 script
   - $bindable
@@ -1262,21 +1535,25 @@ other completion src/Plain.svelte:8:3 script
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1288,9 +1565,11 @@ other completion src/Plain.svelte:8:3 script
   - shape
   - shapes
   - this
+  - top
   - total
   - ts
   - undefined
+  - var
   - void
   + script
 other completion src/Plain.svelte:10:2 Row
@@ -1303,11 +1582,13 @@ other completion src/Plain.svelte:10:2 Row
   - await
   - catch
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1320,18 +1601,27 @@ other completion src/Plain.svelte:10:2 Row
   - open
   - shape
   - this
+  - top
   - undefined
   - void
+  + a
   + b
   + button
+  + details
   + h1
   + h2
+  + head
+  + html
+  + img
   + input
   + label
+  + li
+  + main
   + p
   + script
   + slot
   + style
+  + summary
   + td
   + title
 less completion src/Plain.svelte:10:14 label
@@ -1352,11 +1642,13 @@ less completion src/Plain.svelte:10:48 Row
   - await
   - catch
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1369,9 +1661,11 @@ less completion src/Plain.svelte:10:48 Row
   - open
   - shape
   - this
+  - top
   - undefined
+  - var
   - void
-less completion src/lib/Old.svelte:1:2 script
+less completion src/Styled.svelte:1:2 script
   - $bindable
   - $derived
   - $props
@@ -1379,6 +1673,8 @@ less completion src/lib/Old.svelte:1:2 script
   - Old
   - Promise
   - Row
+  - Styled
+  - a
   - as
   - await
   - b
@@ -1386,22 +1682,31 @@ less completion src/lib/Old.svelte:1:2 script
   - button
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
+  - details
   - else
   - event
   - export
   - false
+  - for
   - function
   - h1
   - h2
+  - head
+  - html
   - if
+  - img
   - import
   - input
   - interface
   - label
   - length
   - let
+  - li
+  - linear
+  - main
   - make
   - name
   - number
@@ -1417,15 +1722,18 @@ less completion src/lib/Old.svelte:1:2 script
   - slot
   - string
   - style
+  - summary
   - td
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
-less completion src/lib/Old.svelte:1:9 lang
+less completion src/Styled.svelte:1:9 lang
   - $bindable
   - $derived
   - $props
@@ -1433,24 +1741,30 @@ less completion src/lib/Old.svelte:1:9 lang
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - boolean
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
+  - id
   - if
   - import
   - interface
+  - is
   - lang
   - length
   - let
+  - linear
   - make
   - name
   - number
@@ -1462,17 +1776,21 @@ less completion src/lib/Old.svelte:1:9 lang
   - render
   - shapes
   - slot
+  - src
   - string
   - style
+  - tabindex
   - text
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
-less completion src/lib/Old.svelte:1:15 ts
+less completion src/Styled.svelte:1:15 ts
   - $bindable
   - $derived
   - $props
@@ -1480,23 +1798,27 @@ less completion src/lib/Old.svelte:1:15 ts
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - boolean
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
   - interface
   - length
   - let
+  - linear
   - make
   - name
   - number
@@ -1509,15 +1831,1795 @@ less completion src/lib/Old.svelte:1:15 ts
   - shapes
   - string
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
+  - void
+other completion src/Styled.svelte:3:3 script
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+  + script
+less completion src/Styled.svelte:5:2 svelte
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - a
+  - as
+  - await
+  - b
+  - button
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - details
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - h1
+  - h2
+  - head
+  - html
+  - if
+  - img
+  - import
+  - input
+  - interface
+  - label
+  - length
+  - let
+  - li
+  - linear
+  - main
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - p
+  - render
+  - script
+  - shapes
+  - slot
+  - style
+  - summary
+  - td
+  - this
+  - title
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/Styled.svelte:5:9 head
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - a
+  - as
+  - await
+  - b
+  - button
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - details
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - h1
+  - h2
+  - html
+  - if
+  - img
+  - import
+  - input
+  - interface
+  - label
+  - length
+  - let
+  - li
+  - linear
+  - main
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - p
+  - render
+  - script
+  - shapes
+  - slot
+  - style
+  - summary
+  - td
+  - this
+  - title
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/Styled.svelte:5:21 Styled
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+other completion src/Styled.svelte:5:29 title
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+  + title
+less completion src/Styled.svelte:5:37 svelte
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/Styled.svelte:5:44 head
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/Styled.svelte:7:7 class
+  - children
+less completion src/Styled.svelte:7:20 id
+  - children
+less completion src/Styled.svelte:7:24 top
+  - b
+  - top
+  - x
+less completion src/Styled.svelte:7:29 tabindex
+  - children
+less completion src/Styled.svelte:8:9 for
+  - children
+less completion src/Styled.svelte:8:20 title
+  - children
+more completion src/Styled.svelte:8:39 label
+  + label
+less completion src/Styled.svelte:9:9 id
+  - children
+less completion src/Styled.svelte:9:13 name
+  - b
+  - top
+  - x
+less completion src/Styled.svelte:9:19 type
+  - children
+less completion src/Styled.svelte:9:31 placeholder
+  - children
+less completion src/Styled.svelte:9:50 autocomplete
+  - children
+less completion src/Styled.svelte:9:70 style
+  - children
+less completion src/Styled.svelte:9:84 teal
+  - color
+  - rgba
+less completion src/Styled.svelte:10:11 bind
+  - children?
+  - class
+  - class?
+  - color?
+  - id
+  - id?
+  - is
+  - is?
+  - lang
+  - lang?
+  - name?
+  - onclick
+  - onclick?
+  - oninput
+  - oninput?
+  - open
+  - open?
+  - placeholder?
+  - slot
+  - slot?
+  - style
+  - style?
+  - tabindex
+  - tabindex?
+  - title
+  - title?
+less completion src/Styled.svelte:10:16 open
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - const
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - id
+  - if
+  - import
+  - interface
+  - is
+  - lang
+  - length
+  - let
+  - name
+  - onclick
+  - oninput
+  - open
+  - slot
+  - style
+  - tabindex
+  - this
+  - title
+  - top
+  - type
+  - undefined
+  - var
+  - void
+more completion src/Styled.svelte:10:36 summary
+  + summary
+more completion src/Styled.svelte:10:46 details
+  + details
+more completion src/Styled.svelte:11:4 if
+  + await
+less completion src/Styled.svelte:11:7 open
+  - Old
+less completion src/Styled.svelte:12:8 src
+  - children
+less completion src/Styled.svelte:12:20 alt
+  - children
+less completion src/Styled.svelte:12:28 loading
+  - children
+less completion src/Styled.svelte:14:6 class
+  - children
+less completion src/Styled.svelte:14:25 html
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - catch
+  - class
+  - closed
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - shapes
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+more completion src/Styled.svelte:14:48 p
+  + p
+more completion src/Styled.svelte:15:4 if
+  + if
+more completion src/Styled.svelte:16:3 main
+  + main
+less completion src/Styled.svelte:18:2 style
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - a
+  - as
+  - await
+  - b
+  - boolean
+  - button
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - details
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - h1
+  - h2
+  - head
+  - html
+  - if
+  - img
+  - import
+  - input
+  - interface
+  - label
+  - length
+  - let
+  - li
+  - linear
+  - main
+  - make
+  - name
+  - number
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - p
+  - render
+  - script
+  - shapes
+  - slot
+  - string
+  - style
+  - summary
+  - td
+  - this
+  - title
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/Styled.svelte:19:3 root
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:22:3 page
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+more completion src/Styled.svelte:25:15 linear
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:22 gradient
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:31 to
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:34 right
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:42 fff
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:47 rgba
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:52 0
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:55 0
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:58 0
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:61 0
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:63 5
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:66 50
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:71 hsl
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:75 210
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:80 40
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+more completion src/Styled.svelte:25:85 60
+  + hsl
+  + hwb
+  + image
+  + none
+  + red
+  + right
+  + teal
+  + top
+  + url
+less completion src/Styled.svelte:27:3 top
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:27:10 note
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:27:15 big
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+other completion src/Styled.svelte:28:2 p
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:28:4 not
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:28:9 note
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:28:15 hover
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+more completion src/Styled.svelte:29:10 var
+  + hsl
+  + hwb
+  + red
+  + teal
+less completion src/Styled.svelte:30:11 1px
+  - 1px
+  - 1rem
+  - color
+  - rgba
+less completion src/Styled.svelte:30:15 solid
+  - color
+  - rgba
+less completion src/Styled.svelte:30:21 RebeccaPurple
+  - color
+  - rgba
+other completion src/Styled.svelte:32:2 label
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:32:8 where
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:32:15 a
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:32:19 b
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+other completion src/Styled.svelte:32:24 input
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+other completion src/Styled.svelte:32:30 type
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:32:36 text
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:32:44 placeholder
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+more completion src/Styled.svelte:33:11 ABCDEF80
+  + hsl
+  + hwb
+  + red
+  + teal
+more completion src/Styled.svelte:34:18 hwb
+  + hsl
+  + hwb
+  + red
+  + teal
+more completion src/Styled.svelte:34:22 120
+  + hsl
+  + hwb
+  + red
+  + teal
+more completion src/Styled.svelte:34:26 20
+  + hsl
+  + hwb
+  + red
+  + teal
+more completion src/Styled.svelte:34:30 30
+  + hsl
+  + hwb
+  + red
+  + teal
+other completion src/Styled.svelte:36:2 main
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:36:8 is
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+other completion src/Styled.svelte:36:11 p
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:36:15 x
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:36:17 y
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+other completion src/Styled.svelte:36:20 li
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:36:23 nth
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:36:27 child
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+other completion src/Styled.svelte:36:33 2n
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+other completion src/Styled.svelte:36:38 1
+  - circle
+  - const
+  - filter
+  - image
+  - line
+  - text
+  - use
+  + slot
+  + var
+less completion src/Styled.svelte:37:20 underline
+  - color
+  - rgba
+less completion src/Styled.svelte:37:30 wavy
+  - color
+  - rgba
+more completion src/Styled.svelte:37:36 123
+  + double
+  + hsl
+  + hwb
+  + none
+  + red
+  + solid
+  + teal
+  + underline
+  + wavy
+less completion src/Styled.svelte:39:5 red
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:39:10 fff
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:40:3 media
+  - a
+  - b
+  - button
+  - circle
+  - const
+  - details
+  - filter
+  - h1
+  - h2
+  - head
+  - html
+  - image
+  - img
+  - input
+  - label
+  - li
+  - line
+  - main
+  - p
+  - script
+  - style
+  - summary
+  - td
+  - text
+  - title
+  - use
+less completion src/Styled.svelte:40:10 min
+  - color
+  - grid
+  - hover
+  - shape
+  - width
+less completion src/Styled.svelte:40:14 width
+  - color
+  - grid
+  - hover
+  - shape
+  - width
+less completion src/Styled.svelte:40:21 40rem
+  - color
+  - grid
+  - hover
+  - shape
+  - width
+less completion src/Styled.svelte:41:4 page
+  - alt
+  - background
+  - border
+  - color
+  - content
+  - display
+  - filter
+  - gap
+  - grid
+  - outline
+  - page
+  - right
+  - size
+  - src
+  - top
+  - width
+  - x
+  - y
+less completion src/Styled.svelte:41:9 has
+  - alt
+  - background
+  - border
+  - color
+  - content
+  - display
+  - filter
+  - gap
+  - grid
+  - outline
+  - page
+  - right
+  - size
+  - src
+  - top
+  - width
+  - x
+  - y
+less completion src/Styled.svelte:41:16 big
+  - alt
+  - background
+  - border
+  - color
+  - content
+  - display
+  - filter
+  - gap
+  - grid
+  - outline
+  - page
+  - right
+  - size
+  - src
+  - top
+  - width
+  - x
+  - y
+other completion src/Styled.svelte:43:22 url
+  - main
+  + image
+  + none
+  + url
+other completion src/Styled.svelte:43:26 red
+  - main
+  + image
+  + none
+  + url
+other completion src/Styled.svelte:43:30 png
+  - main
+  + image
+  + none
+  + url
+other completion src/Styled.svelte:46:3 style
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - boolean
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - number
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - string
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+  + style
+less completion src/lib/Old.svelte:1:2 script
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - a
+  - as
+  - await
+  - b
+  - boolean
+  - button
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - details
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - h1
+  - h2
+  - head
+  - html
+  - if
+  - img
+  - import
+  - input
+  - interface
+  - label
+  - length
+  - let
+  - li
+  - linear
+  - main
+  - make
+  - name
+  - number
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - p
+  - render
+  - script
+  - shapes
+  - slot
+  - string
+  - style
+  - summary
+  - td
+  - this
+  - title
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/lib/Old.svelte:1:9 lang
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - boolean
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - id
+  - if
+  - import
+  - interface
+  - is
+  - lang
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - number
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - slot
+  - src
+  - string
+  - style
+  - tabindex
+  - text
+  - this
+  - title
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
+  - void
+less completion src/lib/Old.svelte:1:15 ts
+  - $bindable
+  - $derived
+  - $props
+  - $state
+  - Old
+  - Promise
+  - Row
+  - Styled
+  - as
+  - await
+  - boolean
+  - catch
+  - class
+  - closed
+  - const
+  - createEventDispatcher
+  - else
+  - event
+  - export
+  - false
+  - for
+  - function
+  - if
+  - import
+  - interface
+  - length
+  - let
+  - linear
+  - make
+  - name
+  - number
+  - on
+  - onclick
+  - oninput
+  - open
+  - outline
+  - render
+  - shapes
+  - string
+  - this
+  - top
+  - total
+  - ts
+  - type
+  - undefined
+  - var
   - void
 less completion src/lib/Old.svelte:3:20 string
   - Row
   - Shape
   - Snippet
+  - Styled
   - ts
 less completion src/lib/Old.svelte:6:2 $
   - $bindable
@@ -1527,10 +3629,12 @@ less completion src/lib/Old.svelte:6:2 $
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - catch
   - class
+  - closed
   - const
   - count
   - createEventDispatcher
@@ -1540,12 +3644,14 @@ less completion src/lib/Old.svelte:6:2 $
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
   - interface
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1557,13 +3663,17 @@ less completion src/lib/Old.svelte:6:2 $
   - shapes
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/lib/Old.svelte:6:22 2
   - Row
+  - Styled
+  - linear
   - make
   - on
   - outline
@@ -1579,10 +3689,12 @@ other completion src/lib/Old.svelte:7:3 script
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - catch
   - class
+  - closed
   - const
   - count
   - createEventDispatcher
@@ -1592,12 +3704,14 @@ other completion src/lib/Old.svelte:7:3 script
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
   - interface
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1609,10 +3723,12 @@ other completion src/lib/Old.svelte:7:3 script
   - shapes
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
   + script
 less completion src/lib/Old.svelte:9:5 on
@@ -1620,25 +3736,35 @@ less completion src/lib/Old.svelte:9:5 on
   - class
   - class?
   - color?
+  - id
+  - id?
+  - is
+  - is?
   - lang
   - lang?
   - onclick
   - onclick?
   - oninput
   - oninput?
+  - placeholder?
   - slot
   - slot?
   - style
   - style?
+  - tabindex
+  - tabindex?
   - title
   - title?
 less completion src/lib/Old.svelte:9:8 click
   - class
+  - id
+  - is
   - lang
   - onclick
   - oninput
   - slot
   - style
+  - tabindex
   - title
 more completion src/lib/Old.svelte:9:65 h2
   + h2
@@ -1650,31 +3776,42 @@ less completion src/lib/Old.svelte:10:2 slot
   - Old
   - Promise
   - Row
+  - Styled
+  - a
   - as
   - await
   - b
   - button
   - catch
   - class
+  - closed
   - const
   - count
   - createEventDispatcher
+  - details
   - dispatch
   - double
   - else
   - event
   - export
   - false
+  - for
   - function
   - h1
   - h2
+  - head
+  - html
   - if
+  - img
   - import
   - input
   - interface
   - label
   - length
   - let
+  - li
+  - linear
+  - main
   - make
   - name
   - on
@@ -1688,13 +3825,16 @@ less completion src/lib/Old.svelte:10:2 slot
   - shapes
   - slot
   - style
+  - summary
   - td
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/lib/Row.svelte:1:2 script
   - $bindable
@@ -1704,6 +3844,8 @@ less completion src/lib/Row.svelte:1:2 script
   - Old
   - Promise
   - Row
+  - Styled
+  - a
   - as
   - await
   - b
@@ -1711,22 +3853,31 @@ less completion src/lib/Row.svelte:1:2 script
   - button
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
+  - details
   - else
   - event
   - export
   - false
+  - for
   - function
   - h1
   - h2
+  - head
+  - html
   - if
+  - img
   - import
   - input
   - interface
   - label
   - length
   - let
+  - li
+  - linear
+  - main
   - make
   - name
   - number
@@ -1742,13 +3893,16 @@ less completion src/lib/Row.svelte:1:2 script
   - slot
   - string
   - style
+  - summary
   - td
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/lib/Row.svelte:1:9 lang
   - $bindable
@@ -1758,24 +3912,30 @@ less completion src/lib/Row.svelte:1:9 lang
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - boolean
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
+  - id
   - if
   - import
   - interface
+  - is
   - lang
   - length
   - let
+  - linear
   - make
   - name
   - number
@@ -1787,15 +3947,19 @@ less completion src/lib/Row.svelte:1:9 lang
   - render
   - shapes
   - slot
+  - src
   - string
   - style
+  - tabindex
   - text
   - this
   - title
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 less completion src/lib/Row.svelte:1:15 ts
   - $bindable
@@ -1805,23 +3969,27 @@ less completion src/lib/Row.svelte:1:15 ts
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - boolean
   - catch
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
   - interface
   - length
   - let
+  - linear
   - make
   - name
   - number
@@ -1834,10 +4002,12 @@ less completion src/lib/Row.svelte:1:15 ts
   - shapes
   - string
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
 more completion src/lib/Row.svelte:13:84 $props
   + children
@@ -1855,17 +4025,20 @@ other completion src/lib/Row.svelte:18:3 script
   - Old
   - Promise
   - Row
+  - Styled
   - as
   - await
   - catch
   - children
   - class
+  - closed
   - const
   - createEventDispatcher
   - else
   - event
   - export
   - false
+  - for
   - function
   - if
   - import
@@ -1873,6 +4046,7 @@ other completion src/lib/Row.svelte:18:3 script
   - label
   - length
   - let
+  - linear
   - make
   - name
   - on
@@ -1886,25 +4060,33 @@ other completion src/lib/Row.svelte:18:3 script
   - shape
   - shapes
   - this
+  - top
   - total
   - ts
   - type
   - undefined
+  - var
   - void
   + script
 other completion src/lib/Row.svelte:20:9 class
+  - autocomplete
   - children?
   - class?
   - color?
+  - id?
+  - is?
   - lang?
   - name?
   - oninput?
+  - placeholder?
   - slot?
   - style?
+  - tabindex?
   - title?
   - type?
   - value?
   + color
+  + placeholder
 less completion src/lib/Row.svelte:20:15 open
   - $bindable
   - $derived
@@ -1914,19 +4096,24 @@ less completion src/lib/Row.svelte:20:15 open
   - Promise
   - Row
   - as
+  - autocomplete
   - await
   - catch
   - children
   - class
+  - closed
   - const
   - else
   - event
   - export
   - false
+  - for
   - function
+  - id
   - if
   - import
   - interface
+  - is
   - label
   - lang
   - length
@@ -1939,13 +4126,17 @@ less completion src/lib/Row.svelte:20:15 open
   - shape
   - slot
   - style
+  - tabindex
   - this
   - title
+  - top
   - type
   - undefined
   - value
+  - var
   - void
 less completion src/lib/Row.svelte:20:20 onclick
+  - autocomplete
   - children
   - onclick
 more completion src/lib/Row.svelte:20:75 button
@@ -1953,34 +4144,52 @@ more completion src/lib/Row.svelte:20:75 button
 less completion src/lib/Row.svelte:21:8 type
   - children
 less completion src/lib/Row.svelte:21:24 bind
+  - alt
+  - autocomplete
   - checked
   - children
   - class
   - color
+  - id
+  - is
   - lang
+  - min
   - name
   - onclick
   - oninput
+  - placeholder
   - size
   - slot
+  - src
   - style
+  - tabindex
   - title
   - type
   - value
+  - width
 less completion src/lib/Row.svelte:21:29 checked
+  - alt
+  - autocomplete
   - checked
   - children
   - class
   - color
+  - id
+  - is
   - lang
+  - min
   - name
   - onclick
   - oninput
+  - placeholder
   - size
   - slot
+  - src
   - style
+  - tabindex
   - title
   - type
   - value
+  - width
 less completion src/lib/Row.svelte:21:38 open
   - Old
