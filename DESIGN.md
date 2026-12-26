@@ -492,6 +492,25 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
+## Where it stands
+
+This is version 0.9.0, in December 2026.
+
+| Part | State |
+|---|---|
+| The compiler, with runes and the Svelte 4 syntax | Complete for Svelte 5.63.0, without known failures. A daily job looks for new versions of Svelte |
+| `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
+| `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
+| Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
+| Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon |
+
+What comes next, roughly in this order:
+
+1. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
+2. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
+3. The command for Macs with Intel.
+4. [Template languages](#stage-3-template-languages).
+
 ## Build order
 
 Each step ends with something that runs.

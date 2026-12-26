@@ -1,11 +1,11 @@
 <script>
-	/** @type {{ rows: { label: string, svelte: number, runes: number, show: (value: number) => string }[] }} */
-	let { rows } = $props();
+	/** @type {{ title?: string, rows: { label: string, svelte: number, runes: number, show: (value: number) => string }[] }} */
+	let { title = 'also', rows } = $props();
 </script>
 
 <table>
 	<thead>
-		<tr><th>also</th><th class="wide"><span class="runes">Blood Runes</span><span>Svelte (100%)</span></th><th class="number"><span class="hidden">Improvement</span></th><th class="number">Runes</th><th class="number">Svelte</th></tr>
+		<tr><th>{title}</th><th class="wide"><span class="runes">Blood Runes</span><span>Svelte (100%)</span></th><th class="number"><span class="hidden">Improvement</span></th><th class="number">Runes</th><th class="number">Svelte</th></tr>
 	</thead>
 	<tbody>
 		{#each rows as { label, svelte, runes, show } (label)}

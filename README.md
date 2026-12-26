@@ -14,6 +14,15 @@ Blood Runes replaces `svelte/compiler` in a Vite or SvelteKit app. It is a port 
 
 These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GHz, from [benchmarks you can run](docs/benchmarks.md). The components come from published libraries. A real app also contains other code, so it gains less, and in a small app you won't notice the difference.
 
+It also has a type checker and a language server, in one native command:
+
+| | Svelte's tools | `runes` |
+|---|---:|---:|
+| [Check the types](docs/type-checking.md) of an app with 2,239 components | 168 s | 3.6 s |
+| [Show the errors in your editor](docs/editors.md) after a key, in an app with 412 components | 2.96 s | 0.04 s |
+
+These are with `tsrs`, a port of TypeScript 7 to Rust. The linked pages have the details and the other combinations.
+
 It supports one version of Svelte at a time, currently 5.63.0. [How it is tested](docs/checks.md) explains how we know that the output is the same.
 
 ## Try it
@@ -35,6 +44,13 @@ export default defineConfig({
 
 With SvelteKit, write `sveltekit({ compiler })`. To switch back to Svelte's compiler, remove the option.
 
+To check types, on Linux, macOS with Apple silicon or Windows:
+
+```bash
+npm install -D "@blood-runes/cli" tsrs
+npx runes check
+```
+
 You can also try it in the playground on [runes.vibes.dev](https://runes.vibes.dev/), which compiles in your browser.
 
 ## Documentation
@@ -42,6 +58,7 @@ You can also try it in the playground on [runes.vibes.dev](https://runes.vibes.d
 - [Getting started](docs/getting-started.md)
 - [Blood components](docs/blood-components.md), with `<script lang="blood">` (experimental)
 - [Type checking](docs/type-checking.md), in the place of `svelte-check`
+- [Editors](docs/editors.md): VS Code, Neovim and others
 - [The `runes` command](docs/command.md) and the [API](docs/api.md)
 - [Questions](docs/questions.md), such as whether your build gets faster and how it compares with the Rust ports
 - [Benchmarks](docs/benchmarks.md)

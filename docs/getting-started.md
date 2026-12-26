@@ -61,7 +61,8 @@ Anything that compiles components through the Vite plugin now uses Blood Runes: 
 Other tools bring their own copy of Svelte's compiler. They keep working, but they don't get faster:
 
 - `svelte-check`, which [`runes check`](type-checking.md) can replace
-- `eslint-plugin-svelte`, `prettier-plugin-svelte` and the editor extensions
+- the Svelte extension of your editor, which [`runes lsp`](editors.md) can replace
+- `eslint-plugin-svelte` and `prettier-plugin-svelte`
 - `svelte-package`
 - Storybook, when it reads the `.stories.svelte` files themselves
 - SvelteKit and `@sveltejs/enhanced-img`, for some CSS and markup that they parse on their own

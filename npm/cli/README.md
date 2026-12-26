@@ -12,6 +12,7 @@ There is nothing to configure. `tsrs` is a port of TypeScript 7 to Rust, and can
 It works with any version of Svelte 5, on Linux with glibc 2.28 or newer (x64 and arm64), on Windows (x64) and on Macs with Apple silicon.
 
 - [Type checking](https://runes.vibes.dev/docs/type-checking/): options, speed, and what it leaves out
+- [Editors](https://runes.vibes.dev/docs/editors/): `runes lsp`, a language server for VS Code, Neovim and others
 - [The `runes` command](https://runes.vibes.dev/docs/command/), which also compiles whole folders of components
 
 ## Licence
