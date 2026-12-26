@@ -1,0 +1,70 @@
+{
+	"scopeName": "source.svelte.blood",
+	"injectionSelector": "L:source.svelte -comment -meta.script.svelte -source.js -source.ts",
+	"patterns": [
+		{
+			"begin": "(?i)(<)(script)(?=[^>]*\\slang\\s*=\\s*[\"']?blood\\b)",
+			"beginCaptures": {
+				"1": {
+					"name": "punctuation.definition.tag.begin.svelte"
+				},
+				"2": {
+					"name": "entity.name.tag.svelte"
+				}
+			},
+			"end": "(?i)(</)(script)\\s*(>)",
+			"endCaptures": {
+				"1": {
+					"name": "punctuation.definition.tag.begin.svelte"
+				},
+				"2": {
+					"name": "entity.name.tag.svelte"
+				},
+				"3": {
+					"name": "punctuation.definition.tag.end.svelte"
+				}
+			},
+			"name": "meta.script.svelte",
+			"patterns": [
+				{
+					"begin": "\\G",
+					"end": "(>)",
+					"endCaptures": {
+						"1": {
+							"name": "punctuation.definition.tag.end.svelte"
+						}
+					},
+					"patterns": [
+						{
+							"include": "#attributes"
+						}
+					]
+				},
+				{
+					"begin": "(?i)(?<=>)(?!</script)",
+					"end": "(?i)(?=</script)",
+					"contentName": "source.blood",
+					"patterns": [
+						{
+							"include": "source.blood"
+						}
+					]
+				}
+			]
+		}
+	],
+	"repository": {
+		"attributes": {
+			"patterns": [
+				{
+					"match": "[^\\s\"'=>]+",
+					"name": "entity.other.attribute-name.svelte"
+				},
+				{
+					"match": "(\"[^\"]*\"|'[^']*')",
+					"name": "string.quoted.svelte"
+				}
+			]
+		}
+	}
+}

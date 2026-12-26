@@ -1,26 +1,32 @@
 # The `runes` command
 
-`runes` is a native program that compiles whole folders of components. It uses every CPU thread and doesn't need Node. If your app uses Vite or SvelteKit, you don't need it to build. It also [checks types](type-checking.md), many times as fast as `svelte-check`.
+`runes` is a native program that compiles whole folders of components. It uses every CPU thread and doesn't need Node. If your app uses Vite or SvelteKit, you don't need it to build. It also [checks types](type-checking.md), many times as fast as `svelte-check`, and [shows problems in your editor](editors.md).
 
 ## Install it
 
 ```bash
-npm install --save-dev @blood-runes/cli
+npm install --save-dev "@blood-runes/cli"
 npx runes --version
 ```
 
-This gets the program for Linux on x64 and arm64, or for Macs with Apple silicon. On Linux you need glibc 2.28 or newer, which rules out Alpine. It is a package of its own, because it works with any version of Svelte 5, while `blood-runes` needs an exact one.
+This gets the program for Linux on x64 and arm64, Windows on x64, or Macs with Apple silicon. PowerShell needs the quotes. On Linux you need glibc 2.28 or newer, which rules out Alpine. It is a package of its own, because it works with any version of Svelte 5, while `blood-runes` needs an exact one.
 
 ## Download it
 
-You don't need npm or Node. [Each release](https://github.com/aewing/blood-runes/releases) has a build for Linux on x64 and arm64, and for Macs with Apple silicon. This gets the one for Linux on x64:
+You don't need npm or Node. [Each release](https://github.com/aewing/blood-runes/releases) has a build for Linux on x64 and arm64, Windows on x64, and Macs with Apple silicon. This gets the one for Linux on x64:
 
 ```bash
 curl -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-linux-x64.tar.gz
 tar -xzf runes-linux-x64.tar.gz runes
 ```
 
-The others are called `runes-linux-arm64.tar.gz` and `runes-macos-arm64.tar.gz`.
+The others are called `runes-linux-arm64.tar.gz` and `runes-macos-arm64.tar.gz`. On Windows 10 or 11, run this in PowerShell:
+
+```powershell
+curl.exe -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-windows-x64.zip
+Expand-Archive runes-windows-x64.zip -DestinationPath .
+.\runes.exe --version
+```
 
 To verify that GitHub built the file from this repository, run:
 
@@ -36,7 +42,7 @@ blood build runes.cli.main --release -o runes
 
 ## Compile a folder
 
-These examples have the program in the current folder. With npm, write `npx runes` for `./runes`.
+These examples have the program in the current folder. With npm, write `npx runes` for `./runes`, and on Windows without npm `.\runes.exe`.
 
 Give it a folder, and it reports errors and warnings without writing anything:
 

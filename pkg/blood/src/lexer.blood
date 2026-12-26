@@ -39,10 +39,15 @@ pub struct Range { pub from: u32, pub to: u32 }
 
 pub fn Range.is_empty(range: Range) -> bool { range.from >= range.to }
 
-pub fn Code.token(code: Code, at: u32) -> Token { code.tokens[at.to_u64()] }
+/// A token, or the end of a line if there is no other. A script can stop anywhere while someone types it.
+pub fn Code.token(code: Code, at: u32) -> Token {
+  if at.to_u64() < code.tokens.len() { return code.tokens[at.to_u64()] }
+  let end = code.source.len().to_u32()
+  Token { kind: .Line, start: end, end }
+}
 
 pub fn Code.slice(code: Code, token: u32) -> [u8] {
-  let found = code.tokens[token.to_u64()]
+  let found = code.token(token)
   code.source.view_of()[found.start.to_u64()..found.end.to_u64()]
 }
 

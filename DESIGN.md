@@ -146,11 +146,12 @@ pub struct Tree {
 | `runes.tsx` | Turns a component into TypeScript, as `svelte2tsx` does |
 | `runes.draft` | Edits a source text and keeps track of where each piece is from. For `runes.migrate` and `runes.tsx` |
 | `runes.check` | [The type checker](#type-checking) |
+| `runes.lsp` | [The language server](#the-language-server) |
 | `runes.cli` | Native command line for whole projects, one file per worker |
 | `runes.phases` | Runs single phases over many files, for the comparisons in `tests/` |
 | `npm/` | JavaScript wrapper with the `svelte/compiler` API |
 
-Every package except `runes.check` and the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
+Every package except `runes.check`, `runes.lsp` and the two programs, `runes.cli` and `runes.phases`, declares `caps: []`: a compiler library needs no files, network or clock.
 
 ### The WebAssembly boundary
 
@@ -168,7 +169,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64 and macOS arm64, as archives and as npm packages.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and Windows x64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -176,7 +177,7 @@ A release has the npm package `blood-runes`, and the `runes` command for Linux x
 - Blood names object files after a hash that has the path of Clang in it, and ThinLTO uses the names when it chooses what to inline and in which order. `tools/wasm-ld` numbers them instead.
 - What Blood keeps from earlier builds can change the result. `tools/build-wasm.sh` always starts from nothing.
 
-`build.yml` builds the module on every platform and compares. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
+`build.yml` builds the module on Linux and macOS and compares. On Windows the script for the linker doesn't run. The native programs get no such promise: they depend on the Clang and the C library of the system that built them. For them there is a signed statement of the workflow that built them.
 
 **The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
@@ -190,7 +191,7 @@ There is no install script that puts the program in the place of the starting on
 | Not done | Why |
 |---|---|
 | A static binary with musl | It would run on Alpine too, but takes twice as long with 4 threads: the threads wait for each other in musl's allocator. Alpine has the npm package. |
-| Windows | Blood has a compiler for it since 0.0.21, marked experimental. We have not tried it yet |
+| Windows on arm64 | Blood can compile for it, but does not test that on every change, and neither could we |
 
 ### Using it
 
@@ -439,9 +440,48 @@ As with runes mode, there is no list of known failures.
 | Start `tsrs` again after each change on Windows | Its `--watch` | It has none there. We look for changes in the files ourselves, and `typescript` still watches. |
 | Paths with `/` inside, also on Windows | Those of the system | TypeScript writes them that way. The output has `\`, and drives in lower case, as `svelte-check` does. |
 
+`--incremental` keeps TypeScript's build information, and the compiler's findings with a hash of each component. A result must be the one of a new check, so both files start with a checksum and a key. The key has the hash of `runes` itself, the TypeScript, the version of Svelte, and the tsconfigs and Svelte config. With another key or a wrong checksum, the check starts from nothing. Two checks at once can't share the files, so the second one does without them. Without the option, build information of earlier checks is removed, because TypeScript believes it even if another version of `runes` converted the components.
+
 In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
 
 A component with Blood becomes the declaration of a component with the types of its props.
+
+### The language server
+
+`runes lsp` stands between the editor and TypeScript's own language server, which reads components through our content mapper. `typescript` 7.1 and `tsrs` both have that server, with the same abilities, and both take the mapper there.
+
+We tried two arrangements on the projects in `tests/check`:
+
+| Arrangement | Result |
+|---|---|
+| The editor's TypeScript server uses our mapper, and our server runs next to it | It needs an entry in every tsconfig, and an editor that runs TypeScript 7 and lets it start the mapper. Problems keep the terms of the converted code: a wrong store is "Virtual code produced by the content mapper has problems", at the first character. |
+| Our server starts TypeScript's and passes requests on | It needs no changes to the project, and only a client for language servers in the editor. |
+
+| Decision | Instead of | Why |
+|---|---|---|
+| Stand in between | Two servers next to each other | See above |
+| Give TypeScript each tsconfig as unsaved text, with our mapper added | The tsconfig in `node_modules/.runes` of `runes check` | A server looks for the `tsconfig.json` above a file and takes no other. As an open document it can have any content, and the file stays as it is. |
+| Add only `node_modules/.runes` to the open folders | The folder of `node_modules` | TypeScript starts mappers in open folders only. This one has no other mapper than ours. |
+| Compile in the server, on each change | Leave it to the mapper | The mapper doesn't get the config, and the warnings belong to the text that is open, not to a file |
+| `settle` for problems of both | Show TypeScript's messages as they are | Editor and CI have to agree. It also moves problems with a store to the places that use it. |
+| The input of TypeScript is a socket, and threads read | Look at both pipes in turns | It wakes up at once, and does nothing while nobody types |
+| One check at a time for each document, and none is taken back | Cancel the old one on each key | TypeScript throws its type checker away with a check that it cancels |
+| Keep the template while a script stops at a dot | Only convert the script | Without the template and its references, TypeScript builds the program again. In Immich that made a completion take 95 ms instead of 16. |
+| Give a tag its end for the conversion, and take it out of the map | What `svelte2tsx` makes of `<Card ti` | There the code of the component is torn apart, so nothing can be completed while someone types a tag |
+| More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
+| Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
+
+Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list.
+
+**Blood code** is checked by `blood lsp`, a third program, which sees the program that comes of each component. The marks of that program lead back to the component. Three things about it are not obvious:
+
+| Decision | Why |
+|---|---|
+| All components are in one package, each with a namespace of its own | One Blood for each would take 170 MB each |
+| Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
+| A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
+
+For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## Build order
 

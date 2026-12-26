@@ -2,7 +2,7 @@ namespace runes.cli
 
 /// Compiles the files that the arguments name. Gives 1 if there are errors, and 2 for wrong arguments.
 pub fn main() -> u8 {
-  provide { std.sys.Host, std.tasks.PoolTasks } {
+  provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
     // TypeScript starts this one.
     if std.sys.Env.arg(0) is .Some("mapper") {
       runes.check.serve()
@@ -13,20 +13,31 @@ pub fn main() -> u8 {
       let _ = provide { std.os.Libc } { std.sys.enable_vt_out() }
       return check()
     }
+    if std.sys.Env.arg(0) is .Some("lsp") { return lsp() }
     cli.run_as<Arguments>("runes", "") { arguments => run(arguments) }
   }
 }
 
 /// `runes check`, which has options of its own.
 priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Signals } {
+  let arguments = try { cli.parse<runes.check.Arguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
+  runes.check.run(arguments)
+}
+
+/// `runes lsp`, the server for editors.
+priv fn lsp() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+  let arguments = try { cli.parse<runes.lsp.Arguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
+  runes.lsp.run(move arguments)
+}
+
+priv fn words_after_command() -> Vec<str> needs { std.sys.Env } {
   let words: Vec<str> = []
   let i: u64 = 1
   while std.sys.Env.arg(i) is .Some(word) {
     words.push(word)
     i += 1
   }
-  let arguments = try { cli.parse<runes.check.Arguments>(words)? } catch { usage => return cli.report(move usage) }
-  runes.check.run(arguments)
+  words
 }
 
 /// What came of a file.

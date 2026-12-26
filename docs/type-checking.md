@@ -9,7 +9,7 @@ It checks [Windmill](https://github.com/windmill-labs/windmill), an app with 2,2
 Your project needs Svelte 5, in any version. Install the checker, and a TypeScript that is a native program:
 
 ```bash
-npm install --save-dev @blood-runes/cli tsrs
+npm install --save-dev "@blood-runes/cli" tsrs
 ```
 
 [`tsrs`](https://github.com/oxc-project/tsrs) is a port of TypeScript 7 to Rust, and the fastest. It can stay next to the TypeScript that you have. `typescript` 7.1 works too, also under the name `@typescript/native`, and then you don't need `tsrs`. Take it on a Linux with glibc 2.28, such as RHEL 8, where `tsrs` doesn't start.
@@ -59,6 +59,22 @@ This stays open and checks again after each change, also when you change a confi
 
 These are medians, except that `svelte-check` got the better of two times for Windmill. `svelte-check-native` can't watch.
 
+## Check again
+
+```bash
+npx runes check --incremental
+```
+
+This keeps what it found out in `node_modules/.runes`, so the next check only looks at what a change can reach. Seconds with `tsrs`:
+
+| Check | Immich | Windmill |
+|---|---:|---:|
+| Without `--incremental` | 0.9 | 4.2 |
+| Nothing changed | 0.5 | 2.1 |
+| One file changed | 0.7 | 3.5 |
+
+These are medians. How much a change takes depends on how many files use the one that changed. The result is always the one of a new check: after an update of TypeScript, Svelte or this program, or a change of a config, it starts from scratch. `--watch` is faster still, and doesn't need this.
+
 ## Options
 
 | Option | What it does |
@@ -74,6 +90,7 @@ These are medians, except that `svelte-check` got the better of two times for Wi
 | `--typescript PACKAGE` | Which TypeScript to use, if there are several |
 | `--color`, `--no-color` | Use colors or don't, whatever the output goes to |
 | `--watch` | Stay, and check again after each change |
+| `--incremental` | Keep what was found out for [the next check](#check-again) |
 | `--preserveWatchOutput` | Don't clear the screen between checks |
 | `--timings` | Show where the time goes |
 
@@ -83,11 +100,11 @@ It exits with 0 if there are no errors, 1 if there are some, and 2 if the argume
 
 Other checkers report [a script in Blood](blood-components.md) as broken JavaScript. This one knows the types of its props. A parent gets an error for a wrong or missing prop, for `bind:` on a prop that isn't bindable, and for wrong use of a callback's or a snippet's parameters.
 
-Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built.
+Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built, and in [your editor](editors.md#components-with-blood) while you type.
 
 ## What it leaves out
 
-- **`--incremental`.** Each run starts from scratch. `--watch` doesn't.
+- **Unsaved changes.** For those there is [a server for your editor](editors.md).
 - **The CSS checks of editors**, such as unknown properties and at-rules. Unused selectors and errors in the CSS are reported.
 - **Your preprocessors.** It never runs them. It understands TypeScript, leaves the content of Sass, Less and similar styles alone, and knows `<style global>` and Melt UI's `use:melt`. It skips the markup of Pug.
 - **Configs that need to run.** It reads `svelte.config.js` and the Vite config without running them. If a `warningFilter` does more than compare codes, it says so and leaves the filter out.

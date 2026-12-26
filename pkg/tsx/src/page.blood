@@ -230,7 +230,8 @@ priv fn add_element(mut p: Page, node: runes.template.Node, element: runes.templ
         item.tag = .Some(str_of(p.c.js.text(js.a)))
       } else { item.expression = expression }
     }
-    .Text(text) => { item.tag = .Some(str_of(p.c.data(text))) }
+    // Without its second quote, it has no end yet.
+    .Text(text) => { item.tag = .Some(if p.c.node(text).end.to_u64() > p.c.js.source.len() { "" } else { str_of(p.c.data(text)) }) }
   }
   let id = p.push(move item)
   let attributes = add_all(mut p, p.c.siblings(element.attributes), id)
