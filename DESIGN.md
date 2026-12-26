@@ -478,7 +478,7 @@ We tried two arrangements on the projects in `tests/check`:
 | More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
 | Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
 
-Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list.
+Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list, and so are the texts that explain them. The texts make the program 0.45 MB larger, and there is no index: finding one by going through all of them takes less than a millisecond.
 
 **Blood code** is checked by `blood lsp`, a third program, which sees the program that comes of each component. The marks of that program lead back to the component. Three things about it are not obvious:
 
@@ -487,6 +487,8 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | All components are in one package, each with a namespace of its own | One Blood for each would take 170 MB each |
 | Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
 | A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
+
+**Renames in Blood** are our own, because `blood lsp` has none. They follow the walk over the code with which the compiler finds out what a name means, so nothing is guessed about scopes. After the edits, the component is read again: every use has to lead to the same definition as before, and the compiler has to accept it. Otherwise the rename is refused. `tests/blood-names.mjs` gives each name in all components of the tests another one, and Blood checks the results. For a prop, TypeScript is asked at its place in the types of the component. Components with Blood that use it are looked for in the folder of the tsconfig, because TypeScript never sees their code.
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 

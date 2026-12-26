@@ -28,6 +28,8 @@ priv struct Question {
   words: Vec<Word> = []
   method: str
   params: str
+  /// The place is not the one of the editor, but where a component has the name for others.
+  known: bool = false
   /// Answers that this one belongs to, as JSON.
   earlier: Vec<str> = []
 }
@@ -76,6 +78,8 @@ struct Server {
   /// When the other documents get looked at again, because a change can reach them.
   refresh_at: Option<u64> = .None
   is_ending: bool = false
+  /// The element whose attributes TypeScript completes, for the explanations of them.
+  completing: str = ""
   /// The last message about a project.
   shown: str = ""
 }
@@ -280,7 +284,17 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
       s.tell_editor(answer(id, folds(text)))
       return true
     }
+    "textDocument/documentColor" => {
+      s.tell_editor(answer(id, write_colors(text)))
+      return true
+    }
+    "textDocument/colorPresentation" => {
+      s.tell_editor(answer(id, write_ways(params)?))
+      return true
+    }
+    "textDocument/references" | "textDocument/documentHighlight" => return if runes.check.is_blood(text) { s.answer_name(id, method, params, document)? } else { false }
     "textDocument/linkedEditingRange" | "textDocument/prepareRename" | "textDocument/rename" => {
+      if method != "textDocument/linkedEditingRange" && runes.check.is_blood(text) && s.answer_name(id, method, params, document)? { return true }
       let offset = offset_of(text, params.field("position")?)?
       if method == "textDocument/linkedEditingRange" { s.tell_editor(answer(id, linked(text, offset))) } else {
         // A component is a name of the script.
@@ -308,6 +322,12 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
     "textDocument/hover" | "textDocument/definition" => if runes.check.is_blood(text) && is_blood_code(text, offset_of(text, params.field("position")?)?) {
       s.look_up(id, method, document, offset_of(text, params.field("position")?)?)
       return true
+    } else if method == "textDocument/hover" {
+      let found = explain(text, offset_of(text, params.field("position")?)?) ?? return false
+      // The types of attributes come from TypeScript, which gets asked if it knows the component.
+      if found.is_for_both && s.phase is .Starting | .Ready && !runes.check.is_blood(text) { return false }
+      s.tell_editor(answer(id, write_hover(text, found)))
+      return true
     } else { return false }
     "textDocument/completion" => {}
     _ => return false
@@ -323,7 +343,9 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
     s.complete_blood(id, document, offset)?
     return true
   }
+  s.completing = ""
   let plan = plan_of(text, offset, has_types) ?? return false
+  if plan.is_element && plan.aim == .Some(.Attributes) && spot_at(text, offset) is .Attribute { tag, .. } { s.completing = text_of(text[tag.start..tag.end]) }
   let .Some(kind) = plan.aim else {
     s.tell_editor(answer(id, write_words(plan.words, has_snippets, text, .Some(plan.reach), [], false)?))
     return true
@@ -347,15 +369,16 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     "completionItem/resolve" => .Details
     "textDocument/codeAction" => .Actions
     "textDocument/hover" | "textDocument/signatureHelp" | "textDocument/documentSymbol" | "textDocument/foldingRange" => .Other
-    "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" => .Name
+    "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/documentColor" | "textDocument/colorPresentation" => .Name
     _ => return s.tell_editor(refusal(id, -32601, "$method is not supported"))
   }
+  if method == "completionItem/resolve" && params.opt_field("data")? is .Some(data) && data.opt_str("about")? is .Some(key) { return s.tell_editor(answer(id, with_explanation(params, key)?)) }
   // Svelte's own words have nothing more to them.
   if method == "completionItem/resolve" && params.opt_field("data")? is .None { return s.tell_editor(answer(id, text_of(params.raw()?))) }
   let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { known_path(data.str_or("fileName", "")?) } else { "" } } else { s.path_in(params)? ?? "" }
   let is_script = kind != .Details && path != "" && !is_component(path)
   if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
-  if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" { return s.tell_editor(answer(id, "null")) }
+  if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/documentColor" | "textDocument/colorPresentation" { return s.tell_editor(answer(id, "null")) }
   // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
   if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
   let wanted = text_of(params.raw()?)
@@ -397,10 +420,17 @@ fn Server.fix_answer(s: Server, q: Question, result: std.json.Cursor) -> str nee
     } else if is_component(q.path) { fix_completion(result, q.is_short)? } else { text_of(result.raw()?) }
     .Details => {
       let is_typed = if s.sites.get_view(runes.check.folder_of(q.path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false }
-      if is_component(q.path) { fix_imports(s.text_at(q.path), result, is_typed)? } else { text_of(result.raw()?) }
+      let item = if is_component(q.path) { fix_imports(s.text_at(q.path), result, is_typed)? } else { text_of(result.raw()?) }
+      if s.completing != "" && result.kind()? is .Object { explain_attribute(item, s.completing)? } else { item }
     }
     .Actions => s.fix_actions(q, result)?
-    .Other => text_of(result.raw()?)
+    .Other => {
+      if q.method == "textDocument/hover" && is_component(q.path) {
+        let text = s.text_at(q.path)
+        if explain(text, offset_of(text, std.json.Cursor.new(std.bytes.of_str(q.params)).field("position")?)?) is .Some(found) { return add_explanation(result, text, found)? }
+      }
+      text_of(result.raw()?)
+    }
   }
 }
 
@@ -599,7 +629,11 @@ fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, st
     }
     .Editor(question) => {
       if message.opt_field("error")? is .Some(error) { return s.tell_editor("{\"jsonrpc\":\"2.0\",\"id\":${question.id},\"error\":${text_of(error.raw()?)}}") }
-      let result = message.opt_field("result")? ?? return s.tell_editor(answer(question.id, "null"))
+      let result = message.opt_field("result")? ?? {
+        // There can still be an explanation.
+        if question.method != "textDocument/hover" { return s.tell_editor(answer(question.id, "null")) }
+        std.json.Cursor.new(b"null")
+      }
       if question.earlier.is_empty() && question.method is "textDocument/references" | "textDocument/rename" && s.next_question(question, result)? is .Some(params) {
         let method = question.method.clone()
         question.earlier.push(text_of(result.raw()?))

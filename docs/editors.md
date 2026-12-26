@@ -73,6 +73,8 @@ After the start, the first types appear in 0.6 seconds with `tsrs`, and in 10.5 
 - **Problems**, the same as in `runes check`, with quick fixes: missing imports, and a comment that turns off a warning.
 - **Completions** in scripts and expressions with imports, for elements, components, props and attributes, after `bind:`, `class:`, `style:`, `on:`, `use:` and the like, for blocks, and in styles.
 - **Hovers, definitions, references and renames** across components and scripts, also for `$store` and for `{name}` in a tag.
+- **Explanations** of elements, attributes, selectors, properties and Svelte's own blocks, with a link to MDN or Svelte's docs. A hover over a selector shows its specificity, and one over a variable of CSS its values.
+- **Colours** in styles, with the editor's colour picker.
 - **Tags** that change together, an outline, and folding.
 - In VS Code also Emmet, and the end of a tag when you type its `>`.
 
@@ -83,16 +85,19 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 - You see type errors in Blood code while you type, next to what the compiler finds. `runes check` leaves these to the build.
 - Hovers show the types of props, state, functions and Blood's own library. "Go to definition" leads to what the script defines.
 - Completions know the names around, and after a dot the fields and methods of the value.
+- References and renames work for everything that a component defines, in its script and its template. A prop or a field changes in parents too, whether they have TypeScript or Blood.
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
-An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet.
+An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types.
+
+A rename is refused, with the reason, where not every use can be found: for a field that several types have, for the variants of an enum in a prop, which JavaScript gets as text, and while a component that has the name is broken. JavaScript functions that you import and that get a struct aren't looked at. If you rename a field, change it there by hand.
 
 ## What it leaves out
 
 The official extension has these and `runes lsp` doesn't:
 
-- **Explanations of HTML and CSS.** Their names are completed without the texts from MDN. There are no hovers and colour pickers in styles, and names in Sass and Less are not known.
+- **Sass and Less.** Their names are not known. Properties and colours in them are.
 - **Formatting.** Use Prettier with `prettier-plugin-svelte`.
 - **Some quick fixes and refactorings.** TypeScript 7 can't write a missing function yet, and `runes lsp` offers no refactorings.
 - **Code lenses, and the calls and types above and below.**

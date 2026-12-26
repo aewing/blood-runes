@@ -1,0 +1,123 @@
+namespace runes.blood
+
+/// Renames what the `^` is in front of to `other`, and gives the whole text, or why not. For what others use as
+/// well, this is the text after `rename_known`.
+priv fn renamed(marked: str) -> str fails { runes.diagnostics.Diagnostic } { renamed_to(marked, "other")? }
+
+priv fn renamed_to(marked: str, name: str) -> str fails { runes.diagnostics.Diagnostic } {
+  let bytes = std.bytes.of_str(marked)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..])
+  try {
+    match rename(source, at.to_u32(), name)? {
+      .Some(.Edits(edits)) => std.text.from_utf8_lossy(apply_edits(source, edits))
+      .Some(.Known(place)) => "known: ${std.text.from_utf8_lossy(apply_edits(source, rename_known(source, place, name)?))}"
+      .None => "none"
+    }
+  } catch {
+    Unclear { message } => message
+    _ => ?
+  }
+}
+
+/// A component with this script and template.
+priv fn with(script: str, template: str) -> str { "<script lang=\"blood\">\n$script\n</script>\n$template\n" }
+
+test "a variable has another name everywhere" {
+  assert renamed(with("let ^count = $$state(0)\nlet double: i64 = $$derived(count * 2)\nfn add(n: i64) { count += n }\n$$effect { console.log(\"$$count $${count}\") }", "<p title={\"$$count\"}>{count} count</p>"))? == with("let other = $$state(0)\nlet double: i64 = $$derived(other * 2)\nfn add(n: i64) { other += n }\n$$effect { console.log(\"$$other $${other}\") }", "<p title={\"$$other\"}>{other} count</p>")
+  // From one of its uses
+  assert renamed(with("let count = $$state(0)", "<p>{^count}</p>"))? == with("let other = $$state(0)", "<p>{other}</p>")
+}
+
+test "what hides a name stays" {
+  assert renamed(with("let ^a = $$state(0)\nfn f(a: i64) -> i64 { a }\nfn g() -> i64 { let b = a; let a = 2; a + b }", "{#each [1, 2] as a}{a}{/each}{a}"))? == with("let other = $$state(0)\nfn f(a: i64) -> i64 { a }\nfn g() -> i64 { let b = other; let a = 2; a + b }", "{#each [1, 2] as a}{a}{/each}{other}")
+  assert renamed(with("let a = $$state(0)\nfn f(^a: i64) -> i64 { let b = a; a + b }", "{a}"))? == with("let a = $$state(0)\nfn f(other: i64) -> i64 { let b = other; other + b }", "{a}")
+  assert renamed(with("let a: Vec<i64> = $$state([])\nfn f() -> i64 { a.filter({ ^x => x > 1 }).len().to_i64() }", "{a.len()}"))? == with("let a: Vec<i64> = $$state([])\nfn f() -> i64 { a.filter({ other => other > 1 }).len().to_i64() }", "{a.len()}")
+}
+
+test "names in patterns" {
+  assert renamed(with("let a: Option<i64> = $$state(.None)\nfn f() -> i64 { match a { .Some(^x) if x > 1 => x, _ => 0 } }", "{#if a is .Some(x)}{x}{/if}"))? == with("let a: Option<i64> = $$state(.None)\nfn f() -> i64 { match a { .Some(other) if other > 1 => other, _ => 0 } }", "{#if a is .Some(x)}{x}{/if}")
+  assert renamed(with("let a: Option<i64> = $$state(.None)", "{#if a is .Some(x)}{^x}{:else}b{/if}"))? == with("let a: Option<i64> = $$state(.None)", "{#if a is .Some(other)}{other}{:else}b{/if}")
+  assert renamed(with("struct P { x: i64 }\nlet p = $$state(1)\nfn f(a: P) -> i64 { let P { ^x } = a; x }", "{p}"))? == with("struct P { x: i64 }\nlet p = $$state(1)\nfn f(a: P) -> i64 { let P { x: other } = a; other }", "{p}")
+}
+
+test "names of the template" {
+  assert renamed(with("let list: Vec<i64> = $$state([])", "{#each list as ^item, i (item)}{item} {i}{/each}"))? == with("let list: Vec<i64> = $$state([])", "{#each list as other, i (other)}{other} {i}{/each}")
+  assert renamed(with("let list: Vec<i64> = $$state([])", "{#each list as item, i (item)}{@const c = item + 1}{^c}{i}{/each}"))? == with("let list: Vec<i64> = $$state([])", "{#each list as item, i (item)}{@const other = item + 1}{other}{i}{/each}")
+  assert renamed(with("let a = $$state(1)", "{#snippet ^row(n: i64)}{n}{/snippet}{@render row(a)}"))? == with("let a = $$state(1)", "{#snippet other(n: i64)}{n}{/snippet}{@render other(a)}")
+  assert renamed(with("let a = $$state(1)", "{#snippet row(^n: i64)}{n}{/snippet}{@render row(a)}"))? == with("let a = $$state(1)", "{#snippet row(other: i64)}{other}{/snippet}{@render row(a)}")
+  assert renamed(with("import Box from './Box.svelte'\nlet a = $$state(1)", "<Box>{#snippet ^row(n: i64)}{n}{/snippet}</Box>{a}"))?.starts_with("This snippet is a prop")
+}
+
+test "short forms keep the name of the attribute" {
+  assert renamed(with("import Box from './Box.svelte'\nlet ^value = $$state(\"\")", "<input bind:value /><p class:value={value == \"\"} style:value title={value}></p><Box {value} /><Box bind:value />"))? == with("import Box from './Box.svelte'\nlet other = $$state(\"\")", "<input bind:value={other} /><p class:value={other == \"\"} style:value={other} title={other}></p><Box value={other} /><Box bind:value={other} />")
+  assert renamed(with("struct P { x: i64 }\nlet ^x = $$state(1)\nfn f() -> P { P { x } }", "{x}"))? == with("struct P { x: i64 }\nlet other = $$state(1)\nfn f() -> P { P { x: other } }", "{other}")
+}
+
+test "imports" {
+  assert renamed(with("import { ^log, b as c } from './x.js'", "<button onclick={() => log(1)} use:c>a</button>"))? == with("import { log as other, b as c } from './x.js'", "<button onclick={() => other(1)} use:c>a</button>")
+  assert renamed(with("import { log, b as c } from './x.js'", "<button onclick={() => log(1)} use:^c>a</button>"))? == with("import { log, b as other } from './x.js'", "<button onclick={() => log(1)} use:other>a</button>")
+  assert renamed_to(with("import ^Box from './Box.svelte'", "<Box>Box</Box><Box />"), "Card")? == with("import Card from './Box.svelte'", "<Card>Box</Card><Card />")
+}
+
+test "a prop has a name inside and one outside" {
+  let script = "let { ^size = 1, b: c }: { size: i64, b: str } = $$props()"
+  assert renamed(with(script, "{size}{c}"))? == with("let { size: other = 1, b: c }: { size: i64, b: str } = $$props()", "{other}{c}")
+  assert renamed(with("let { size = 1, b: ^c }: { size: i64, b: str } = $$props()", "{size}{c}"))? == with("let { size = 1, b: other }: { size: i64, b: str } = $$props()", "{size}{other}")
+  assert renamed(with("let { size = 1, b: c }: { ^size: i64, b: str } = $$props()", "{size}{c}"))? == "known: ${with("let { other: size = 1, b: c }: { other: i64, b: str } = $$props()", "{size}{c}")}"
+  assert renamed(with("let { size = 1, ^b: c }: { size: i64, b: str } = $$props()", "{size}{c}"))? == "known: ${with("let { size = 1, other: c }: { size: i64, other: str } = $$props()", "{size}{c}")}"
+  assert renamed(with("struct Props { size: i64 }\nlet { size }: Props = $$props()", "{^size}"))? == with("struct Props { size: i64 }\nlet { size: other }: Props = $$props()", "{other}")
+  assert renamed(with("struct Props { ^size: i64 }\nlet { size }: Props = $$props()", "{size}"))? == "known: ${with("struct Props { other: i64 }\nlet { other: size }: Props = $$props()", "{size}")}"
+  assert renamed_to(with("let { a, b }: { ^a: i64, b: i64 } = $$props()", "{a}{b}"), "b")? == "The component already has the prop `b`."
+}
+
+test "types and their fields" {
+  let script = "struct ^Item { id: i64, tags: Vec<str> }\nlet list: Vec<Item> = $$state([Item { id: 1, tags: [] }])\nfn Item.next(item: Item) -> Item { Item { id: item.id + 1, ..item } }"
+  assert renamed_to(with(script, "{list[0].next().id}"), "Thing")? == with("struct Thing { id: i64, tags: Vec<str> }\nlet list: Vec<Thing> = $$state([Thing { id: 1, tags: [] }])\nfn Thing.next(item: Thing) -> Thing { Thing { id: item.id + 1, ..item } }", "{list[0].next().id}")
+  assert renamed(with(script.replace("^", ""), "{list[0].next().^id}"))? == with("struct Item { other: i64, tags: Vec<str> }\nlet list: Vec<Item> = $$state([Item { other: 1, tags: [] }])\nfn Item.next(item: Item) -> Item { Item { other: item.other + 1, ..item } }", "{list[0].next().other}")
+  assert renamed(with(script.replace("^", ""), "{list[0].^next().id}"))? == with("struct Item { id: i64, tags: Vec<str> }\nlet list: Vec<Item> = $$state([Item { id: 1, tags: [] }])\nfn Item.other(item: Item) -> Item { Item { id: item.id + 1, ..item } }", "{list[0].other().id}")
+  assert renamed_to(with("enum Way { Up, Down }\nlet way: Way = $$state(.Up)\nfn f() -> bool { match way { .Up => true, Way.Down => false } }", "{#if way == .^Up}a{/if}"), "Top")? == with("enum Way { Top, Down }\nlet way: Way = $$state(.Top)\nfn f() -> bool { match way { .Top => true, Way.Down => false } }", "{#if way == .Top}a{/if}")
+}
+
+test "fields in short forms and between braces" {
+  assert renamed(with("struct P { ^x: i64 }\nlet p: P = $$state(P { x: 1 })\nfn f(a: P) -> P { let P { x } = a; P { x } }", "{p.x}{(1, 2).0}"))? == with("struct P { other: i64 }\nlet p: P = $$state(P { other: 1 })\nfn f(a: P) -> P { let P { other: x } = a; P { other: x } }", "{p.other}{(1, 2).0}")
+}
+
+test "what isn't clear is refused" {
+  let two = "struct A { x: i64 }\nstruct B { x: i64 }\nlet a: A = $$state(A { x: 1 })"
+  assert renamed(with(two, "{a.^x}"))?.starts_with("Several types have `x`, so it isn't clear which one")
+  assert renamed(with(two.replace("A { x: i64 }", "A { ^x: i64 }"), "{a.x}"))?.starts_with("Several types have `x`, so it isn't clear which uses")
+  assert renamed_to(with("let ^a = $$state(0)\nlet b = $$state(1)", "{a}{b}"), "b")? == "With this name the component doesn't work: `b` is already defined"
+  assert renamed_to(with("let ^a = $$state(0)\nfn f(b: i64) -> i64 { a + b }", "{a}"), "b")? == "With the name `b`, something here would mean something else."
+  assert renamed_to(with("let a = $$state(0)\nfn f(^b: i64) -> i64 { a + b }", "{a}"), "a")? == "With the name `a`, something here would mean something else."
+  assert renamed_to(with("let ^a = $$state(0)", "{a}"), "new")? == "With this name the component doesn't work: Unexpected token"
+  assert renamed_to(with("let ^a = $$state(0)", "{a}"), "let")? == "`let` can't be a name in Blood."
+  assert renamed_to(with("let ^a = $$state(0)", "{a}"), "a-b")? == "`a-b` can't be a name in Blood."
+  assert renamed(with("let a = $$state(0)", "{a.^to_u64()}"))? == "none"
+  assert renamed(with("let a = $$state(0)", "<^p>{a}</p>"))? == "none"
+}
+
+test "a field that parents give is known to them" {
+  let script = "struct P { ^x: i64 }\nlet { list }: { list: Vec<P> } = $$props()"
+  assert renamed(with(script, "{list[0].x}"))? == "known: ${with("struct P { other: i64 }\nlet { list }: { list: Vec<P> } = $$props()", "{list[0].other}")}"
+}
+
+test "names of other files" {
+  let source = std.bytes.of_str(with("import Box, { size } from './Box.svelte'\nimport { size as big, other } from './x.js'\nlet label = $$state(1)", "<Box {label} /><Box bind:label /><Box label={label}>{#snippet row()}a{/snippet}</Box><p title=\"label\"></p>"))
+  let shown: Vec<str> = [item.local.clone() for item in imports_of(source)?]
+  assert std.text.join(shown, " ") == "Box size big other"
+  let names: Vec<str> = ["${item.name} ${item.module}" for item in imports_of(source)?]
+  assert std.text.join(names, ", ") == "default ./Box.svelte, size ./Box.svelte, size ./x.js, other ./x.js"
+  try {
+    let props = std.text.from_utf8_lossy(apply_edits(source, rename_outer(source, ["Box"], [], "label", "title")?))
+    assert props.contains("<Box title={label} /><Box bind:title={label} /><Box title={label}>") && props.contains("<p title=\"label\">")
+    assert std.text.from_utf8_lossy(apply_edits(source, rename_outer(source, ["Box"], [], "row", "line")?)).contains("{#snippet line()}")
+    let imports = std.text.from_utf8_lossy(apply_edits(source, rename_outer(source, [], ["./x.js"], "size", "width")?))
+    assert imports.contains("{ width as big, other } from './x.js'") && imports.contains("{ size } from './Box.svelte'")
+    assert std.text.from_utf8_lossy(apply_edits(source, rename_outer(source, [], ["./x.js"], "other", "width")?)).contains("{ size as big, width as other }")
+  } catch {
+    Unclear { message } => assert message == ""
+    _ => ?
+  }
+}

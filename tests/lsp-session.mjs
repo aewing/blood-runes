@@ -123,13 +123,13 @@ async function tags() {
 
 /** Opens a text with a `^` in it, and asks for completions there. */
 let opened = 0;
-async function complete(client, folder, marked) {
+async function complete(client, folder, marked, isKept = false) {
 	const address = uri(path.join(folder, `src/Typed${opened++}.svelte`));
 	const text = marked.replace('^', '');
 	const before = marked.split('^')[0];
 	client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
 	const list = await client.request('textDocument/completion', { textDocument: { uri: address }, position: { line: before.split('\n').length - 1, character: before.length - before.lastIndexOf('\n') - 1 } });
-	client.notify('textDocument/didClose', { textDocument: { uri: address } });
+	if (!isKept) client.notify('textDocument/didClose', { textDocument: { uri: address } });
 	return { text, items: list?.items ?? [], labels: (list?.items ?? []).map((item) => item.label) };
 }
 
@@ -177,6 +177,36 @@ async function names() {
 	);
 	for (const compare of all) compare();
 	await client.stop();
+}
+
+/** Explanations next to completions, and colours. tests/lsp-official.mjs compares hovers with the official server. */
+async function explanations() {
+	const client = await open(app, ['src/Styled.svelte', 'src/App.svelte']);
+	const ask = async (file, word, nth) => (await client.request('textDocument/hover', client.at(file, word, nth)))?.contents.value;
+	const about = async (marked, label) => {
+		const item = (await complete(client, app, marked, true)).items.find((item) => item.label === label);
+		return item ? (await client.request('completionItem/resolve', item)).documentation?.value : `${label} is not there`;
+	};
+	const page = (text) => /\(https:\S+\/(\S+)\)$/.exec(text ?? '')?.[1];
+	const pages = [];
+	for (const input of [['<bu^', 'button'], ['<p ti^></p>', 'title'], ['<img sr^>', 'srcset'], ['<style>\n\tp { dis^ }\n</style>', 'display'], ['<style>\n\tp:ho^ {}\n</style>', ':hover'], ['<style>\n\tp::be^ {}\n</style>', '::before'], ['<style>\n\t@me^\n</style>', '@media'], ['<svelte:w^', 'window']]) pages.push(await about(...input));
+	check('completions have explanations', [pages[2]?.includes('set of possible image sources'), ...pages.map(page)], [true, 'button', 'title', undefined, 'display', ':hover', '::before', '@media', 'svelte-window']);
+	const list = await client.request('textDocument/completion', client.at('src/App.svelte', 'make(', 0));
+	check('and a completion of TypeScript keeps its own', (await client.request('completionItem/resolve', list.items.find((item) => item.label === 'make'))).detail?.includes('make(') ?? false, true);
+	const title = await ask('src/Styled.svelte', 'title="Name"');
+	check('an attribute has its type and what it is', [title.startsWith('```typescript\n(property) title?: string'), page(title)], [true, 'title']);
+	check('a variable of the styles has its value', await ask('src/Styled.svelte', '--accent', 1), '```css\n--accent: #ff3e00;\n```');
+	check('a directive is explained', page(await ask('src/App.svelte', 'use:')), 'use');
+	const document = { textDocument: client.at('src/Styled.svelte', 'a').textDocument };
+	const white = (await client.request('textDocument/documentColor', document)).find((item) => item.color.red === 1 && item.color.green === 1);
+	const ways = await client.request('textDocument/colorPresentation', { ...document, ...white });
+	check('a colour can be written in every way', ways.map((item) => item.label), ['#ffffff', 'rgb(255, 255, 255)', 'hsl(0, 0%, 100%)', 'hwb(0 100% 0%)', 'lab(100% 0 0)', 'lch(100% 0 0)', 'oklab(100% 0 0)', 'oklch(100% 0 0)']);
+	await client.stop();
+	// Without Blood and TypeScript these are the same.
+	const other = await open(path.join(root, 'tests/check/blood'), ['src/Typed.svelte'], ['--blood', path.join(root, 'none')]);
+	check('and an attribute of a component with Blood', page((await other.request('textDocument/hover', other.at('src/Typed.svelte', 'onclick')))?.contents.value) ?? 'its type', 'its type');
+	check('an element of a component with Blood', page((await other.request('textDocument/hover', other.at('src/Typed.svelte', 'button')))?.contents.value), 'button');
+	await other.stop();
 }
 
 /** What can be done about a warning, and tags that change together. */
@@ -393,7 +423,8 @@ async function poor() {
 	const without = await open(alone, ['A.svelte']);
 	check('without TypeScript there is what the compiler says', await without.settle('A.svelte', ['a11y_missing_attribute']), ['a11y_missing_attribute']);
 	check('and a message why', without.log.some((message) => message.includes('npm install --save-dev tsrs')), true);
-	check('other requests get an empty answer', await without.request('textDocument/hover', without.at('A.svelte', 'img')), null);
+	check('elements are explained as well', (await without.request('textDocument/hover', without.at('A.svelte', 'img')))?.contents.value.split('.')[0], 'An img element represents an image');
+	check('other requests get an empty answer', await without.request('textDocument/definition', without.at('A.svelte', 'img')), null);
 	check('it ends as well', await without.stop(), 0);
 	fs.rmSync(alone, { recursive: true, force: true, maxRetries: 10 });
 }
@@ -421,15 +452,70 @@ async function blood() {
 	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(root, 'tests/check/blood/src/Typed.svelte')), version: 2 }, contentChanges: [{ text: `${client.text('src/Typed.svelte')}{#` }] });
 	const blocks = await client.request('textDocument/completion', { ...client.at('src/Typed.svelte', 'nothing'), position: { line: 12, character: 2 } });
 	const block = blocks.items.find((item) => item.label === 'each');
-	check('blocks are completed, and have no more details', await client.request('completionItem/resolve', block), block);
+	const { documentation, ...rest } = await client.request('completionItem/resolve', block);
+	check('blocks are completed, and explained', [rest, documentation.value.split('.')[0]], [block, 'Shows content for each item of a list']);
 	const refused = await client.request('textDocument/rename', { ...client.at('src/Parent.svelte', 'size='), newName: 'x' }).catch((error) => error.message);
-	check('but they keep their names', refused, 'textDocument/rename: This name belongs to a component with Blood, and can only be changed there.');
+	check('no rename while one is broken', refused, 'textDocument/rename: Typed.svelte has a syntax error, so not every use of this name can be found. Correct that first.');
+	await client.stop();
+}
+
+/** Renames and references of names in components with Blood. */
+async function bloodNames() {
+	const client = await open(path.join(root, 'tests/check/blood'), ['src/Parent.svelte', 'src/Typed.svelte']);
+	// Another component with Blood, which TypeScript can't look into
+	const host = '<script lang="blood">\n\timport Typed from \'./Typed.svelte\'\n\tlet size = $state(1)\n</script>\n<Typed points={[]} {size} onpick={(a, b) => size += 1} /><Typed bind:size />\n';
+	client.open('src/Host.svelte', host);
+	const script = '<script lang="ts">\n\texport let start: number;\n</script>\n{start}\n';
+	client.open('src/Counter.svelte', script);
+	client.open('src/Uses.svelte', '<script lang="blood">\n\timport Counter from \'./Counter.svelte\'\n</script>\n<Counter start={1} />\n');
+	const texts = { 'src/Host.svelte': host, 'src/Counter.svelte': script, 'src/Uses.svelte': '<script lang="blood">\n\timport Counter from \'./Counter.svelte\'\n</script>\n<Counter start={1} />\n' };
+	const read = client.text;
+	client.text = (name) => texts[name] ?? read(name);
+	const file = (address) => path.basename(fileURLToPath(address));
+	/** The lines that a rename changes, or why there is none. */
+	const rename = async (name, word, nth = 0, newName = 'other') => {
+		const edit = await client.request('textDocument/rename', { ...client.at(name, word, nth), newName }).catch((error) => error.message.replace('textDocument/rename: ', ''));
+		if (typeof edit !== 'object' || !edit) return edit;
+		const changed = {};
+		for (const [address, edits] of Object.entries(edit.changes ?? Object.fromEntries(edit.documentChanges.map((change) => [change.textDocument.uri, change.edits])))) {
+			const before = client.text(`src/${file(address)}`).split('\n');
+			const lines = [...before];
+			for (const { range, newText } of edits.toSorted((a, b) => b.range.start.line - a.range.start.line || b.range.start.character - a.range.start.character)) lines[range.start.line] = lines[range.start.line].slice(0, range.start.character) + newText + lines[range.start.line].slice(range.end.character);
+			changed[file(address)] = lines.filter((line, i) => line !== before[i]).map((line) => line.trim());
+		}
+		return Object.fromEntries(Object.entries(changed).sort());
+	};
+	const prop = {
+		'Host.svelte': ['<Typed points={[]} other={size} onpick={(a, b) => size += 1} /><Typed bind:other={size} />'],
+		'Parent.svelte': ["<Typed points={[{ x: '1' }]} other=\"3\" onpick={(point) => point.y} />", '<Typed points={[]} bind:other={value} onpick={() => {}}>{#snippet row(point, i)}{point.label.length} {i.foo}{/snippet}</Typed>'],
+		'Typed.svelte': ['let { points, other: size = 10, value = $bindable(0), onpick, row }: {', 'other: i64']
+	};
+	check('a name in Blood', await rename('src/Typed.svelte', 'value'), { 'Typed.svelte': ['let { points, size = 10, value: other = $bindable(0), onpick, row }: {', '<button onclick={() => other += size}>{other} {points.len()}</button>'] });
+	check('a prop, from its type', await rename('src/Typed.svelte', 'size: i64'), prop);
+	check('a prop, from a parent', await rename('src/Parent.svelte', 'size='), prop);
+	check('a prop, from a parent with Blood', Object.keys(await rename('src/Host.svelte', 'points')), ['Host.svelte', 'Parent.svelte', 'Typed.svelte']);
+	check('a name in a parent with Blood', await rename('src/Host.svelte', 'size', 1), { 'Host.svelte': ['let other = $state(1)', '<Typed points={[]} size={other} onpick={(a, b) => other += 1} /><Typed bind:size={other} />'] });
+	check('a field of a struct in a prop', await rename('src/Typed.svelte', 'x: i64'), {
+		'Parent.svelte': ['<Typed points={[{ other: 1 }]} bind:value onpick={(point, is) => point.other + 1} />', "<Typed points={[{ other: '1' }]} size=\"3\" onpick={(point) => point.y} />"],
+		'Typed.svelte': ['struct Point { other: i64, label: Option<str> }']
+	});
+	check('and from a parent', Object.keys(await rename('src/Parent.svelte', 'x: 1')), ['Parent.svelte', 'Typed.svelte']);
+	check('a component in Blood', await rename('src/Host.svelte', 'Typed points', 0, 'Card'), { 'Host.svelte': ["import Card from './Typed.svelte'", '<Card points={[]} {size} onpick={(a, b) => size += 1} /><Card bind:size />'] });
+	check('a prop of a component with TypeScript', (await rename('src/Uses.svelte', 'start='))['Uses.svelte'], ['<Counter other={1} />']);
+	check('and from there', (await rename('src/Counter.svelte', 'start'))['Uses.svelte'], ['<Counter other={1} />']);
+	check('a name that is taken', await rename('src/Typed.svelte', 'size = 10', 0, 'points'), "With this name the component doesn't work: `points` is already defined");
+	const places = async (method, name, word) => (await client.request(`textDocument/${method}`, { ...client.at(name, word), context: { includeDeclaration: true } })).map((item) => `${item.uri ? file(item.uri) : ''}:${item.range.start.line + 1}`).sort();
+	const uses = ['Host.svelte:5', 'Host.svelte:5', 'Parent.svelte:7', 'Parent.svelte:8', 'Typed.svelte:11', 'Typed.svelte:3'];
+	check('references of a prop in Blood', await places('references', 'src/Typed.svelte', 'size = 10'), uses);
+	check('references of a name in Blood', await places('references', 'src/Host.svelte', 'size = '), ['Host.svelte:3', 'Host.svelte:5', 'Host.svelte:5', 'Host.svelte:5']);
+	check('highlights in Blood', await places('documentHighlight', 'src/Typed.svelte', 'value'), [':11', ':11', ':3']);
+	check('a rename begins with the name', (await client.request('textDocument/prepareRename', client.at('src/Typed.svelte', 'value'))).placeholder, 'value');
 	await client.stop();
 }
 
 // Two halves, because each server has a TypeScript of its own.
 await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
-await Promise.all([renames(), loose()]);
+await Promise.all([renames(), loose(), explanations(), bloodNames()]);
 await overflow();
 process.exit(failed ? 1 : 0);

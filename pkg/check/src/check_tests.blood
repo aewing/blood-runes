@@ -113,7 +113,7 @@ test "the props of a component with Blood lead to its script" {
     if !m.atom { assert text == std.text.from_utf8_lossy(code[m.at.to_u64()..(m.at + m.length).to_u64()]) }
     names.push(text)
   }
-  assert names == ["", "points", "size", "onpick"].to_vec()
+  assert names == ["x", "", "points", "size", "onpick"].to_vec()
   assert map_typings(b"<script lang=\"blood\">\n</script>\n", std.bytes.of_str(runes.blood.typings(b"<script lang=\"blood\">\n</script>\n", "A")?)).len() == 1
 }
 

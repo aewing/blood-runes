@@ -237,3 +237,77 @@ test "addresses on Windows" {
   assert from_drive("/C:/x") == "C:/x"
   assert from_drive("/a/x") == "/a/x"
 }
+
+priv fn colors_in(style: str) -> str {
+  let text = std.bytes.of_str("<style>a { $style }</style>")
+  let out: Vec<str> = []
+  for (reach, c) in colors_of(text) { out.push("${text_of(text[reach.start..reach.end])} ${ways_of(c)[0]}") }
+  std.text.join(out, "; ")
+}
+
+test "colours are found in every way to write them" {
+  assert colors_in("color: #f00; b: #F008 #ff000080 #12345 #ggg") == "#f00 #ff0000; #F008 #ff000088; #ff000080 #ff000080"
+  assert colors_in("color: Red; b: transparent; red: 1; b: darkred-ish") == "Red #ff0000"
+  assert colors_in("a: rgb(255, 0, 0); a: RGBA(100% 0% 0% / 50%); a: rgb(1 2)") == "rgb(255, 0, 0) #ff0000; RGBA(100% 0% 0% / 50%) #ff000080"
+  assert colors_in("a: hsl(120deg 100% 50%); a: hsl(-0.5turn, 100%, 50%); a: hwb(0 50% 50%)") == "hsl(120deg 100% 50%) #00ff00; hsl(-0.5turn, 100%, 50%) #00ffff; hwb(0 50% 50%) #808080"
+  // These are examples of CSS Color 4.
+  assert colors_in("a: lab(46.2775% -47.5621 48.5837); a: lch(46.2775% 67.9892 134.3912); a: oklab(51.975% -0.1403 0.10768); a: oklch(51.975% 0.17686 142.495)") == "lab(46.2775% -47.5621 48.5837) #008000; lch(46.2775% 67.9892 134.3912) #008000; oklab(51.975% -0.1403 0.10768) #008000; oklch(51.975% 0.17686 142.495) #008000"
+}
+
+test "what looks like a colour is none" {
+  assert colors_in("a: url(red.png); a: 'red'; /* color: red; */ --red: var(--blue)") == ""
+  assert colors_of(b"<style>#fff:hover { b: 1 } red:hover > #abc {}</style>").is_empty()
+  assert colors_of(b"<style>a { color: 'red").is_empty()
+}
+
+test "a picked colour is the same in every way to write it" {
+  let wrong: Vec<str> = []
+  for hex in ["#000000", "#ffffff", "#808080", "#ff0000", "#00ff00", "#0000ff", "#123456", "#fedcba", "#0a0b0c", "#663399", "#ff3e0080"] {
+    let color = read_hex(hex) ?? Color { red: 9.0, green: 9.0, blue: 9.0, alpha: 9.0 }
+    for way in ways_of(color) {
+      if way.starts_with("#") {
+        assert way == hex
+        continue
+      }
+      let bytes = std.bytes.of_str(way)
+      let open = std.bytes.find_byte(bytes, 0, bytes.len(), '(')
+      let back = read_function(way[0..open], way[open + 1..way.len() - 1]) ?? Color { red: 9.0, green: 9.0, blue: 9.0, alpha: 9.0 }
+      // Whole numbers of degrees and percents are what people write, and they are less exact.
+      let limit: f64 = if way.starts_with("h") { 0.012 } else { 0.0021 }
+      for (a, b) in [(color.red, back.red), (color.green, back.green), (color.blue, back.blue), (color.alpha, back.alpha)] { if a - b >= limit || b - a >= limit { wrong.push("$hex as $way") } }
+    }
+  }
+  assert std.text.join(wrong, "; ") == ""
+}
+
+priv fn hover_at(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '|')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..bytes.len()])
+  let found = explain(source, at) ?? return "none"
+  let lines = found.text.split("\n")
+  "${text_of(source[found.reach.start..found.reach.end])}: ${lines[lines.len() - 1]}"
+}
+
+test "selectors weigh what the specification says" {
+  for (selector, weight) in [("*", "0, 0, 0"), ("li", "0, 0, 1"), ("ul li", "0, 0, 2"), ("h1 + *[rel=up]", "0, 1, 1"), ("ul ol li.red", "0, 1, 3"), ("li.red.level", "0, 2, 1"), ("#x34y", "1, 0, 0"), ("#s12:not(foo)", "1, 0, 1"), (".foo :is(.bar, #baz)", "1, 1, 0"), (":where(#a) b::before", "0, 0, 2"), ("a:hover", "0, 1, 1")] { assert hover_at("<style>\n|$selector { color: red }\n</style>") == "$selector: Specificity: ($weight)" }
+}
+
+test "words of Svelte are explained" {
+  assert hover_at("{#i|f a}b{/if}").starts_with("#if: [Svelte]")
+  assert hover_at("{#if a}b{/i|f}").starts_with("/if: [Svelte]")
+  assert hover_at("{@ht|ml a}").starts_with("@html: [Svelte]")
+  assert hover_at("<svelte:wi|ndow />").starts_with("svelte:window: [Svelte]")
+  assert hover_at("<p tran|sition:fade>a</p>").starts_with("transition:fade: [Svelte]")
+  assert hover_at("<p>i|f</p>") == "none"
+  assert hover_at("<Ro|w title='a' />") == "none"
+  assert hover_at("<Row ti|tle='a' />") == "none"
+}
+
+test "a directive behind others is explained" {
+  assert hover_at("<h1 u|se:b={2} class:open>").starts_with("use:b: [Svelte]")
+  assert hover_at("<h1 {...a} u|se:b={2} class:open>").starts_with("use:b: [Svelte]")
+  assert hover_at("<h1 {...a} use:b={2} |class:open>").starts_with("class:open: [Svelte]")
+  assert hover_at("<script lang='ts'>\n</script>\n\n<h1 {...a} use:b={2} |class:open>").starts_with("class:open: [Svelte]")
+}

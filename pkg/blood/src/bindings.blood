@@ -1,0 +1,435 @@
+namespace runes.blood
+
+// Where a component with Blood uses which name, for editors. The compiler's own walk over the code finds them,
+// so both agree about what a name means. The walk over the template is `visit.blood` without its output.
+
+/// How a name is written, which decides what a rename has to write.
+@derive(Copy, Eq)
+priv enum Form {
+  Plain
+  /// `{ name }` in a struct, a pattern or the props: the field keeps its name.
+  Field
+  /// `import { name }`
+  Import
+  /// `{name}` in a tag, with where all of it starts and ends.
+  Attribute { start: u32, end: u32 }
+  /// `bind:name` and the like, with where it ends.
+  Directive(u32)
+}
+
+@derive(Copy)
+priv struct Bound { start: u32, end: u32, definition: u32, form: Form }
+
+/// A field, variant or method behind a dot, in braces, or where it is defined.
+priv struct Member {
+  start: u32
+  end: u32
+  /// The type it belongs to, or "" if only Blood knows.
+  owner: str
+  is_shorthand: bool = false
+  is_called: bool = false
+}
+
+/// A prop: its name for others in the pattern, and in the type.
+priv struct Key { name: str, places: Vec<Member> }
+
+priv struct Finder {
+  code: Code
+  holes: Holes
+  template: runes.template.Component
+  script: Script
+  places: Vec<Bound> = []
+  labels: Vec<Label> = []
+  members: Vec<Member> = []
+  keys: Vec<Key> = []
+  /// Snippets between the tags of a component, which are props of it.
+  passed: Vec<u32> = []
+}
+
+priv fn read_bindings(source: [u8]) -> Finder fails { runes.diagnostics.Diagnostic } {
+  let code = Code { source: source.to_vec() }
+  let holes = find_holes(mut code)?
+  let place = holes.script ?? fail problem(0, 1, "This component has no Blood")
+  let first = code.tokens.len().to_u32()
+  let script = Script { names: Names { targets: Map.new<str, Target>(), places: .Some(Map.new<str, u32>()) } }
+  fill_script(mut code, mut script, place.start, place.end)?
+  let last = code.tokens.len().to_u32()
+  let template = runes.template.parse(holes.masked, runes.template.ParseOptions {})?
+  let f = Finder { code: move code, holes: move holes, template: move template, script: move script }
+  find_constants(mut f)
+  find_definitions(mut f)
+  find_keys(mut f, first, last)
+  find_in_script(mut f)
+  let root = f.template.fragment
+  find_in_fragment(mut f, root, [], false)
+  find_types(mut f)
+  find_members(mut f)
+  f.places.sort_by { (a: Bound, b: Bound) -> Ordering => if a.start == b.start { (a.form == .Plain).cmp(b.form == .Plain) } else { a.start.cmp(b.start) } }
+  let kept: Vec<Bound> = []
+  for item in f.places { if kept.is_empty() || kept[kept.len() - 1].start != item.start { kept.push(item) } }
+  f.places = kept
+  f
+}
+
+priv fn set_place(mut f: Finder, name: str, at: u32) {
+  let .Some(places) = std.mem.take(mut f.script.names.places) else { return }
+  places.insert(name.clone(), at)
+  f.script.names.places = .Some(move places)
+}
+
+/// `const`, `type` and `trait`, which the compiler passes on without a look.
+priv fn find_constants(mut f: Finder) {
+  for item in f.script.items.clone() {
+    let at = keyword_of(f.code, item) ?? continue
+    if !(f.code.text(at) is "const" | "type" | "trait") { continue }
+    let name = f.code.text(at + 1)
+    if f.script.names.targets.contains(name) { continue }
+    f.script.names.targets.insert(name.clone(), .Own)
+    set_place(mut f, name, f.code.token(at + 1).start)
+  }
+}
+
+priv fn keyword_of(code: Code, item: Range) -> Option<u32> {
+  let at = find(code, item.from, item.to, ["fn", "struct", "enum", "const", "type", "trait", "impl", "test"])
+  if at < item.to { .Some(at) } else { .None }
+}
+
+priv fn find_definitions(mut f: Finder) {
+  // The span of an import is all of it, so the names are looked for.
+  for span in f.script.imports.clone() {
+    let source = f.code.source.view_of()[0..span.end.to_u64()]
+    let at = span.start.to_u64() + 6
+    let is_in_braces = false
+    let before = ""
+    let found: Vec<(u32, u32, bool)> = []
+    while at < source.len() && !(source[at] is '"' | '\'') {
+      if source[at] is '{' | '}' { is_in_braces = source[at] == '{' }
+      if !is_word(source[at]) {
+        at += 1
+        continue
+      }
+      let start = at
+      while at < source.len() && is_word(source[at]) { at += 1 }
+      let word = std.text.from_utf8_lossy(source[start..at])
+      if before == "as" && !found.is_empty() { found.truncate(found.len() - 1) }
+      if !(word is "as" | "from") { found.push((start.to_u32(), at.to_u32(), is_in_braces && before != "as")) }
+      before = word
+    }
+    for (start, end, is_short) in found {
+      let name = std.text.from_utf8_lossy(source[start.to_u64()..end.to_u64()])
+      set_place(mut f, name, start)
+      f.places.push(Bound { start, end, definition: start, form: if is_short { .Import } else { .Plain } })
+    }
+  }
+  let .Some(places) = std.mem.take(mut f.script.names.places) else { return }
+  for name in places.keys_view() {
+    let start = places.lookup(name) ?? continue
+    f.places.push(Bound { start, end: start + name.len().to_u32(), definition: start, form: .Plain })
+  }
+  f.script.names.places = .Some(move places)
+}
+
+/// The props: `let { a, b: c }: { … } = $props()`.
+priv fn find_keys(mut f: Finder, first: u32, last: u32) {
+  let at = first
+  while at < last && !(f.code.is(at, last, "$$props") && f.code.kind(at, last) == .Rune) { at += 1 }
+  if at >= last { return }
+  let start = at
+  while start > first && !(f.code.is(start, last, "let") && f.code.is(start + 1, last, "{")) { start -= 1 }
+  let close = f.code.token(start + 1).pair
+  if close <= start { return }
+  let i = start + 2
+  while i < close {
+    if is_separator(f.code, i, close) {
+      i += 1
+      continue
+    }
+    let end = statement_end(f.code, i, close, true)
+    let is_shorthand = !f.code.is(i + 1, end, ":")
+    let token = f.code.token(i)
+    if is_shorthand { f.places.push(Bound { start: token.start, end: token.end, definition: token.start, form: .Field }) }
+    f.keys.push(Key { name: f.code.text(i), places: [Member { start: token.start, end: token.end, owner: "", is_shorthand }] })
+    i = end
+  }
+  let open = close + 2
+  let owner = ""
+  let tokens: Vec<u32> = []
+  if f.code.is(open, at, "{") {
+    let field = open + 1
+    while field < f.code.token(open).pair {
+      if is_separator(f.code, field, at) {
+        field += 1
+        continue
+      }
+      tokens.push(field)
+      field = statement_end(f.code, field, f.code.token(open).pair, true)
+    }
+  } else {
+    owner = f.code.text(open)
+    for item in f.script.types { if item.name == owner { for field in item.fields { tokens.push(field.token) } } }
+  }
+  for token in tokens { for key in mut f.keys { if key.name == f.code.text(token) { key.places.push(Member { start: f.code.token(token).start, end: f.code.token(token).end, owner: owner.clone() }) } } }
+}
+
+priv fn take_walk(mut f: Finder, walked: Walk) {
+  for item in walked.places { f.places.push(Bound { start: item.start, end: item.end, definition: item.definition, form: if item.is_shorthand { .Field } else { .Plain } }) }
+  for item in walked.labels { f.labels.push(item) }
+}
+
+priv fn find_in_script(mut f: Finder) {
+  let values: Vec<Range> = [root.value for root in f.script.roots]
+  for item in f.script.deriveds { values.push(item.value) }
+  for item in f.script.types { for field in item.fields { values.push(field.value) } }
+  for value in values { find_in_value(mut f, value, []) }
+  for effect in f.script.effects.clone() { find_in_block(mut f, effect.body, []) }
+  for item in f.script.items.clone() {
+    let at = keyword_of(f.code, item) ?? continue
+    match f.code.text(at) {
+      "const" => {
+        let equals = find(f.code, at, item.to, ["="])
+        if equals < item.to { find_in_value(mut f, Range { from: equals + 1, to: item.to }, []) }
+      }
+      "fn" => find_in_function(mut f, at, item.to)
+      "test" => find_in_block(mut f, Range { from: find(f.code, at, item.to, ["{"]) + 1, to: item.to - 1 }, [])
+      "impl" | "trait" => {
+        let open = find(f.code, at, item.to, ["{"])
+        let i = open + 1
+        while i < item.to {
+          i = find(f.code, i, item.to - 1, ["fn"])
+          if i >= item.to - 1 { break }
+          let end = item_end(f.code, find(f.code, i, item.to, ["("]), item.to - 1)
+          find_in_function(mut f, i, end)
+          i = end
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
+priv fn find_in_function(mut f: Finder, at: u32, end: u32) {
+  let open = find(f.code, at, end, ["("])
+  let locals: Vec<Local> = []
+  let brace = find(f.code, open, end, ["{"])
+  if brace >= end { return }
+  let close = f.code.token(open).pair
+  let i = open + 1
+  while i < close {
+    let next = find(f.code, i, close, [","])
+    let colon = find(f.code, i, next, [":"])
+    if colon < next {
+      add_parameter(mut f, mut locals, colon - 1)
+      let equals = find(f.code, colon, next, ["="])
+      if equals < next { find_in_value(mut f, Range { from: equals + 1, to: next }, []) }
+    }
+    i = next + 1
+  }
+  find_in_block(mut f, Range { from: brace + 1, to: f.code.token(brace).pair }, locals)
+}
+
+priv fn add_parameter(mut f: Finder, mut locals: Vec<Local>, token: u32) {
+  let found = f.code.token(token)
+  f.places.push(Bound { start: found.start, end: found.end, definition: found.start, form: .Plain })
+  locals.push(Local { name: f.code.text(token), target: .Own, at: found.start })
+}
+
+priv fn find_in_block(mut f: Finder, range: Range, locals: Vec<Local>) {
+  let walked = walk(f.code, f.script.names, range, locals.clone())
+  take_walk(mut f, walked)
+}
+
+/// The code between two braces of the template, which can be a handler such as `() => add()`.
+priv fn find_in_value(mut f: Finder, range: Range, locals: Vec<Local>) {
+  if range.is_empty() { return }
+  let .Some(arrow) = arrow_of(f.code, range) else {
+    let walked = walk_value(f.code, f.script.names, range, locals.clone())
+    return take_walk(mut f, walked)
+  }
+  let inner = locals.clone()
+  let from = range.from
+  let to = arrow
+  if f.code.is(from, to, "(") {
+    from += 1
+    to -= 1
+  }
+  while from < to {
+    let next = find(f.code, from, to, [","])
+    if f.code.token(from).kind == .Word { add_parameter(mut f, mut inner, from) }
+    from = next + 1
+  }
+  let body = f.code.trim(Range { from: arrow + 1, to: range.to })
+  if f.code.is(body.from, body.to, "{") && f.code.token(body.from).pair + 1 == body.to { body = Range { from: body.from + 1, to: body.to - 1 } }
+  find_in_block(mut f, body, inner)
+}
+
+/// The names around, with those of a pattern.
+priv fn with_pattern(mut f: Finder, range: Range, locals: Vec<Local>) -> Vec<Local> {
+  let w = Walker { code: f.code, names: f.script.names, locals: locals.clone() }
+  if !range.is_empty() { declare(mut w, range.from, range.to) }
+  let found = w.locals.clone()
+  let walked = w.walk.clone()
+  take_walk(mut f, walked)
+  found
+}
+
+priv fn hole_from(f: Finder, expression: u32) -> Option<Hole> {
+  if expression == runes.template.NONE { return .None }
+  let id = f.holes.at.lookup(f.template.js.node(expression).span.start) ?? return .None
+  .Some(f.holes.list[id.to_u64()])
+}
+
+priv fn find_in_expression(mut f: Finder, expression: u32, locals: Vec<Local>) { if hole_from(f, expression) is .Some(hole) { find_in_value(mut f, hole.code, locals) } }
+
+priv fn find_in_fragment(mut f: Finder, fragment: u32, outer: Vec<Local>, is_passed: bool) {
+  if fragment == runes.template.NONE { return }
+  let locals = outer.clone()
+  let nodes = f.template.siblings(f.template.first(fragment))
+  for id in nodes {
+    let .SnippetBlock(block) = f.template.node(id).data else { continue }
+    let span = f.template.js.node(block.name).span
+    if is_passed { f.passed.push(span.start) }
+    f.places.push(Bound { start: span.start, end: span.end, definition: span.start, form: .Plain })
+    locals.push(Local { name: std.text.from_utf8_lossy(f.code.source.view_of()[span.start.to_u64()..span.end.to_u64()]), target: .Own, at: span.start })
+  }
+  for id in nodes {
+    let node = f.template.node(id)
+    let .ConstTag { .. } = node.data else { continue }
+    for hole in f.holes.list.clone() {
+      if hole.kind != .Const { continue }
+      let start = f.code.token(hole.pattern.from).start
+      if start < node.start || start >= node.end { continue }
+      find_in_value(mut f, hole.code, locals)
+      let colon = find(f.code, hole.pattern.from, hole.pattern.to, [":"])
+      locals = with_pattern(mut f, Range { from: hole.pattern.from, to: colon }, locals)
+    }
+  }
+  for id in nodes { find_in_node(mut f, id, locals) }
+}
+
+priv fn find_in_node(mut f: Finder, id: u32, locals: Vec<Local>) {
+  let node = f.template.node(id)
+  match node.data {
+    .ExpressionTag { expression } | .HtmlTag { expression } => find_in_expression(mut f, expression, locals)
+    .KeyBlock { expression, fragment } => {
+      find_in_expression(mut f, expression, locals)
+      find_in_fragment(mut f, fragment, locals, false)
+    }
+    .IfBlock(block) => {
+      let inner = locals.clone()
+      if hole_from(f, block.condition) is .Some(hole) {
+        let w = Walker { code: f.code, names: f.script.names, locals: locals.clone() }
+        w.walk.statements.push(Statement { start: hole.code.from, end: hole.code.to, parent: 0 })
+        walk_expression(mut w, hole.code.from, hole.code.to, true)
+        inner = w.locals.clone()
+        let walked = w.walk.clone()
+        take_walk(mut f, walked)
+      }
+      find_in_fragment(mut f, block.consequent, inner, false)
+      find_in_fragment(mut f, block.alternate, locals, false)
+    }
+    .EachBlock(block) => {
+      let hole = hole_from(f, block.expression) ?? return
+      find_in_value(mut f, hole.code, locals)
+      let inner = with_pattern(mut f, hole.pattern, locals)
+      inner = with_pattern(mut f, hole.index, inner)
+      find_in_value(mut f, hole.key, inner)
+      find_in_fragment(mut f, block.body, inner, false)
+      find_in_fragment(mut f, block.fallback, locals, false)
+    }
+    .SnippetBlock(block) => {
+      let inner = locals.clone()
+      if hole_from(f, block.name) is .Some(hole) {
+        let i = hole.code.from
+        while i < hole.code.to {
+          let next = find(f.code, i, hole.code.to, [","])
+          let parameter = f.code.trim(Range { from: i, to: next })
+          if !parameter.is_empty() { add_parameter(mut f, mut inner, parameter.from) }
+          i = next + 1
+        }
+      }
+      find_in_fragment(mut f, block.body, inner, false)
+    }
+    .RenderTag { expression } => {
+      let start = f.template.js.node(expression).span.start
+      find_word(mut f, start, locals, .Plain)
+      for hole in f.holes.list.clone() {
+        if hole.kind != .Argument { continue }
+        let place = f.code.token(hole.code.from).start
+        if place >= node.start && place < node.end { find_in_value(mut f, hole.code, locals) }
+      }
+    }
+    .Element(element) => find_in_element(mut f, node, element, locals)
+    _ => {}
+  }
+}
+
+/// A name that is not Blood code by itself, such as that of a component.
+priv fn find_word(mut f: Finder, start: u32, locals: Vec<Local>, form: Form) {
+  let source = f.code.source.view_of()
+  let end = start.to_u64()
+  while end < source.len() && is_word(source[end]) { end += 1 }
+  let name = std.text.from_utf8_lossy(source[start.to_u64()..end])
+  let definition: Option<u32> = .None
+  for local in locals { if local.name == name { definition = .Some(local.at) } }
+  if definition is .None && f.script.names.places is .Some(places) { definition = places.lookup(name) }
+  f.places.push(Bound { start, end: end.to_u32(), definition: definition ?? return, form })
+}
+
+priv fn find_in_element(mut f: Finder, node: runes.template.Node, element: runes.template.Element, locals: Vec<Local>) {
+  let is_component = element.kind.is_component()
+  if element.kind == .Component {
+    find_word(mut f, element.name.start, locals, .Plain)
+    let source = f.code.source.view_of()[0..node.end.to_u64()]
+    if std.bytes.rfind(source, "</") is .Some(close) {
+      let name = source[element.name.start.to_u64()..element.name.end.to_u64()]
+      if close > element.name.end.to_u64() && source[close + 2..].starts_with(std.text.from_utf8_lossy(name)) { find_word(mut f, close.to_u32() + 2, locals, .Plain) }
+    }
+  }
+  if element.this is .Expression(id) { find_in_expression(mut f, id, locals) }
+  for id in f.template.siblings(element.attributes) { find_in_attribute(mut f, f.template.node(id), locals) }
+  find_in_fragment(mut f, element.fragment, locals, is_component)
+}
+
+priv fn find_in_attribute(mut f: Finder, node: runes.template.Node, locals: Vec<Local>) {
+  match node.data {
+    .Attribute(attribute) => {
+      if attribute.shorthand && attribute.value is .Expression(tag) && f.template.node(tag).data is .ExpressionTag { expression } && hole_from(f, expression) is .Some(hole) {
+        return find_word(mut f, f.code.token(hole.code.from).start, locals, .Attribute { start: node.start, end: node.end })
+      }
+      find_in_parts(mut f, attribute.value, locals)
+    }
+    .StyleDirective(directive) => if directive.value is .True { find_word(mut f, directive.name.start, locals, .Directive(node.end)) } else { find_in_parts(mut f, directive.value, locals) }
+    .AttachTag { expression } => find_in_expression(mut f, expression, locals)
+    .Directive(directive) => {
+      let is_short = directive.expression == runes.template.NONE || directive.shorthand
+      match directive.kind {
+        .Bind | .Class if is_short => return find_word(mut f, directive.name.start, locals, .Directive(node.end))
+        .Animate | .In | .Out | .Transition | .Use => find_word(mut f, directive.name.start, locals, .Plain)
+        _ => {}
+      }
+      find_in_expression(mut f, directive.expression, locals)
+    }
+    _ => {}
+  }
+}
+
+priv fn find_in_parts(mut f: Finder, parts: runes.template.Value, locals: Vec<Local>) {
+  let first = match parts {
+    .Expression(id) | .Parts(id) => id
+    .True => return
+  }
+  if first == runes.template.NONE { return }
+  for id in f.template.siblings(first) { if f.template.node(id).data is .ExpressionTag { expression } { find_in_expression(mut f, expression, locals) } }
+}
+
+/// The types and constants with a capital letter. They can be in any type, and nothing hides them.
+priv fn find_types(mut f: Finder) {
+  let .Some(places) = f.script.names.places else { return }
+  let found: Vec<Bound> = []
+  for at in 0..f.code.tokens.len().to_u32() {
+    let token = f.code.token(at)
+    if token.kind != .Word || !starts_upper(f.code.slice(at)) || at > 0 && f.code.is(at - 1, at, ".") { continue }
+    found.push(Bound { start: token.start, end: token.end, definition: places.lookup(f.code.text(at)) ?? continue, form: .Plain })
+  }
+  f.places.append_move(found)
+}
