@@ -3,7 +3,7 @@ namespace runes.check
 // The project as TypeScript gets to see it.
 
 /// Why the project can't be checked.
-priv struct Refusal { message: str }
+pub struct Refusal { pub message: str }
 
 /// A program of the project: its tsconfig, or one that this references.
 priv struct Program {
@@ -141,7 +141,7 @@ priv fn make_overlay(tsconfig: str, typescript: str, mut references: Vec<str>) -
 /// Our folder in the nearest `node_modules`.
 priv fn home_of(folder: str) -> str needs { std.sys.Fs } { std.path.join(nearest(folder, "node_modules") ?? std.path.join(folder, "node_modules"), ".runes") }
 
-/// Writes the package that names this program as the content mapper.
+/// Writes the package that names this program as a content mapper. Gives whether that worked.
 priv fn place_mapper(home: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
   let program = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail Refusal { message: "This program can't find its own file, which TypeScript has to start." } }
   let w = std.json.Writer.new()
@@ -160,7 +160,7 @@ priv fn place_mapper(home: str) -> bool needs { std.sys.Fs, std.sys.Process } fa
       }
     }
   }
-  keep_file(std.path.join(std.path.join(home, "mapper"), "package.json"), w.finish())
+  keep_file(std.path.join(home, "mapper/package.json"), w.finish())
 }
 
 /// What an overlay is made for.
@@ -188,13 +188,10 @@ priv fn overlay_of(json: [u8], origin: Origin, mut references: Vec<str>) -> str 
     while list.next_elem()? is .Some(item) { if item.str_or("package", "")? != "@sveltejs/ts-content-mapper" { w.raw(std.text.from_utf8_lossy(item.raw()?))? } }
   }
   w.end_array()
-  if config.get_field("references")? is .Some(found) {
-    let list = found
+  if config.get_field("references")? is .Some(_) {
     w.key("references")
     w.begin_array()
-    while list.next_elem()? is .Some(item) {
-      let path = placed(folder, item.str_or("path", "")?, HOST)
-      if !path.ends_with(".json") { path = std.path.join(path, "tsconfig.json") }
+    for path in references_of(json, folder)? {
       references.push(path.clone())
       w.begin_object()
       w.field_str("path", path)
@@ -254,15 +251,20 @@ priv fn blank_ambient_module(folder: str) needs { std.sys.Fs, std.sys.Stdio } {
   try {
     let real = std.sys.Fs.resolve(path)?
     let text = std.sys.Fs.read(real)?
-    let start = std.bytes.find(text, 0, text.len(), b"declare module '*.svelte' {")
-    if start >= text.len() { return }
-    let end = std.num.min(std.bytes.find(text, start, text.len(), b"\n}") + 2, text.len())
-    for i in start..end { if !(text[i] is '\n' | '\r') { text[i] = ' ' } }
-    std.sys.Fs.write_atomic(real, text)?
+    if blank_module(mut text) { std.sys.Fs.write_atomic(real, text)? }
   } catch {
     // Imports of components that don't exist go unnoticed then.
     std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: $path can't be changed: ${kind.message()}")
   }
+}
+
+/// Gives whether the module was there.
+priv fn blank_module(mut text: Vec<u8>) -> bool {
+  let start = std.bytes.find(text, 0, text.len(), b"declare module '*.svelte' {")
+  if start >= text.len() { return false }
+  let end = std.num.min(std.bytes.find(text, start, text.len(), b"\n}") + 2, text.len())
+  for i in start..end { if !(text[i] is '\n' | '\r') { text[i] = ' ' } }
+  true
 }
 
 /// All components in a folder, but not those of packages or in hidden folders.

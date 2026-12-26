@@ -247,7 +247,7 @@ The compiler reports each of these as an error and shows where it is:
 | `parse`, and writing output with [the `runes` command](command.md) | The command can still check the component for errors |
 | More than 64 variables or 64 `$derived` values | A `struct` that groups them |
 
-Editors don't support Blood components yet. The Svelte extension and `svelte-check` both report the script as broken JavaScript. [`runes check`](type-checking.md#components-with-blood) knows their props and checks how other components use them.
+The Svelte extension and `svelte-check` both report the script as broken JavaScript. [`runes check`](type-checking.md#components-with-blood) and [`runes lsp`](editors.md), its counterpart for editors, know their props and check how other components use them. The server also checks the Blood code while you type.
 
 ## How it works
 

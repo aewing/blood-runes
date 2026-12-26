@@ -1,0 +1,12 @@
+{
+	"name": "runes-lsp-tests",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@typescript/native": "npm:typescript@7.1.2",
+		"svelte": "5.63.0",
+		"svelte-language-server": "0.19.3",
+		"tsrs": "7.1.0",
+		"typescript": "6.0.2"
+	}
+}

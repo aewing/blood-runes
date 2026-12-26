@@ -1,0 +1,134 @@
+namespace runes.lsp
+
+// Quick fixes. Those for types come from TypeScript, and those for warnings of the compiler are made here.
+
+fn Server.fix_actions(s: Server, q: Question, result: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+  let kept = if is_component(q.path) { ignore_actions(s.text_at(q.path), std.json.Cursor.new(std.bytes.of_str(q.params)))? } else { [] }
+  if result.kind()? is .Array {
+    let list = result
+    while list.next_elem()? is .Some(action) { if s.fix_action(action)? is .Some(fixed) { kept.push(fixed) } }
+  }
+  "[${std.text.join(kept, ",")}]"
+}
+
+/// An action whose edits are right for components, or nothing if it can't be done there.
+fn Server.fix_action(s: Server, action: std.json.Cursor) -> Option<str> needs { std.sys.Fs } fails { std.json.Bad } {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = action
+  while fields.next_field()? is .Some(field) {
+    if field.key_eq("kind") {
+      // `source.organizeImports.ts`
+      let kind = field.value.as_str()?
+      w.field_str("kind", if kind.ends_with(".ts") { kind[0..kind.len() - 3].clone() } else { kind })
+      continue
+    }
+    if !field.key_eq("edit") {
+      w.field_raw(field.key_str()?, text_of(field.value.raw()?))?
+      continue
+    }
+    let list: Vec<Change> = []
+    let has_documents = false
+    if field.value.opt_field("documentChanges")? is .Some(changes) {
+      has_documents = true
+      let items = changes
+      while items.next_elem()? is .Some(change) {
+        let document = change.opt_field("textDocument")? ?? return .None
+        add_change(mut list, document.str_or("uri", "")?, text_of(document.raw()?), text_of(change.field("edits")?.raw()?))
+      }
+    }
+    if field.value.opt_field("changes")? is .Some(changes) {
+      let entries = changes
+      while entries.next_field()? is .Some(entry) { add_change(mut list, entry.key_str()?, "", text_of(entry.value.raw()?)) }
+    }
+    let parts: Vec<str> = []
+    for change in list {
+      let path = path_of(change.uri) ?? ""
+      if path.contains("/node_modules/") { return .None }
+      let text = if is_component(path) { s.text_at(path) } else { [] }
+      if runes.check.is_blood(text) { return .None }
+      let edits: Vec<str> = []
+      for part in change.edits { if is_component(path) { edits.append_move(place_edits(text, part, s.is_typed(path))?) } else if part.len() > 2 { edits.push(part[1..part.len() - 1].clone()) } }
+      let all = "[${std.text.join(edits, ",")}]"
+      parts.push(if has_documents { "{\"textDocument\":${change.document},\"edits\":$all}" } else { "${std.json.encode(change.uri)}:$all" })
+    }
+    if parts.is_empty() { return .None }
+    w.field_raw("edit", if has_documents { "{\"documentChanges\":[${std.text.join(parts, ",")}]}" } else { "{\"changes\":{${std.text.join(parts, ",")}}}" })?
+  }
+  w.end_object()
+  .Some(w.finish())
+}
+
+fn Server.is_typed(s: Server, path: str) -> bool { if s.sites.get_view(runes.check.folder_of(path) ?? "/") is .Some(site) { !site.tsconfig.ends_with("jsconfig.json") } else { false } }
+
+/// The edits of a component. New imports go into a script, all of them together.
+priv fn place_edits(text: [u8], edits: str, is_typed: bool) -> Vec<str> fails { std.json.Bad } {
+  let kept: Vec<str> = []
+  let imports: Vec<str> = []
+  let tags = runes.tsx.find_tags(text)
+  let script: Option<u64> = .None
+  for tag in tags { if tag.name == "script" && (script is .None || !tag.is_module) { script = .Some(tag.start) } }
+  let list = std.json.Cursor.new(std.bytes.of_str(edits))
+  while list.next_elem()? is .Some(edit) {
+    let reach = reach_of(text, edit.field("range")?)?
+    let new = edit.str_or("newText", "")?.trim()
+    let is_inside = std.slice.any(tags, { tag => tag.name == "script" && tag.start <= reach.start && reach.end <= tag.end })
+    if !is_inside && new.starts_with("import ") { for line in new.split("\n") { if line.trim() != "" { imports.push(line.trim().clone()) } } } else { kept.push(text_of(edit.raw()?)) }
+  }
+  if !imports.is_empty() { kept.push(place_import(text, script, std.text.join(imports, "\n\t"), is_typed)) }
+  kept
+}
+
+/// For each warning of the compiler: a comment that turns it off.
+priv fn ignore_actions(text: [u8], params: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+  let result: Vec<str> = []
+  let context = params.field("context")?
+  if context.opt_field("only")? is .Some(only) {
+    let is_wanted = false
+    let list = only
+    while list.next_elem()? is .Some(item) { if item.as_str()? is "quickfix" | "" { is_wanted = true } }
+    if !is_wanted { return result }
+  }
+  let list = context.opt_field("diagnostics")? ?? return result
+  while list.next_elem()? is .Some(item) {
+    if item.str_or("source", "")? != "svelte" || item.u64_or("severity", 1)? != 2 { continue }
+    let code = item.str_or("code", "")?
+    // There is no way to turn this one off with a comment.
+    if code is "" | "css_unused_selector" { continue }
+    let start = reach_of(text, item.field("range")?)?.start
+    let place = place_for_ignore(text, start) ?? continue
+    let line = place.at
+    while line > 0 && text[line - 1] != '\n' { line -= 1 }
+    let space = line
+    while space < place.at && text[space] is ' ' | '\t' { space += 1 }
+    let comment = if place.is_script { "// svelte-ignore $code" } else { "<!-- svelte-ignore $code -->" }
+    let edit = edit_of(text, Reach { start: place.at, end: place.at }, "$comment\n${text_of(text[line..space])}")
+    let uri = params.field("textDocument")?.str_or("uri", "")?
+    result.push("{\"title\":\"Ignore $code here\",\"kind\":\"quickfix\",\"diagnostics\":[${text_of(item.raw()?)}],\"edit\":{\"changes\":{${std.json.encode(uri)}:[$edit]}}}")
+  }
+  result
+}
+
+@derive(Copy)
+struct IgnorePlace { at: u64, is_script: bool }
+
+/// In front of the statement or the element or block that a warning is about.
+priv fn place_for_ignore(text: [u8], offset: u64) -> Option<IgnorePlace> {
+  let c = shape_of(text).component ?? return .None
+  for script in [c.instance, c.module] {
+    if script == runes.template.NONE { continue }
+    let .Script(data) = c.node(script).data else { continue }
+    if data.program == runes.js.NONE { continue }
+    for id in c.js.list(c.js.node(data.program).a) {
+      let span = c.js.node(id).span
+      if span.start.to_u64() <= offset && offset < span.end.to_u64() { return .Some(IgnorePlace { at: span.start.to_u64(), is_script: true }) }
+    }
+  }
+  let found: Option<IgnorePlace> = .None
+  for node in c.nodes {
+    if !(node.data is .Element(_) | .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } | .SnippetBlock(_)) || node.data is .IfBlock(block) && block.elseif { continue }
+    let reach = known_reach(text, node.start, node.end) ?? continue
+    if reach.start <= offset && offset < reach.end && !(found is .Some(known) && known.at >= reach.start) { found = .Some(IgnorePlace { at: reach.start, is_script: false }) }
+  }
+  found
+}

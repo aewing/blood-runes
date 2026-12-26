@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process';
 
 export const isWindows = process.platform === 'win32';
 
-function list() {
+/** All of them, with their commands. */
+export function list() {
 	const command = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.Ticks) $($_.CommandLine)\" }";
 	const { stdout } = isWindows
 		? spawnSync('powershell', ['-NoProfile', '-Command', command], { encoding: 'utf8', maxBuffer: 1e8 })

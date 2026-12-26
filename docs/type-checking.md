@@ -112,10 +112,11 @@ It exits with 0 if there are no errors, 1 if there are some, and 2 if the argume
 
 Other checkers report [a script in Blood](blood-components.md) as broken JavaScript. This one knows the types of its props. A parent gets an error for a wrong or missing prop, for `bind:` on a prop that isn't bindable, and for wrong use of a callback's or a snippet's parameters.
 
-Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built.
+Inside the Blood component it finds what the compiler finds. Types in the Blood code itself are checked when it is built, and in [your editor](editors.md#components-with-blood) while you type.
 
 ## What it leaves out
 
+- **Unsaved changes.** For those there is [a server for your editor](editors.md).
 - **The CSS checks of editors**, such as unknown properties and at-rules. Your editor still shows them. Unused selectors and errors in the CSS are reported.
 - **Your preprocessors.** It never runs them. It understands TypeScript, leaves the content of Sass, Less and similar styles alone, and knows `<style global>` and Melt UI's `use:melt`. It skips the markup of Pug.
 - **Configs that need to run.** It reads `svelte.config.js` and the Vite config without running them. If a `warningFilter` does more than compare codes, it says so and leaves the filter out.
