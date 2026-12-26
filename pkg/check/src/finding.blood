@@ -32,7 +32,10 @@ priv fn add_finding(mut list: Vec<Finding>, item: Finding) {
 /// Where a position is in a text.
 pub fn offset_at(text: [u8], line: u32, column: u32) -> u64 {
   let at: u64 = 0
-  for _ in 0..line { at = std.num.min(std.bytes.find_byte(text, at, text.len, '\n') + 1, text.len) }
+  for _ in 0..line {
+    if at >= text.len { return text.len }
+    at = std.num.min(std.bytes.find_byte(text, at, text.len, '\n') + 1, text.len)
+  }
   let units: u32 = 0
   while at < text.len && units < column && text[at] != '\n' {
     // Four bytes in UTF-8 are two units in UTF-16.

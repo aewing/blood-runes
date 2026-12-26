@@ -13,5 +13,6 @@ Package {
         Dep { name: "runes.js" }
         Dep { name: "runes.css" }
         Dep { name: "runes.blood" }
+        Dep { name: "runes.draft" }
     ]
 }

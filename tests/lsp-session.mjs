@@ -215,6 +215,68 @@ async function tools() {
 	await flat.stop();
 }
 
+/** Renames that reach what is hard to see, or don't happen. Each gives the text afterwards, or why not. */
+async function renames() {
+	const client = await open(app, []);
+	const rename = async (marked, newName = 'other') => {
+		const address = uri(path.join(app, `src/Rename${opened++}.svelte`));
+		const text = marked.replace('^', '');
+		const before = marked.split('^')[0];
+		client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
+		const result = await client.request('textDocument/rename', { textDocument: { uri: address }, position: { line: before.split('\n').length - 1, character: before.length - before.lastIndexOf('\n') - 1 }, newName }).catch((error) => error.message);
+		client.notify('textDocument/didClose', { textDocument: { uri: address } });
+		if (typeof result === 'string') return result;
+		const lines = text.split('\n');
+		for (const { range, newText } of Object.values(result.changes)[0].toSorted((a, b) => b.range.start.character - a.range.start.character)) lines[range.start.line] = lines[range.start.line].slice(0, range.start.character) + newText + lines[range.start.line].slice(range.end.character);
+		return lines.join('\n');
+	};
+	const script = '<script lang="ts">\n\tlet ^count = 1;\n</script>\n';
+	for (const [name, template] of [['an end too many', '<p>{count}</p></div>'], ['a lone brace', '<p>{count}</p>{'], ['an attribute twice', '<p a="1" a="2">{count}</p>'], ['a brace that stays open', '<div a={count b=1>']]) {
+		check(`no rename with ${name}`, /has a syntax error, so not every use of this name can be found/.test(await rename(script + template)), true);
+	}
+	const store = (name) => `<script lang="ts">\n\timport { writable } from "svelte/store";\n\tconst ${name} = writable(1);\n\tconst a = 'US $total'; // $total\n\tconst b = \`\${$${name.replace('^', '')}} $total\`;\n</script>\n<!-- $total -->\n<p title="is $total">Costs $total, {$${name.replace('^', '')}}</p>\n<style lang="scss">\n\t$total: 3px;\n</style>\n`;
+	check('a rename of a store leaves texts, comments and styles', await rename(store('^total')), store('other'));
+	check('a name that is exported as another', await rename('<script>\n\tlet ^className = "";\n\texport { className as class };\n</script>\n<p class={className}></p>'), '<script>\n\tlet other = "";\n\texport { other as class };\n</script>\n<p class={other}></p>');
+	check('a name that is exported', await rename('<script lang="ts">\n\tfunction ^go() {}\n\texport { go };\n</script>\n<p>{go()}</p>'), '<script lang="ts">\n\tfunction other() {}\n\texport { other as go };\n</script>\n<p>{other()}</p>');
+	check('a name inside of a function is another one', await rename('<script lang="ts">\n\tlet a = 1;\n\tfunction f(^a: number) { return a; }\n\texport { a };\n</script>'), '<script lang="ts">\n\tlet a = 1;\n\tfunction f(other: number) { return other; }\n\texport { a };\n</script>');
+	const [kid, parent] = ['Kid', 'Parent'].map((name) => uri(path.join(app, `src/${name}.svelte`)));
+	client.notify('textDocument/didOpen', { textDocument: { uri: kid, languageId: 'svelte', version: 1, text: '<script lang="ts">\n\tfunction go() {}\n\texport { go };\n</script>\n<p>{go()}</p>\n' } });
+	client.notify('textDocument/didOpen', { textDocument: { uri: parent, languageId: 'svelte', version: 1, text: '<script lang="ts">\n\timport Kid from "./Kid.svelte";\n\tlet kid: Kid;\n\tfunction f() { kid.go(); }\n</script>\n<Kid bind:this={kid} />\n' } });
+	const outside = await client.request('textDocument/rename', { textDocument: { uri: parent }, position: { line: 3, character: 21 }, newName: 'other' });
+	check('a rename from a parent keeps the name inside', Object.values(outside.changes).map((edits) => edits.map((edit) => edit.newText)).sort(), [['go as other'], ['other']]);
+	const broken = uri(path.join(app, 'src/Broken.svelte'));
+	client.notify('textDocument/didOpen', { textDocument: { uri: broken, languageId: 'svelte', version: 1, text: '<script lang="ts">\n\timport { outline } from "./lib/shapes";\n</script>\n<p>{outline}</p></div>\n' } });
+	client.open('src/lib/shapes.ts');
+	check('no rename from a script if a component is broken', await client.request('textDocument/rename', { ...client.at('src/lib/shapes.ts', 'outline'), newName: 'other' }).catch((error) => error.message.includes('Broken.svelte has a syntax error')), true);
+	check('a place behind the end of the text', (await client.request('textDocument/completion', { textDocument: { uri: broken }, position: { line: 2147483647, character: 5 } })) !== undefined, true);
+	await client.stop();
+}
+
+/** TypeScript dies while the server has a lot to tell it. */
+async function overflow() {
+	const client = await open(app, []);
+	const text = `<script lang="ts">\n${'\tlet a = "a long line of text";\n'.repeat(2700)}</script>\n`;
+	for (let i = 0; i < 25; i++) client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(app, `src/Big${i}.svelte`)), languageId: 'svelte', version: 1, text } });
+	let typescript;
+	for (let i = 0; i < 200 && !typescript; i++) {
+		[typescript] = descendants(client.child.pid).below.filter(({ line }) => /--lsp/.test(line));
+		if (!typescript) await sleep(5);
+	}
+	process.kill(typescript.id, 'SIGKILL');
+	const code = await Promise.race([client.stop(), sleep(20000).then(() => 'still running')]);
+	check('it ends although TypeScript is gone and has not read everything', code, 0);
+}
+
+/** A component without a project opens first, and then one that has TypeScript. */
+async function loose() {
+	const client = await open(app, []);
+	// Nobody has saved this one.
+	client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(os.tmpdir(), 'runes-not-saved/Loose.svelte')), languageId: 'svelte', version: 1, text: '<p>a</p>\n' } });
+	client.open('src/App.svelte');
+	check('a file outside of a project does not turn types off', Boolean((await client.request('textDocument/hover', client.at('src/App.svelte', 'shapes')))?.contents), true);
+	await client.stop();
+}
+
 /** Code in Blood, which Blood's own language server checks. */
 async function code() {
 	check('the server has the bridge of this repository', fs.readFileSync(place, 'utf8') === bridge(), true);
@@ -364,4 +426,6 @@ async function blood() {
 // Two halves, because each server has a TypeScript of its own.
 await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
+await Promise.all([renames(), loose()]);
+await overflow();
 process.exit(failed ? 1 : 0);

@@ -66,12 +66,25 @@ struct Starts {
   typescript: std.sync.Channel<Launch>
   blood: std.sync.Channel<Launch>
   library: std.sync.Channel<Launch>
+  /// Messages for the two. Threads write them, because a program that is busy or gone can stop reading.
+  to_typescript: std.sync.Channel<str>
+  to_blood: std.sync.Channel<str>
 }
 
 fn Starts.close(s: Starts) {
   s.typescript.close()
   s.blood.close()
   s.library.close()
+  s.to_typescript.close()
+  s.to_blood.close()
+}
+
+/// Writes messages to a program until there are no more to come.
+priv fn write_to_program(messages: std.sync.Channel<str>, input: i32) needs { std.os.Libc, Handles } {
+  loop {
+    let message = try { messages.recv()? } catch { std.sync.ChannelClosed { .. } => return close_input(input) }
+    write_input(input, std.bytes.of_str(write_frame(message)))
+  }
 }
 
 /// Reads which functions Blood has, once there is a component with Blood.
@@ -108,8 +121,9 @@ priv fn listen_to_editor(input: i32, events: std.sync.Channel<Event>) needs { st
 
 /// Starts TypeScript, or Blood with a number for its input, once there is something for it to do, and reads what
 /// it sends.
-priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>, blood_input: Option<i32>, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Process, std.os.Libc, Handles } {
+priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>, blood_input: Option<i32>, output: i32, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Process, std.os.Libc, Handles } {
   let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+  defer give_up_input(output)
   let argv: Vec<std.bytes.Bytes> = []
   let words = if std.os.target() is .Windows { [launch.program.clone(), if blood_input is .Some(_) { "lsp" } else { "--lsp" }].to_vec() } else if blood_input is .Some(number) { ["/bin/sh", "-c", "exec \"$$0\" lsp <&$number", launch.program.clone()].to_vec() } else { [launch.program.clone(), "--lsp", "--stdio"].to_vec() }
   if std.os.target() is .Windows && blood_input is .None { words.push("--stdio") }

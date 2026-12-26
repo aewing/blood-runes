@@ -117,3 +117,18 @@ test "a backslash is part of a name elsewhere" {
   assert placed("/a", "b\\c", .Posix) == "/a/b\\c"
   assert shown_folder("/a/b\\c", .Posix) == "/a/b\\c"
 }
+
+test "places behind the end of a text" {
+  assert offset_at(b"a\nb", 4294967295, 7) == 3
+  assert offset_at(b"a\nb", 1, 7) == 3
+  assert offset_at(b"", 1, 0) == 0
+}
+
+test "headers of messages" {
+  let frames = Frames.new()
+  frames.input.push_str("content-length: 2\r\nOther: 7\r\n\r\n{}Content-Length:99999999999999999999999\r\n\r\nOther: 1\r\nContent-Length: 3\r\n\r\n[1]")
+  assert frames.next() == .Some(b"{}".to_vec())
+  assert (frames.next() ?? b"none".to_vec()).is_empty()
+  assert frames.next() == .Some(b"[1]".to_vec())
+  assert frames.next() is .None
+}

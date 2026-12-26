@@ -28,7 +28,10 @@ struct Inputs { typescript: i32, blood: i32 }
 
 fn Inputs.start(i: Inputs, command: std.sys.RawCommand, options: std.sys.SpawnOptions, is_blood: bool) -> std.sys.ReadPipeChild needs { std.sys.Process, Handles } fails { std.sys.IoError } {
   if std.os.target() is .Windows { let _ = Handles.set_standard(STANDARD_INPUT, handle_of(if is_blood { i.blood } else { i.typescript })) }
-  std.sys.spawn_stdout_raw(command, options)?
+  let child = std.sys.spawn_stdout_raw(command, options)?
+  // The program has the end to read for itself now, so writing fails once it is gone.
+  if std.os.target() is .Windows { let _ = Handles.close((if is_blood { i.blood } else { i.typescript }).to_i64().cast_unsigned()) }
+  child
 }
 
 priv fn lay_pipes() -> Wires needs { Handles } fails { std.os.Errno } {
@@ -70,6 +73,15 @@ priv fn write_input(input: i32, bytes: [u8]) needs { std.os.Libc, Handles } {
     if count == 0 { return }
     at += count.to_u64()
   }
+}
+
+/// Lets a write that waits for a program that is gone fail. We have the end to read of its socket as well, so the
+/// system doesn't notice.
+priv fn give_up_input(input: i32) needs { std.os.Libc } {
+  if std.os.target() is .Windows { return }
+  let fd = std.os.from_raw(input)
+  std.os.shutdown_write(fd) ?? ()
+  let _ = std.os.into_raw(move fd)
 }
 
 priv fn close_input(input: i32) needs { std.os.Libc, Handles } {

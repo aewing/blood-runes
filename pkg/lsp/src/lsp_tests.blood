@@ -43,7 +43,7 @@ test "a store is found by any of its uses" {
   assert store_at(text, 13) == .Some(Reach { start: 14, end: 15 })
   assert store_at(text, 20) == .None
   assert store_at(text, 30) == .None
-  assert reads_of(text, "a").len() == 2
+  assert reads_of(b"<script>$a.b + $ab + $a; '$a'; `$a ${$a}` // $a\n</script>$a<!-- $a --><p title='$a'>{$a}</p><style lang='scss'>$a: 1px;</style>", "a").len() == 4
 }
 
 test "names that a script exports" {

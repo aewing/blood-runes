@@ -41,16 +41,30 @@ priv fn store_at(text: [u8], offset: u64) -> Option<Reach> {
   .Some(Reach { start: start + 1, end })
 }
 
-/// Each `$name` in a component, with the `$`.
+/// Each `$name` in the code of a component, with the `$`. The same words in texts, comments and styles are
+/// something else.
 priv fn reads_of(text: [u8], name: str) -> Vec<Reach> {
   let result: Vec<Reach> = []
+  let c = shape_of(text).component ?? return result
   let wanted = std.bytes.of_str("$$$name")
+  for node in c.js.nodes {
+    if node.kind != .Identifier { continue }
+    let reach = known_reach(text, node.span.start, node.span.end) ?? continue
+    if text[reach.start..reach.end].eq(wanted) && !result.contains(reach) { result.push(reach) }
+  }
+  result.sort_by_key { reach => reach.start }
+  result
+}
+
+/// The first `$name` in a text, wherever it is. The converter lets it stand for the store.
+priv fn first_mention(text: [u8], name: str) -> Option<u64> {
   let at: u64 = 0
+  let wanted = std.bytes.of_str("$$$name")
   loop {
     at = std.bytes.find(text, at, text.len, wanted)
-    if at >= text.len { return result }
+    if at >= text.len { return .None }
     let end = at + wanted.len()
-    if (at == 0 || !is_word(text[at - 1])) && (end == text.len || !is_word(text[end])) { result.push(Reach { start: at, end }) }
+    if (at == 0 || !is_word(text[at - 1])) && (end == text.len || !is_word(text[end])) { return .Some(at) }
     at = end
   }
 }
@@ -65,9 +79,9 @@ priv fn spread_store(text: [u8], reach: Reach) -> Option<Vec<Reach>> {
 /// The parameters for a request about `$store`, which is about the store itself: at the place that stands for it.
 priv fn aim_at_store(text: [u8], params: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
   let found = store_at(text, offset_of(text, params.field("position")?)?) ?? return .None
-  let reads = reads_of(text, text_of(text[found.start..found.end]))
-  if reads.is_empty() { return .None }
-  let (line, column) = runes.check.position_of(text, reads[0].start + 1)
+  let name = text_of(text[found.start..found.end])
+  if !std.slice.any(reads_of(text, name), { read => read.start + 1 == found.start }) { return .None }
+  let (line, column) = runes.check.position_of(text, first_mention(text, name)? + 1)
   let w = std.json.Writer.new()
   w.begin_object()
   write_place(mut w, "position", line, column)

@@ -15,10 +15,7 @@ pub fn Frames.next(mut f: Frames) -> Option<Vec<u8>> {
   let input = f.input.view_of()
   let end = std.bytes.find(input, from, input.len, b"\r\n\r\n")
   if end < input.len {
-    let length: u64 = 0
-    for i in std.bytes.find(input, from, end, b"Content-Length:") + 15..end {
-      if input[i] >= '0' && input[i] <= '9' { length = length * 10 + (input[i] - '0').to_u64() } else if input[i] != ' ' { break }
-    }
+    let length = length_in(input[from..end])
     let start = end + 4
     if input.len - start >= length {
       f.at = start + length
@@ -32,4 +29,22 @@ pub fn Frames.next(mut f: Frames) -> Option<Vec<u8>> {
     f.at = 0
   }
   .None
+}
+
+/// The `Content-Length` of a header, in any case. One that nobody can mean counts as 0, so the next message has
+/// a chance.
+priv fn length_in(header: [u8]) -> u64 {
+  let name = b"content-length:"
+  for start in 0..header.len {
+    if start > 0 && header[start - 1] != '\n' || start + name.len > header.len || !std.bytes.eq_ignore_ascii_case(header, start, start + name.len, "content-length:") { continue }
+    let length: u64 = 0
+    for i in start + name.len..header.len {
+      if header[i] >= '0' && header[i] <= '9' {
+        length = length * 10 + (header[i] - '0').to_u64()
+        if length > 1 << 32 { return 0 }
+      } else if header[i] != ' ' { break }
+    }
+    return length
+  }
+  0
 }

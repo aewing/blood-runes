@@ -47,7 +47,7 @@ priv fn add_change(mut list: Vec<Change>, uri: str, document: str, edits: str) {
 
 /// Turns the edits of a rename into ones that are right for components. Fails with a message if it would
 /// change a package. `results` has an answer for each symbol that shares the name.
-fn Server.fix_rename(s: Server, results: [str]) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+fn Server.fix_rename(s: Server, results: [str], q: Question) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
   let list: Vec<Change> = []
   let has_documents = false
   for text in results {
@@ -67,6 +67,7 @@ fn Server.fix_rename(s: Server, results: [str]) -> str needs { std.sys.Fs } fail
     }
   }
   if list.is_empty() { return "null" }
+  s.check_readable(list, q)?
   let parts: Vec<str> = []
   for change in list {
     let edits = s.fix_edits(change)?
@@ -89,7 +90,116 @@ fn Server.fix_edits(s: Server, change: Change) -> str needs { std.sys.Fs } fails
       if is_known { fix_edit(mut kept, text, shorts, edit)? } else { add_once(mut kept, text_of(edit.raw()?)) }
     }
   }
+  if is_known { add_specifiers(mut kept, text)? }
   "[${std.text.join(kept, ",")}]"
+}
+
+/// Fails if a component can't be read that has the name, or can have it. TypeScript gets only its script then, so
+/// the uses in the template would keep the old name.
+fn Server.check_readable(s: Server, list: [Change], q: Question) needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+  let source = s.text_at(q.path)
+  let word = word_at(source, offset_of(source, std.json.Cursor.new(std.bytes.of_str(q.params)).field("position")?)?)
+  let name = without_dollar(text_of(source[word.start..word.end]))
+  let paths = [q.path.clone()].to_vec()
+  for change in list { paths.push(path_of(change.uri) ?? "") }
+  for path in s.documents.keys_view() { if s.documents.get_view(path) is .Some(document) && has_word(document.text, name) { paths.push(path.clone()) } }
+  for path in paths {
+    if !is_component(path) { continue }
+    let text = s.text_at(path)
+    if runes.check.is_blood(text) || is_readable(text) { continue }
+    fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has a syntax error, so not every use of this name can be found. Correct that first." }
+  }
+}
+
+priv fn is_readable(text: [u8]) -> bool {
+  try {
+    let _ = runes.tsx.convert_unfinished(text, runes.tsx.Options { loose: true, is_editor: true })?
+    true
+  } catch {
+    runes.diagnostics.Diagnostic { .. } => false
+    runes.draft.Broken { .. } => false
+  }
+}
+
+priv fn has_word(text: [u8], word: str) -> bool {
+  let wanted = std.bytes.of_str(word)
+  if wanted.is_empty() { return false }
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(text, at, text.len, wanted)
+    if at >= text.len { return false }
+    let end = at + wanted.len()
+    if (at == 0 || !is_word(text[at - 1]) || text[at - 1] == '$') && (end == text.len || !is_word(text[end])) { return true }
+    at = end
+  }
+}
+
+/// `export { name }` and `export { name as other }` are not in what TypeScript sees. If the name of the script
+/// changes, what others know it as stays.
+priv fn add_specifiers(mut kept: Vec<str>, text: [u8]) fails { std.json.Bad } {
+  let c = shape_of(text).component ?? return
+  for script in [c.instance, c.module] {
+    if script == runes.template.NONE { continue }
+    let .Script(data) = c.node(script).data else { continue }
+    if data.program == runes.js.NONE { continue }
+    let declared: Vec<Symbol> = []
+    add_script(mut declared, text, c, script)
+    for id in c.js.list(c.js.node(data.program).a) {
+      if c.js.node(id).kind != .Import { continue }
+      for item in c.js.list(c.js.node(id).a) {
+        let one = c.js.node(item)
+        let name = if one.kind == .ImportSpecifier { one.b } else { one.a }
+        add_symbol(mut declared, text, c.js, name, c.js.node(name).span, VARIABLE, [])
+      }
+    }
+    for id in c.js.list(c.js.node(data.program).a) {
+      let node = c.js.node(id)
+      if node.kind != .ExportNamed || node.b == runes.js.NONE || node.c != runes.js.NONE { continue }
+      for item in c.js.list(node.b) {
+        let one = c.js.node(item)
+        if one.kind != .ExportSpecifier { continue }
+        let local = c.js.node(one.a).span
+        let reach = known_reach(text, local.start, local.end) ?? continue
+        let name = text_of(text[reach.start..reach.end])
+        let is_renamed = c.js.node(one.b).span.start != local.start
+        let inner = new_name_of(kept, text, declared, name)?
+        if !is_renamed {
+          // A rename from another component changes what it is known as, and maybe not the name in the script.
+          let at: Option<u64> = .None
+          let outer = ""
+          for i in 0..kept.len() {
+            let edit = std.json.Cursor.new(std.bytes.of_str(kept[i]))
+            if reach_of(text, edit.field("range")?)? == reach {
+              at = .Some(i)
+              outer = edit.str_or("newText", "")?
+            }
+          }
+          if at is .Some(i) {
+            if inner is .None { kept[i] = edit_of(text, reach, "$name as $outer") }
+            continue
+          }
+        }
+        let new = inner ?? continue
+        add_once(mut kept, edit_of(text, reach, if is_renamed { new } else { "$new as $name" }))
+      }
+    }
+  }
+}
+
+/// What the edits make of a name that the script declares, or nothing if they are about another one.
+priv fn new_name_of(edits: [str], text: [u8], declared: [Symbol], name: str) -> Option<str> fails { std.json.Bad } {
+  for symbol in declared {
+    if symbol.name != name { continue }
+    for edit in edits {
+      let cursor = std.json.Cursor.new(std.bytes.of_str(edit))
+      if reach_of(text, cursor.field("range")?)? == symbol.choice {
+        // `name as other` in an import
+        let words = words_of(cursor.str_or("newText", "")?)
+        return if words.is_empty() { .None } else { .Some(words[words.len() - 1].clone()) }
+      }
+    }
+  }
+  .None
 }
 
 priv fn fix_edit(mut kept: Vec<str>, text: [u8], shorts: [Short], edit: std.json.Cursor) fails { std.json.Bad } {
@@ -211,3 +321,5 @@ priv fn tag_name(text: [u8], pair: Pair, offset: u64) -> str {
   w.end_object()
   w.finish()
 }
+
+priv fn without_dollar(name: str) -> str { if name.starts_with("$$") && !name.starts_with("$$$$") { name[1..name.len()].clone() } else { name.clone() } }

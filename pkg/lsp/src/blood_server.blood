@@ -7,7 +7,6 @@ namespace runes.lsp
 struct BloodSide {
   /// The path of Blood, or "".
   program: str
-  input: i32
   phase: Phase = .Waiting
   folder: str = ""
   waiting: Vec<str> = []
@@ -71,10 +70,7 @@ fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sy
     ("component/package.blood", manifest), ("component/src/main.blood", "namespace runes_component.main\n\npub fn root() -> u64 { 0 }\n"),
   ]
   s.blood.folder = try { runes.check.place_files(folder, "blood", files)? } catch {
-    runes.check.Refusal { message } => {
-      s.blood.phase = .Gone
-      return s.show("Types in Blood code are not checked. $message")
-    }
+    runes.check.Refusal { message } => return s.show_once("Types in Blood code are not checked. $message")
   }
   s.blood.phase = .Starting
   let _ = starts.blood.send(Launch { program: s.blood.program.clone(), folder: s.blood.folder.clone() })
@@ -85,7 +81,7 @@ fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sy
   s.write_blood(call("${s.blood.last_id}", "initialize", "{\"processId\":${std.sys.Process.pid()},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"runes\"}],\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"versionSupport\":true},\"hover\":{\"contentFormat\":[\"markdown\"]}}}}"))
 }
 
-fn Server.write_blood(s: Server, message: str) needs { std.os.Libc, Handles } { write_input(s.blood.input, std.bytes.of_str(write_frame(message))) }
+fn Server.write_blood(mut s: Server, message: str) { s.outbox.push((true, message.clone())) }
 
 fn Server.tell_blood(mut s: Server, message: str) needs { std.os.Libc, Handles } {
   match s.blood.phase {
@@ -255,7 +251,7 @@ fn Server.take_blood_problems(mut s: Server, uri: str, version: u64, items: std.
       if document.is_behind {
         document.is_behind = false
         s.look_at(mut document)
-      } else { s.publish(mut document, []) }
+      } else if !document.is_changed { s.publish(mut document, []) }
     }
     s.documents.insert(path.clone(), move document)
     return
@@ -378,5 +374,4 @@ fn Server.end_blood(mut s: Server) needs { std.os.Libc, Handles } {
     s.tell_blood(call("", "exit", ""))
   }
   s.blood.phase = .Gone
-  close_input(s.blood.input)
 }

@@ -129,11 +129,11 @@ priv fn name_before(text: [u8], offset: u64) -> u64 {
 
 /// The parameters for the names that fit a letter earlier. At the very end of an expression, TypeScript leaves out
 /// the names that it would have to import. The editor compares with what is written in any case.
-priv fn aim_into_name(params: std.json.Cursor) -> str fails { std.json.Bad } {
-  let position = params.field("position")?
+priv fn aim_into_name(text: [u8], params: std.json.Cursor) -> str fails { std.json.Bad } {
+  let (line, column) = runes.check.position_of(text, offset_of(text, params.field("position")?)? - 1)
   let w = std.json.Writer.new()
   w.begin_object()
-  write_place(mut w, "position", position.u64_or("line", 0)?.to_u32(), position.u64_or("character", 0)?.to_u32() - 1)
+  write_place(mut w, "position", line, column)
   w.field_raw("textDocument", text_of(params.field("textDocument")?.raw()?))?
   w.field_raw("context", "{\"triggerKind\":1}")?
   w.end_object()
