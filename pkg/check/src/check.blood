@@ -277,6 +277,8 @@ priv fn environment_for(tsconfig: str, config: str, programs: u64, keeps_running
   }
   result.push("RUNES_CHECK_TSCONFIG=$tsconfig")
   if config != "" { result.push("RUNES_CHECK_CONFIG=$config") }
+  // Each program has a mapper of its own, and with several of them none asks for everything.
+  if programs == 1 { result.push("RUNES_CHECK_AHEAD=1") }
   // TypeScript spends up to a third of its time on collecting garbage. It ends in a few seconds, so it can
   // as well do without, as long as there is memory.
   let share = free_memory() / 2 / std.num.max(programs, 1)

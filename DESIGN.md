@@ -445,7 +445,9 @@ As with runes mode, there is no list of known failures.
 
 `--no-tsconfig` runs the same programs, one for each tsconfig that is nearest to a component, and keeps only what they say about components. The components that turn out to be in none of them get a program with default options after that.
 
-In Windmill, `tsrs` runs for as long as the whole check, and the 2,239 conversions happen in half a second of that. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does.
+The mapper converts components before TypeScript asks for them. TypeScript has only a few conversions open at a time and waits for each, so a third of the processor had nothing to do while it read a project. What was converted ahead only counts if TypeScript sends the same text.
+
+In Windmill, TypeScript would take 2.9 seconds even if conversions took no time, and a whole check takes 3.6. More speed has to come from TypeScript, or from checking only what changed, as `--watch` does. Keeping conversions for `--incremental` would save half a second there, for 47 MB in `node_modules` and one more cache that could be wrong.
 
 **The CSS checks of editors are left out.** `svelte-check` takes them from `vscode-css-languageservice`. In 20,438 components of 20 open source projects they give 54 warnings and no errors: 40 for `@apply`, `@variant` and `@reference`, which Tailwind knows, 9 for a prefix without the standard property, 3 for empty rules and 2 for properties that browsers do know. None is a mistake that changes a page. What they would find is a typo in the name of a property while someone writes it, and editors show that already.
 
@@ -476,7 +478,7 @@ We tried two arrangements on the projects in `tests/check`:
 | More links in the map of positions, for editors only | One map for `tsc` as well | The code is the same as that of `svelte2tsx`, so `runes check` stays comparable. Editors also need to get from a prop to its declaration, and from `$store` to the store. |
 | Put edits into Svelte's terms in the server | In the mapper | TypeScript renames `{name}` to `{name: other}`. Only what knows the template can make `name={other}` of it. |
 
-Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list.
+Attributes and imports come from TypeScript. What else editors ask for is answered from our own parsers: the outline, folding, tag pairs, directives, elements and styles. That needs 1 ms in Immich's largest components, and it also works for components with Blood, and while TypeScript is starting. The names of HTML and CSS are a generated list, and so are the texts that explain them. The texts make the program 0.45 MB larger, and there is no index: finding one by going through all of them takes less than a millisecond.
 
 **Blood code** is checked by `blood lsp`, a third program, which sees the program that comes of each component. The marks of that program lead back to the component. Three things about it are not obvious:
 
@@ -487,6 +489,26 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
+
+## Where it stands
+
+This is version 0.9.0, in December 2026.
+
+| Part | State |
+|---|---|
+| The compiler, with runes and the Svelte 4 syntax | Complete for Svelte 5.63.0, without known failures. A daily job looks for new versions of Svelte |
+| `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
+| `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
+| Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
+| Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon |
+
+What comes next, roughly in this order:
+
+1. Renames in Blood code. They were written and [taken out again before 0.9.0](https://github.com/aewing/blood-runes/issues/43), because a review found cases that damaged code without an error.
+2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
+3. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
+4. The command for Macs with Intel.
+5. [Template languages](#stage-3-template-languages).
 
 ## Build order
 

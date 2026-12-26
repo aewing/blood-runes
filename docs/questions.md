@@ -10,7 +10,7 @@ To make Svelte apps build faster. A compiler is a good match for Blood: it works
 
 That depends on how many components you have. In [our benchmark](benchmarks.md), a build with 695 components takes 4.5 seconds, and Svelte's compiler accounts for 3.5 of them. Blood Runes brings the build down to 2.3 seconds. The more of your build is components, the closer you get to that. A small app with 30 components already compiles in a fraction of a second, so there is little left to gain.
 
-Type checking gets faster as well, with [a command of its own](type-checking.md). It takes under 5 seconds for an app with 2,239 components, where `svelte-check` takes more than three minutes.
+Type checking gets faster as well, with [a command of its own](type-checking.md). It takes under 4 seconds for an app with 2,239 components, where `svelte-check` takes almost three minutes.
 
 ## Does it work for real apps?
 
@@ -44,16 +44,16 @@ One of them may suit you better:
 
 Blood Runes compiles, and [checks types](type-checking.md) with a native command. Its compiler has every function of `svelte/compiler`, and one WebAssembly file that works on every platform.
 
-It was also the fastest of the three when we compiled the 1,213 components of [our benchmark](benchmarks.md) one after the other, as a Vite build does:
+It was also the fastest of the three, just ahead of rusvelte, when we compiled the 1,213 components of [our benchmark](benchmarks.md) one after the other, as a Vite build does:
 
 | Compiler | Seconds |
 |---|---:|
-| Svelte 5.63.0 | 4.0 |
-| rsvelte 0.3.19 | 1.3 |
-| rusvelte 0.1.2 | 1.2 |
-| Blood Runes | 0.9 |
+| Svelte 5.63.0 | 2.91 |
+| rsvelte 0.3.19 | 1.06 |
+| rusvelte 0.1.2 | 0.77 |
+| Blood Runes | 0.71 |
 
-These are medians of five runs in December 2026, using the native npm packages of the two Rust ports. rsvelte can also compile many files at once on all threads, which this doesn't measure. To repeat the test, run `node bench/others/run.mjs`.
+These are medians of seven runs in December 2026, on a faster machine than the one of the [benchmarks](benchmarks.md), using the native npm packages of the two Rust ports. rsvelte can also compile many files at once on all threads, which this doesn't measure. To repeat the test, run `node bench/others/run.mjs`.
 
 ## Is it safe to run?
 

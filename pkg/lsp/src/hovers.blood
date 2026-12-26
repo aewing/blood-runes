@@ -1,0 +1,273 @@
+namespace runes.lsp
+
+// Hovers for what TypeScript doesn't know: elements, attributes, styles, and Svelte's own elements and blocks.
+
+/// The entry of a name in `WEB_TEXTS`, such as `property color`: support, syntax, page and text.
+priv fn entry_of(key: str) -> Option<Vec<str>> {
+  let texts = std.bytes.of_str(WEB_TEXTS)
+  let wanted = std.bytes.of_str("\n$key\t")
+  let at = std.bytes.find(texts, 0, texts.len(), wanted)
+  if at >= texts.len() { return .None }
+  let start = at + wanted.len()
+  let line = text_of(texts[start..std.bytes.find_byte(texts, start, texts.len(), '\n')])
+  if line.starts_with("=") { return entry_of(line[1..line.len()]) }
+  .Some(line.split("\t"))
+}
+
+/// What MDN says about a name, as Markdown.
+priv fn explanation(key: str) -> Option<str> {
+  let entry = entry_of(key)?
+  if entry.len() < 4 { return .None }
+  let parts: Vec<str> = []
+  if entry[3] != "" { parts.push(unescape(entry[3])) }
+  if entry[0] != "" {
+    let words = entry[0].split(" ")
+    parts.push(match words[0] {
+      "high" => "_Works in all major browsers since ${words[1]}_"
+      "low" => "_New in all major browsers since ${words[1]}_"
+      _ => "_Not in all major browsers_"
+    })
+  }
+  if entry[1] != "" { parts.push("Syntax: `${unescape(entry[1])}`") }
+  if entry[2] != "" { parts.push("[MDN](https://developer.mozilla.org/docs/${entry[2]})") }
+  .Some(std.text.join(parts, "\n\n"))
+}
+
+priv fn unescape(text: str) -> str { std.text.join(text.replace("\\n", "\n").split("\\\\"), "\\") }
+
+/// Svelte's own elements and blocks: the name, what it is for, and its page.
+priv const SVELTE_TEXTS: [(str, str, str); 28] = [
+  ("svelte:window", "Listens to events of the window and binds its values. It cleans up after itself, and does nothing on the server.", "svelte-window"),
+  ("svelte:document", "Listens to events of the document, such as `visibilitychange`, and takes attachments.", "svelte-document"),
+  ("svelte:body", "Listens to events of the `<body>`, such as `mouseenter`, and takes attachments.", "svelte-body"),
+  ("svelte:head", "Puts its content into the `<head>` of the page.", "svelte-head"),
+  ("svelte:element", "An element whose tag is known when the component runs: `this` is its name.", "svelte-element"),
+  ("svelte:boundary", "Keeps errors in its content from breaking the rest of the app. `failed` is shown instead, and `pending` until the content is ready.", "svelte-boundary"),
+  ("svelte:options", "Options of the compiler for this component.", "svelte-options"),
+  ("svelte:component", "A component that can change. In runes mode, `<Name />` does the same.", "legacy-svelte-component"),
+  ("svelte:self", "The component itself. A component can also import its own file.", "legacy-svelte-self"),
+  ("svelte:fragment", "Content for a named slot without an element around it.", "legacy-svelte-fragment"),
+  ("#if", "Shows content if a condition holds.\n\n`{#if a}…{:else if b}…{:else}…{/if}`", "if"),
+  ("#each", "Shows content for each item of a list. With a key, items keep their elements when the list changes.\n\n`{#each items as item, index (item.id)}…{:else}…{/each}`", "each"),
+  ("#await", "Shows content while a promise is pending, and once it has a value or an error.\n\n`{#await promise}…{:then value}…{:catch error}…{/await}`", "await"),
+  ("#key", "Makes its content anew when a value changes.\n\n`{#key value}…{/key}`", "key"),
+  ("#snippet", "Markup that can be used several times, and passed to components.\n\n`{#snippet name(parameter)}…{/snippet}`", "snippet"),
+  ("@render", "Shows a snippet.\n\n`{@render name(value)}`", "@render"),
+  ("@html", "Puts a string into the page as HTML. Svelte doesn't make it safe.\n\n`{@html text}`", "@html"),
+  ("bind:", "Lets data flow from the element or component back to a variable.\n\n`<input bind:value={text}>`", "bind"),
+  ("on:", "Listens to an event. In runes mode, attributes such as `onclick` do the same.", "legacy-on"),
+  ("use:", "Runs an action when the element is in the page. Attachments with `{@attach …}` do the same and more.\n\n`<div use:action={parameter}>`", "use"),
+  ("class:", "Sets a class while something is true.\n\n`<div class:name={condition}>`", "class"),
+  ("style:", "Sets one property of the style. `|important` can come after its name.\n\n`<div style:color={value}>`", "style"),
+  ("transition:", "Animates an element when it comes and when it goes, and can turn around in between.\n\n`<div transition:fade={{ duration: 200 }}>`", "transition"),
+  ("in:", "Animates an element when it comes.\n\n`<div in:fly={{ y: 200 }}>`", "in-and-out"),
+  ("out:", "Animates an element when it goes.\n\n`<div out:fade>`", "in-and-out"),
+  ("animate:", "Animates an element of a keyed `{#each}` when its place in the list changes.\n\n`<li animate:flip>`", "animate"),
+  ("let:", "Takes a value that a component passes to its slot. In runes mode, snippets have parameters.", "legacy-slots"),
+  ("@attach", "Runs a function when the element is in the page, and again when state that it read changes.\n\n`<div {@attach attachment}>`", "@attach"),
+]
+
+priv fn svelte_text(name: str) -> Option<str> {
+  for (known, text, page) in SVELTE_TEXTS { if known == name { return .Some("$text\n\n[Svelte](https://svelte.dev/docs/svelte/$page)") } }
+  .None
+}
+
+/// A hover, and the place that it is about. If TypeScript has something to say as well, it comes first.
+struct Explained { text: str, reach: Reach, is_for_both: bool }
+
+priv fn explain(text: [u8], offset: u64) -> Option<Explained> {
+  match spot_at(text, offset) {
+    .Name { reach, .. } => {
+      let name = text_of(text[reach.start..reach.end])
+      let found = if name.starts_with("svelte:") { svelte_text(name)? } else if is_component_name(name) { return .None } else { explanation("element $name")? }
+      .Some(Explained { text: found, reach, is_for_both: false })
+    }
+    .Attribute { tag, reach } => {
+      let name = text_of(text[reach.start..reach.end])
+      let element = text_of(text[tag.start..tag.end])
+      let colon = std.bytes.find_byte(text, reach.start, reach.end, ':')
+      if colon < reach.end && offset <= colon {
+        if svelte_text(text_of(text[reach.start..colon + 1])) is .Some(found) { return .Some(Explained { text: found, reach, is_for_both: true }) }
+      }
+      if is_component_name(element) { return .None }
+      let found = explanation("attribute $element $name") ?? explanation("attribute * $name")?
+      .Some(Explained { text: found, reach, is_for_both: true })
+    }
+    .Value { name, start, reach } => if text[name.start..name.end].eq("style") { explain_style(text, start, offset, true) } else { let _ = reach; .None }
+    .Styles(start) => explain_style(text, start, offset, false)
+    .Other => explain_block(text, offset)
+  }
+}
+
+/// `{#if`, `{:else`, `{/if` and `{@html`
+priv fn explain_block(text: [u8], offset: u64) -> Option<Explained> {
+  let reach = word_at(text, offset)
+  if reach.start == reach.end && offset < text.len && text[offset] is '#' | '@' | '/' { reach = word_at(text, offset + 1) }
+  if reach.start < 2 || text[reach.start - 2] != '{' { return .None }
+  let name = text_of(text[reach.start..reach.end])
+  let mark = text[reach.start - 1]
+  let found = if mark == '@' { svelte_text("@$name")? } else if mark is '#' | '/' { svelte_text("#$name")? } else { return .None }
+  .Some(Explained { text: found, reach: Reach { start: reach.start - 1, end: reach.end }, is_for_both: false })
+}
+
+priv fn explain_style(text: [u8], start: u64, offset: u64, is_attribute: bool) -> Option<Explained> {
+  let place = style_place(text, start, offset, is_attribute) ?? style_place(text, start, quote_before(text, start, offset)?, is_attribute)?
+  let reach = place.reach
+  let word = text_of(text[reach.start..reach.end])
+  if place.before.starts_with("@") { return if place.before == "@" { .Some(Explained { text: explanation("at @$word")?, reach: Reach { start: reach.start - 1, end: reach.end }, is_for_both: false }) } else { .None } }
+  if word.starts_with("--") {
+    let values = values_of(text, word)
+    return if values.is_empty() { .None } else { .Some(Explained { text: "```css\n${std.text.join(values, "\n")}\n```", reach, is_for_both: false }) }
+  }
+  // What comes first tells a declaration from a selector: `a:hover {` or `color: red;`
+  let next = reach.end
+  while next < text.len && !(text[next] is ';' | '}' | '{') && !text[next..].starts_with(b"</") { next += 1 }
+  let is_selector = !is_attribute && next < text.len && text[next] == '{'
+  if place.is_in_declarations && !is_selector {
+    let bytes = std.bytes.of_str(place.before)
+    let name = if place.before == "" { word } else { place.before[0..std.bytes.find_byte(bytes, 0, bytes.len(), ':')].trim().clone() }
+    return .Some(Explained { text: explanation("property $name")?, reach, is_for_both: false })
+  }
+  if !is_selector { return .None }
+  let parts: Vec<str> = []
+  let shown = reach
+  if place.before.ends_with(":") {
+    let colons = if place.before.ends_with("::") { "::" } else { ":" }
+    if word == "global" { parts.push("Leaves a selector as it is, so that it also matches elements of other components.\n\n[Svelte](https://svelte.dev/docs/svelte/global-styles)") } else if explanation("pseudo $colons$word") is .Some(found) { parts.push(found) }
+  }
+  if selector_at(text, offset) is .Some((whole, weight)) {
+    if parts.is_empty() { shown = whole }
+    parts.push("Specificity: (${weight[0]}, ${weight[1]}, ${weight[2]})")
+  }
+  if parts.is_empty() { .None } else { .Some(Explained { text: std.text.join(parts, "\n\n"), reach: shown, is_for_both: false }) }
+}
+
+/// Where a text in styles starts, for what is said about the declaration that it is in.
+priv fn quote_before(text: [u8], start: u64, offset: u64) -> Option<u64> {
+  let at = offset
+  while at > start && text[at - 1] != '\n' {
+    at -= 1
+    if text[at] is '"' | '\'' { return .Some(at) }
+  }
+  .None
+}
+
+/// The selector at a place, and how much it weighs. What the compiler adds to it is one class more, for all
+/// selectors of a component alike.
+priv fn selector_at(text: [u8], offset: u64) -> Option<(Reach, [u64; 3])> {
+  let css = shape_of(text).component?.css?
+  let found: Option<(Reach, [u64; 3])> = .None
+  for i in 0..css.nodes.len() {
+    let node = css.nodes[i]
+    if node.kind != .ComplexSelector { continue }
+    let reach = known_reach(text, node.start, node.end) ?? continue
+    // The outermost one comes last, as its parts are read before it.
+    if reach.start <= offset && offset <= reach.end { found = .Some((reach, weight_of(css, text, i.to_u32()))) }
+  }
+  found
+}
+
+priv fn weight_of(css: runes.css.Tree, text: [u8], id: u32) -> [u64; 3] {
+  let node = css.node(id)
+  match node.kind {
+    .IdSelector => [1, 0, 0]
+    .ClassSelector | .AttributeSelector => [0, 1, 0]
+    .PseudoElementSelector => [0, 0, 1]
+    .TypeSelector => if css.text(text, node.a).eq("*") { [0, 0, 0] } else { [0, 0, 1] }
+    .ComplexSelector | .RelativeSelector => {
+      let sum: [u64; 3] = [0, 0, 0]
+      for child in css.list(node.a) {
+        let one = weight_of(css, text, child)
+        for i in 0..3 { sum[i] += one[i] }
+      }
+      sum
+    }
+    .SelectorList => {
+      // The heaviest counts.
+      let most: [u64; 3] = [0, 0, 0]
+      for child in css.list(node.a) {
+        let one = weight_of(css, text, child)
+        if one[0] > most[0] || one[0] == most[0] && (one[1] > most[1] || one[1] == most[1] && one[2] > most[2]) { most = one }
+      }
+      most
+    }
+    .PseudoClassSelector => {
+      let name = css.text(text, node.a)
+      if name.eq("where") { return [0, 0, 0] }
+      let inner: [u64; 3] = if node.b == runes.css.NONE { [0, 0, 0] } else { weight_of(css, text, node.b) }
+      if name.eq("is") || name.eq("not") || name.eq("has") || name.eq("global") { inner } else { [inner[0], inner[1] + 1, inner[2]] }
+    }
+    _ => [0, 0, 0]
+  }
+}
+
+/// Where a component sets a variable of CSS.
+priv fn values_of(text: [u8], name: str) -> Vec<str> {
+  let result: Vec<str> = []
+  let wanted = std.bytes.of_str(name)
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(text, at, text.len, wanted)
+    if at >= text.len { return result }
+    let end = at + wanted.len()
+    let is_whole = (at == 0 || !is_css_word(text[at - 1])) && (end >= text.len || !is_css_word(text[end]))
+    at = end
+    while end < text.len && std.text.is_ascii_space(text[end]) { end += 1 }
+    if !is_whole || end >= text.len || text[end] != ':' { continue }
+    let last = end
+    while last < text.len && !(text[last] is ';' | '}' | '"' | '<') { last += 1 }
+    let line = "$name: ${text_of(text[end + 1..last]).trim()};"
+    if !result.contains(line) { result.push(line) }
+  }
+}
+
+priv fn write_hover(text: [u8], found: Explained) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.key("contents")
+  w.begin_object()
+  w.field_str("kind", "markdown")
+  w.field_str("value", found.text)
+  w.end_object()
+  write_reach(mut w, text, found.reach)
+  w.end_object()
+  w.finish()
+}
+
+/// Adds an explanation to a hover of TypeScript.
+priv fn add_explanation(result: std.json.Cursor, text: [u8], found: Explained) -> str fails { std.json.Bad } {
+  if !(result.kind()? is .Object) { return write_hover(text, found) }
+  let contents = result.field("contents")?
+  if !(contents.kind()? is .Object) { return text_of(result.raw()?) }
+  write_hover(text, Explained { text: "${contents.str_or("value", "")?.trim_end()}\n\n${found.text}", ..found })
+}
+
+/// Adds what an attribute is to what TypeScript says about it.
+priv fn explain_attribute(item: str, element: str) -> str fails { std.json.Bad } {
+  let known = std.json.Cursor.new(std.bytes.of_str(item))
+  let name = known.str_or("label", "")?
+  let found = explanation("attribute $element $name") ?? explanation("attribute * $name") ?? return item.clone()
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = known
+  while fields.next_field()? is .Some(field) { if !field.key_eq("documentation") { w.field_raw(field.key_str()?, text_of(field.value.raw()?))? } }
+  w.field_raw("documentation", "{\"kind\":\"markdown\",\"value\":${std.json.encode(found)}}")?
+  w.end_object()
+  w.finish()
+}
+
+/// A completion with its explanation, for the editor to show next to it.
+priv fn with_explanation(item: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+  let found = explanation(key) ?? svelte_text(key) ?? return text_of(item.raw()?)
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = item
+  while fields.next_field()? is .Some(field) { w.field_raw(field.key_str()?, text_of(field.value.raw()?))? }
+  w.key("documentation")
+  w.begin_object()
+  w.field_str("kind", "markdown")
+  w.field_str("value", found)
+  w.end_object()
+  w.end_object()
+  w.finish()
+}

@@ -21,6 +21,8 @@ export default defineConfig({
 
 With SvelteKit it is `sveltekit({ compiler })`. The [documentation](https://runes.vibes.dev/) has the rest, and a playground.
 
+[`@blood-runes/cli`](https://www.npmjs.com/package/@blood-runes/cli) checks types and works in your editor.
+
 ```js
 import { compile } from 'blood-runes';
 

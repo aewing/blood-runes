@@ -111,8 +111,12 @@ fn Server.fix_places(s: Server, earlier: [str], result: std.json.Cursor, only_co
 }
 
 fn Server.add_places(s: Server, mut kept: Vec<str>, whole: str, only_components: bool) needs { std.sys.Fs } fails { std.json.Bad } {
+  // On Windows, the editor and TypeScript write the same address in different ways.
+  let known: Vec<str> = []
+  for text in kept { known.push(place_name(std.json.Cursor.new(std.bytes.of_str(text)))?) }
   let list = std.json.Cursor.new(std.bytes.of_str(whole))
   while list.next_elem()? is .Some(item) {
+    if !known.is_empty() && known.contains(place_name(item)?) { continue }
     let uri = item.str_or("uri", item.str_or("targetUri", "")?)?
     let path = path_of(uri) ?? ""
     if is_made_up(path) || only_components && !is_component(path) { continue }
@@ -132,6 +136,13 @@ fn Server.add_places(s: Server, mut kept: Vec<str>, whole: str, only_components:
     }
     add_once(mut kept, text_of(item.raw()?))
   }
+}
+
+/// The path of a place, and where it starts.
+priv fn place_name(item: std.json.Cursor) -> str fails { std.json.Bad } {
+  let range = item.get_field("range")? ?? item.get_field("targetSelectionRange")? ?? return ""
+  let start = range.field("start")?
+  "${path_of(item.str_or("uri", item.str_or("targetUri", "")?)?) ?? ""}:${start.u64_or("line", 0)?}:${start.u64_or("character", 0)?}"
 }
 
 /// Reworks the highlights in one component.

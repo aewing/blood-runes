@@ -422,6 +422,22 @@ The character tables in `pkg/js` and `pkg/template` are derived from the Unicode
 > dealings in these Data Files or Software without prior written
 > authorization of the copyright holder.
 
+## Explanations of HTML and CSS
+
+`runes lsp` shows texts about elements, attributes, properties and selectors. They come from the data of [vscode-html-languageservice](https://github.com/microsoft/vscode-html-languageservice) and [vscode-css-languageservice](https://github.com/microsoft/vscode-css-languageservice), and `tools/web-names.mjs` turns them into `pkg/lsp/src/web_texts.blood`. Each text has a link to its page, where there is one.
+
+- Texts from [MDN Web Docs](https://developer.mozilla.org/) are by [Mozilla Contributors](https://github.com/mdn/content/blob/main/files/en-us/mdn/writing_guidelines/attrib_copyright_license/index.md), under [CC BY-SA 2.5](https://creativecommons.org/licenses/by-sa/2.5/). They stay under that licence. Titles of links were removed.
+- Texts about elements are also from HTML 5.1, W3C Working Draft, 8 October 2015: copyright © 2015 W3C® (MIT, ERCIM, Keio, Beihang).
+- The data itself is released under the MIT licence:
+
+> Copyright (c) Microsoft
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## OpenMono
 
 Only the website uses it. The fonts in `site/src/lib/fonts` are from [the website of Blood](https://github.com/anomalyco/blood/tree/HEAD/site), under the SIL Open Font License 1.1. Its text is [next to them](site/src/lib/fonts/OpenMono-OFL.txt).

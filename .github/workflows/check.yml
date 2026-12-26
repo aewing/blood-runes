@@ -310,6 +310,10 @@ jobs:
       # takes half a minute. It got stuck once, and this makes Node say which file it is
       - run: timeout -k 10 300 npm test
         working-directory: tests/blood
+      # SvelteKit, whose server and browser both run the components: this site, while it is edited
+      - run: npm ci --prefix site
+      - run: node --test --test-force-exit dev.test.js
+        working-directory: site
 
   # The same on Windows, with the compiler from the job above, because `build-wasm.sh` needs Unix.
   components-windows:
@@ -343,6 +347,17 @@ jobs:
           if command -v clang; then exit 1; fi
           npm test
         working-directory: tests/blood
+      # SvelteKit, whose server and browser both run the components: this site, while it is edited
+      - run: npm ci --prefix site
+      - run: node --test --test-force-exit dev.test.js
+        working-directory: site
+      - run: npm run build
+        working-directory: site
+      # the app without Blood, next to Svelte's compiler, as in the job `app`
+      - run: npm ci --prefix tests/app --ignore-scripts
+      - run: npx playwright install chromium
+        working-directory: tests/app
+      - run: node tests/app.mjs
 
   # Svelte's own tests, which run the compiled components, with our compiler in place of Svelte's.
   suites:

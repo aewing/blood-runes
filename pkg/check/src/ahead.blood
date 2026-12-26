@@ -1,0 +1,62 @@
+namespace runes.check
+
+// Converting components before TypeScript asks for them. It waits for each answer and never has more than a few
+// questions open, so without this a third of the processor has nothing to do while TypeScript reads a project.
+
+/// The components of a project that TypeScript will probably ask for.
+struct Ahead {
+  handle: str = ""
+  options: runes.tsx.Options = runes.tsx.Options {}
+  /// Those that are left. The last one is the next.
+  paths: Vec<str> = []
+  asked: std.Set<str>
+  done: std.Map<str, Converted>
+}
+
+priv struct Converted {
+  /// The text that was in the file. TypeScript sends the one that counts.
+  source: Vec<u8>
+  /// An object with the result alone.
+  reply: Vec<u8>
+}
+
+priv fn nothing_ahead() -> Ahead { Ahead { asked: std.Set<str>.new(), done: std.Map<str, Converted>.new() } }
+
+/// Fills the list for a project that was opened. TypeScript begins with the first files, so we begin with the
+/// last ones.
+priv fn plan_ahead(project: Project, folder: str) -> Ahead needs { std.sys.Fs } {
+  let plan = nothing_ahead()
+  plan.handle = project.handle.clone()
+  plan.options = project.options.clone()
+  list_components(folder, mut plan.paths)
+  plan
+}
+
+fn Ahead.next(mut a: Ahead) -> Option<(str, runes.tsx.Options)> {
+  while !a.paths.is_empty() {
+    let path = a.paths.pop() ?? return .None
+    if !a.asked.contains(path) { return .Some((path, a.options.clone())) }
+  }
+  .None
+}
+
+/// Takes what is known about a component that TypeScript asks for.
+fn Ahead.take(mut a: Ahead, handle: str, path: str) -> Option<Converted> {
+  if a.handle != handle { return .None }
+  a.asked.insert(path.clone())
+  a.done.remove(path)
+}
+
+/// Converts one component. Gives `false` if there is none left.
+priv fn work_ahead(ahead: std.sync.Mutex<Ahead>) -> bool needs { std.sys.Fs } {
+  let (path, options) = ahead.with { mut a => a.next() } ?? return false
+  let source = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return true }
+  let text = try { std.text.from_utf8_slice(source)? } catch { std.Malformed { .. } => return true }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_component(mut w, text, options_for(options, path, false), false)
+  w.end_object()
+  let reply = w.finish_bytes().into_vec()
+  ahead.with { mut a => if !a.asked.contains(path) { a.done.insert(path.clone(), Converted { source: source.clone(), reply: reply.clone() }) } }
+  true
+}

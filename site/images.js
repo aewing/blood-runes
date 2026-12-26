@@ -1,4 +1,5 @@
-// Draws the images that can't be SVG: the one for shared links, the icon for phones, and the stone that the front page
+// Draws the images that can't be SVG: the one for shared links, the icons for phones and for the extension of
+// VS Code, and the stone that the front page
 // shows until it can draw its own.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright';
@@ -54,4 +55,5 @@ await draw(
 	<main><div class="logo">${logo}</div><p>a <b>STUPIDLY FAST</b><br>Svelte 5 compiler,<br>rebuilt in <b>BLOOD</b></p></main>`
 );
 await draw('touch-icon.png', 180, 180, `<style>body { display: grid; place-items: center } svg { width: 150px; display: block }</style>${icon}`);
+await draw('../../editors/vscode/icon.png', 256, 256, `<style>body { display: grid; place-items: center } svg { width: 214px; display: block }</style>${icon}`);
 await browser.close();

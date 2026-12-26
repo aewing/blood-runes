@@ -1,6 +1,6 @@
 # Blood Runes for Svelte
 
-Type errors, compiler warnings, quick fixes, completions, definitions, references, renames and an outline in Svelte components, also in those with `<script lang="blood">`.
+Type errors, compiler warnings, quick fixes, completions, explanations, colours, definitions, references, renames and an outline in Svelte components, also in those with `<script lang="blood">`.
 
 It runs [`runes lsp`](https://runes.vibes.dev/docs/editors/), which you have to [install](https://runes.vibes.dev/docs/command/#install-it), for example with `npm install --global @blood-runes/cli`. If `runes` isn't on your `PATH`, set `runes.path`. Your project also needs a TypeScript 7.1 that is a native program:
 

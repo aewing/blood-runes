@@ -123,13 +123,13 @@ async function tags() {
 
 /** Opens a text with a `^` in it, and asks for completions there. */
 let opened = 0;
-async function complete(client, folder, marked) {
+async function complete(client, folder, marked, isKept = false) {
 	const address = uri(path.join(folder, `src/Typed${opened++}.svelte`));
 	const text = marked.replace('^', '');
 	const before = marked.split('^')[0];
 	client.notify('textDocument/didOpen', { textDocument: { uri: address, languageId: 'svelte', version: 1, text } });
 	const list = await client.request('textDocument/completion', { textDocument: { uri: address }, position: { line: before.split('\n').length - 1, character: before.length - before.lastIndexOf('\n') - 1 } });
-	client.notify('textDocument/didClose', { textDocument: { uri: address } });
+	if (!isKept) client.notify('textDocument/didClose', { textDocument: { uri: address } });
 	return { text, items: list?.items ?? [], labels: (list?.items ?? []).map((item) => item.label) };
 }
 
@@ -177,6 +177,36 @@ async function names() {
 	);
 	for (const compare of all) compare();
 	await client.stop();
+}
+
+/** Explanations next to completions, and colours. tests/lsp-official.mjs compares hovers with the official server. */
+async function explanations() {
+	const client = await open(app, ['src/Styled.svelte', 'src/App.svelte']);
+	const ask = async (file, word, nth) => (await client.request('textDocument/hover', client.at(file, word, nth)))?.contents.value;
+	const about = async (marked, label) => {
+		const item = (await complete(client, app, marked, true)).items.find((item) => item.label === label);
+		return item ? (await client.request('completionItem/resolve', item)).documentation?.value : `${label} is not there`;
+	};
+	const page = (text) => /\(https:\S+\/(\S+)\)$/.exec(text ?? '')?.[1];
+	const pages = [];
+	for (const input of [['<bu^', 'button'], ['<p ti^></p>', 'title'], ['<img sr^>', 'srcset'], ['<style>\n\tp { dis^ }\n</style>', 'display'], ['<style>\n\tp:ho^ {}\n</style>', ':hover'], ['<style>\n\tp::be^ {}\n</style>', '::before'], ['<style>\n\t@me^\n</style>', '@media'], ['<svelte:w^', 'window']]) pages.push(await about(...input));
+	check('completions have explanations', [pages[2]?.includes('set of possible image sources'), ...pages.map(page)], [true, 'button', 'title', undefined, 'display', ':hover', '::before', '@media', 'svelte-window']);
+	const list = await client.request('textDocument/completion', client.at('src/App.svelte', 'make(', 0));
+	check('and a completion of TypeScript keeps its own', (await client.request('completionItem/resolve', list.items.find((item) => item.label === 'make'))).detail?.includes('make(') ?? false, true);
+	const title = await ask('src/Styled.svelte', 'title="Name"');
+	check('an attribute has its type and what it is', [title.startsWith('```typescript\n(property) title?: string'), page(title)], [true, 'title']);
+	check('a variable of the styles has its value', await ask('src/Styled.svelte', '--accent', 1), '```css\n--accent: #ff3e00;\n```');
+	check('a directive is explained', page(await ask('src/App.svelte', 'use:')), 'use');
+	const document = { textDocument: client.at('src/Styled.svelte', 'a').textDocument };
+	const white = (await client.request('textDocument/documentColor', document)).find((item) => item.color.red === 1 && item.color.green === 1);
+	const ways = await client.request('textDocument/colorPresentation', { ...document, ...white });
+	check('a colour can be written in every way', ways.map((item) => item.label), ['#ffffff', 'rgb(255, 255, 255)', 'hsl(0, 0%, 100%)', 'hwb(0 100% 0%)', 'lab(100% 0 0)', 'lch(100% 0 0)', 'oklab(100% 0 0)', 'oklch(100% 0 0)']);
+	await client.stop();
+	// Without Blood and TypeScript these are the same.
+	const other = await open(path.join(root, 'tests/check/blood'), ['src/Typed.svelte'], ['--blood', path.join(root, 'none')]);
+	check('and an attribute of a component with Blood', page((await other.request('textDocument/hover', other.at('src/Typed.svelte', 'onclick')))?.contents.value) ?? 'its type', 'its type');
+	check('an element of a component with Blood', page((await other.request('textDocument/hover', other.at('src/Typed.svelte', 'button')))?.contents.value), 'button');
+	await other.stop();
 }
 
 /** What can be done about a warning, and tags that change together. */
@@ -393,7 +423,8 @@ async function poor() {
 	const without = await open(alone, ['A.svelte']);
 	check('without TypeScript there is what the compiler says', await without.settle('A.svelte', ['a11y_missing_attribute']), ['a11y_missing_attribute']);
 	check('and a message why', without.log.some((message) => message.includes('npm install --save-dev tsrs')), true);
-	check('other requests get an empty answer', await without.request('textDocument/hover', without.at('A.svelte', 'img')), null);
+	check('elements are explained as well', (await without.request('textDocument/hover', without.at('A.svelte', 'img')))?.contents.value.split('.')[0], 'An img element represents an image');
+	check('other requests get an empty answer', await without.request('textDocument/definition', without.at('A.svelte', 'img')), null);
 	check('it ends as well', await without.stop(), 0);
 	fs.rmSync(alone, { recursive: true, force: true, maxRetries: 10 });
 }
@@ -421,7 +452,8 @@ async function blood() {
 	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(root, 'tests/check/blood/src/Typed.svelte')), version: 2 }, contentChanges: [{ text: `${client.text('src/Typed.svelte')}{#` }] });
 	const blocks = await client.request('textDocument/completion', { ...client.at('src/Typed.svelte', 'nothing'), position: { line: 12, character: 2 } });
 	const block = blocks.items.find((item) => item.label === 'each');
-	check('blocks are completed, and have no more details', await client.request('completionItem/resolve', block), block);
+	const { documentation, ...rest } = await client.request('completionItem/resolve', block);
+	check('blocks are completed, and explained', [rest, documentation.value.split('.')[0]], [block, 'Shows content for each item of a list']);
 	const refused = await client.request('textDocument/rename', { ...client.at('src/Parent.svelte', 'size='), newName: 'x' }).catch((error) => error.message);
 	check('but they keep their names', refused, 'textDocument/rename: This name belongs to a component with Blood, and can only be changed there.');
 	await client.stop();
@@ -430,6 +462,6 @@ async function blood() {
 // Two halves, because each server has a TypeScript of its own.
 await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
-await Promise.all([renames(), loose()]);
+await Promise.all([renames(), loose(), explanations()]);
 await overflow();
 process.exit(failed ? 1 : 0);

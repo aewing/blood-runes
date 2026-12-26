@@ -155,3 +155,21 @@ test "headers of messages" {
   assert frames.next() == .Some(b"[1]".to_vec())
   assert frames.next() is .None
 }
+
+test "a component that is converted ahead is only taken for the project that it is for" {
+  let project = Project { handle: "a", config: SvelteConfig {}, options: runes.tsx.Options {} }
+  provide { std.sys.MemFs } {
+    std.sys.Fs.make_dir_all("/p/src")?
+    for name in ["/p/src/A.svelte", "/p/src/B.svelte", "/p/src/C.svelte"] { std.sys.Fs.write(name, b"<p>a</p>".to_vec())? }
+    let ahead = std.sync.Mutex.new(plan_ahead(project, "/p"))
+    // It was asked for before its turn came.
+    assert ahead.with { mut a => a.take("a", "/p/src/B.svelte") } is .None
+    while work_ahead(ahead) {}
+    assert ahead.with { mut a => a.take("b", "/p/src/A.svelte") } is .None
+    assert ahead.with { mut a => a.take("a", "/p/src/B.svelte") } is .None
+    let found = ahead.with { mut a => a.take("a", "/p/src/A.svelte") }
+    assert found is .Some(known) && known.source.view_of().eq(b"<p>a</p>") && known.reply.view_of().starts_with(b"{\"result\":{\"text\":")
+    assert ahead.with { mut a => a.take("a", "/p/src/A.svelte") } is .None
+    let _ = (move ahead).into_inner()
+  }
+}

@@ -13,6 +13,8 @@
 
 	let { data } = $props();
 	const { about, results, build } = $derived(data.benchmark);
+	const tools = $derived(data.tools);
+	const whole = (/** @type {number} */ time) => `${time} s`;
 	const race = (/** @type {string} */ key, /** @type {string} */ tab, /** @type {string} */ text) => ({ tab, text, svelte: results[key].svelte.median, runes: results[key].runes.median });
 	const races = $derived({
 		client: race('client', 'browser', 'the speed of Svelte’s own compiler, when it compiles components for the browser.'),
@@ -44,7 +46,7 @@
 <Meta
 	type="website"
 	title="the Svelte 5 compiler, rebuilt in Blood"
-	description="A stupidly fast Svelte 5 compiler for Vite and SvelteKit. The same output as Svelte's own compiler, byte for byte, at almost four times the speed."
+	description="A stupidly fast Svelte 5 compiler, type checker and language server. The same output as Svelte's own compiler, byte for byte, at almost four times the speed."
 />
 
 <main id="content" {@attach copy_buttons}>
@@ -98,6 +100,30 @@
 		<div>
 			<p class="try">every dot is an npm package. <span>the zero is how many came out different.</span></p>
 			<Dots />
+		</div>
+	</section>
+
+	<section class="band rail" id="types">
+		<div class="side">
+			<h2>Types, in seconds</h2>
+			<p><span class="stamp">{Math.round(tools.windmill.svelte / tools.windmill.runes)}×</span> the speed of <code>svelte-check</code>, in an app with 2,239 components.</p>
+			<p><code>runes check</code> takes its place in your scripts and on CI. <code>runes lsp</code> does the same work in your editor, as you type.</p>
+			<p><a href={resolve('/docs/type-checking/')}>type checking</a><br /><a href={resolve('/docs/editors/')}>VS Code, Neovim and others</a></p>
+		</div>
+		<div>
+			{@html data.check}
+			<div class="bars">
+				<Bars
+					title="tools"
+					rows={[
+						{ label: 'check Windmill', ...tools.windmill, show: whole },
+						{ label: 'check Immich', ...tools.immich, show: whole },
+						{ label: 'errors after a key', ...tools.key, show: (time) => `${time.toLocaleString('en')}\u00a0ms` },
+						{ label: 'memory in the editor', ...tools.memory, show: (size) => `${size.toLocaleString('en')}\u00a0MB` }
+					]}
+				/>
+			</div>
+			<p class="note">Windmill and Immich are open source apps. ours ran with <code>tsrs</code>, a port of TypeScript 7 to Rust. the docs have the other combinations.</p>
 		</div>
 	</section>
 
@@ -160,6 +186,10 @@
 		overflow: hidden;
 	}
 
+	.side code {
+		white-space: nowrap;
+	}
+
 	.intro .text {
 		position: relative;
 		max-width: 41rem;
@@ -219,6 +249,12 @@
 
 	.try {
 		margin: 0 0 1.6rem;
+	}
+
+	section .note {
+		margin-top: 1.25rem;
+		color: var(--ink-soft);
+		font-size: 0.875em;
 	}
 
 	.bars {
@@ -324,7 +360,7 @@
 	}
 
 	@media (max-width: 48rem) {
-		.intro :global(.shiki) {
+		:is(.intro, #types) :global(.shiki) {
 			white-space: pre-wrap;
 		}
 

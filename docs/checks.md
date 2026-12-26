@@ -16,6 +16,8 @@ All of the checks below run on GitHub for every pull request.
 | The `runes` command | Whole folders, file by file |
 | Type checking | Every line that `runes check` and `svelte-check` print for the same projects |
 | Components as TypeScript | What the type checker makes of each component from Svelte's tests, next to the result of `svelte2tsx` |
+| The language server | Its problems with a new `runes check` after each change, and its answers with those of Svelte's language server. It also gets every text that is there while someone types a component, and nothing may stop. VS Code and Neovim run it too |
+| Windows | Type checking, the language server, Blood components, and a SvelteKit app |
 
 [The known differences](differences.md) are the only ones the tests accept. They recognise each kind by name and print how often it came up.
 
