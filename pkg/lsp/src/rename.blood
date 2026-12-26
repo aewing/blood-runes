@@ -33,8 +33,6 @@ struct Change {
   document: str
   /// Lists of edits, as JSON.
   edits: Vec<str>
-  /// These are right already.
-  is_done: bool = false
 }
 
 priv fn add_change(mut list: Vec<Change>, uri: str, document: str, edits: str) {
@@ -68,39 +66,22 @@ fn Server.fix_rename(s: Server, results: [str], q: Question) -> str needs { std.
       while fields.next_field()? is .Some(field) { add_change(mut list, field.key_str()?, "", text_of(field.value.raw()?)) }
     }
   }
-  let new = std.json.Cursor.new(std.bytes.of_str(q.params)).str_or("newName", "")?
-  if q.known && runes.check.is_blood(s.text_at(q.path)) {
-    // Without a use elsewhere, TypeScript has nothing to say.
-    let uri = uri_of(q.path)
-    let text = s.text_at(q.path)
-    let place = word_at(text, offset_of(text, std.json.Cursor.new(std.bytes.of_str(q.params)).field("position")?)?)
-    add_change(mut list, uri, "{\"uri\":${std.json.encode(uri)},\"version\":null}", "[${edit_of(text, place, new)}]")
-  }
   if list.is_empty() { return "null" }
   s.check_readable(list, q)?
-  s.add_blood_users(mut list, new)?
   let parts: Vec<str> = []
   for change in list {
-    let edits = s.fix_edits(change, new)?
+    let edits = s.fix_edits(change)?
     parts.push(if has_documents { "{\"textDocument\":${change.document},\"edits\":$edits}" } else { "${std.json.encode(change.uri)}:$edits" })
   }
   if has_documents { "{\"documentChanges\":[${std.text.join(parts, ",")}]}" } else { "{\"changes\":{${std.text.join(parts, ",")}}}" }
 }
 
-fn Server.fix_edits(s: Server, change: Change, new: str) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+fn Server.fix_edits(s: Server, change: Change) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
   let path = path_of(change.uri) ?? ""
   if path.contains("/node_modules/") { fail runes.check.Refusal { message: "This name belongs to a package, so it can't be changed." } }
   let is_known = is_component(path)
   let text = if is_known { s.text_at(path) } else { [] }
-  if change.is_done { return change.edits[0].clone() }
-  if is_known && runes.check.is_blood(text) {
-    let places: Vec<Reach> = []
-    for edits in change.edits {
-      let items = std.json.Cursor.new(std.bytes.of_str(edits))
-      while items.next_elem()? is .Some(edit) { places.push(reach_of(text, edit.field("range")?)?) }
-    }
-    return "[${std.text.join(blood_edits(path, text, places, new)?, ",")}]"
-  }
+  if is_known && runes.check.is_blood(text) { fail runes.check.Refusal { message: "This name belongs to a component with Blood, and can only be changed there." } }
   let shorts = if is_known { shorts_of(text) } else { [] }
   let kept: Vec<str> = []
   for edits in change.edits {

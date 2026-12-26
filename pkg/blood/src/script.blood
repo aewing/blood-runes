@@ -36,7 +36,7 @@ pub struct Effect {
   pub is_pre: bool
 }
 
-pub struct Parameter { pub name: str, pub ty: str, pub token: u32 = 0 }
+pub struct Parameter { pub name: str, pub ty: str }
 
 pub struct Function {
   pub name: str
@@ -63,7 +63,7 @@ pub struct Outside {
 /// A prop that only JavaScript has: a snippet.
 pub struct Foreign { pub name: str, pub key: str, pub ty: str, pub is_optional: bool }
 
-pub struct Field { pub name: str, pub ty: str, pub value: Range, pub token: u32 = 0 }
+pub struct Field { pub name: str, pub ty: str, pub value: Range }
 
 /// A struct or an enum of the script.
 pub struct Type {
@@ -72,8 +72,6 @@ pub struct Type {
   pub fields: Vec<Field> = []
   /// Of an enum in which none has fields.
   pub variants: Vec<str> = []
-  /// The names of all variants, for editors.
-  pub variant_tokens: Vec<u32> = []
   pub is_struct: bool
   /// The tokens of the types in it.
   pub parts: Range
@@ -101,11 +99,6 @@ priv fn span_of(code: Code, range: Range) -> runes.js.Span {
 
 pub fn read_script(mut code: Code, from: u32, to: u32) -> Script fails { runes.diagnostics.Diagnostic } {
   let script = Script {}
-  fill_script(mut code, mut script, from, to)?
-  script
-}
-
-priv fn fill_script(mut code: Code, mut script: Script, from: u32, to: u32) fails { runes.diagnostics.Diagnostic } {
   let at = read_imports(code, mut script, from.to_u64(), to.to_u64())?
   script.imported = script.outsides.len().to_u32()
   let range = code.read(mut at, to.to_u64())?
@@ -121,6 +114,7 @@ priv fn fill_script(mut code: Code, mut script: Script, from: u32, to: u32) fail
   check_limits(script)?
   script.names.targets.insert("console", .Outside(script.outsides.len().to_u32()))
   script.outsides.push(Outside { name: "console" })
+  script
 }
 
 priv fn define(mut script: Script, name: str, target: Target, span: runes.js.Span) fails { runes.diagnostics.Diagnostic } {
@@ -131,11 +125,6 @@ priv fn define(mut script: Script, name: str, target: Target, span: runes.js.Spa
       fail problem(span.start.to_u64(), span.end.to_u64(), "`$name` means something else already. Give this another name")
     }
     _ => {}
-  }
-  if script.names.places is .Some(_) {
-    let .Some(places) = std.mem.take(mut script.names.places) else { return }
-    places.insert(name.clone(), span.start)
-    script.names.places = .Some(move places)
   }
   script.names.targets.insert(name.clone(), target)
 }
@@ -266,7 +255,7 @@ priv fn read_function(code: Code, mut script: Script, from: u32, at: u32, to: u3
     let colon = find(code, i, next, [":"])
     if colon < next {
       let last = find(code, colon, next, ["="])
-      parameters.push(Parameter { token: colon - 1, name: code.text(colon - 1), ty: text_of(code, code.trim(Range { from: colon + 1, to: last })) })
+      parameters.push(Parameter { name: code.text(colon - 1), ty: text_of(code, code.trim(Range { from: colon + 1, to: last })) })
     }
     i = next + 1
   }
@@ -309,7 +298,6 @@ priv fn read_type(code: Code, at: u32, end: u32) -> Type {
     if is_struct && code.is(i + 1, last, ":") {
       let equals = find(code, i, last, ["="])
       found.fields.push(Field {
-        token: i,
         name: code.text(i),
         ty: text_of(code, code.trim(Range { from: i + 2, to: equals })),
         value: Range { from: if equals < last { equals + 1 } else { last }, to: last },
@@ -317,7 +305,6 @@ priv fn read_type(code: Code, at: u32, end: u32) -> Type {
     } else if !is_struct {
       if last != i + 1 { is_plain = false }
       found.variants.push(code.text(i))
-      found.variant_tokens.push(i)
     }
     i = last
   }
@@ -486,7 +473,7 @@ priv fn props_type(code: Code, script: Script, from: u32, to: u32) -> Vec<Field>
         let span = span_of(code, Range { from: i, to: last })
         fail problem(span.start.to_u64(), span.end.to_u64(), "This is not a prop with a type, such as `name: str`")
       }
-      fields.push(Field { token: i, name: code.text(i), ty: text_of(code, Range { from: i + 2, to: last }), value: Range { from: last, to: last } })
+      fields.push(Field { name: code.text(i), ty: text_of(code, Range { from: i + 2, to: last }), value: Range { from: last, to: last } })
       i = last
     }
     return fields

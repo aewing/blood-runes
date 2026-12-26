@@ -11,9 +11,6 @@ priv fn slashed(path: str, system: std.path.PathFlavor) -> str { if system is .W
 /// A path that can be relative to a folder, without `.` and `..` in it.
 priv fn placed(folder: str, path: str, system: std.path.PathFlavor) -> str { slashed(std.path.normalize_in(system, std.path.join_in(system, folder, path)), system) }
 
-/// A path from a folder, without `..`.
-pub fn path_in(folder: str, path: str) -> str { placed(folder, path, HOST) }
-
 /// The folder that something is in. A root such as `/` or `C:/` is in none.
 pub fn folder_of(path: str) -> Option<str> { try { .Some(std.path.parent_in(HOST, path)?) } catch { std.NotFound { .. } => .None } }
 

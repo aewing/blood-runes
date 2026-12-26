@@ -10,53 +10,17 @@ priv fn map_typings(source: [u8], code: [u8]) -> Vec<runes.tsx.Mapping> {
   let start = std.bytes.find(code, 0, code.len, intro) + intro.len()
   if start >= code.len { return mappings }
   let end = std.bytes.find_byte(code, start, code.len, ':')
-  map_structs(mut mappings, source, code[0..start])
   mappings.push(runes.tsx.Mapping { at: start.to_u32(), length: (end - start).to_u32(), from: 0, original: 0, atom: true, features: runes.tsx.FEATURE_DEFINITION })
   let shape = std.bytes.find(code, end, code.len, b"Component<{ ")
   let pattern = props_pattern(source) ?? return mappings
   if shape >= code.len { return mappings }
-  map_fields(mut mappings, source, code, shape + 12, pattern)
-  mappings
-}
-
-/// The structs that props have in them: `interface Item { id: number; name: string }`
-priv fn map_structs(mut mappings: Vec<runes.tsx.Mapping>, source: [u8], code: [u8]) {
-  let at: u64 = 0
-  let word = b"interface "
-  loop {
-    at = std.bytes.find(code, at, code.len, word) + word.len
-    if at >= code.len { return }
-    let end = at
-    while end < code.len && is_word(code[end]) { end += 1 }
-    let wanted = b"struct ".to_vec()
-    wanted.push_bytes(code[at..end])
-    at = end + 3
-    let start = find_struct(source, wanted) ?? continue
-    let open = std.bytes.find_byte(source, start, source.len, '{')
-    let close = std.bytes.find_byte(source, open, source.len, '}')
-    if close < source.len { map_fields(mut mappings, source, code, at, (open, close)) }
-  }
-}
-
-/// Where something like `struct Item` ends.
-priv fn find_struct(source: [u8], wanted: [u8]) -> Option<u64> {
-  let at: u64 = 0
-  loop {
-    at = std.bytes.find(source, at, source.len, wanted) + wanted.len
-    if at >= source.len { return .None }
-    if !is_word(source[at]) { return .Some(at) }
-  }
-}
-
-/// Maps the names of fields, from one at `start` on, to those between two places of the script.
-priv fn map_fields(mut mappings: Vec<runes.tsx.Mapping>, source: [u8], code: [u8], start: u64, pattern: (u64, u64)) {
-  let at = start
+  let at = shape + 12
   loop {
     let last = at
     while last < code.len && is_word(code[last]) { last += 1 }
-    if last == at { return }
+    if last == at { return mappings }
     if find_name(source, pattern.0, pattern.1, code[at..last]) is .Some(from) {
-      mappings.push(runes.tsx.Mapping { at: at.to_u32(), length: (last - at).to_u32(), from: from.to_u32(), original: (last - at).to_u32(), atom: false, features: runes.tsx.FEATURE_DEFINITION | runes.tsx.FEATURE_REFERENCES | runes.tsx.FEATURE_HIGHLIGHTS | runes.tsx.FEATURE_RENAME })
+      mappings.push(runes.tsx.Mapping { at: at.to_u32(), length: (last - at).to_u32(), from: from.to_u32(), original: (last - at).to_u32(), atom: false, features: runes.tsx.FEATURE_DEFINITION | runes.tsx.FEATURE_REFERENCES | runes.tsx.FEATURE_HIGHLIGHTS })
     }
     // To the next prop, over types with braces of their own.
     let depth: u64 = 0
@@ -66,7 +30,7 @@ priv fn map_fields(mut mappings: Vec<runes.tsx.Mapping>, source: [u8], code: [u8
       if code[at] is '}' | ')' | ']' { depth = depth.saturating_sub(1) }
       at += 1
     }
-    if at >= code.len || code[at] == '}' { return }
+    if at >= code.len || code[at] == '}' { return mappings }
     at += 2
   }
 }

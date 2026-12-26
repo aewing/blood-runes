@@ -127,7 +127,6 @@ jobs:
       - run: npm ci --prefix tests/lsp --ignore-scripts
       - run: node tests/lsp.mjs
       - run: node tests/lsp-session.mjs
-      - run: node tests/blood-names.mjs
       - run: node tests/lsp-official.mjs
       - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
       - run: node tests/typing.mjs "$SVELTE/tests" --every 11
