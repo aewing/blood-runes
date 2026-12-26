@@ -1,0 +1,64 @@
+namespace runes.check
+
+// Where the types of a component with Blood come from, so that editors can go to its props.
+
+/// Maps the name of the component to the start of the file, and each prop to its name in the script. `code` is
+/// what `runes.blood.typings` gives.
+priv fn map_typings(source: [u8], code: [u8]) -> Vec<runes.tsx.Mapping> {
+  let mappings: Vec<runes.tsx.Mapping> = []
+  let intro = b"declare const "
+  let start = std.bytes.find(code, 0, code.len, intro) + intro.len()
+  if start >= code.len { return mappings }
+  let end = std.bytes.find_byte(code, start, code.len, ':')
+  mappings.push(runes.tsx.Mapping { at: start.to_u32(), length: (end - start).to_u32(), from: 0, original: 0, atom: true, features: runes.tsx.FEATURE_DEFINITION })
+  let shape = std.bytes.find(code, end, code.len, b"Component<{ ")
+  let pattern = props_pattern(source) ?? return mappings
+  if shape >= code.len { return mappings }
+  let at = shape + 12
+  loop {
+    let last = at
+    while last < code.len && is_word(code[last]) { last += 1 }
+    if last == at { return mappings }
+    if find_name(source, pattern.0, pattern.1, code[at..last]) is .Some(from) {
+      mappings.push(runes.tsx.Mapping { at: at.to_u32(), length: (last - at).to_u32(), from: from.to_u32(), original: (last - at).to_u32(), atom: false, features: runes.tsx.FEATURE_DEFINITION | runes.tsx.FEATURE_REFERENCES | runes.tsx.FEATURE_HIGHLIGHTS })
+    }
+    // To the next prop, over types with braces of their own.
+    let depth: u64 = 0
+    at = last
+    while at < code.len && !(depth == 0 && code[at] is ';' | '}') {
+      if code[at] is '{' | '(' | '[' { depth += 1 }
+      if code[at] is '}' | ')' | ']' { depth = depth.saturating_sub(1) }
+      at += 1
+    }
+    if at >= code.len || code[at] == '}' { return mappings }
+    at += 2
+  }
+}
+
+/// The part between `let {` and `}` of the props.
+priv fn props_pattern(source: [u8]) -> Option<(u64, u64)> {
+  let call = std.bytes.find(source, 0, source.len, b"$props()")
+  if call >= source.len { return .None }
+  let start = std.bytes.rfind(source[0..call], b"let") ?? return .None
+  let open = std.bytes.find_byte(source, start, call, '{')
+  let depth: u64 = 0
+  for i in open..call {
+    if source[i] is '{' | '(' { depth += 1 }
+    if source[i] is '}' | ')' {
+      depth = depth.saturating_sub(1)
+      if depth == 0 { return .Some((open, i)) }
+    }
+  }
+  .None
+}
+
+priv fn find_name(source: [u8], start: u64, end: u64, name: [u8]) -> Option<u64> {
+  let at = start
+  loop {
+    at = std.bytes.find(source, at, end, name)
+    if at >= end { return .None }
+    let last = at + name.len
+    if !is_word(source[at - 1]) && !is_word(source[last]) { return .Some(at) }
+    at = last
+  }
+}

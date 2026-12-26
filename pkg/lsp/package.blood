@@ -1,0 +1,18 @@
+/// The language server for Svelte. Types come from TypeScript's own language server, which reads components
+/// through `runes.check`. Problems are judged by the same rules as in `runes check`.
+Package {
+    name: "runes.lsp"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
+    // Only on Windows: what starts a program and gives it an input of ours.
+    ffi: Ffi { symbols: ["GetStdHandle", "SetStdHandle", "CreatePipe", "ReadFile", "WriteFile", "CloseHandle"] }
+    deps: [
+        Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
+        Dep { name: "runes.template" }
+        Dep { name: "runes.tsx" }
+        Dep { name: "runes.js" }
+        Dep { name: "runes.css" }
+        Dep { name: "runes.blood" }
+        Dep { name: "runes.draft" }
+    ]
+}

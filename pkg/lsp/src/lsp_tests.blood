@@ -1,0 +1,239 @@
+namespace runes.lsp
+
+test "changes count in UTF-16 units" {
+  let document = Document { path: "", uri: "", version: 1, text: b"a\n\xf0\x9f\x99\x82b\nc".to_vec(), is_component: true }
+  let changes = b"[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":2,\"character\":0}},\"text\":\"x\"}]"
+  document.change(std.json.Cursor.new(changes))?
+  assert document.text.eq(b"a\n\xf0\x9f\x99\x82xc")
+  document.change(std.json.Cursor.new(b"[{\"text\":\"new\"}]"))?
+  assert document.text.eq(b"new")
+}
+
+test "addresses of files become paths and back" {
+  assert path_of("file:///a%20b/%5Bslug%5D/x.svelte") == .Some("/a b/[slug]/x.svelte")
+  assert path_of("untitled:Untitled-1") == .None
+  assert uri_of("/a b/[slug]/x.svelte") == "file:///a%20b/%5Bslug%5D/x.svelte"
+}
+
+priv fn labels(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '|')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..bytes.len()])
+  let words = words_at(source, at) ?? return "none"
+  let out: Vec<str> = []
+  for item in words { out.push(item.label.clone()) }
+  std.text.join(out, " ")
+}
+
+test "blocks complete with what fits" {
+  assert labels("{#|}") == "if each await key snippet"
+  assert labels("{#if a}{#each b as c}{/each}{:e|}{/if}") == "else else if"
+  assert labels("{#if a}{#each b as c}{/|") == "each"
+  assert labels("{#await a}{:|") == "then catch"
+  assert labels("{/|") == ""
+  assert labels("<svelte:w|") == "head window document body element boundary options"
+  assert labels("{a.|}") == "none"
+  assert labels("<script>\n\tlet a = `{#|`;\n</script>") == "none"
+}
+
+test "a store is found by any of its uses" {
+  let text = b"$a.b + $ab + $a; $state(1); $$props"
+  assert store_at(text, 1) == .Some(Reach { start: 1, end: 2 })
+  assert store_at(text, 13) == .Some(Reach { start: 14, end: 15 })
+  assert store_at(text, 20) == .None
+  assert store_at(text, 30) == .None
+  assert reads_of(b"<script>$a.b + $ab + $a; '$a'; `$a ${$a}` // $a\n</script>$a<!-- $a --><p title='$a'>{$a}</p><style lang='scss'>$a: 1px;</style>", "a").len() == 4
+}
+
+test "names that a script exports" {
+  let text = b"export let a; export async function b() {} let c; export function d() {}"
+  assert is_exported(text, 11)
+  assert is_exported(text, 36)
+  assert !is_exported(text, 47)
+  assert is_exported(text, 66)
+}
+
+/// The first completions at a `^`, as the text that they leave, and how many there are.
+priv fn plan(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..bytes.len()])
+  let plan = plan_of(source, at, false) ?? return "none"
+  let out: Vec<str> = []
+  for word in plan.words { if out.len() < 3 { out.push(word.label.clone()) } }
+  "${text_of(source[plan.reach.start..plan.reach.end])}|${std.text.join(out, " ")}"
+}
+
+test "styles complete with what fits" {
+  assert plan("<style>@^</style>") == "|@charset @container @counter-style"
+  assert plan("<p>a</p>\n<style>\n\t@me^ \n</style>") == "me|@charset @container @counter-style"
+  assert plan("<style>\n\tp { dis^ }</style>") == "dis|-moz-animation -moz-animation-delay -moz-animation-direction"
+  assert plan("<style>p { display: ^; }</style>") == "|block contents flex"
+  assert plan("<style>@media (x) { ^ }</style><i class=\"k\" id=\"j\" class:l={1}></i>") == "|.k .l #j"
+  assert plan("<style>a:^</style>") == "|:global :active :active-view-transition"
+  assert plan("<style>a::^</style>") == "|::after ::backdrop ::before"
+  assert plan("<style>/* a { ^</style>") == "|"
+  assert plan("<style>a { --size: 1px; width: ^ }</style>") == "|var(--size) auto fit-content"
+  assert plan("<script lang=\"ts\">\n\tlet a = 1;\n</script>\n\n<p>a</p>\n<style>\n\t@^ \n</style>\n") == "|@charset @container @counter-style"
+  assert plan("<style>\n\t@^ \n</style>") == "|@charset @container @counter-style"
+}
+
+/// The outline of a text, with a level for each `>`.
+priv fn outline_text(symbols: [Symbol], before: str) -> str {
+  let parts: Vec<str> = []
+  for symbol in symbols {
+    parts.push("$before${symbol.name}")
+    if !symbol.children.is_empty() { parts.push(outline_text(symbol.children, "$before>")) }
+  }
+  std.text.join(parts, " ")
+}
+
+test "the outline has scripts, elements and styles" {
+  assert outline_text(symbols_of(b"<script>\n\tlet { a, b = 1 } = $props();\n\tfunction f() { let x; }\n\tclass C { x = 1; y() {} }\n\t$: d = a;\n</script>\n{#if a}<div id=\"i\" class=\"x y\"><p>{a}</p></div>{:else}<b/>{/if}\n{#snippet s(q)}<i/>{/snippet}\n<style>\n\tp, b { a { color: red } }\n</style>"), "") == "script >a >b >f >C >>x >>y >d div#i.x.y >p b s >i style >p, b >>a"
+}
+
+test "the outline also has what is in Blood" {
+  assert outline_text(symbols_of(b"<script lang=\"blood\">\n\tlet { size: u32, on_pick: fn(u32) } = $props()\n\tlet total = $state(0)\n\tstruct Point {\n\t\tx: f64\n\t}\n\tpriv fn add(n: u32) -> u32 { n + size }\n</script>\n<p onclick={ e => total += 1 }>{total}</p>\n"), "") == "script >size >on_pick >total >Point >add p"
+}
+
+test "the outline stays while something is broken" {
+  assert outline_text(symbols_of(b"<script>\n\tlet a = ;\n</script>\n<p>{a}</p>\n<style>\n\tp {}\n</style>"), "") == "script p style >p"
+}
+
+test "what can be folded" {
+  let folds = folds_of(b"<script>\n\timport a from 'a';\n\timport b from 'b';\n\tlet c = {\n\t\td: 1\n\t};\n</script>\n{#if a}\n\t<p>\n\t\tx\n\t</p>\n{:else if b}\n\t<b>x</b>\n{:else}\n\t<!-- a\n\tb -->\n{/if}")
+  let shown: Vec<str> = []
+  for fold in folds { shown.push("${fold.first}-${fold.last}${if fold.kind == "" { "" } else { " ${fold.kind}" }}") }
+  assert std.text.join(shown, ", ") == "0-5, 1-2 imports, 3-4, 7-10, 8-9, 11-12, 13-15, 14-15 comment"
+}
+
+test "tags that belong together" {
+  let text = b"<div><p>a</p >{#if x}<div/>{/if}</div><br>"
+  let pair = pair_at(text, 1) ?? Pair { open: Reach { start: 0, end: 0 }, close: .None, is_component: false }
+  assert pair.open == Reach { start: 1, end: 4 } && pair.close == .Some(Reach { start: 34, end: 37 })
+  assert pair_at(text, 36) is .Some(found) && found.open.start == 1
+  assert pair_at(text, 12) is .Some(found) && found.close == .Some(Reach { start: 11, end: 12 })
+  assert pair_at(text, 9) is .None
+  assert pair_at(text, 40) is .Some(found) && found.close is .None
+}
+
+test "tags complete with what fits" {
+  assert plan("<script>\n\timport { fade } from 'svelte/transition';\n\timport Card from './Card.svelte';\n</script>\n<^") == "|Card a abbr"
+  assert plan("<div><br><p>a</^") == "|p"
+  assert plan("<div><br><p>a</p></^") == "|div"
+  assert plan("<p on:click|on^>") == "on|preventDefault stopPropagation stopImmediatePropagation"
+  assert plan("<p transition:fade|^>") == "|global local"
+  assert plan("<script lang=\"ts\">\n\timport { fade } from 'svelte/transition';\n\timport type { T } from 'x';\n</script>\n<p transition:^>") == "|fade"
+  assert plan("<p class:^></p><style>.a.b-c:hover, .d { margin: .5em }</style>") == "|a b-c d"
+  assert plan("<p class=\"x ^ {y}\"></p><style>.a {}</style>") == "|a"
+  assert plan("<p style:di^></p>") == "di|-moz-animation -moz-animation-delay -moz-animation-direction"
+  assert plan("<p style=\"--big: 1px; width: var(^\"></p>") == "|--big"
+  assert plan("<a hr^>") == "hr|class: style: use:"
+  assert plan("<p>^</p>") == "none"
+  assert plan("<p>{a ^}</p>") == "none"
+  assert plan("<p title={^}></p>") == "none"
+  assert plan("<script>a <^</script>") == "none"
+}
+
+test "events and slot values of a component in legacy mode" {
+  let text = b"<script lang=\"ts\">\n\tconst send = createEventDispatcher<{ pick: number }>();\n\tsend('close');\n</script>\n<b on:click><slot name=\"x\" {item} count={1} /></b>"
+  let names: Vec<str> = []
+  for prefix in ["on", "let"] { for word in legacy_words(text, prefix) { names.push(word.label.clone()) } }
+  assert std.text.join(names, " ") == "on:click on:pick on:close let:item let:count"
+}
+
+priv const BLOOD: str = r##"<script lang="blood">
+	struct Point { x: i64, label: Option<str> }
+	enum Kind { Big, Small }
+	let { points, onpick }: { points: Vec<Point>, onpick: (Point) -> () } = $props()
+	let total = $state(0)
+	let half: i64 = $derived(total / 2)
+	priv fn add(count: i64) { total += count }
+</script>
+<button onclick={() => add(1)}>{half} {points.len()}</button>
+"##
+
+test "names in Blood have their types" {
+  let text = std.bytes.of_str(BLOOD)
+  let shown: Vec<str> = []
+  for (before, name) in [("{", "points"), ("=> ", "add"), ("{", "half"), ("Vec<", "Point"), ("}: { points: Vec<Point>, ", "onpick"), ("(", "total")] {
+    let at = std.bytes.find(text, 0, text.len(), std.bytes.of_str("$before$name")) + before.len()
+    if known_name(text, word_at(text, at)) is .Some(found) { shown.push(found.title) } else { shown.push("$name is unknown") }
+  }
+  assert std.text.join(shown, "; ") == "(prop) points: Vec<Point>; priv fn add(count: i64); (derived) half: i64; struct Point { x: i64, label: Option<str> }; (JavaScript) fn onpick(Point); (state) total: i64"
+}
+
+priv fn blood_plan(marked: str) -> str {
+  let bytes = std.bytes.of_str(marked)
+  let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+  let source = bytes[0..at].to_vec()
+  source.push_bytes(bytes[at + 1..bytes.len()])
+  if !is_blood_code(source, at) { return "no code" }
+  let plan = plan_blood(source, at, ["std.Map.new<K, V>() -> Map<K, V>", "std.Map.len<K, V>(m: Map<K, V>) -> u64", "std.text.trim(s: str) -> str"])
+  if plan.dot is .Some(_) { return "after a value" }
+  let out: Vec<str> = []
+  for word in plan.words { if word.sort is "0" | "1" { out.push(word.label.clone()) } }
+  std.text.join(out, " ")
+}
+
+test "code in Blood completes with what is there" {
+  assert blood_plan(BLOOD.replace("{half}", "{ha^}")) == "points total half add onpick console Point Kind"
+  assert blood_plan(BLOOD.replace("add(1)", "{ let step = 2; for one in points { ^ } }")) == "points total half add onpick console Point Kind step one"
+  assert blood_plan(BLOOD.replace("total += count", "^")) == "points total half add onpick console Point Kind count"
+  assert blood_plan(BLOOD.replace("{half}", "{points.^}")) == "after a value"
+  assert blood_plan(BLOOD.replace("{half}", "{half == .^}")) == "Some None Big Small"
+  assert blood_plan(BLOOD.replace("{half}", "{Map.^}")) == "new len"
+  assert blood_plan(BLOOD.replace("{half}", "{std.^}")) == "Map text"
+  assert blood_plan(BLOOD.replace("{half}", "a^")) == "no code"
+  let methods: Vec<str> = []
+  let library = ["std.Vec.len<T>(v: Vec<T>) -> u64", "std.Vec.push<T>(mut v: Vec<T>, move x: T)", "std.Vec.into_str(move v: Vec<u8>) -> str", "std.Vec.new<T>() -> Vec<T>", "std.text.len(s: str) -> u64 = @intrinsic(\"str_len\")"]
+  for ty in ["std.Vec<Point>", "std.Vec<u8>", "str", "Point"] { for word in members_of(std.bytes.of_str(BLOOD), ty, library) { methods.push(word.text.clone()) } }
+  assert std.text.join(methods, " ") == "len() push($$1) len() push($$1) into_str() len() x label"
+}
+
+test "a program has its own names and leads back to the component" {
+  let text = std.bytes.of_str(BLOOD)
+  let program = program_of(text, "c0a") ?? BloodProgram { code: [], marks: [] }
+  assert program.code.view_of().starts_with(b"namespace runes_component.c0a\n")
+  assert std.bytes.find(program.code, 0, program.code.len(), b"@export(\"component_c0a_create\")") < program.code.len()
+  let at = std.bytes.find(text, 0, text.len(), b"points.len()")
+  let there = program.copy_of(at + 7) ?? 14
+  assert text_of(program.code[there - 15..there + 5]) == "runes_s.points.len()"
+  assert program.source_of(there) == .Some((at + 7, true))
+  // `points` became `runes_s.points`.
+  assert program.reach_in(text, Reach { start: there - 15, end: there + 5 }) == .Some(Reach { start: at, end: at + 12 })
+  assert program.reach_in(text, Reach { start: there - 15, end: there - 1 }) == .Some(Reach { start: at, end: at + 6 })
+  assert plain_blood("rejected dot_call: no method `.x` on `std.Vec<runes_component.c0a1b2.Point>` in `runes_component.c0a1b2.runes_run_0`") == "no method `.x` on `std.Vec<Point>` in `runes_run_0`"
+  assert plain_blood("rejected trait: `runes_s.a` has no impl of `runes.bridge.Put` for `std.Map<str, u8>`") == "a value of the type `std.Map<str, u8>` can't go to JavaScript. Numbers, `bool`, `str`, `Option`, `Vec`, tuples, and structs and enums made of them can"
+}
+
+test "a tag gets its end when it is missing" {
+  let shown: Vec<str> = []
+  for marked in ["<div>^", "<div><div>^</div>", "<div>^</div>", "<br>^", "<Row a={1 > 2}>^", "<b/>^", "</b>^", "a > b >^", "<p>a ^ b >", "<script>a>^</script>", "{a >^ b}", "<p title=\"a\">^x", "<p>a >^", "<p onclick={() =>^"] {
+    let bytes = std.bytes.of_str(marked)
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+    shown.push(missing_end(std.bytes.of_str(marked.replace("^", "")), at) ?? "-")
+  }
+  assert std.text.join(shown, " ") == "</div> </div> - - </Row> - - - - - - </p> - -"
+}
+
+test "where Emmet fits" {
+  let shown: Vec<str> = []
+  for marked in ["<p>ul^</p>", "ul>li^", "<p>{ul^}</p>", "<p>{ul^</p>", "<p title^></p>", "<style>a { m^ }</style>", "<script>a^</script>", "<!-- a^ -->", "<!-- a -->b^", "{#if a^}", "{#if a}b^{/if}"] {
+    let bytes = std.bytes.of_str(marked)
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '^')
+    let syntax = syntax_at(std.bytes.of_str(marked.replace("^", "")), at)
+    shown.push(if syntax == "" { "-" } else { syntax })
+  }
+  assert std.text.join(shown, " ") == "html html - - - css - - html - html"
+}
+
+test "addresses on Windows" {
+  assert address_of("C:/a b/x.svelte", .Windows) == "file:///c%3A/a%20b/x.svelte"
+  assert address_of("//server/x", .Windows) == "file:////server/x"
+  assert from_drive("/c:/a b/x.svelte") == "C:/a b/x.svelte"
+  assert from_drive("/C:/x") == "C:/x"
+  assert from_drive("/a/x") == "/a/x"
+}

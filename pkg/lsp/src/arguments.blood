@@ -1,0 +1,17 @@
+namespace runes.lsp
+
+/// A language server for Svelte, over standard input and output. Editors start it.
+@derive(cli.Command)
+@cli.Command(name: "runes lsp")
+pub struct Arguments {
+  @cli.Command(value_name: "PACKAGE", help: "The package with TypeScript: tsrs, typescript, @typescript/native or @typescript/native-preview. Without this it is the first of them that is installed and new enough")
+  typescript: Option<str>,
+  @cli.Command(value_name: "LIST", help: "Compiler warnings to leave out or to treat as errors, like `css_unused_selector:ignore,a11y_autofocus:error`")
+  compiler_warnings: Option<str>,
+  @cli.Command(value_name: "PATH", help: "The program of Blood, for code in components with Blood. Without this it is `blood` on the PATH or in ~/.blood")
+  blood: Option<str>,
+  @cli.Command(help: "Also answer for scripts outside of components, for editors without another TypeScript server")
+  scripts: bool,
+  @cli.Command(help: "Has no effect. Editors add it to the command")
+  stdio: bool,
+}

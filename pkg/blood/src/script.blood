@@ -315,6 +315,10 @@ priv fn read_type(code: Code, at: u32, end: u32) -> Type {
 priv fn read_variable(code: Code, mut script: Script, at: u32, to: u32) -> u32 fails { runes.diagnostics.Diagnostic } {
   let end = statement_end(code, at, to, false)
   let equals = find(code, at, end, ["="])
+  if at + 1 >= end {
+    let word = span_of(code, Range { from: at, to: at + 1 })
+    fail problem(word.start.to_u64(), word.end.to_u64(), "A variable of the component needs a plain name")
+  }
   if code.is(at + 1, end, "{") { return read_props(code, mut script, at, equals, end)? }
   let name = code.text(at + 1)
   let span = span_of(code, Range { from: at + 1, to: at + 2 })

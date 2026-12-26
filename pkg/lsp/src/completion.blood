@@ -1,0 +1,202 @@
+namespace runes.lsp
+
+// Svelte's own words: blocks, tags and elements. What can go into expressions comes from TypeScript.
+
+/// A word to complete: what it is called, and what is written, with places for the cursor.
+struct Word {
+  label: str
+  text: str
+  /// For editors without places for the cursor, if `text` has any.
+  plain: str = ""
+  /// What the editor compares with, if it isn't the label.
+  filter: str = ""
+  kind: u64 = KEYWORD
+  sort: str = ""
+  /// What stands next to it, such as a type.
+  detail: str = ""
+}
+
+// The kinds of completions, as in the protocol.
+priv const FUNCTION_WORD: u64 = 3
+priv const VARIABLE_WORD: u64 = 6
+priv const CLASS_WORD: u64 = 7
+priv const PROPERTY_WORD: u64 = 10
+priv const VALUE_WORD: u64 = 12
+priv const KEYWORD: u64 = 14
+priv const COLOR_WORD: u64 = 16
+priv const EVENT_WORD: u64 = 23
+
+priv fn word(label: str, text: str) -> Word { Word { label: label.clone(), text: text.clone() } }
+
+priv fn blocks() -> Vec<Word> {
+  [
+    word("if", "if $${1:condition}}\n\t$$2\n{/if"),
+    word("each", "each $${1:items} as $${2:item}}\n\t$$3\n{/each"),
+    word("await", "await $${1:promise}}\n\t$$2\n{:then $${3:value}}\n\t$$4\n{/await"),
+    word("key", "key $${1:value}}\n\t$$2\n{/key"),
+    word("snippet", "snippet $${1:name}($$2)}\n\t$$3\n{/snippet"),
+  ]
+}
+
+priv fn tags() -> Vec<Word> { [word("render", "render $${1:snippet}($$2)"), word("html", "html $$1"), word("attach", "attach $$1"), word("const", "const $${1:name} = $$2"), word("debug", "debug $$1")] }
+
+/// Without those that are only for legacy mode.
+priv const ELEMENTS: [str; 7] = ["head", "window", "document", "body", "element", "boundary", "options"]
+
+/// The words that can come at a position, or nothing if it isn't at the start of one of Svelte's.
+priv fn words_at(text: [u8], offset: u64) -> Option<Vec<Word>> {
+  let start = std.num.min(offset, text.len)
+  while start > 0 && std.text.is_ascii_alpha(text[start - 1]) { start -= 1 }
+  let before = text[0..start]
+  let is_element = before.ends_with(b"<svelte:")
+  if !is_element && !(before.ends_with(b"{#") || before.ends_with(b"{@") || before.ends_with(b"{:") || before.ends_with(b"{/")) { return .None }
+  if std.slice.any(runes.tsx.find_tags(text), { tag => tag.start <= start && start <= tag.end }) { return .None }
+  let words: Vec<Word> = []
+  if is_element {
+    for name in ELEMENTS { words.push(word(name, name)) }
+    return .Some(words)
+  }
+  let mark = before[before.len - 1]
+  if mark == '#' { return .Some(blocks()) }
+  if mark == '@' { return .Some(tags()) }
+  let block = open_block(before[0..before.len - 2]) ?? return .Some(words)
+  if mark == '/' {
+    words.push(word(block, block))
+    return .Some(words)
+  }
+  if block is "if" | "each" { words.push(word("else", "else")) }
+  if block == "if" { words.push(word("else if", "else if $$1")) }
+  if block == "await" { for name in ["then", "catch"] { words.push(word(name, name)) } }
+  .Some(words)
+}
+
+/// The innermost block that is open at the end of a text.
+priv fn open_block(text: [u8]) -> Option<str> {
+  let open: Vec<str> = []
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find_byte(text, at, text.len, '{') + 1
+    if at >= text.len { break }
+    if !(text[at] is '#' | '/') { continue }
+    let end = at + 1
+    while end < text.len && std.text.is_ascii_alpha(text[end]) { end += 1 }
+    let name = text_of(text[at + 1..end])
+    if !(name is "if" | "each" | "await" | "key" | "snippet") { continue }
+    if text[at] == '#' { open.push(name) } else if !open.is_empty() { open.truncate(open.len() - 1) }
+  }
+  if open.is_empty() { .None } else { .Some(open[open.len() - 1].clone()) }
+}
+
+/// A list of completions. `others` are more of them, as JSON. They all replace `reach`, if there is one.
+priv fn write_words(words: [Word], has_snippets: bool, text: [u8], reach: Option<Reach>, others: [str], is_short: bool) -> str fails { std.json.Bad } {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_bool("isIncomplete", is_short)
+  w.key("items")
+  w.begin_array()
+  // Finding a line takes longer than anything else here, and it is the same for all.
+  let edit = if reach is .Some(found) { edit_of(text, found, "") } else { "" }
+  let start = if edit == "" { "" } else { edit[0..edit.len() - 3].clone() }
+  for item in words {
+    w.begin_object()
+    w.field_str("label", item.label)
+    w.field_u64("kind", item.kind)
+    if item.detail != "" { w.field_str("detail", item.detail) }
+    if item.sort != "" { w.field_str("sortText", item.sort) }
+    let is_snippet = has_snippets && item.text.contains("$$")
+    if is_snippet { w.field_u64("insertTextFormat", 2) }
+    let written = if is_snippet { item.text.clone() } else if item.plain != "" { item.plain.clone() } else if item.text.contains("$$") { item.label.clone() } else { item.text.clone() }
+    if start != "" {
+      w.field_str("filterText", if item.filter == "" { item.label } else { item.filter })
+      w.field_raw("textEdit", "$start${std.json.encode(written)}}")?
+    } else if written != item.label { w.field_str("insertText", written) }
+    w.end_object()
+  }
+  for other in others { w.raw(other)? }
+  w.end_array()
+  w.end_object()
+  w.finish()
+}
+
+/// How long the name in front of a position is, if it stands in the template and isn't a property.
+priv fn name_before(text: [u8], offset: u64) -> u64 {
+  let start = std.num.min(offset, text.len)
+  while start > 0 && is_word(text[start - 1]) { start -= 1 }
+  if start == offset || std.text.is_ascii_digit(text[start]) || start > 0 && text[start - 1] == '.' { return 0 }
+  if std.slice.any(runes.tsx.find_tags(text), { tag => tag.start <= start && start <= tag.end }) { return 0 }
+  offset - start
+}
+
+/// The parameters for the names that fit a letter earlier. At the very end of an expression, TypeScript leaves out
+/// the names that it would have to import. The editor compares with what is written in any case.
+priv fn aim_into_name(text: [u8], params: std.json.Cursor) -> str fails { std.json.Bad } {
+  let (line, column) = runes.check.position_of(text, offset_of(text, params.field("position")?)? - 1)
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_place(mut w, "position", line, column)
+  w.field_raw("textDocument", text_of(params.field("textDocument")?.raw()?))?
+  w.field_raw("context", "{\"triggerKind\":1}")?
+  w.end_object()
+  w.finish()
+}
+
+/// Leaves out names that only the converted component has.
+priv fn fix_completion(result: std.json.Cursor, is_short: bool) -> str fails { std.json.Bad } {
+  if !(result.kind()? is .Object) { return text_of(result.raw()?) }
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = result
+  while fields.next_field()? is .Some(field) {
+    // With one letter there are no names to import yet, so the editor has to ask again.
+    if field.key_eq("isIncomplete") && is_short { continue }
+    if !field.key_eq("items") {
+      w.field_raw(field.key_str()?, text_of(field.value.raw()?))?
+      continue
+    }
+    let kept: Vec<str> = []
+    let list = field.value
+    while list.next_elem()? is .Some(item) { if !is_generated(item.str_or("label", "")?) { kept.push(text_of(item.raw()?)) } }
+    w.field_raw("items", "[${std.text.join(kept, ",")}]")?
+  }
+  if is_short { w.field_bool("isIncomplete", true) }
+  w.end_object()
+  w.finish()
+}
+
+priv fn is_generated(name: str) -> bool { name.starts_with("$$$$") && !(name is "$$$$props" | "$$$$restProps" | "$$$$slots") || name.starts_with("__sveltets_") || name == "svelteHTML" }
+
+/// Puts the import that comes with a name into a script. TypeScript has one file without tags, where the first
+/// place for an import can be in the middle of the template.
+priv fn fix_imports(text: [u8], item: std.json.Cursor, is_typed: bool) -> str fails { std.json.Bad } {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  let fields = item
+  while fields.next_field()? is .Some(field) {
+    if !field.key_eq("additionalTextEdits") || !(field.value.kind()? is .Array) {
+      w.field_raw(field.key_str()?, text_of(field.value.raw()?))?
+      continue
+    }
+    let kept: Vec<str> = []
+    let list = field.value
+    while list.next_elem()? is .Some(edit) { kept.push(fix_import(text, edit, is_typed)?) }
+    w.field_raw("additionalTextEdits", "[${std.text.join(kept, ",")}]")?
+  }
+  w.end_object()
+  w.finish()
+}
+
+priv fn fix_import(text: [u8], edit: std.json.Cursor, is_typed: bool) -> str fails { std.json.Bad } {
+  let reach = reach_of(text, edit.field("range")?)?
+  let script: Option<u64> = .None
+  for tag in runes.tsx.find_tags(text) {
+    if tag.name != "script" || tag.language == "blood" { continue }
+    if tag.start <= reach.start && reach.end <= tag.end { return text_of(edit.raw()?) }
+    if script is .None || !tag.is_module { script = .Some(tag.start) }
+  }
+  place_import(text, script, edit.str_or("newText", "")?.trim(), is_typed)
+}
+
+priv fn place_import(text: [u8], script: Option<u64>, new: str, is_typed: bool) -> str {
+  if script is .Some(start) { return edit_of(text, Reach { start, end: start }, "\n\t$new") }
+  edit_of(text, Reach { start: 0, end: 0 }, "<script${if is_typed { " lang=\"ts\"" } else { "" }}>\n\t$new\n</script>\n\n")
+}

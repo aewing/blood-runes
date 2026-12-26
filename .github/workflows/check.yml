@@ -37,47 +37,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: template
-            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests"
-          - name: damaged templates
-            run: node tests/template.mjs "$SVELTE" "$SVELTE/tests" --damage 3000
-          - name: parser
-            run: node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests"
-          - name: parser without types
-            run: node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests" --erase
-          - name: parser on damaged files
-            run: node tests/js-parser.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests" --damage 3000 && node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt --damage 3000 --erase
-          - name: scopes
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes
+          - name: syntax
+            run: |
+              compare "template" 'node tests/template.mjs "$SVELTE" "$SVELTE/tests"'
+              compare "damaged templates" 'node tests/template.mjs "$SVELTE" "$SVELTE/tests" --damage 3000'
+              compare "parser" 'node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests"'
+              compare "parser without types" 'node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt "$SVELTE/src" "$SVELTE/tests" --erase'
+              compare "parser on damaged files" 'node tests/js-parser.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests" --damage 3000 && node tests/js-parser.mjs "$SVELTE" tests/js-samples.txt --damage 3000 --erase'
           - name: analysis
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis
-          - name: analysis in dev mode
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev
-          - name: analysis with a custom renderer
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer
-          - name: analysis of custom elements
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element
-          - name: analysis in legacy mode
-            run: for phase in analysis-legacy analysis-legacy-dev analysis-legacy-renderer analysis-legacy-element; do node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done
-          - name: analysis of modules
-            run: node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module
-          - name: accessibility
-            run: node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis
-          - name: values
-            run: node tests/values.mjs "$SVELTE"
-          - name: printer
-            run: node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"
-          # The results of the npm package are compared in the job below. This is the native build.
-          - name: native output
-            run: node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev && node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server
-          - name: native output in legacy mode
-            run: for phase in client-legacy client-legacy-dev client-legacy-options client-legacy-element client-legacy-sync server-legacy server-legacy-dev server-legacy-options; do node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done
-          - name: css
-            run: node tests/css-parse.mjs "$SVELTE"
-          - name: css output
-            run: node tests/css-output.mjs "$SVELTE"
-          - name: css pruning
-            run: node tests/css-prune.mjs "$SVELTE"
+            run: |
+              compare "scopes" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase scopes'
+              compare "analysis" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis'
+              compare "analysis in dev mode" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-dev'
+              compare "analysis with a custom renderer" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-renderer'
+              compare "analysis of custom elements" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase analysis-element'
+              compare "analysis in legacy mode" 'for phase in analysis-legacy analysis-legacy-dev analysis-legacy-renderer analysis-legacy-element; do node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done'
+              compare "analysis of modules" 'node tests/analysis.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --phase module'
+              compare "accessibility" 'node tests/a11y-inputs.mjs "$SVELTE" out/a11y --files 1500 && node tests/analysis.mjs "$SVELTE" out/a11y --phase analysis'
+              compare "values" 'node tests/values.mjs "$SVELTE"'
+          - name: output
+            run: |
+              compare "printer" 'node tests/printer.mjs "$SVELTE" "$SVELTE/src" "$SVELTE/tests"'
+              # The results of the npm package are compared in the job `package`. This is the native build.
+              compare "native output" 'node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase client-dev && node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase server'
+              compare "native output in legacy mode" 'for phase in client-legacy client-legacy-dev client-legacy-options client-legacy-element client-legacy-sync server-legacy server-legacy-dev server-legacy-options; do node tests/output.mjs "$SVELTE" "$SVELTE/tests" --phase $phase || exit 1; done'
+              compare "css" 'node tests/css-parse.mjs "$SVELTE"'
+              compare "css output" 'node tests/css-output.mjs "$SVELTE"'
+              compare "css pruning" 'node tests/css-prune.mjs "$SVELTE"'
     name: compare ${{ matrix.name }}
     env:
       RUNES_BUILT: 1
@@ -90,7 +76,15 @@ jobs:
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: mkdir -p out && blood build runes.phases.main --release -o out/phases
-      - run: ${{ matrix.run }}
+      # All of them run, also after one that fails.
+      - run: |
+          failed=0
+          compare() {
+            echo "::group::$1"
+            if bash -ec "$2"; then echo "::endgroup::"; else failed=1; echo "::endgroup::"; echo "::error::$1 isn't the same"; fi
+          }
+          ${{ matrix.run }}
+          exit $failed
 
   # `runes check`, next to `svelte-check` on whole projects, and the TypeScript that it makes of components.
   types:
@@ -115,11 +109,62 @@ jobs:
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
-  # `runes check` on Windows, next to `svelte-check`, and `--watch`. `build.yml` compares whole folders there. The
-  # compiler itself is the same everywhere, so its other tests don't run on Windows.
+  # `runes lsp` next to the official server, in VS Code, with our extension, and in Neovim, with the setup from the docs.
+  editors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: npm ci --prefix tests/lsp --ignore-scripts
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+      - run: node tests/lsp-official.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
+      - run: node tests/typing.mjs "$SVELTE/tests" --every 11
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+        working-directory: editors/vscode
+      - run: node make-grammar.mjs && git diff --exit-code syntaxes
+        working-directory: editors/vscode
+      - run: xvfb-run -a npm test
+        working-directory: editors/vscode
+      - run: npm run package
+        working-directory: editors/vscode
+      - run: |
+          curl -fsSL --retry 3 -o nvim.tar.gz https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz
+          echo "b2f91117be5b5ea39edd7297156dc2a4a8df4add6c95a90809a8df19e7ab6f52  nvim.tar.gz" | sha256sum -c -
+          tar -xzf nvim.tar.gz -C "$RUNNER_TEMP"
+      - run: node tests/lsp-neovim.mjs "$RUNNER_TEMP/nvim-linux-x86_64/bin/nvim"
+
+  # `runes lsp` on a Mac: how it starts TypeScript and listens to it depends on the system.
+  editors-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$RUNNER_TEMP/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts && npm ci --prefix tests/lsp --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+
+  # `runes check` on Windows, next to `svelte-check`, `--watch`, and `runes lsp`. `build.yml` compares whole folders
+  # there. The compiler itself is the same everywhere, so its other tests don't run on Windows.
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -136,6 +181,14 @@ jobs:
       - run: node tests/check.mjs
       - run: node tests/watch.mjs
       - run: node tests/incremental.mjs
+      # `runes lsp`, which starts its programs in another way there
+      - run: npm ci --prefix tests/lsp --ignore-scripts
+      - run: blood test runes.lsp
+      - run: node tests/lsp.mjs
+      - run: node tests/lsp-session.mjs
+      - run: node tests/typing.mjs tests/lsp/app tests/check/blood --every 5
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test
+        working-directory: editors/vscode
 
   # What a release has: the npm package, and the native command on whole folders for every platform.
   build:
@@ -158,28 +211,62 @@ jobs:
       - run: node --test npm/test/*.test.js
       - run: sh tests/types.sh "$GITHUB_WORKSPACE/../svelte"
       - run: node tests/runtime.mjs "$SVELTE"
-      - run: for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
-      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
-      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --seed $seed; done
-      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --damage --seed $seed; done
-      - run: for seed in $(seq 1 30); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
-      - run: for seed in $(seq 1 10); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --damage --seed $seed; done
-      - run: for seed in 1 2 3; do node tests/preprocess.mjs "$SVELTE" "$SVELTE/tests" --random 5000 --seed $seed; done
-      - run: for seed in $(seq 1 5); do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
-      - run: node tests/migrate.mjs "$SVELTE" "$SVELTE/tests"
-      # components of published libraries
-      - run: npm ci --prefix bench --ignore-scripts
-      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" bench/node_modules --seed $seed; done
-      - run: node tests/libraries.mjs out/libraries
-      - run: for seed in 1 2 3; do node tests/api.mjs "$SVELTE" out/libraries --seed $seed; done
-      - run: for seed in 1 2; do node tests/api.mjs "$SVELTE" out/libraries --modules --seed $seed; done
-      - run: for seed in 1 2; do node tests/api.mjs "$SVELTE" out/libraries --trees --seed $seed; done
-      - run: node tests/api.mjs "$SVELTE" out/libraries --damage --seed 1
-      - run: node tests/migrate.mjs "$SVELTE" out/libraries
-      - run: npm ci --prefix tests/libraries --ignore-scripts
-      - run: for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" tests/libraries/node_modules --seed $seed; done
-      - run: for seed in $(seq 1 3); do node tests/api.mjs "$SVELTE" tests/libraries/node_modules --damage --seed $seed; done
-      - run: for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
+
+  # The same with random changes. Each of these uses all threads of its machine, so each has its own.
+  random:
+    name: random (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: templates
+            run: |
+              for seed in $(seq 1 25); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --seed $seed; done
+              for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --seed $seed; done
+              for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --seed $seed; done
+              for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --trees --damage --seed $seed; done
+          - name: damaged
+            run: |
+              for seed in $(seq 1 30); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
+              for seed in $(seq 1 10); do node tests/api.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" --modules --damage --seed $seed; done
+              for seed in 1 2 3; do node tests/preprocess.mjs "$SVELTE" "$SVELTE/tests" --random 5000 --seed $seed; done
+          - name: libraries
+            run: |
+              npm ci --prefix bench --ignore-scripts
+              for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" bench/node_modules --seed $seed; done
+              node tests/libraries.mjs out/libraries
+              for seed in 1 2 3; do node tests/api.mjs "$SVELTE" out/libraries --seed $seed; done
+              for seed in 1 2; do node tests/api.mjs "$SVELTE" out/libraries --modules --seed $seed; done
+              for seed in 1 2; do node tests/api.mjs "$SVELTE" out/libraries --trees --seed $seed; done
+              node tests/api.mjs "$SVELTE" out/libraries --damage --seed 1
+              node tests/migrate.mjs "$SVELTE" out/libraries
+              node tests/migrate.mjs "$SVELTE" "$SVELTE/tests"
+              npm ci --prefix tests/libraries --ignore-scripts
+              for seed in $(seq 1 5); do node tests/api.mjs "$SVELTE" tests/libraries/node_modules --seed $seed; done
+              for seed in $(seq 1 3); do node tests/api.mjs "$SVELTE" tests/libraries/node_modules --damage --seed $seed; done
+              for seed in $(seq 1 10); do node tests/migrate.mjs "$SVELTE" "$SVELTE/tests" --damage --seed $seed; done
+          - name: print 1
+            run: |
+              for seed in 1 2; do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
+          - name: print 2
+            run: |
+              for seed in 3 4; do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
+          - name: print 3
+            run: |
+              for seed in 5; do node tests/print.mjs "$SVELTE" "$SVELTE/tests" "$SVELTE/src" tests/js-samples.txt --rounds 4 --seed $seed; done
+    env:
+      SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/build-wasm.sh
+      - run: ${{ matrix.run }}
 
   # A whole SvelteKit app: its build, its dev server and hot reload in a browser, with each compiler.
   app:
