@@ -173,3 +173,39 @@ test "a component that is converted ahead is only taken for the project that it 
     let _ = (move ahead).into_inner()
   }
 }
+
+test "a component with an adjacent declaration file re-exports it" {
+  assert declaration_shim(b"declare const B: any;\nexport default B;\n", "./button.svelte.d.js") == "export * from \"./button.svelte.d.js\";\nexport { default } from \"./button.svelte.d.js\";\n"
+  assert declaration_shim(b"declare const B: any;\nexport { B as default };\n", "./button.svelte.d.js") == "export * from \"./button.svelte.d.js\";\nexport { default } from \"./button.svelte.d.js\";\n"
+  assert declaration_shim(b"export default interface Props { x: number }\n", "./button.svelte.d.js") == "export * from \"./button.svelte.d.js\";\nexport type { default } from \"./button.svelte.d.js\";\n"
+  assert declaration_shim(b"type Props = { x: number };\nexport type { Props as default };\n", "./button.svelte.d.js") == "export * from \"./button.svelte.d.js\";\nexport type { default } from \"./button.svelte.d.js\";\n"
+  assert declaration_shim(b"export interface Props { x: number }\n", "./button.svelte.d.js") == "export * from \"./button.svelte.d.js\";\n"
+  assert declaration_shim(b"declare const B: any;\nexport = B;\n", "./button.svelte.d.js") == "import __default = require(\"./button.svelte.d.js\");\nexport = __default;\n"
+  assert declaration_shim(b"// empty\n", "./button.svelte.d.js") == "export {};\n"
+  provide { std.sys.MemFs } {
+    std.sys.Fs.make_dir_all("/p/pkg")?
+    std.sys.Fs.write("/p/pkg/button.svelte", b"<button />".to_vec())?
+    assert declaration_of("/p/pkg/button.svelte") is .None
+    std.sys.Fs.write("/p/pkg/button.d.svelte.ts", b"export default function B(): void;\n".to_vec())?
+    assert declaration_of("/p/pkg/button.svelte") == .Some(("/p/pkg/button.d.svelte.ts", "./button.d.svelte.js"))
+    std.sys.Fs.write("/p/pkg/button.svelte.d.ts", b"declare const B: any;\nexport default B;\n".to_vec())?
+    assert declaration_of("/p/pkg/button.svelte") == .Some(("/p/pkg/button.svelte.d.ts", "./button.svelte.d.js"))
+    let out = declaration_output("/p/pkg/button.svelte")
+    assert out is .Some(found) && found.is_ts && found.code.view_of().eq("export * from \"./button.svelte.d.js\";\nexport { default } from \"./button.svelte.d.js\";\n")
+  }
+}
+
+test "relative entries in compilerOptions.types are resolved in the overlay tsconfig" {
+  assert is_relative_type("./env.d.ts", .Posix) && is_relative_type("../shared/env.d.ts", .Posix) && is_relative_type(".", .Posix) && is_relative_type("..", .Posix)
+  assert !is_relative_type("@cloudflare/workers-types", .Posix) && !is_relative_type("node", .Posix) && !is_relative_type("/abs/env.d.ts", .Posix)
+  assert is_relative_type(".\\env.d.ts", .Windows) && is_relative_type("..\\env.d.ts", .Windows) && !is_relative_type(".\\env.d.ts", .Posix)
+  provide { std.sys.Process.Test } {
+    let refs: Vec<str> = []
+    let origin = Origin { tsconfig: "/p/app/tsconfig.json", folder: "/p/app", mapper: "/p/node_modules/.runes/mapper", typescript: "" }
+    let with_rel = overlay_of(b"{\"compilerOptions\":{\"types\":[\"@cloudflare/workers-types\",\"./worker-configuration.d.ts\",\"../shared/env.d.ts\"]},\"include\":[\"src\"]}", origin, mut refs)?
+    let c = std.json.Cursor.new(std.bytes.of_str(with_rel))
+    assert types_of(c)? == .Some(["@cloudflare/workers-types", "/p/app/worker-configuration.d.ts", "/p/shared/env.d.ts"].to_vec())
+    let without_rel = overlay_of(b"{\"compilerOptions\":{\"types\":[\"@cloudflare/workers-types\"]},\"include\":[\"src\"]}", origin, mut refs)?
+    assert types_of(std.json.Cursor.new(std.bytes.of_str(without_rel)))? is .None
+  }
+}

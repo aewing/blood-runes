@@ -131,7 +131,7 @@ priv fn answer(body: [u8], setup: Setup, projects: std.sync.Mutex<Vec<Project>>,
       }
       let options = projects.with { mut list => options_of(list, handle) }
       let is_editor = setup.tsconfig == ""
-      write_component(mut w, content, options_for(options, path, is_editor), is_editor)
+      write_component(mut w, path, content, options_for(options, path, is_editor), is_editor)
     }
     _ => write_error(mut w, -32601, "there is no method `$method`")
   }
@@ -229,10 +229,10 @@ priv fn write_error(mut w: std.json.Writer, code: i64, message: str) {
   w.end_object()
 }
 
-priv fn write_component(mut w: std.json.Writer, content: str, options: runes.tsx.Options, is_editor: bool) {
+priv fn write_component(mut w: std.json.Writer, path: str, content: str, options: runes.tsx.Options, is_editor: bool) needs { std.sys.Fs } {
   let source = std.bytes.of_str(content)
   let problem: Option<runes.diagnostics.Diagnostic> = .None
-  let output = try { if runes.blood.is_blood(source) { blood_component(source, options)? } else if is_editor { runes.tsx.convert_unfinished(source, options)? } else { runes.tsx.convert(source, options)? } } catch {
+  let output = declaration_output(path) ?? try { if runes.blood.is_blood(source) { blood_component(source, options)? } else if is_editor { runes.tsx.convert_unfinished(source, options)? } else { runes.tsx.convert(source, options)? } } catch {
     runes.diagnostics.Diagnostic { code, message, start, end, .. } => {
       problem = .Some(runes.diagnostics.Diagnostic { code, message, start, end })
       if runes.blood.is_blood(source) { unknown_component() } else { runes.tsx.convert_script(source, options) }
@@ -324,3 +324,90 @@ priv fn write_numbers(mut w: std.json.Writer, numbers: [u32]) {
 /// Whether problems in the component are the project's. Those in `node_modules` are not, except in a
 /// folder of that name in `src`, which Sapper had.
 priv fn is_own(path: str) -> bool { !path.contains("/node_modules/") || path.contains("/src/node_modules/") }
+
+/// An adjacent declaration file (`foo.svelte.d.ts` or `foo.d.svelte.ts`) and the relative specifier
+/// that resolves to it without matching a sibling `foo.svelte.js`.
+priv fn declaration_of(path: str) -> Option<(str, str)> needs { std.sys.Fs } {
+  let dts = "$path.d.ts"
+  if exists(dts) {
+    let name = std.path.file_name(path) ?? path
+    return .Some((dts, "./$name.d.js"))
+  }
+  if path.ends_with(".svelte") {
+    let stem = path[0..path.len() - 7]
+    let arb = "$stem.d.svelte.ts"
+    if exists(arb) {
+      let name = std.path.file_name(stem) ?? stem
+      return .Some((arb, "./$name.d.svelte.js"))
+    }
+  }
+  .None
+}
+
+/// Re-exports an adjacent `.svelte.d.ts` (or `.d.svelte.ts`) file so TypeScript loads it as a real
+/// declaration file instead of converting a pre-compiled `.svelte` file whose types were stripped.
+priv fn declaration_output(path: str) -> Option<runes.tsx.Output> needs { std.sys.Fs } {
+  let (dts, target) = declaration_of(path) ?? return .None
+  let bytes = try { std.sys.Fs.read(dts)? } catch { std.sys.IoError { .. } => return .None }
+  let code: Vec<u8> = []
+  code.push_bytes(std.bytes.of_str(declaration_shim(bytes, target)))
+  .Some(runes.tsx.Output { code, is_ts: true, mappings: [], ignored: [] })
+}
+
+@derive(Copy)
+priv enum DefaultExport {
+  None
+  Value
+  Type
+  Assignment
+}
+
+priv fn declaration_shim(bytes: [u8], target: str) -> str {
+  let parsed = runes.js.parse_bytes(bytes, runes.js.Options { kind: .Module, typescript: true, types: .Keep })
+  let tree = parsed.tree
+  let is_module = false
+  let default_kind = DefaultExport.None
+  for id in tree.list(root_list(tree)) {
+    let node = tree.node(id)
+    match node.kind {
+      .Import | .ExportAll => is_module = true
+      .ExportAssignment => {
+        is_module = true
+        default_kind = .Assignment
+      }
+      .ExportDefault => {
+        is_module = true
+        if node.has(runes.js.FLAG_TYPE_ONLY) || tree.node(node.a).kind == .InterfaceDeclaration {
+          if default_kind is .None { default_kind = .Type }
+        } else {
+          default_kind = .Value
+        }
+      }
+      .ExportNamed => {
+        is_module = true
+        for part in tree.list(node.b) {
+          let spec = tree.node(part)
+          if spec.kind != .ExportSpecifier || text_of(tree, spec.b) != "default" { continue }
+          if node.has(runes.js.FLAG_TYPE_ONLY) || spec.has(runes.js.FLAG_TYPE_ONLY) {
+            if default_kind is .None { default_kind = .Type }
+          } else {
+            default_kind = .Value
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  if !parsed.errors.is_empty() && !is_module {
+    is_module = true
+    default_kind = .Value
+  }
+  if !is_module { return "export {};\n" }
+  let spec = std.json.encode(target)
+  match default_kind {
+    .Assignment => "import __default = require($spec);\nexport = __default;\n"
+    .Value => "export * from $spec;\nexport { default } from $spec;\n"
+    .Type => "export * from $spec;\nexport type { default } from $spec;\n"
+    .None => "export * from $spec;\n"
+  }
+}

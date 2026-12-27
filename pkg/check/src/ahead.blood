@@ -54,7 +54,7 @@ priv fn work_ahead(ahead: std.sync.Mutex<Ahead>) -> bool needs { std.sys.Fs } {
   let text = try { std.text.from_utf8_slice(source)? } catch { std.Malformed { .. } => return true }
   let w = std.json.Writer.new()
   w.begin_object()
-  write_component(mut w, text, options_for(options, path, false), false)
+  write_component(mut w, path, text, options_for(options, path, false), false)
   w.end_object()
   let reply = w.finish_bytes().into_vec()
   ahead.with { mut a => if !a.asked.contains(path) { a.done.insert(path.clone(), Converted { source: source.clone(), reply: reply.clone() }) } }

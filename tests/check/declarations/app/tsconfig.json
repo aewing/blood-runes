@@ -1,0 +1,12 @@
+{
+	"compilerOptions": {
+		"module": "esnext",
+		"moduleResolution": "bundler",
+		"target": "esnext",
+		"strict": true,
+		"noUnusedLocals": true,
+		"skipLibCheck": true,
+		"types": ["./env.d.ts"]
+	},
+	"include": ["src"]
+}
