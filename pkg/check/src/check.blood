@@ -225,7 +225,7 @@ priv fn write_report(mut printer: Printer, plan: Plan, reports: [TypeReport], co
   for path in files {
     let is_component = path.ends_with(".svelte")
     if is_component { has_components = true }
-    if !is_checked(path) || programs.len() > 0 && path == programs[0].overlay { continue }
+    if !is_checked(path, plan) || programs.len() > 0 && path == programs[0].overlay { continue }
     let problems = by_file.lookup(path) ?? []
     let findings: Vec<Finding> = []
     let text = ""
@@ -251,10 +251,28 @@ priv fn write_report(mut printer: Printer, plan: Plan, reports: [TypeReport], co
 }
 
 /// Whether problems in a file are the project's own.
-priv fn is_checked(path: str) -> bool {
+priv fn is_checked(path: str, plan: Plan) -> bool needs { std.sys.Fs } {
   if path.contains("/node_modules/.runes/") || path.ends_with("/node_modules/svelte/svelte-html.d.ts") { return false }
-  if path.ends_with(".svelte") { return is_own(path) }
+  if path.ends_with(".svelte") {
+    if !is_own(path) { return false }
+    // A packaged component outside the project (e.g. a symlinked dependency) is represented by its declaration file.
+    if declaration_of(path) is .Some(_) && !in_project(path, plan) { return false }
+    return true
+  }
   !(path.contains("/node_modules/") && (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")))
+}
+
+priv fn in_project(path: str, plan: Plan) -> bool {
+  if in_folder(path, plan.folder) { return true }
+  for program in plan.launch.programs {
+    if !program.is_loose && in_folder(path, folder_of(program.tsconfig) ?? "") { return true }
+  }
+  false
+}
+
+priv fn in_folder(path: str, folder: str) -> bool {
+  if folder == "" { return false }
+  if folder.ends_with("/") { path.starts_with(folder) } else { path.starts_with("$folder/") }
 }
 
 priv fn with_hint(finding: Finding) -> Finding {

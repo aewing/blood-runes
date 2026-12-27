@@ -1,0 +1,3 @@
+ERROR "src/App.svelte" 4:8 "Type 'boolean' is not assignable to type 'number'."
+ERROR "src/App.svelte" 7:9 "Type '\"unknown\"' is not assignable to type 'ButtonVariant | undefined'."
+COMPLETED 122 FILES 2 ERRORS 0 WARNINGS 1 FILES_WITH_PROBLEMS

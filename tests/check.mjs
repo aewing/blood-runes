@@ -104,17 +104,19 @@ if (!args.length) {
 	fs.rmSync(copy, { recursive: true });
 }
 
-// Only we can check how components with Blood are used, so this one has its expected output.
+// Projects whose expected output is checked directly (Blood scripts, and adjacent `.svelte.d.ts` + relative `types`).
 if (!args.length) {
-	const project = path.join(fixtures, 'blood');
-	const expected = fs.readFileSync(path.join(project, 'expected.txt'), 'utf8').replaceAll('"src/', JSON.stringify(`src${path.sep}`).slice(0, -1));
-	for (const compiler of compilers) {
-		const { text } = await run(path.join(root, 'out/runes'), ['check', '--output', 'machine', '--typescript', compiler], project);
-		const actual = text.replace(/^\d+ /gm, '').replace(/^START.*\n/m, '');
-		console.log(`${actual === expected ? 'same' : 'DIFFERENT'}: blood, ${compiler}`);
-		if (actual === expected) continue;
-		failed = true;
-		console.log(actual);
+	for (const name of ['blood', 'declarations/app']) {
+		const project = path.join(fixtures, name);
+		const expected = fs.readFileSync(path.join(project, 'expected.txt'), 'utf8').replaceAll('"src/', JSON.stringify(`src${path.sep}`).slice(0, -1));
+		for (const compiler of compilers) {
+			const { text } = await run(path.join(root, 'out/runes'), ['check', '--output', 'machine', '--typescript', compiler], project);
+			const actual = text.replace(/^\d+ /gm, '').replace(/^START.*\n/m, '');
+			console.log(`${actual === expected ? 'same' : 'DIFFERENT'}: ${name}, ${compiler}`);
+			if (actual === expected) continue;
+			failed = true;
+			console.log(actual);
+		}
 	}
 }
 process.exit(failed ? 1 : 0);

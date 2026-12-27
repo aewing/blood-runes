@@ -203,13 +203,15 @@ priv fn overlay_of(json: [u8], origin: Origin, mut references: Vec<str>) -> str 
   let has_files = config.get_field("include")? is .Some(_) || config.get_field("files")? is .Some(_)
   let has_exclude = config.get_field("exclude")? is .Some(_)
   let output = if config.get_field("compilerOptions")? is .Some(options) { options.str_or("outDir", "")? } else { "" }
-  if config.get_field("extends")? is .Some(_) && (!has_files || !has_exclude) {
+  let types = types_of(config)?
+  if config.get_field("extends")? is .Some(_) && (!has_files || !has_exclude || types is .None) {
     // Only TypeScript knows what comes from other tsconfigs.
     let whole = whole_config(tsconfig, folder, typescript)
     let all = std.json.Cursor.new(std.bytes.of_str(whole))
     if all.get_field("include")? is .Some(_) { has_files = true }
     if all.get_field("exclude")? is .Some(_) { has_exclude = true }
     if all.get_field("compilerOptions")? is .Some(options) { output = options.str_or("outDir", "")? }
+    if types is .None { types = types_of(all)? }
   }
   if !has_files {
     w.key("include")
@@ -230,9 +232,31 @@ priv fn overlay_of(json: [u8], origin: Origin, mut references: Vec<str>) -> str 
   w.null()
   w.key("declarationDir")
   w.null()
+  // Relative entries in `types` resolve against the extending tsconfig's folder, so rebase them to the project's.
+  if types is .Some(list) && std.slice.any(list, { name => is_relative_type(name, HOST) }) {
+    w.key("types")
+    w.begin_array()
+    for name in list { w.str(if is_relative_type(name, HOST) { placed(folder, name, HOST) } else { name.clone() }) }
+    w.end_array()
+  }
   w.end_object()
   w.end_object()
   w.finish()
+}
+
+/// `compilerOptions.types` in a tsconfig, or nothing if it is absent.
+priv fn types_of(config: std.json.Cursor) -> Option<Vec<str>> fails { std.json.Bad } {
+  let options = config.get_field("compilerOptions")? ?? return .None
+  let found = options.get_field("types")? ?? return .None
+  if !(found.kind()? is .Array) { return .None }
+  let list = found
+  let result: Vec<str> = []
+  while list.next_elem()? is .Some(item) { result.push(item.as_str()?) }
+  .Some(result)
+}
+
+priv fn is_relative_type(name: str, system: std.path.PathFlavor) -> bool {
+  name == "." || name == ".." || name.starts_with("./") || name.starts_with("../") || (system is .Windows && (name.starts_with(".\\") || name.starts_with("..\\")))
 }
 
 /// A tsconfig together with what it extends, or an empty one.
