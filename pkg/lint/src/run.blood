@@ -58,7 +58,12 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
   for place in places {
     try { find_files(place, mut files)? } catch { std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}") }
   }
-  let reports = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, a.fix, a.quiet) }
+  let projects = std.Map<str, Project>.new()
+  for file in files {
+    let inside = runes.check.folder_of(file) ?? continue
+    if !projects.contains(inside) { projects.insert(inside.clone(), find_project(inside)) }
+  }
+  let reports = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, projects, a.fix, a.quiet) }
   let total = Counts {}
   let has_colors = a.color || !a.no_color && runes.check.has_colors()
   let out = ""
@@ -120,17 +125,18 @@ priv fn find_files(place: str, mut out: Vec<str>) needs { std.sys.Fs } fails { s
   for file in found { out.push(file.clone()) }
 }
 
-priv fn lint_file(file: str, folder: str, config: Config, fix: bool, quiet: bool) -> Option<Report> needs { std.sys.Fs } {
+priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str, Project>, fix: bool, quiet: bool) -> Option<Report> needs { std.sys.Fs } {
   let path = std.path.relative(folder, file)
   if config.ignores_file(path) { return .None }
+  let project = projects.lookup(runes.check.folder_of(file) ?? "") ?? Project {}
   let report = try {
     let source = std.sys.Fs.read(file)?
     std.bytes.validate_utf8(source)?
     if fix {
-      let done = lint_and_fix(source, path, config)
+      let done = lint_and_fix(source, path, config, project)
       if done.is_changed { std.sys.Fs.write_atomic(file, done.source)? }
       done
-    } else { Report { path: file.clone(), findings: lint(source, path, config), source } }
+    } else { Report { path: file.clone(), findings: lint(source, path, config, project), source } }
   } catch {
     std.sys.IoError { kind, .. } => unread(file, "The file can't be read or written: ${kind.message()}")
     std.Malformed { .. } => unread(file, "The file is not UTF-8")

@@ -6,41 +6,65 @@ namespace runes.lint
 pub enum Rule {
   NoAtDebugTags
   NoAtHtmlTags
+  NoDomManipulating
   NoDupeElseIfBlocks
   NoDupeOnDirectives
   NoDupeUseDirectives
+  NoExportLoadInSvelteModuleInKitPages
+  NoImmutableReactiveStatements
   NoInspect
   NoNotFunctionHandler
   NoObjectInTextMustaches
   NoRawSpecialElements
   NoReactiveFunctions
   NoReactiveLiterals
+  NoReactiveReassign
+  NoStoreAsync
   NoSvelteInternal
+  NoUnknownStyleDirectiveProperty
+  NoUnnecessaryStateWrap
   NoUselessChildrenSnippet
+  NoUselessMustaches
+  PreferWritableDerived
   RequireEachKey
+  RequireEventDispatcherTypes
+  ValidEachKey
+  ValidPropNamesInKitPages
 }
 
 pub fn Rule.name(rule: Rule) -> str {
   match rule {
     .NoAtDebugTags => "svelte/no-at-debug-tags"
     .NoAtHtmlTags => "svelte/no-at-html-tags"
+    .NoDomManipulating => "svelte/no-dom-manipulating"
     .NoDupeElseIfBlocks => "svelte/no-dupe-else-if-blocks"
     .NoDupeOnDirectives => "svelte/no-dupe-on-directives"
     .NoDupeUseDirectives => "svelte/no-dupe-use-directives"
+    .NoExportLoadInSvelteModuleInKitPages => "svelte/no-export-load-in-svelte-module-in-kit-pages"
+    .NoImmutableReactiveStatements => "svelte/no-immutable-reactive-statements"
     .NoInspect => "svelte/no-inspect"
     .NoNotFunctionHandler => "svelte/no-not-function-handler"
     .NoObjectInTextMustaches => "svelte/no-object-in-text-mustaches"
     .NoRawSpecialElements => "svelte/no-raw-special-elements"
     .NoReactiveFunctions => "svelte/no-reactive-functions"
     .NoReactiveLiterals => "svelte/no-reactive-literals"
+    .NoReactiveReassign => "svelte/no-reactive-reassign"
+    .NoStoreAsync => "svelte/no-store-async"
     .NoSvelteInternal => "svelte/no-svelte-internal"
+    .NoUnknownStyleDirectiveProperty => "svelte/no-unknown-style-directive-property"
+    .NoUnnecessaryStateWrap => "svelte/no-unnecessary-state-wrap"
     .NoUselessChildrenSnippet => "svelte/no-useless-children-snippet"
+    .NoUselessMustaches => "svelte/no-useless-mustaches"
+    .PreferWritableDerived => "svelte/prefer-writable-derived"
     .RequireEachKey => "svelte/require-each-key"
+    .RequireEventDispatcherTypes => "svelte/require-event-dispatcher-types"
+    .ValidEachKey => "svelte/valid-each-key"
+    .ValidPropNamesInKitPages => "svelte/valid-prop-names-in-kit-pages"
   }
 }
 
 /// The last one in the list above.
-priv const LAST: Rule = Rule.RequireEachKey
+priv const LAST: Rule = Rule.ValidPropNamesInKitPages
 
 fn Rule.named(name: str) -> Option<Rule> {
   for i in 0..LAST.index() + 1 {
@@ -62,17 +86,30 @@ priv fn run_rule(mut l: Linter) {
   match l.rule {
     .NoAtDebugTags => no_at_debug_tags(mut l)
     .NoAtHtmlTags => no_at_html_tags(mut l)
+    .NoDomManipulating => no_dom_manipulating(mut l)
     .NoDupeElseIfBlocks => no_dupe_else_if_blocks(mut l)
     .NoDupeOnDirectives => no_dupe_on_directives(mut l)
     .NoDupeUseDirectives => no_dupe_use_directives(mut l)
+    .NoExportLoadInSvelteModuleInKitPages => no_export_load_in_svelte_module_in_kit_pages(mut l)
+    .NoImmutableReactiveStatements => no_immutable_reactive_statements(mut l)
     .NoInspect => no_inspect(mut l)
     .NoNotFunctionHandler => no_not_function_handler(mut l)
     .NoObjectInTextMustaches => no_object_in_text_mustaches(mut l)
     .NoRawSpecialElements => no_raw_special_elements(mut l)
     .NoReactiveFunctions => no_reactive_functions(mut l)
     .NoReactiveLiterals => no_reactive_literals(mut l)
+    .NoReactiveReassign => no_reactive_reassign(mut l)
+    .NoStoreAsync => no_store_async(mut l)
     .NoSvelteInternal => no_svelte_internal(mut l)
+    .NoUnknownStyleDirectiveProperty => no_unknown_style_directive_property(mut l)
+    .NoUnnecessaryStateWrap => no_unnecessary_state_wrap(mut l)
     .NoUselessChildrenSnippet => no_useless_children_snippet(mut l)
+    .NoUselessMustaches => no_useless_mustaches(mut l)
+    .PreferWritableDerived => prefer_writable_derived(mut l)
     .RequireEachKey => require_each_key(mut l)
+    // It is only about Svelte 3 and 4.
+    .RequireEventDispatcherTypes => {}
+    .ValidEachKey => valid_each_key(mut l)
+    .ValidPropNamesInKitPages => valid_prop_names_in_kit_pages(mut l)
   }
 }

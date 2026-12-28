@@ -1,0 +1,31 @@
+namespace runes.lint
+
+/// The options with texts and patterns. A pattern that we can't read matches nothing.
+fn Linter.matchers(l: Linter, name: str) -> Vec<Matcher> {
+  let out: Vec<Matcher> = []
+  for word in l.words(name) { out.push(Matcher.parse(word) catch { BadPattern { .. } => continue }) }
+  out
+}
+
+priv fn any_matches(list: [Matcher], text: str) -> bool {
+  for matcher in list { if matcher.matches(text) { return true } }
+  false
+}
+
+/// `-webkit-` in front of a property, but not a variable such as `--x`.
+priv fn has_vendor_prefix(name: str) -> bool {
+  let rest = name.strip_prefix("-") ?? return false
+  let end = rest.find("-") catch { std.NotFound { .. } => return false }
+  end > 0
+}
+
+priv fn no_unknown_style_directive_property(mut l: Linter) {
+  let ignored = l.matchers("ignoreProperties")
+  let skips_prefixed = l.flag("ignorePrefixed", true)
+  for id in l.every(.StyleDirective).to_vec() {
+    let .StyleDirective(directive) = l.a.data(id) else { continue }
+    let name = l.text(directive.name)
+    if name.starts_with("--") || is_in(CSS_PROPERTIES, name) || any_matches(ignored, name) || skips_prefixed && has_vendor_prefix(name) { continue }
+    l.report(directive.name, "Unexpected unknown style directive property '$name'.")
+  }
+}

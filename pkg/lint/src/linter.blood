@@ -86,6 +86,7 @@ pub struct Finding {
 pub struct Linter {
   a: runes.analyze.Analysis
   path: str
+  project: Project = Project {}
   /// The nodes of each kind, in the order of the source.
   js: Vec<Vec<u32>>
   template: Vec<Vec<u32>>
@@ -119,7 +120,11 @@ priv fn sort_nodes(mut l: Linter) {
   let ids: Vec<(u32, u32)> = []
   for i in 1..l.a.component.nodes.len() { ids.push((l.a.component.nodes[i].start, i.to_u32())) }
   ids.sort_by_key { id => id }
-  for (_, id) in ids { l.template[kind_of(l.a.data(id)).index()].push(id) }
+  for (_, id) in ids {
+    // The parser makes a tag for the value of a directive too, but doesn't use it.
+    if l.a.data(id) is .ExpressionTag { .. } && l.a.component.nodes[id.to_u64()].parent == 0 { continue }
+    l.template[kind_of(l.a.data(id)).index()].push(id)
+  }
   // Only nodes with a parent are part of the component. The parser leaves others behind when it reads
   // something a second time.
   ids.clear()

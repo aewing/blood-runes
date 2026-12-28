@@ -1,0 +1,95 @@
+namespace runes.lint
+
+/// What the rules need to know about the project around a file.
+@derive(Eq, Show)
+pub struct Project {
+  /// The folder of the nearest package.json, or "".
+  pub root: str = ""
+  /// The folder of the file.
+  pub folder: str = ""
+  /// The major version of SvelteKit.
+  pub kit: Option<u32> = .None
+  /// The folder of the routes in the Svelte config, or "".
+  pub routes: str = ""
+  /// The mode that the Svelte config asks for.
+  pub runes: Option<bool> = .None
+}
+
+/// The files that SvelteKit gives a meaning to.
+@derive(Copy, Eq, Show)
+enum KitFile { None, Page, Layout, Error }
+
+/// Looks for the project around a folder.
+priv fn find_project(folder: str) -> Project needs { std.sys.Fs } {
+  let project = Project { folder: folder.clone() }
+  let found_root = false
+  let declared: Option<u32> = .None
+  let current = folder.clone()
+  loop {
+    if project.kit is .None { if version_in(std.path.join(current, "node_modules/@sveltejs/kit/package.json"), "") is .Some(major) { project.kit = .Some(major) } }
+    let package = std.path.join(current, "package.json")
+    if std.sys.Fs.exists(package) ?? false {
+      if !found_root {
+        found_root = true
+        project.root = current.clone()
+      }
+      if declared is .None { declared = version_in(package, "@sveltejs/kit") }
+    }
+    let above = runes.check.folder_of(current) ?? break
+    if above == current { break }
+    current = above
+  }
+  if project.kit is .None { project.kit = declared }
+  let config = runes.check.find_config(folder)
+  project.routes = config.routes.clone()
+  project.runes = if config.runes is .Yes { .Some(true) } else if config.runes is .No { .Some(false) } else { .None }
+  project
+}
+
+/// The major version of a package.json, or that of a dependency in it.
+priv fn version_in(path: str, dependency: str) -> Option<u32> needs { std.sys.Fs } {
+  let source = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+  try {
+    let root = std.json.Cursor.new(source)
+    if dependency == "" { return major_of(root.str_or("version", "")?) }
+    for list in ["dependencies", "devDependencies"] {
+      if root.get_field(list)? is .Some(found) && found.get_field(dependency)? is .Some(version) { return major_of(version.as_str()?) }
+    }
+    .None
+  } catch { std.json.Bad { .. } => .None }
+}
+
+/// The `2` of `^2.5.0`.
+priv fn major_of(version: str) -> Option<u32> {
+  let text = version.strip_prefix("^") ?? version.strip_prefix("~") ?? version
+  let end = text.find(".") catch { std.NotFound { .. } => return .None }
+  try { .Some(std.num.parse_u64(text[0..end])?.to_u32()) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// The version of SvelteKit, which `settings.svelte.kit.version` can override.
+fn Linter.kit_version(l: Linter) -> Option<u32> {
+  try {
+    if std.json.Cursor.new(l.shared).get_field("svelte")? is .Some(svelte) && svelte.get_field("kit")? is .Some(kit) && kit.get_field("version")? is .Some(version) {
+      return .Some(version.as_u64()?.to_u32())
+    }
+  } catch { std.json.Bad { .. } => {} }
+  l.project.kit
+}
+
+/// Which file of SvelteKit this is.
+fn Linter.kit_file(l: Linter) -> KitFile {
+  if l.kit_version() is .None { return .None }
+  let routes = if l.project.routes == "" { "src/routes" } else { l.project.routes.clone() }
+  try {
+    if std.json.Cursor.new(l.shared).get_field("svelte")? is .Some(svelte) && svelte.get_field("kit")? is .Some(kit) && kit.get_field("files")? is .Some(files) {
+      routes = files.str_or("routes", routes)?
+    }
+  } catch { std.json.Bad { .. } => {} }
+  if !l.project.folder.starts_with(std.path.join(l.project.root, routes.strip_prefix("/") ?? routes)) { return .None }
+  match std.path.file_name(l.path) ?? "" {
+    "+page.svelte" => .Page
+    "+layout.svelte" => .Layout
+    "+error.svelte" => .Error
+    _ => .None
+  }
+}

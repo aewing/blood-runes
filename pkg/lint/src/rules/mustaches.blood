@@ -1,0 +1,84 @@
+namespace runes.lint
+
+/// Whether a text has an escape that means something other than the character after it.
+priv fn has_useful_escape(raw: str) -> bool {
+  let bytes = std.bytes.of_str(raw)
+  let i: u64 = 0
+  while i < bytes.len() {
+    if bytes[i] == '\\' {
+      i += 1
+      if i >= bytes.len() || bytes[i] is 'n' | 'r' | 'v' | 't' | 'b' | 'f' | 'u' | 'x' { return true }
+    }
+    i += 1
+  }
+  false
+}
+
+/// A text without the `\` in front of characters.
+priv fn without_escapes(raw: str) -> str {
+  let bytes = std.bytes.of_str(raw)
+  let out: Vec<u8> = []
+  let i: u64 = 0
+  while i < bytes.len() {
+    if bytes[i] == '\\' && i + 1 < bytes.len() { i += 1 }
+    out.push(bytes[i])
+    i += 1
+  }
+  std.text.from_utf8_lossy(out)
+}
+
+/// The `=` and the quote between a name and its value: the quote, or a space without one.
+fn Linter.quote_of(l: Linter, first: u32) -> u8 {
+  let start = l.a.component.node(first).start
+  let before = l.source()[start.to_u64() - 1]
+  if before is '"' | '\'' { before } else { ' ' }
+}
+
+priv fn no_useless_mustaches(mut l: Linter) {
+  let skips_comments = l.flag("ignoreIncludesComment", false)
+  let skips_escapes = l.flag("ignoreStringEscape", false)
+  for id in l.every(.ExpressionTag).to_vec() {
+    let .ExpressionTag { expression } = l.a.data(id) else { continue }
+    let node = l.a.js(expression)
+    let is_template = node.kind == .Template
+    if !(node.kind == .String || is_template && l.a.component.js.list(node.b).is_empty()) { continue }
+    let around = l.a.component.node(id).parent
+    if l.a.data(around) is .Directive(_) { continue }
+    let raw = l.text(runes.js.Span { start: node.span.start + 1, end: node.span.end - 1 })
+    let span = l.a.component.span(id)
+    let has_comment = l.a.component.js.comments.any { comment => comment.span.start >= span.start && comment.span.end <= span.end }
+    if skips_comments && has_comment { continue }
+    if is_template && (raw.contains("\n") || raw.contains("\r")) || raw.contains("{") { continue }
+    let has_escape = has_useful_escape(raw)
+    if skips_escapes && has_escape { continue }
+    let edits: Vec<Edit> = []
+    if !has_comment && !has_escape && !raw.contains("\n") && !has_outer_space(raw) {
+      let text = without_escapes(raw)
+      let value: Option<runes.template.Value> = match l.a.data(around) {
+        .Attribute(attribute) => .Some(attribute.value)
+        .StyleDirective(directive) => .Some(directive.value)
+        _ => .None
+      }
+      if value is .Some(whole) {
+        let parts = l.parts(whole)
+        let quote = l.quote_of(parts[0])
+        if quote == ' ' {
+          let start = l.a.component.node(parts[0]).start
+          let end = l.a.component.node(parts[parts.len() - 1]).end
+          edits.push(Edit { span: runes.js.Span { start, end: start }, text: "\"" })
+          edits.push(Edit { span, text: text.replace("\"", "&quot;") })
+          edits.push(Edit { span: runes.js.Span { start: end, end }, text: "\"" })
+        } else { edits.push(Edit { span, text: if quote == '"' { text.replace("\"", "&quot;") } else { text.replace("'", "&apos;") } }) }
+      } else { edits.push(Edit { span, text: text.replace("<", "&lt;").replace(">", "&gt;") }) }
+    }
+    l.report_with(span, "Unexpected mustache interpolation with a string literal value.", edits, [])
+  }
+}
+
+priv fn has_outer_space(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  if bytes.is_empty() { return false }
+  let last = bytes.len() - 1
+  while last > 0 && bytes[last] & 0xc0 == 0x80 { last -= 1 }
+  runes.js.white_space_at(bytes, 0) > 0 || runes.js.white_space_at(bytes, last) > 0
+}

@@ -46,12 +46,18 @@ const fixtures = join(checkout, 'packages/eslint-plugin-svelte/tests/fixtures/ru
 const all = cases(checkout).filter((c) => !saved.results[c.name].skipped && (!wanted || c.rule === wanted));
 const escape = (path) => path.replace(/[[\]{}*?\\]/g, '\\$&');
 // The settings can differ from case to case, so cases with the same ones run together.
-const groups = Map.groupBy(all, (c) => JSON.stringify(c.config.settings ?? {}));
+const settingsOf = (c) => {
+  const given = c.config.languageOptions?.parserOptions?.svelteConfig;
+  return { ...c.config.settings, svelte: { ...(given?.kit && { kit: given.kit }), ...c.config.settings?.svelte } };
+};
+const groups = Map.groupBy(all, (c) => JSON.stringify(settingsOf(c)));
+// Upstream takes its own folder for one with SvelteKit 2.
+const withKit = (settings) => ({ ...settings, svelte: { ...settings.svelte, kit: { version: 2, ...settings.svelte?.kit } } });
 const ours = new Map();
 let unknown = new Set();
 await Promise.all([...groups].map(async ([settings, group], i) => {
   const config = join(fixtures, `runes-lint-${i}.json`);
-  writeFileSync(config, JSON.stringify({ settings: JSON.parse(settings), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])] } })) }));
+  writeFileSync(config, JSON.stringify({ settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])] } })) }));
   const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--config', config, '--format', 'json', ...group.map((c) => c.file)], { maxBuffer: 1e9 }).catch((error) => error);
   rmSync(config);
   if (!stdout) throw new Error(stderr);

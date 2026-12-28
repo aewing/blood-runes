@@ -1,0 +1,135 @@
+namespace runes.lint
+
+// What names stand for: where they come from, and whether a use reads or writes.
+
+@derive(Copy, Eq, Show)
+enum Usage { Read, Write, Both }
+
+/// Whether an identifier is read, written, or both, as in `a += 1` and `bind:value={a}`.
+fn Linter.usage(l: Linter, id: u32) -> Usage {
+  let child = id
+  loop {
+    let above = l.a.parent(.Js(child))
+    if above is .Template(holder) && l.a.data(holder) is .Directive(directive) && directive.kind == .Bind { return .Both }
+    let .Js(parent) = above else { return .Read }
+    let node = l.a.js(parent)
+    match node.kind {
+      .Assign => return if node.a != child { .Read } else if node.op == .None { .Write } else { .Both }
+      .Update => return .Both
+      .ForIn | .ForOf => return if node.a == child { .Write } else { .Read }
+      .Declarator => return if node.a == child { .Write } else { .Read }
+      .ArrayPattern | .ObjectPattern | .Rest => {}
+      .Property => if node.b != child || !(l.a.parent(.Js(parent)) is .Js(outer) && l.a.js(outer).kind == .ObjectPattern) { return .Read }
+      .AssignPattern => if node.a != child { return .Read }
+      _ => return .Read
+    }
+    child = parent
+  }
+}
+
+/// The parent of a JavaScript node in the JavaScript tree, or `NONE`.
+fn Linter.up(l: Linter, id: u32) -> u32 { if l.a.parent(.Js(id)) is .Js(parent) { parent } else { 0 } }
+
+/// The parent, past `?.` chains and what TypeScript puts around values.
+fn Linter.up_value(l: Linter, id: u32) -> u32 {
+  let parent = l.up(id)
+  while parent != 0 && l.a.js(parent).kind == .Chain { parent = l.up(parent) }
+  parent
+}
+
+/// The name in `a.name` or `a["name"]`, or an empty text.
+fn Linter.property_name(l: Linter, member: u32) -> str {
+  let node = l.a.js(member)
+  let key = l.a.js(node.b)
+  if node.kind == .Member && key.kind == .Identifier || node.kind == .Index && key.kind == .String { return l.name(node.b) }
+  if node.kind == .Index && key.kind == .Template && l.a.component.js.list(key.b).is_empty() {
+    let text = l.a.js(l.a.component.js.list(key.a)[0])
+    return l.a.name(text.a)
+  }
+  ""
+}
+
+fn Linter.is_name(l: Linter, id: u32, name: str) -> bool { l.a.js(id).kind == .Identifier && l.a.text(l.a.js(id).a).eq(name) }
+
+/// A call or `new` of something that a module exports.
+@derive(Copy)
+struct ImportedCall {
+  call: u32
+  /// The name in the module, as an index into the names that were asked for.
+  name: u64
+}
+
+/// The calls of exports of a module, under whatever name they were imported.
+fn Linter.calls_of(l: Linter, module: str, names: [str]) -> Vec<ImportedCall> {
+  let out: Vec<ImportedCall> = []
+  for id in l.all(.Import) {
+    if l.name(l.a.js(id).b) != module { continue }
+    for specifier in l.a.component.js.list(l.a.js(id).a) {
+      let item = l.a.js(specifier)
+      match item.kind {
+        .ImportSpecifier => {
+          let name = l.name(item.a)
+          for i in 0..names.len { if names[i] == name { for use_ in l.uses_of(item.b) { l.add_calls(use_, i, mut out) } } }
+        }
+        .ImportNamespace => for use_ in l.uses_of(item.a) {
+          let member = l.up(use_)
+          if member == 0 || !(l.a.js(member).kind is .Member | .Index) || l.a.js(member).a != use_ { continue }
+          let name = l.property_name(member)
+          for i in 0..names.len { if names[i] == name { l.add_calls(member, i, mut out) } }
+        }
+        _ => {}
+      }
+    }
+  }
+  out.sort_by_key { found => l.a.js(found.call).span.start }
+  out
+}
+
+/// The other uses of a declared name.
+fn Linter.uses_of(l: Linter, declared: u32) -> Vec<u32> {
+  let binding = l.a.scopes.get(l.scope_of(.Js(declared)), l.a.js(declared).a)
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return []
+  let out: Vec<u32> = []
+  for id in found.references { if id != declared && id != found.node { out.push(id) } }
+  out
+}
+
+fn Linter.add_calls(l: Linter, callee: u32, name: u64, mut out: Vec<ImportedCall>) {
+  let child = callee
+  let parent = l.up(callee)
+  while parent != 0 && l.a.js(parent).kind == .Chain {
+    child = parent
+    parent = l.up(parent)
+  }
+  if parent != 0 && l.a.js(parent).kind is .Call | .New && l.a.js(parent).a == child { out.push(ImportedCall { call: parent, name }) }
+}
+
+// Options
+
+/// An option, as JSON, in the object that most rules take.
+fn Linter.option(l: Linter, name: str) -> Option<str> {
+  try {
+    let list = std.json.Cursor.new(std.bytes.of_str(l.options))
+    while list.next_elem()? is .Some(first) {
+      if !(first.kind()? is .Object) { return .None }
+      if first.get_field(name)? is .Some(found) { return .Some(std.text.from_utf8_lossy(found.raw()?)) }
+      return .None
+    }
+    .None
+  } catch { std.json.Bad { .. } => .None }
+}
+
+fn Linter.flag(l: Linter, name: str, fallback: bool) -> bool {
+  match l.option(name) {
+    .Some(text) => text == "true"
+    .None => fallback
+  }
+}
+
+fn Linter.words(l: Linter, name: str) -> Vec<str> {
+  let text = l.option(name) ?? return []
+  strings(std.json.Cursor.new(std.bytes.of_str(text))) ?? []
+}
+
+/// Whether this name exists in browsers without being declared.
+fn is_global(name: str) -> bool { is_in(LANGUAGE, name) || is_in(BROWSER_AND_NODE, name) || is_in(ONLY_BROWSER, name) }

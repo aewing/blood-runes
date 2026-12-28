@@ -23,6 +23,8 @@ pub struct SvelteConfig {
   /// The source of `warningFilter`, or "".
   pub warning_filter: str = ""
   pub has_preprocess: bool = false
+  /// `kit.files.routes`, or "".
+  pub routes: str = ""
   /// The files that would change the settings if they changed or came to be.
   pub watched: Vec<str> = []
   /// Their content, to tell whether there was a change.
@@ -123,6 +125,9 @@ priv fn read_svelte(mut config: SvelteConfig, file: ConfigFile) {
 
 priv fn read_settings(mut config: SvelteConfig, tree: runes.js.Tree, object: u32) {
   if !(member(tree, object, "preprocess") is .Missing) { config.has_preprocess = true }
+  if member(tree, object, "kit") is .Found(kit) && member(tree, kit, "files") is .Found(files) && member(tree, files, "routes") is .Found(routes) && tree.node(routes).kind == .String {
+    config.routes = text_of(tree, routes)
+  }
   let options = match member(tree, object, "compilerOptions") {
     .Found(value) => value
     .Missing => return

@@ -1,0 +1,51 @@
+namespace runes.lint
+
+// The files of SvelteKit's routes.
+
+priv fn valid_prop_names_in_kit_pages(mut l: Linter) {
+  let file = l.kit_file()
+  if file == .None { return }
+  let .Script(script) = l.a.data(l.a.component.instance) else { return }
+  let old: Vec<str> = ["data", "form", "params", "snapshot", "errors"]
+  let names: Vec<str> = match file {
+    .Layout => ["data", "form", "params", "snapshot", "children"]
+    .Error => ["error"]
+    _ => ["data", "form", "params", "snapshot"]
+  }
+  let program = l.a.js(script.program).span
+  for id in l.all(.Declarator).to_vec() {
+    let node = l.a.js(id)
+    if node.span.start < program.start || node.span.end > program.end { continue }
+    if l.a.js(l.up(l.up(id))).kind == .ExportNamed {
+      if l.a.js(node.a).kind == .Identifier {
+        if !old.contains(l.name(node.a)) { l.report(node.span, KIT_PROP) }
+      } else { check_props(mut l, node.a, old) }
+    }
+    if node.b != 0 && l.a.js(node.b).kind == .Call && l.is_name(l.a.js(node.b).a, "$$props") { check_props(mut l, node.a, names) }
+  }
+}
+
+priv const KIT_PROP: str = "disallow invalid props in SvelteKit route components."
+
+priv fn check_props(mut l: Linter, pattern: u32, names: Vec<str>) {
+  if l.a.js(pattern).kind != .ObjectPattern { return }
+  for id in l.a.component.js.list(l.a.js(pattern).a).to_vec() {
+    let node = l.a.js(id)
+    if node.kind == .Property && l.a.js(node.a).kind == .Identifier && !names.contains(l.name(node.a)) { l.report(node.span, KIT_PROP) }
+  }
+}
+
+priv fn no_export_load_in_svelte_module_in_kit_pages(mut l: Linter) {
+  if l.kit_file() == .None { return }
+  let .Script(script) = l.a.data(l.a.component.module) else { return }
+  let program = l.a.js(script.program).span
+  for id in l.all(.Identifier).to_vec() {
+    let span = l.a.js(id).span
+    if span.start < program.start || span.end > program.end || !l.is_name(id, "load") { continue }
+    let parent = l.up(id)
+    let node = l.a.js(parent)
+    if node.a != id { continue }
+    let around = if node.kind == .Declarator { l.up(l.up(parent)) } else if node.kind == .FunctionDeclaration { l.up(parent) } else { continue }
+    if l.a.js(around).kind == .ExportNamed { l.report(span, "disallow exporting load functions in `*.svelte` module in SvelteKit page components.") }
+  }
+}

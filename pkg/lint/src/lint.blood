@@ -11,14 +11,15 @@ pub struct Report {
 
 /// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
 /// the config.
-pub fn lint(source: [u8], path: str, config: Config) -> Vec<Finding> {
-  let a = try { read(source, path)? } catch {
+pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> {
+  let a = try { read(source, path, project)? } catch {
     runes.diagnostics.Diagnostic { message, start, end, .. } => {
       return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
     }
   }
   let l = Linter.new(move a, path)
   l.shared = config.shared.clone()
+  l.project = project.clone()
   let lines = l.lines.clone()
   let directives = l.find_directives(lines)
   for active in config.rules_for(path) {
@@ -40,7 +41,7 @@ pub fn lint(source: [u8], path: str, config: Config) -> Vec<Finding> {
 }
 
 /// The tree with its scopes. Types stay in it.
-priv fn read(source: [u8], path: str) -> runes.analyze.Analysis fails { runes.diagnostics.Diagnostic } {
+priv fn read(source: [u8], path: str, project: Project) -> runes.analyze.Analysis fails { runes.diagnostics.Diagnostic } {
   let component = if path.ends_with(".svelte") {
     runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
   } else {
@@ -53,19 +54,19 @@ priv fn read(source: [u8], path: str) -> runes.analyze.Analysis fails { runes.di
     runes.template.Component.of_module(move tree)
   }
   let root = component.js.root
-  let a = runes.analyze.Analysis.new(move component, runes.analyze.Options { filename: .Some(path.clone()) })
+  let a = runes.analyze.Analysis.new(move component, runes.analyze.Options { filename: .Some(path.clone()), runes: project.runes })
   if path.ends_with(".svelte") { a.find_scopes()? } else { a.scopes.module = a.create_scopes(.Js(root), 0, false)? }
   a
 }
 
 /// Applies fixes until there are none left, and gives what remains.
-pub fn lint_and_fix(source: [u8], path: str, config: Config) -> Report {
+pub fn lint_and_fix(source: [u8], path: str, config: Config, project: Project) -> Report {
   let text = source.to_vec()
-  let findings = lint(text, path, config)
+  let findings = lint(text, path, config, project)
   let is_changed = false
   for _ in 0..ROUNDS {
     let .Some(next) = apply_fixes(text, findings) else { break }
-    let after = lint(next, path, config)
+    let after = lint(next, path, config, project)
     // Never leave a file that can't be read behind.
     if after.any({ finding => finding.rule == "" }) { break }
     is_changed = true
