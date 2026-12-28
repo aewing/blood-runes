@@ -455,13 +455,145 @@ async function blood() {
 	const { documentation, ...rest } = await client.request('completionItem/resolve', block);
 	check('blocks are completed, and explained', [rest, documentation.value.split('.')[0]], [block, 'Shows content for each item of a list']);
 	const refused = await client.request('textDocument/rename', { ...client.at('src/Parent.svelte', 'size='), newName: 'x' }).catch((error) => error.message);
-	check('but they keep their names', refused, 'textDocument/rename: This name belongs to a component with Blood, and can only be changed there.');
+	check('no rename while one is broken', refused, 'textDocument/rename: Typed.svelte has a syntax error, so not every use of this name can be found. Correct that first.');
+	await client.stop();
+}
+
+/** Renames and references of names in components with Blood. */
+async function bloodNames() {
+	const client = await open(path.join(root, 'tests/check/blood'), ['src/Parent.svelte', 'src/Typed.svelte']);
+	// Another component with Blood, which TypeScript can't look into
+	const host = '<script lang="blood">\n\timport Typed from \'./Typed.svelte\'\n\tlet size = $state(1)\n</script>\n<Typed points={[]} {size} onpick={(a, b) => size += 1} /><Typed bind:size />\n';
+	client.open('src/Host.svelte', host);
+	const script = '<script lang="ts">\n\texport let start: number;\n</script>\n{start}\n';
+	client.open('src/Counter.svelte', script);
+	client.open('src/Uses.svelte', '<script lang="blood">\n\timport Counter from \'./Counter.svelte\'\n</script>\n<Counter start={1} />\n');
+	const texts = { 'src/Host.svelte': host, 'src/Counter.svelte': script, 'src/Uses.svelte': '<script lang="blood">\n\timport Counter from \'./Counter.svelte\'\n</script>\n<Counter start={1} />\n' };
+	const read = client.text;
+	client.text = (name) => texts[name] ?? read(name);
+	const file = (address) => path.basename(fileURLToPath(address));
+	/** The lines that a rename changes, or why there is none. */
+	const rename = async (name, word, nth = 0, newName = 'other') => {
+		const edit = await client.request('textDocument/rename', { ...client.at(name, word, nth), newName }).catch((error) => error.message.replace('textDocument/rename: ', ''));
+		if (typeof edit !== 'object' || !edit) return edit;
+		const changed = {};
+		for (const [address, edits] of Object.entries(edit.changes ?? Object.fromEntries(edit.documentChanges.map((change) => [change.textDocument.uri, change.edits])))) {
+			const before = client.text(`src/${file(address)}`).split('\n');
+			const lines = [...before];
+			for (const { range, newText } of edits.toSorted((a, b) => b.range.start.line - a.range.start.line || b.range.start.character - a.range.start.character)) lines[range.start.line] = lines[range.start.line].slice(0, range.start.character) + newText + lines[range.start.line].slice(range.end.character);
+			changed[file(address)] = lines.filter((line, i) => line !== before[i]).map((line) => line.trim());
+		}
+		return Object.fromEntries(Object.entries(changed).sort());
+	};
+	const prop = {
+		'Host.svelte': ['<Typed points={[]} other={size} onpick={(a, b) => size += 1} /><Typed bind:other={size} />'],
+		'Parent.svelte': ["<Typed points={[{ x: '1' }]} other=\"3\" onpick={(point) => point.y} />", '<Typed points={[]} bind:other={value} onpick={() => {}}>{#snippet row(point, i)}{point.label.length} {i.foo}{/snippet}</Typed>'],
+		'Typed.svelte': ['let { points, other: size = 10, value = $bindable(0), onpick, row }: {', 'other: i64']
+	};
+	check('a name in Blood', await rename('src/Typed.svelte', 'value'), { 'Typed.svelte': ['let { points, size = 10, value: other = $bindable(0), onpick, row }: {', '<button onclick={() => other += size}>{other} {points.len()}</button>'] });
+	check('a prop, from its type', await rename('src/Typed.svelte', 'size: i64'), prop);
+	check('a prop, from a parent', await rename('src/Parent.svelte', 'size='), prop);
+	check('a prop, from a parent with Blood', Object.keys(await rename('src/Host.svelte', 'points')), ['Host.svelte', 'Parent.svelte', 'Typed.svelte']);
+	check('a name in a parent with Blood', await rename('src/Host.svelte', 'size', 1), { 'Host.svelte': ['let other = $state(1)', '<Typed points={[]} size={other} onpick={(a, b) => other += 1} /><Typed bind:size={other} />'] });
+	// Others give objects with this field, and nothing ties their names to it.
+	const crossing = "`Point` goes to or comes from JavaScript, where `x` is also the name of a property. Who uses that can't be found for certain.";
+	check('no rename for a field of a struct in a prop', await rename('src/Typed.svelte', 'x: i64'), crossing);
+	check('and none from a parent', await rename('src/Parent.svelte', 'x: 1'), 'Typed.svelte: `Point` in the Blood script has the field `x` for the same values. Change both by hand.');
+	check('a component in Blood', await rename('src/Host.svelte', 'Typed points', 0, 'Card'), { 'Host.svelte': ["import Card from './Typed.svelte'", '<Card points={[]} {size} onpick={(a, b) => size += 1} /><Card bind:size />'] });
+	check('a prop of a component with TypeScript', (await rename('src/Uses.svelte', 'start='))['Uses.svelte'], ['<Counter other={1} />']);
+	check('and from there', (await rename('src/Counter.svelte', 'start'))['Uses.svelte'], ['<Counter other={1} />']);
+	check('a name that is taken', await rename('src/Typed.svelte', 'size = 10', 0, 'points'), "With this name the component doesn't work: `points` is already defined");
+	const places = async (method, name, word) => (await client.request(`textDocument/${method}`, { ...client.at(name, word), context: { includeDeclaration: true } })).map((item) => `${item.uri ? file(item.uri) : ''}:${item.range.start.line + 1}`).sort();
+	const uses = ['Host.svelte:5', 'Host.svelte:5', 'Parent.svelte:7', 'Parent.svelte:8', 'Typed.svelte:11', 'Typed.svelte:3'];
+	check('references of a prop in Blood', await places('references', 'src/Typed.svelte', 'size = 10'), uses);
+	check('references of a name in Blood', await places('references', 'src/Host.svelte', 'size = '), ['Host.svelte:3', 'Host.svelte:5', 'Host.svelte:5', 'Host.svelte:5']);
+	check('highlights in Blood', await places('documentHighlight', 'src/Typed.svelte', 'value'), [':11', ':11', ':3']);
+	check('and a prop in a parent with Blood', (await client.request('textDocument/prepareRename', client.at('src/Host.svelte', 'points'))).placeholder, 'points');
+	check('a rename begins with the name', (await client.request('textDocument/prepareRename', client.at('src/Typed.svelte', 'value'))).placeholder, 'value');
+	await client.stop();
+}
+
+/**
+ * Renames that can't be right everywhere, and what looks like a use and is none. tests/blood-names.mjs renames
+ * everything in tests/check/names. Here is what it is like while something is broken or can't be known.
+ */
+async function doubts() {
+	const folder = path.join(root, 'tests/check/names');
+	const client = await open(folder, ['src/lib/Row.svelte', 'src/lib/Card.svelte', 'src/lib/Local.svelte', 'src/parents/Barrel.svelte']);
+	const file = (address) => path.relative(path.join(folder, 'src'), fileURLToPath(address)).replaceAll('\\', '/');
+	const rename = async (name, word, nth = 0, newName = 'other') => {
+		const edit = await client.request('textDocument/rename', { ...client.at(name, word, nth), newName }).catch((error) => error.message.replace('textDocument/rename: ', ''));
+		return typeof edit === 'string' || !edit ? edit : (edit.documentChanges?.map((change) => [change.textDocument.uri, change.edits]) ?? Object.entries(edit.changes)).filter(([, edits]) => edits.length).map(([address, edits]) => `${file(address)} ${edits.length}`).sort();
+	};
+	check('a local name of a TypeScript child stays there', await rename('src/lib/Local.svelte', 'size: number'), ['lib/Local.svelte 2']);
+	check('and the variable of a default', await rename('src/lib/Local.svelte', 'fallback'), ['lib/Local.svelte 2']);
+	check('and a nested field is no prop', await rename('src/lib/Local.svelte', 'deep: number'), ['lib/Local.svelte 3', 'parents/Typed.svelte 1']);
+	check('the field of a type of its own', await rename('src/lib/Row.svelte', 'key: str'), ['lib/Row.svelte 4']);
+	check('and one that ranges have as well', await rename('src/lib/Row.svelte', 'end: u64', 1), ['lib/Row.svelte 5']);
+	check('a variant that `Option` has as well', await rename('src/lib/Row.svelte', 'None, Less', 0, 'Other'), ['lib/Row.svelte 2']);
+	check('references of a field', (await client.request('textDocument/references', { ...client.at('src/lib/Row.svelte', 'key: str'), context: { includeDeclaration: true } })).map((item) => item.range.start.line + 1), [3, 14, 28, 28]);
+	check('children are what is between the tags', await rename('src/lib/Row.svelte', 'children: Option'), "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name.");
+	check('also for a component with TypeScript', await rename('src/lib/types.ts', 'children'), "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name.");
+	check('and no prop becomes them', (await rename('src/lib/types.ts', 'footer', 0, 'children')).startsWith('`children` is what stands'), true);
+	check('a word of JavaScript', await rename('src/parents/Barrel.svelte', 'log', 0, 'new'), '`new` means something in JavaScript, which the component is compiled to.');
+	check('a snippet for a component', await rename('src/parents/Barrel.svelte', 'row(word'), ['lib/Row.svelte 2', 'parents/Barrel.svelte 1', 'parents/Typed.svelte 1']);
+	// A type that a component with TypeScript has for what one with Blood gives it
+	client.open('src/lib/List.svelte', '<script lang="ts">\n\timport type { Entry } from \'./tools\';\n\tlet { entries }: { entries: Entry[] } = $props();\n</script>\n\n{#each entries as entry}{entry.id}{/each}\n');
+	client.open('src/parents/Gives.svelte', '<script lang="blood">\n\timport List from \'../lib/List.svelte\'\n\tstruct Entry { id: i64, title: str }\n\tlet all: Vec<Entry> = $state([])\n</script>\n\n<List entries={all} />\n');
+	check('a field that a parent with Blood fills', await rename('src/lib/tools.ts', 'id: number'), 'Gives.svelte: `Entry` in the Blood script has the field `id` for the same values. Change both by hand.');
+	// Props that SvelteKit passes, in a file whose address can be written in two ways
+	client.open('src/parents/+page.svelte', '<script lang="blood">\n\tlet { data }: { data: str } = $props()\n</script>\n\n{data}\n');
+	client.open('src/parents/+layout.svelte', '<script lang="ts">\n\tlet { data }: { data: string } = $props();\n</script>\n\n{data}\n');
+	const page = (await client.request('textDocument/rename', { textDocument: { uri: uri(path.join(folder, 'src/parents/+page.svelte')) }, position: { line: 4, character: 1 }, newName: 'other' })).changes;
+	check('a name of a page is changed once', Object.values(page).map((edits) => edits.map((edit) => edit.newText)), [['data: other', 'other']]);
+	for (const name of ['+page', '+layout']) check(`but the prop of ${name}.svelte stays`, await client.request('textDocument/rename', { textDocument: { uri: uri(path.join(folder, `src/parents/${name}.svelte`)) }, position: { line: 1, character: 17 }, newName: 'other' }).catch((error) => error.message), "textDocument/rename: SvelteKit gives this component its props, so they can't have other names.");
+	// Broken components, open or not
+	const broken = path.join(folder, 'src/parents/Broken.svelte');
+	client.open('src/parents/Broken.svelte', '<script lang="blood">\n\timport Row from \'../lib/Row.svelte\'\n\tlet size = $state(\n</script>\n\n<Row {size} />\n');
+	const reason = "Broken.svelte has a syntax error, so not every use of this name can be found. Correct that first.";
+	check('no rename while a parent with Blood is broken', await rename('src/lib/Row.svelte', 'size: i64'), reason);
+	check('but one of a name that it does not have', await rename('src/lib/Row.svelte', 'onpick: '), ['lib/Row.svelte 2', 'parents/Barrel.svelte 2', 'parents/Star.svelte 1', 'parents/Typed.svelte 1']);
+	check('and one inside of a component', await rename('src/lib/Local.svelte', 'size: number'), ['lib/Local.svelte 2']);
+	client.notify('textDocument/didChange', { textDocument: { uri: uri(broken), version: 2 }, contentChanges: [{ text: '<script lang="ts">\n\timport Row from \'../lib/Row.svelte\';\n</script>\n\n<Row size={1 />\n' }] });
+	check('and while one with TypeScript is', await rename('src/lib/Row.svelte', 'size: i64'), reason);
+	client.notify('textDocument/didClose', { textDocument: { uri: uri(broken) } });
+	// The plain script next to Blood
+	const texts = {};
+	const read = client.text;
+	client.text = (name) => texts[name] ?? read(name);
+	client.open('src/parents/Module.svelte', texts['src/parents/Module.svelte'] = '<script module>\n\timport { total } from \'../lib/tools\';\n\texport const twice = total * 2;\n\tconst own = total;\n</script>\n\n<script lang="blood">\n\tlet a = $state(1)\n</script>\n\n{a}\n');
+	check('an import of a module script', (await rename('src/lib/tools.ts', 'total')).includes('parents/Module.svelte 3'), true);
+	check('its own names', await rename('src/parents/Module.svelte', 'own'), ['parents/Module.svelte 1']);
+	check('but not those that it exports', await rename('src/parents/Module.svelte', 'twice'), "Module.svelte: The `<script module>` exports this name, and who imports it isn't known.");
+	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(folder, 'src/lib/Row.svelte')), version: 2 }, contentChanges: [{ text: client.text('src/lib/Row.svelte').replace('range.end +', '"a" +') }] });
+	await client.settle('src/lib/Row.svelte', ['type_mismatch']);
+	check('no rename of a field while Blood has an error', await rename('src/lib/Row.svelte', 'key: str'), 'The Blood code has an error, so it isn\'t clear which uses of this name are meant. Correct that first.');
+	await client.stop();
+
+	const without = await open(folder, ['src/lib/Row.svelte'], ['--blood', path.join(folder, 'none')]);
+	check('no rename of a field without Blood', await without.request('textDocument/rename', { ...without.at('src/lib/Row.svelte', 'key: str'), newName: 'other' }).catch((error) => error.message), "textDocument/rename: Only Blood can tell which uses of this name are meant, and it isn't there.");
+	check('other names need none', Object.values((await without.request('textDocument/rename', { ...without.at('src/lib/Row.svelte', 'turn()'), newName: 'other' })).changes)[0].length, 2);
+	await without.stop();
+}
+
+/** Large and strange components. */
+async function extremes() {
+	const client = await open(path.join(root, 'tests/check/blood'), []);
+	client.open('src/Deep.svelte', `<script lang="blood">\n\tlet a: i64 = ${'('.repeat(30000)}1${')'.repeat(30000)}\n</script>\n{a}\n`);
+	check('30,000 brackets are an error', await client.settle('src/Deep.svelte', ['blood_invalid']), ['blood_invalid']);
+	const rules = Array.from({ length: 30000 }, (_, i) => `.a${i} { color: red; }`).join('\n');
+	const started = performance.now();
+	client.open('src/Styles.svelte', `<p>a</p>\n<style>\n${rules}\n</style>\n`);
+	await sleep(100);
+	const hover = await client.request('textDocument/hover', { textDocument: { uri: uri(path.join(root, 'tests/check/blood/src/Styles.svelte')) }, position: { line: 20000, character: 1 } });
+	check('a hover in a style with 30,000 rules', [hover.contents.value, performance.now() - started < 5000], ['Specificity: (0, 1, 0)', true]);
 	await client.stop();
 }
 
 // Two halves, because each server has a TypeScript of its own.
 await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
-await Promise.all([renames(), loose(), explanations()]);
+await Promise.all([renames(), loose(), explanations(), bloodNames()]);
+await Promise.all([doubts(), extremes()]);
 await overflow();
 process.exit(failed ? 1 : 0);

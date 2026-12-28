@@ -1,0 +1,12 @@
+{
+	"compilerOptions": {
+		"module": "esnext",
+		"moduleResolution": "bundler",
+		"target": "esnext",
+		"strict": true,
+		"types": [],
+		"noEmit": true,
+		"paths": { "$lib": ["./src/lib/index.ts"], "$lib/*": ["./src/lib/*"], "parts/*": ["./src/lib/*"] }
+	},
+	"include": ["src"]
+}

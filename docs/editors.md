@@ -85,10 +85,20 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 - You see type errors in Blood code while you type, next to what the compiler finds. `runes check` leaves these to the build.
 - Hovers show the types of props, state, functions and Blood's own library. "Go to definition" leads to what the script defines.
 - Completions know the names around, and after a dot the fields and methods of the value.
+- References and renames work for everything that a component defines, in its script and its template. A prop changes in parents too, whether they have TypeScript or Blood.
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
-An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet. If you rename a prop in a component with TypeScript, change its parents with Blood by hand: they keep the old name.
+An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types.
+
+A rename changes every use, or nothing. It is refused, with the reason, where a use could be missed:
+
+- a field or variant of a type that goes to JavaScript or comes from there, for example in a prop. There it is the name of a property or a text, and nothing ties the two together.
+- `children`, and the props of SvelteKit's `+page.svelte` and `+layout.svelte`, which nobody passes by name
+- while a component of the project that has the name can't be read
+- for a field, while the Blood code has an error. Blood says which uses are meant, so it has to be there, and it needs about half a second.
+
+TypeScript finds the uses in other files, so they have to belong to your `tsconfig.json`.
 
 ## What it leaves out
 

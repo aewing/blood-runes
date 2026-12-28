@@ -291,9 +291,18 @@ priv fn blood_component(source: [u8], options: runes.tsx.Options) -> runes.tsx.O
     runes.diagnostics.Diagnostic { .. } => runes.blood.typings(without_template(source), identifier)?
   }
   code.push_bytes(std.bytes.of_str(typings))
-  let mappings = if options.is_editor { map_typings(source, code) } else { [] }
+  let mappings: Vec<runes.tsx.Mapping> = []
+  if options.is_editor {
+    mappings = map_typings(source, code)
+    // What it uses of other files, so that TypeScript finds it. The server refuses renames while this can't be read.
+    let outer = runes.blood.outer_code(source, "${identifier}__SvelteComponent_") ?? runes.blood.Outer {}
+    for part in outer.copies { mappings.push(runes.tsx.Mapping { at: code.len().to_u32() + part.at, length: part.length, from: part.from, original: part.length, atom: false, features: OUTER_FEATURES }) }
+    code.push_bytes(std.bytes.of_str(outer.text))
+  }
   runes.tsx.Output { code, is_ts: true, mappings, ignored: [] }
 }
+
+priv const OUTER_FEATURES: u32 = runes.tsx.FEATURE_HOVER | runes.tsx.FEATURE_DEFINITION | runes.tsx.FEATURE_REFERENCES | runes.tsx.FEATURE_HIGHLIGHTS | runes.tsx.FEATURE_RENAME
 
 priv fn without_template(source: [u8]) -> Vec<u8> {
   let text = source.to_vec()
@@ -324,6 +333,8 @@ priv fn write_numbers(mut w: std.json.Writer, numbers: [u32]) {
 /// Whether problems in the component are the project's. Those in `node_modules` are not, except in a
 /// folder of that name in `src`, which Sapper had.
 priv fn is_own(path: str) -> bool { !path.contains("/node_modules/") || path.contains("/src/node_modules/") }
+
+pub fn has_declaration(path: str) -> bool needs { std.sys.Fs } { declaration_of(path) is .Some(_) }
 
 /// An adjacent declaration file (`foo.svelte.d.ts` or `foo.d.svelte.ts`) and the relative specifier
 /// that resolves to it without matching a sibling `foo.svelte.js`.

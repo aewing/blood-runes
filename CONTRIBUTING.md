@@ -57,6 +57,7 @@ node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/com
 node tests/app.mjs                      # a whole SvelteKit app with each compiler. `npm ci --prefix tests/app --ignore-scripts` first
 (cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
 (cd site && npm ci && node --test --test-force-exit dev.test.js)  # the same with SvelteKit's development server
+node tests/blood-names.mjs [WORD]       # another name for every name in components with Blood, alone and in the project tests/check/names. Blood and `runes check` say whether all of it still fits
 node tests/blood-damage.mjs --seed 1    # broken components with Blood
 node tools/methods.mjs                  # after an upgrade of Blood: which of its methods change something
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions

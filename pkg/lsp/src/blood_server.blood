@@ -17,6 +17,7 @@ struct BloodSide {
   /// The programs that are open there.
   opened: Vec<str> = []
   probe: Option<Probe> = .None
+  trial: Option<FieldTrial> = .None
   /// The last problems that Blood reported: about which program, which version of it, and the list as JSON.
   said: Vec<(str, u64, str)> = []
   /// Programs that Blood gets next, with their versions. It checks one at a time.
@@ -98,7 +99,8 @@ fn Server.blood_uri(s: Server, name: str) -> str { uri_of("${s.blood.folder}/com
 fn Server.place_program(mut s: Server, name: str, version: u64, text: str) needs { std.sys.Fs, std.os.Libc, Handles } {
   // Of two texts of a program, only the later one counts, unless someone waits for the types in the other.
   let waited: u64 = if s.blood.probe is .Some(probe) { probe.version } else { 0 }
-  s.blood.queue.retain { item => item.0 != name || item.1 == waited || version == waited }
+  let tried: u64 = if s.blood.trial is .Some(one) { one.version } else { 0 }
+  s.blood.queue.retain { item => item.0 != name || item.1 == waited || item.1 == tried || version == waited || version == tried }
   // An empty one makes room for the others.
   let is_empty = text == empty_program(name)
   s.blood.queue.insert(if is_empty { 0 } else { s.blood.queue.len() }, (name.clone(), version, text.clone())) ?? ()
@@ -236,6 +238,7 @@ priv fn place_answer(document: Document, reach: Reach) -> str {
 
 fn Server.take_blood_problems(mut s: Server, uri: str, version: u64, items: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   if s.blood.probe is .Some(probe) && probe.uri == uri && probe.version == version { return s.take_probe(items)? }
+  if s.blood.trial is .Some(one) && one.uri == uri && one.version == version { return s.take_trial(items)? }
   for path in s.documents.keys_view().to_vec() {
     if uri != s.blood_uri(program_name(path)) { continue }
     let document = s.documents.remove(path) ?? return
@@ -338,12 +341,7 @@ fn Server.take_probe(mut s: Server, items: std.json.Cursor) needs { std.sys.Fs, 
   let text = s.text_at(probe.path)
   let words = if ty == "" { [] } else { members_of(text, ty, s.blood.library) }
   s.tell_editor(answer(probe.id, write_words(words, has_snippets(s.abilities), text, .Some(probe.reach), [], false)?))
-  let name = program_name(probe.path)
-  if std.slice.any(s.blood.queue, { item => item.0 == name }) { return }
-  let document = s.documents.get_view(probe.path) ?? return
-  let code = if document.program is .Some(program) && !document.is_unreadable { text_of(program.code) } else { empty_program(name) }
-  s.blood.last_id += 1
-  s.place_program(name, s.blood.last_id, code)
+  s.place_again(probe.path)
 }
 
 /// Goes on without Blood.
@@ -352,6 +350,7 @@ fn Server.lose_blood(mut s: Server, reason: str) needs { std.sys.Fs, std.sys.Std
   s.blood.phase = .Gone
   s.show("Types in Blood code are not checked any more. $reason")
   s.drop_probe()
+  s.drop_trial(NO_BLOOD)
   for number in s.blood.purposes.keys_view().to_vec() { if s.blood.purposes.remove(number) is .Some(.Lookup { id, .. }) { s.tell_editor(answer(id, "null")) } }
   for path in s.documents.keys_view().to_vec() {
     let document = s.documents.remove(path) ?? continue

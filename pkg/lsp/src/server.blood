@@ -28,6 +28,8 @@ priv struct Question {
   words: Vec<Word> = []
   method: str
   params: str
+  /// The place is not the one of the editor, but where a component has the name for others.
+  known: bool = false
   /// Answers that this one belongs to, as JSON.
   earlier: Vec<str> = []
 }
@@ -290,7 +292,9 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
       s.tell_editor(answer(id, write_ways(params)?))
       return true
     }
+    "textDocument/references" | "textDocument/documentHighlight" => return if runes.check.is_blood(text) { s.answer_name(id, method, params, document)? } else { false }
     "textDocument/linkedEditingRange" | "textDocument/prepareRename" | "textDocument/rename" => {
+      if method != "textDocument/linkedEditingRange" && runes.check.is_blood(text) && s.answer_name(id, method, params, document)? { return true }
       let offset = offset_of(text, params.field("position")?)?
       if method == "textDocument/linkedEditingRange" { s.tell_editor(answer(id, linked(text, offset))) } else {
         // A component is a name of the script.
@@ -386,7 +390,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   }
   let store: Option<str> = .None
   if is_component(path) && !(kind is .Other | .Completion | .Details | .Actions) && s.documents.get_view(path) is .Some(document) {
-    if aim_at_store(document.text, params)? is .Some(aimed) {
+    if !runes.check.is_blood(document.text) && aim_at_store(document.text, params)? is .Some(aimed) {
       wanted = aimed
       store = store_name(document.text, params)?
     }

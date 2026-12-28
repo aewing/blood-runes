@@ -361,7 +361,10 @@ other rename src/App.svelte:25:28 open
   - src/App.svelte:20 <h1 {...attributes} use:outline={2} class:other>{label} 🙂 {$total}</h1>
   + src/App.svelte:20 <h1 {...attributes} use:outline={2} class:open={other}>{label} 🙂 {$total}</h1>
 less rename src/App.svelte:26:13 children
+  - src/App.svelte:26 {#snippet other(inner)}
   - src/Plain.svelte:10 <Row othershape} label={name}><b>{shape.name}</b></Row>
+  - src/lib/Row.svelte:11 other?: Snippet<[Shape]>;
+  - src/lib/Row.svelte:13 let { shape, open = $bindable(false), label = 'none', onpick, other: children }: Props = $props();
 less rename src/App.svelte:27:6 const
   - src/App.svelte:27 {@const other = inner.size * index}
   - src/App.svelte:28 {@render cell(inner.name, other > 1)}
@@ -443,7 +446,10 @@ more rename src/lib/Row.svelte:2:16 Snippet
   + src/lib/Row.svelte:11 children?: other<[Shape]>;
   + src/lib/Row.svelte:2 import type { Snippet as other } from 'svelte';
 less rename src/lib/Row.svelte:11:3 children
+  - src/App.svelte:26 {#snippet other(inner)}
   - src/Plain.svelte:10 <Row othershape} label={name}><b>{shape.name}</b></Row>
+  - src/lib/Row.svelte:11 other?: Snippet<[Shape]>;
+  - src/lib/Row.svelte:13 let { shape, open = $bindable(false), label = 'none', onpick, other: children }: Props = $props();
 more rename src/lib/Row.svelte:11:14 Snippet
   + src/lib/Row.svelte:11 children?: other<[Shape]>;
   + src/lib/Row.svelte:2 import type { Snippet as other } from 'svelte';

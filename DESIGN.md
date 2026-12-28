@@ -488,6 +488,16 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
 | A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
 
+**Renames in Blood** are our own, because `blood lsp` has none. A use that is missed does the same damage as a wrong one, so three programs that know for certain share the work, and the rest is refused:
+
+| Which uses | Who knows them |
+|---|---|
+| Names in a component | The compiler's own walk over the code. Afterwards the component is read again: every use has to lead to the same definition as before, and the compiler has to accept it. |
+| Props and imports in other files | TypeScript. For the editor, the types of a component with Blood end with code that has its imports, and the props and snippets that it passes. So TypeScript follows aliases, `index.ts` and `export *` by itself. `runes check` doesn't get this code. |
+| Fields, variants and methods | Blood. The definition and all that could be a use get a name that is nowhere else, and an error marks each one that is of another type. That takes one check, and one more for each round of mistakes. Without the code that turns the type into an object of JavaScript, there is also an error if the type goes there. |
+
+At first we looked for parents in the project ourselves, and compared names and paths as text. That found the wrong `Header.svelte`, and missed what an `index.ts` exports. `tests/blood-names.mjs` renames every name in a project made of such cases. A twin in TypeScript of each component with Blood shows whether all its props and imports are still there.
+
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## Where it stands

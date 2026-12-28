@@ -1,0 +1,293 @@
+namespace runes.blood
+
+// Other names for what a component with Blood defines, for editors. Where not every use can be found for certain,
+// there is no rename.
+
+pub struct NameEdit { pub start: u32, pub end: u32, pub text: str }
+
+/// Why something can't have another name.
+@derive(Eq, Show)
+pub struct Unclear { pub message: str }
+
+pub enum Renaming {
+  Edits(Vec<NameEdit>)
+  /// Others use the name as well, and TypeScript has to find them. This is where it is: a prop of the component, or
+  /// a snippet that is one of another component.
+  Known { at: u32, is_own: bool }
+  /// Only the types of Blood can tell which uses are meant.
+  Trial(Trial)
+}
+
+/// Fields, variants and methods, where they are defined and where they can be used.
+priv fn find_members(mut f: Finder) {
+  let found: Vec<Member> = []
+  for item in f.script.types {
+    for field in item.fields { found.push(member_at(f, field.token, item.name)) }
+    for token in item.variant_tokens { found.push(member_at(f, token, item.name)) }
+  }
+  for label in f.labels {
+    let member = member_at(f, label.token, known_type(f, f.code.text(label.owner)))
+    member.is_shorthand = bound_at(f, member.start) is .Some(place) && place.form == .Field
+    found.push(member)
+  }
+  let foreign = std.Set<u32>.new()
+  for at in f.foreign { foreign.insert(at) }
+  let end = f.code.tokens.len().to_u32()
+  for at in 1..end {
+    if f.code.token(at).kind != .Word || !(f.code.is(at - 1, at, ".") || f.code.is(at - 1, at, "?.")) { continue }
+    if at > 1 && f.code.token(at - 2).kind == .Rune { continue }
+    // The first name of `event.target.value`
+    let root = at
+    while root > 1 && f.code.is(root - 1, end, ".") && f.code.token(root - 2).kind == .Word && is_adjacent(f.code, root - 1) { root -= 2 }
+    if root < at {
+      if f.code.is(root, end, "std") || f.code.is(root, end, "console") { continue }
+      if bound_at(f, f.code.token(root).start) is .Some(place) && foreign.contains(place.definition) { continue }
+    }
+    found.push(member_at(f, at, if root + 2 == at { known_type(f, f.code.text(root)) } else { "" }))
+  }
+  f.members = found
+}
+
+priv fn member_at(f: Finder, token: u32, owner: str) -> Member { Member { start: f.code.token(token).start, end: f.code.token(token).end, owner: owner.clone() } }
+
+/// The name, if it is that of a type of the component, or "". With `type A = B`, only Blood knows what `A` is.
+priv fn known_type(f: Finder, name: str) -> str { if std.slice.any(f.script.types, { item => item.name == name }) { name.clone() } else { "" } }
+
+priv fn name_of(f: Finder, start: u32, end: u32) -> str { std.text.from_utf8_lossy(f.code.source.view_of()[start.to_u64()..end.to_u64()]) }
+
+/// The name at a place, if it is one of the code.
+priv fn definition_at(f: Finder, offset: u32) -> Option<Bound> {
+  for place in f.places { if place.start <= offset && offset <= place.end { return .Some(place) } }
+  .None
+}
+
+priv fn key_at(f: Finder, offset: u32) -> Option<Key> {
+  for key in f.keys { for place in key.places { if place.start <= offset && offset <= place.end { return .Some(key.clone()) } } }
+  .None
+}
+
+/// Whether a place is the name of a prop in `{ name }`, which is also the one inside.
+priv fn is_both(key: Key, offset: u32) -> bool { key.places[0].is_shorthand && key.places[0].start <= offset && offset <= key.places[0].end }
+
+/// What has to change so that the name at `offset` is another one. Gives nothing where there is no such name.
+pub fn rename(source: [u8], offset: u32, name: str) -> Option<Renaming> fails { runes.diagnostics.Diagnostic, Unclear } {
+  let f = read_bindings(source)?
+  if key_at(f, offset) is .Some(key) && !is_both(key, offset) {
+    check_key(f, key, name)?
+    return .Some(.Known { at: key.places[0].start, is_own: true })
+  }
+  if definition_at(f, offset) is .Some(found) {
+    if given_at(f, found.definition) is .Some(given) && given.form == .Field {
+      if name == "children" { fail Unclear { message: "`children` is what stands between the tags of a component, so no snippet can have this name." } }
+      check_inner(name)?
+      return .Some(.Known { at: found.definition, is_own: false })
+    }
+    if f.passed.contains(found.definition) { fail Unclear { message: "This snippet belongs to the element around it, which decides what it is called." } }
+    check_inner(name)?
+    let old = name_of(f, found.start, found.end)
+    check_case(old, name)?
+    let edits: Vec<NameEdit> = []
+    for place in f.places { if place.definition == found.definition { edits.push(edit_of(f, place, name)) } }
+    check_edits(f, source, edits, name, [found.definition])?
+    return .Some(.Edits(edits))
+  }
+  let trial = trial_at(f, source, offset)? ?? return .None
+  check_inner(name)?
+  check_case(trial.old, name)?
+  if owners_of(f, name).contains(trial.owner) { fail Unclear { message: "`${trial.owner}` already has `$name`." } }
+  .Some(.Trial(trial))
+}
+
+/// The edit for a place of a name. What the name is for others stays.
+priv fn edit_of(f: Finder, place: Bound, name: str) -> NameEdit {
+  let old = name_of(f, place.start, place.end)
+  match place.form {
+    .Plain => NameEdit { start: place.start, end: place.end, text: name.clone() }
+    .Field => NameEdit { start: place.start, end: place.end, text: "$old: $name" }
+    .Import => NameEdit { start: place.start, end: place.end, text: "$old as $name" }
+    .Attribute { start, end } => NameEdit { start, end, text: "$old={$name}" }
+    .Directive(end) => NameEdit { start: end, end, text: "={$name}" }
+  }
+}
+
+priv fn check_key(f: Finder, key: Key, name: str) fails { Unclear } {
+  if key.name == "children" || name == "children" { fail Unclear { message: "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name." } }
+  if std.slice.any(f.keys, { other => other.name == name }) { fail Unclear { message: "The component already has the prop `$name`." } }
+  if !is_name(name) { fail Unclear { message: "`$name` can't be the name of a prop." } }
+  let owner = key.places[key.places.len() - 1].owner.clone()
+  if owner == "" { return }
+  // Values of the type can be made elsewhere.
+  let .Some(places) = f.script.names.places else { return }
+  let definition = places.lookup(owner) ?? return
+  let uses: u64 = 0
+  for place in f.places { if place.definition == definition { uses += 1 } }
+  if uses > 2 { fail Unclear { message: "`$owner` is the type of the props and has other uses, so it isn't clear which of its values are props. Write the type behind the props to change their names." } }
+}
+
+/// The edits in a component for those that TypeScript has for it. `found` has places with their new text.
+pub fn rename_outer(source: [u8], found: [NameEdit], name: str) -> Vec<NameEdit> fails { runes.diagnostics.Diagnostic, Unclear } {
+  let f = read_bindings(source)?
+  let edits: Vec<NameEdit> = []
+  // Definitions with the new name afterwards
+  let renamed: Vec<u32> = []
+  for item in found {
+    if key_at(f, item.start) is .Some(key) && key.places[0].start == item.start {
+      check_key(f, key, name)?
+      for place in key.places { edits.push(NameEdit { start: place.start, end: place.end, text: if place.is_shorthand { "$name: ${key.name}" } else { name.clone() } }) }
+      continue
+    }
+    for member in f.members {
+      if member.start != item.start { continue }
+      fail Unclear { message: "`${member.owner}` in the Blood script has the field `${name_of(f, member.start, member.end)}` for the same values. Change both by hand." }
+    }
+    if given_at(f, item.start) is .Some(given) {
+      let old = name_of(f, given.start, given.end)
+      if old == "children" || name == "children" { fail Unclear { message: "`children` is what stands between the tags of a component, so it can't have another name." } }
+      match given.form {
+        .Attribute { start, end } => edits.push(NameEdit { start, end, text: "$name={$old}" })
+        .Directive(end) => {
+          edits.push(NameEdit { start: given.start, end: given.end, text: name.clone() })
+          edits.push(NameEdit { start: end, end, text: "={$old}" })
+        }
+        // A snippet between the tags is a prop and a name in one.
+        .Field => {
+          check_inner(name)?
+          renamed.push(given.start)
+          for place in f.places { if place.definition == given.start { edits.push(edit_of(f, place, name)) } }
+        }
+        _ => edits.push(NameEdit { start: given.start, end: given.end, text: name.clone() })
+      }
+      continue
+    }
+    if bound_at(f, item.start) is .Some(place) && is_imported(f, place.definition) {
+      // TypeScript only saw the uses that are JavaScript as well.
+      if place.start != place.definition { continue }
+      edits.push(item.clone())
+      if item.text != name { continue }
+      check_inner(name)?
+      renamed.push(place.definition)
+      for other in f.places { if other.definition == place.definition && other.start != other.definition { edits.push(edit_of(f, other, name)) } }
+      continue
+    }
+    if module_exports(f, source).contains(name_of(f, item.start, item.end)) { fail Unclear { message: "The `<script module>` exports this name, and who imports it isn't known." } }
+    edits.push(NameEdit { start: item.start, end: item.end, text: item.text.clone() })
+  }
+  check_edits(f, source, edits, name, renamed)?
+  edits
+}
+
+priv fn given_at(f: Finder, start: u32) -> Option<Given> {
+  for child in f.children { for item in child.given { if item.start == start { return .Some(item) } } }
+  .None
+}
+
+/// Whether a component can be read, so that nothing in it is missed.
+pub fn is_readable(source: [u8]) -> bool {
+  try {
+    let _ = read_bindings(source)?
+    true
+  } catch { runes.diagnostics.Diagnostic { .. } => false }
+}
+
+pub fn apply_edits(source: [u8], edits: [NameEdit]) -> Vec<u8> {
+  let sorted = edits.to_vec()
+  sorted.sort_by { (a: NameEdit, b: NameEdit) -> Ordering => a.start.cmp(b.start) }
+  let result: Vec<u8> = []
+  let at: u64 = 0
+  for edit in sorted {
+    result.push_bytes(source[at..edit.start.to_u64()])
+    result.push_bytes(std.bytes.of_str(edit.text))
+    at = edit.end.to_u64()
+  }
+  result.push_bytes(source[at..])
+  result
+}
+
+/// Fails if a name would mean something else afterwards: every use must still lead to the same definition.
+/// `renamed` are the definitions that have the new name then.
+priv fn check_edits(f: Finder, source: [u8], edits: [NameEdit], name: str, renamed: [u32]) fails { Unclear } {
+  let new = apply_edits(source, edits)
+  let after = try { read_bindings(new)? } catch { runes.diagnostics.Diagnostic { message, .. } => fail Unclear { message: "With this name the component doesn't work: ${message.split("\n")[0]}" } }
+  let is_same = after.places.len() == f.places.len()
+  if is_same {
+    let (before, behind) = (numbers_of(f), numbers_of(after))
+    for i in 0..f.places.len() {
+      let (old, now) = (f.places[i], after.places[i])
+      let new_name = name_of(after, now.start, now.end)
+      let is_right = if std.slice.any(renamed, { at => at == old.definition }) { new_name == name } else { new_name == name_of(f, old.start, old.end) }
+      if !is_right || before.lookup(old.definition) != behind.lookup(now.definition) { is_same = false }
+    }
+  }
+  if !is_same { fail Unclear { message: "With the name `$name`, something here would mean something else." } }
+  // The compiler has rules of its own.
+  let was_right = try {
+    let _ = lower(source)?
+    true
+  } catch { runes.diagnostics.Diagnostic { .. } => false }
+  if was_right {
+    try { let _ = lower(new)? } catch { runes.diagnostics.Diagnostic { message, .. } => fail Unclear { message: "With this name the component doesn't work: ${message.split("\n")[0]}" } }
+  }
+}
+
+/// The definitions by where they are, with their place in the order of all names.
+priv fn numbers_of(f: Finder) -> Map<u32, u32> {
+  let result = Map.new<u32, u32>()
+  for i in 0..f.places.len() { result.insert(f.places[i].start, i.to_u32()) }
+  result
+}
+
+priv fn is_name(name: str) -> bool {
+  let bytes = std.bytes.of_str(name)
+  !bytes.is_empty() && !std.text.is_ascii_digit(bytes[0]) && std.slice.all(bytes, { byte => is_word(byte) })
+}
+
+/// Fails if something in the code can't have this name.
+priv fn check_inner(name: str) fails { Unclear } {
+  if !is_name(name) || is_keyword(name) || name.starts_with("runes_") { fail Unclear { message: "`$name` can't be a name in Blood." } }
+  // Imports, snippets and whatever is between braces go into JavaScript.
+  if is_reserved(name) { fail Unclear { message: "`$name` means something in JavaScript, which the component is compiled to." } }
+}
+
+/// Types and variants start with a capital letter, and Blood reads everything else as another kind of name.
+priv fn check_case(old: str, name: str) fails { Unclear } {
+  let is_upper = starts_upper(std.bytes.of_str(old))
+  if is_upper != starts_upper(std.bytes.of_str(name)) { fail Unclear { message: if is_upper { "This name has to start with a capital letter." } else { "This name can't start with a capital letter." } } }
+}
+
+priv fn is_keyword(name: str) -> bool {
+  name is "let" | "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "break" | "continue" | "return" | "fn" | "struct" | "enum" | "mut" | "move" | "view" | "try" | "catch" | "as"
+    || name is "fail" | "fails" | "needs" | "true" | "false" | "is" | "const" | "type" | "trait" | "impl" | "test" | "pub" | "priv" | "linear" | "defer" | "extern" | "service" | "import" | "export" | "std" | "_"
+    || name is "assert" | "where" | "namespace" | "provide" | "layer" | "bundle"
+}
+
+priv fn is_reserved(name: str) -> bool {
+  name is "arguments" | "await" | "case" | "class" | "debugger" | "default" | "delete" | "do" | "eval" | "extends" | "finally" | "function" | "implements" | "instanceof" | "interface" | "new" | "null" | "package"
+    || name is "private" | "protected" | "public" | "static" | "super" | "switch" | "this" | "throw" | "typeof" | "undefined" | "var" | "void" | "with" | "yield" | "NaN" | "Infinity"
+}
+
+/// Where the name at a place is defined and used, the definition first. A prop also has the place of its name for
+/// others, which can be the same.
+pub struct Found {
+  pub places: Vec<(u32, u32)>
+  pub known: Option<u32> = .None
+  /// It is a field, variant or method, and only Blood knows the uses.
+  pub is_member: bool = false
+}
+
+pub fn uses_of(source: [u8], offset: u32) -> Option<Found> fails { runes.diagnostics.Diagnostic, Unclear } {
+  let f = read_bindings(source)?
+  let known: Option<u32> = if key_at(f, offset) is .Some(key) { .Some(key.places[0].start) } else { .None }
+  let places: Vec<(u32, u32)> = []
+  if definition_at(f, offset) is .Some(found) {
+    if f.passed.contains(found.definition) { known = .Some(found.definition) }
+    for key in f.keys { if key.places[0].is_shorthand && key.places[0].start == found.definition { known = .Some(found.definition) } }
+    for place in f.places { if place.definition == found.definition { places.insert(if place.start == found.definition { 0 } else { places.len() }, (place.start, place.end)) ?? () } }
+    return .Some(Found { places, known })
+  }
+  if known is .Some(_) { return .Some(Found { places, known }) }
+  let trial = trial_at(f, source, offset)? ?? return .None
+  .Some(Found { places: trial.places(), is_member: true })
+}
+
+/// The trial for a field, variant or method, for `references`.
+pub fn member_trial(source: [u8], offset: u32) -> Option<Trial> fails { runes.diagnostics.Diagnostic, Unclear } { trial_at(read_bindings(source)?, source, offset)? }
