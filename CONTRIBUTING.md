@@ -4,7 +4,7 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 ## Setup
 
-`tools/setup.sh DIR` installs Blood 0.0.23 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
+`tools/setup.sh DIR` installs Blood 0.0.26 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
@@ -147,7 +147,7 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 `editors/vscode` starts `runes lsp` and colours components. Its grammars are generated: change `make-grammar.mjs` and run it. `npm run package` makes a file to install, with the version of the npm package.
 
-Nothing publishes it. That needs a publisher in the [Visual Studio Marketplace](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) whose name goes into `package.json`, a token for it, an icon, and `private` taken out. Then `npx vsce publish --packagePath FILE` uploads the file. [Open VSX](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), for editors such as VSCodium and Cursor, has accounts and tokens of its own and takes the same file with `npx ovsx publish FILE`.
+Each release has that file as `blood-runes-vscode.vsix`. Nothing publishes it in a marketplace. That needs a publisher in the [Visual Studio Marketplace](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) whose name goes into `package.json`, a token for it, an icon, and `private` taken out. Then `npx vsce publish --packagePath FILE` uploads the file. [Open VSX](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), for editors such as VSCodium and Cursor, has accounts and tokens of its own and takes the same file with `npx ovsx publish FILE`.
 
 ## The site
 

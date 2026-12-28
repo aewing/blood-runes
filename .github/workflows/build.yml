@@ -31,10 +31,15 @@ jobs:
       - run: npm pack
         working-directory: npm
       - run: node tools/cli-packages.mjs npm --known
+      # The extension for VS Code. Its name has no version, so that a link to the latest one works.
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm run package && mv blood-runes-*.vsix ../../npm/blood-runes-vscode.vsix
+        working-directory: editors/vscode
       - uses: actions/upload-artifact@v4
         with:
           name: release-npm
-          path: npm/*.tgz
+          path: |
+            npm/*.tgz
+            npm/*.vsix
           if-no-files-found: error
 
   # The native command. Linux and macOS also build the npm package's compiler again, which has to give the
@@ -145,4 +150,5 @@ jobs:
           for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-win32-x64; do echo "$name-$version.tgz"; done > expected
           for name in linux-x64 linux-arm64 macos-arm64; do echo "runes-$name.tar.gz"; done >> expected
           echo runes-windows-x64.zip >> expected
+          echo blood-runes-vscode.vsix >> expected
           diff <(sort expected) <(cd files && find . -type f | sed 's|^\./||' | sort)

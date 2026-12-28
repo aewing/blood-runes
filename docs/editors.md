@@ -6,25 +6,25 @@ It is young. [What it leaves out](#what-it-leaves-out) says whether it can repla
 
 ## Set it up
 
-It runs on Linux, macOS and Windows. You need two things, the same as for `runes check`:
+It runs on Linux, macOS and Windows. Your project needs the same two packages as for `runes check`, and no change to its `tsconfig.json`:
 
-- [the `runes` command](command.md#install-it), on your `PATH`. `npm install --global @blood-runes/cli` puts it there
-- in your project, a TypeScript that is a native program: `npm install --save-dev tsrs`
+```bash
+npm install --save-dev "@blood-runes/cli" tsrs
+```
 
-You don't have to change your `tsconfig.json`.
+VS Code finds the command there. For other editors it has to be on your `PATH`, where `npm install --global @blood-runes/cli` puts it, or [another way to install it](command.md#install-it).
 
 ### VS Code
 
-The extension isn't in the marketplace yet. Build it from [the repository](https://github.com/aewing/blood-runes/tree/master/editors/vscode), and install the file:
+The extension isn't in the marketplace yet. [Download it](https://github.com/aewing/blood-runes/releases/latest/download/blood-runes-vscode.vsix), and install the file with "Extensions: Install from VSIX…" from the command palette, or in a terminal:
 
 ```bash
-cd editors/vscode
-npm ci --ignore-scripts && node node_modules/esbuild/install.js
-npm run package
-code --install-extension blood-runes-*.vsix
+code --install-extension blood-runes-vscode.vsix
 ```
 
-Then disable "Svelte for VS Code" in that workspace. Otherwise you see each problem twice, and Blood as broken JavaScript. If `runes` isn't on your `PATH`, set `runes.path`.
+VS Code doesn't update it on its own, so get the new file when you update `runes`. Editors that are made from VS Code, such as Cursor and VSCodium, take the same file.
+
+Then disable "Svelte for VS Code" in that workspace. Otherwise you see each problem twice, and Blood as broken JavaScript. The extension starts the `runes` in your project's `node_modules`, or else the one on your `PATH`. `runes.path` can name another.
 
 ### Neovim
 

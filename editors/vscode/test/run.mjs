@@ -10,13 +10,13 @@ const extension = path.dirname(import.meta.dirname);
 const root = path.dirname(path.dirname(extension));
 const user = fs.mkdtempSync(path.join(os.tmpdir(), 'runes-vscode-'));
 fs.mkdirSync(path.join(user, 'User'));
-let runes = path.join(root, 'out/runes');
-if (process.platform === 'win32') {
-	// As npm installs it.
-	fs.writeFileSync(path.join(user, 'runes.cmd'), `@"${runes}.exe" %*\r\n`);
-	runes = path.join(user, 'runes');
-}
-fs.writeFileSync(path.join(user, 'User/settings.json'), JSON.stringify({ 'runes.path': runes, 'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none', 'extensions.ignoreRecommendations': true, 'chat.disableAIFeatures': true, ...JSON.parse(process.env.VSCODE_SETTINGS ?? '{}') }));
+const runes = path.join(root, 'out/runes');
+// Without a setting, the extension has to find the program where npm puts it.
+const installed = path.join(root, 'tests/check/node_modules/.bin', process.platform === 'win32' ? 'runes.cmd' : 'runes');
+fs.rmSync(installed, { force: true });
+if (process.platform === 'win32') fs.writeFileSync(installed, `@"${runes}.exe" %*\r\n`);
+else fs.symlinkSync(runes, installed);
+fs.writeFileSync(path.join(user, 'User/settings.json'), JSON.stringify({ ...(process.env.PROJECT && { 'runes.path': runes }), 'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none', 'extensions.ignoreRecommendations': true, 'chat.disableAIFeatures': true, ...JSON.parse(process.env.VSCODE_SETTINGS ?? '{}') }));
 try {
 	await runTests({
 		vscodeExecutablePath: process.env.VSCODE,
@@ -28,6 +28,7 @@ try {
 	console.error(String(error));
 	process.exitCode = 1;
 } finally {
+	fs.rmSync(installed, { force: true });
 	// Windows keeps the folder for a moment after VS Code has closed. A program that stays behind keeps it for good.
 	fs.rmSync(user, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

@@ -2,11 +2,13 @@
 
 Type errors, compiler warnings, quick fixes, completions, explanations, colours, definitions, references, renames and an outline in Svelte components, also in those with `<script lang="blood">`.
 
-It runs [`runes lsp`](https://runes.vibes.dev/docs/editors/), which you have to [install](https://runes.vibes.dev/docs/command/#install-it), for example with `npm install --global @blood-runes/cli`. If `runes` isn't on your `PATH`, set `runes.path`. Your project also needs a TypeScript 7.1 that is a native program:
+It runs [`runes lsp`](https://runes.vibes.dev/docs/editors/), and that needs a TypeScript which is a native program. Add both to your project:
 
 ```bash
-npm install --save-dev tsrs
+npm install --save-dev "@blood-runes/cli" tsrs
 ```
+
+Without `runes` in the project, the extension takes the one on your `PATH`, or the one that `runes.path` names.
 
 Disable the extension "Svelte for VS Code" in the workspaces where you use this one, because both would show the same problems. [What it leaves out](https://runes.vibes.dev/docs/editors/#what-it-leaves-out) helps you to choose.
 
@@ -14,7 +16,7 @@ Disable the extension "Svelte for VS Code" in the workspaces where you use this 
 
 | Setting | What it does |
 |---|---|
-| `runes.path` | Where the `runes` program is |
+| `runes.path` | Where the `runes` program is, if it isn't in the project or on the `PATH` |
 | `runes.typescript` | Which TypeScript to use, if there are several |
 | `runes.blood` | Which Blood to use for Blood code, if it isn't on the `PATH` or in `~/.blood` |
 | `runes.compilerWarnings` | Warnings to leave out or to show as errors, such as `{ "css_unused_selector": "ignore" }` |
