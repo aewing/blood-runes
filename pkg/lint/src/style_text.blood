@@ -1,0 +1,182 @@
+namespace runes.lint
+
+// The declarations of a `style` attribute, as far as they can be told with `{expressions}` between them.
+
+/// An expression between the texts of a style.
+@derive(Copy)
+struct Hole {
+  span: runes.js.Span
+  /// The expression in the JavaScript tree.
+  expression: u32
+}
+
+@derive(Copy)
+struct Declaration {
+  property: runes.js.Span
+  /// Without the space around it.
+  value: runes.js.Span
+  /// From the property to the end of the value, without the `;`.
+  span: runes.js.Span
+}
+
+/// In the order of the source.
+@derive(Copy)
+enum StyleItem {
+  Declaration(Declaration)
+  /// An expression that stands alone. It can give whole declarations.
+  Alone(Hole)
+}
+
+/// Reads the text from `start` to `end`. Gives nothing if it has blocks or an at-rule.
+fn Linter.read_style(l: Linter, start: u32, end: u32, holes: [Hole]) -> Option<Vec<StyleItem>> {
+  let source = l.source()
+  let out: Vec<StyleItem> = []
+  let at = start
+  while at < end {
+    while at < end && (std.text.is_ascii_space(source[at.to_u64()]) || source[at.to_u64()] == ';') { at += 1 }
+    if at >= end { break }
+    if source[at.to_u64()..].starts_with(b"/*") {
+      let close = std.num.min(std.bytes.find(source, at.to_u64() + 2, end.to_u64(), b"*/").to_u32() + 2, end)
+      if holes.any({ hole => hole.span.start >= at && hole.span.start < close }) { return .None }
+      at = close
+      continue
+    }
+    if source[at.to_u64()] == '@' { return .None }
+    let piece = read_piece(source, at, end, holes) ?? return .None
+    let stop = piece.end
+    if piece.colon is .Some(colon) {
+      // A `;` that is missing shows at the next `name:`.
+      if piece.next_name is .Some(next) { stop = next }
+      let property = at
+      while property < colon && !std.text.is_ascii_space(source[property.to_u64()]) { property += 1 }
+      if hole_at(holes, at) is .Some(hole) && hole.span.end > property { property = hole.span.end }
+      let from = colon + 1
+      while from < stop && std.text.is_ascii_space(source[from.to_u64()]) { from += 1 }
+      let to = stop
+      while to > from && std.text.is_ascii_space(source[to.to_u64() - 1]) { to -= 1 }
+      out.push(.Declaration(Declaration { property: runes.js.Span { start: at, end: property }, value: runes.js.Span { start: from, end: to }, span: runes.js.Span { start: at, end: std.num.max(to, colon + 1) } }))
+    } else { for hole in holes { if hole.span.start >= at && hole.span.end <= stop { out.push(.Alone(hole)) } } }
+    at = std.num.max(stop, at + 1)
+  }
+  .Some(out)
+}
+
+priv fn hole_at(holes: [Hole], at: u32) -> Option<Hole> {
+  for hole in holes { if hole.span.start == at { return .Some(hole) } }
+  .None
+}
+
+priv struct Piece {
+  colon: Option<u32> = .None
+  /// Where the name of another declaration starts, if this one has no `;`.
+  next_name: Option<u32> = .None
+  end: u32
+}
+
+/// Looks for the end of what starts here. Gives nothing for a block.
+priv fn read_piece(source: [u8], start: u32, end: u32, holes: [Hole]) -> Option<Piece> {
+  let piece = Piece { end }
+  let at = start
+  let depth: u64 = 0
+  let word = start
+  while at < end {
+    if hole_at(holes, at) is .Some(hole) {
+      at = hole.span.end
+      continue
+    }
+    let byte = source[at.to_u64()]
+    match byte {
+      '"' | '\'' => {
+        at += 1
+        while at < end && source[at.to_u64()] != byte { at += if source[at.to_u64()] == '\\' { 2 } else { 1 } }
+      }
+      '\\' => at += 1
+      '(' => depth += 1
+      ')' => depth = depth.saturating_sub(1)
+      '{' | '}' => return .None
+      ';' => if depth == 0 {
+        piece.end = at
+        return .Some(piece)
+      }
+      ':' => if depth == 0 {
+        if piece.colon is .Some(colon) {
+          if piece.next_name is .None && source[colon.to_u64() + 1..word.to_u64()].any({ b => !std.text.is_ascii_space(b) }) && word > colon { piece.next_name = .Some(word) }
+        } else { piece.colon = .Some(at) }
+      }
+      _ => if std.text.is_ascii_space(byte) && at + 1 < end && !std.text.is_ascii_space(source[at.to_u64() + 1]) && source[at.to_u64() + 1] != ':' { word = at + 1 }
+    }
+    at += 1
+  }
+  .Some(piece)
+}
+
+/// The strings that an expression can give, as far as they are written in it.
+priv fn add_strings(l: Linter, expression: u32, mut out: Vec<u32>) {
+  let node = l.a.js(expression)
+  match node.kind {
+    .String | .Template => out.push(expression)
+    .Conditional => {
+      add_strings(l, node.b, mut out)
+      add_strings(l, node.c, mut out)
+    }
+    .Logical => {
+      add_strings(l, node.a, mut out)
+      add_strings(l, node.b, mut out)
+    }
+    _ => {}
+  }
+}
+
+/// The declarations in a string or a template literal.
+fn Linter.read_style_string(l: Linter, id: u32) -> Option<Vec<StyleItem>> {
+  let node = l.a.js(id)
+  let holes: Vec<Hole> = []
+  if node.kind == .Template {
+    let texts = l.a.component.js.list(node.a)
+    let expressions = l.a.component.js.list(node.b)
+    // A text ends before the `${`, and the next one starts after the `}`.
+    for i in 0..expressions.len { holes.push(Hole { span: runes.js.Span { start: l.a.js(texts[i]).span.end, end: l.a.js(texts[i + 1]).span.start }, expression: expressions[i] }) }
+  }
+  l.read_style(node.span.start + 1, node.span.end - 1, holes)
+}
+
+/// The declarations of a `style` attribute.
+fn Linter.read_style_attribute(l: Linter, value: runes.template.Value) -> Option<Vec<StyleItem>> {
+  let parts = l.parts(value)
+  if parts.is_empty() { return .None }
+  let holes: Vec<Hole> = []
+  for part in parts { if l.a.data(part) is .ExpressionTag { expression } { holes.push(Hole { span: l.a.component.span(part), expression }) } }
+  l.read_style(l.a.component.node(parts[0]).start, l.a.component.node(parts[parts.len() - 1]).end, holes)
+}
+
+/// The names of the properties, in groups. Those of one group are alternatives to each other, such as the two
+/// sides of a `? :`.
+fn Linter.style_groups(l: Linter, element: u32) -> Vec<Vec<runes.js.Span>> {
+  let out: Vec<Vec<runes.js.Span>> = []
+  for id in l.attributes(element) {
+    match l.a.data(id) {
+      .StyleDirective(directive) => out.push([directive.name])
+      .Attribute(attribute) => {
+        if !l.a.component.slice(attribute.name).eq("style") || attribute.shorthand { continue }
+        for item in l.read_style_attribute(attribute.value) ?? [] {
+          let group: Vec<runes.js.Span> = []
+          add_names(l, item, mut group)
+          out.push(group)
+        }
+      }
+      _ => {}
+    }
+  }
+  out
+}
+
+priv fn add_names(l: Linter, item: StyleItem, mut out: Vec<runes.js.Span>) {
+  match item {
+    .Declaration(declaration) => out.push(declaration.property)
+    .Alone(hole) => {
+      let strings_: Vec<u32> = []
+      add_strings(l, hole.expression, mut strings_)
+      for id in strings_ { for inner in l.read_style_string(id) ?? [] { add_names(l, inner, mut out) } }
+    }
+  }
+}

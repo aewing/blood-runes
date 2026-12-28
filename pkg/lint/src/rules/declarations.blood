@@ -1,0 +1,41 @@
+namespace runes.lint
+
+/// The options of rules that take more than an object, such as `["both", { … }]`: one of them, as JSON.
+fn Linter.option_at(l: Linter, index: u64) -> str {
+  try {
+    let list = std.json.Cursor.new(std.bytes.of_str(l.options))
+    let i: u64 = 0
+    while list.next_elem()? is .Some(item) {
+      if i == index { return std.text.from_utf8_lossy(item.raw()?) }
+      i += 1
+    }
+    ""
+  } catch { std.json.Bad { .. } => "" }
+}
+
+/// The rule of ESLint itself. Components are strict code, where a function in a block is fine unless the
+/// options say something else.
+priv fn no_inner_declarations(mut l: Linter) {
+  let checks_vars = l.option_at(0) == "\"both\""
+  let checks_functions = l.option_at(1).contains("\"disallow\"")
+  let found: Vec<u32> = []
+  if checks_functions { found = l.all(.FunctionDeclaration).to_vec() }
+  if checks_vars { for id in l.all(.VariableDeclaration) { if l.a.js(id).op == .Var { found.push(id) } } }
+  for id in found {
+    let parent = l.up(id)
+    let around = l.a.js(parent).kind
+    if parent == 0 || around is .Program | .StaticBlock | .ExportNamed | .ExportDefault { continue }
+    if around == .Block && l.a.js(l.up(parent)).kind.is_function() { continue }
+    let root = "program"
+    let outer = parent
+    while outer != 0 {
+      if l.a.js(outer).kind == .StaticBlock { root = "class static block body" } else if l.a.js(outer).kind.is_function() { root = "function body" } else {
+        outer = l.up(outer)
+        continue
+      }
+      break
+    }
+    let kind = if l.a.js(id).kind == .FunctionDeclaration { "function" } else { "variable" }
+    l.report(l.a.js(id).span, "Move $kind declaration to $root root.")
+  }
+}

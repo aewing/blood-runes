@@ -12,11 +12,12 @@ priv fn any_matches(list: [Matcher], text: str) -> bool {
   false
 }
 
-/// `-webkit-` in front of a property, but not a variable such as `--x`.
-priv fn has_vendor_prefix(name: str) -> bool {
-  let rest = name.strip_prefix("-") ?? return false
-  let end = rest.find("-") catch { std.NotFound { .. } => return false }
-  end > 0
+/// The `-webkit-` in front of a property, or an empty text. A variable such as `--x` has none.
+priv fn vendor_prefix(name: str) -> str {
+  let bytes = std.bytes.of_str(name)
+  let at: u64 = 1
+  while at < bytes.len() && (std.text.is_ascii_alnum(bytes[at]) || bytes[at] == '_') { at += 1 }
+  if name.starts_with("-") && at > 1 && at < bytes.len() && bytes[at] == '-' { name[0..at + 1].clone() } else { "" }
 }
 
 priv fn no_unknown_style_directive_property(mut l: Linter) {
@@ -25,7 +26,43 @@ priv fn no_unknown_style_directive_property(mut l: Linter) {
   for id in l.every(.StyleDirective).to_vec() {
     let .StyleDirective(directive) = l.a.data(id) else { continue }
     let name = l.text(directive.name)
-    if name.starts_with("--") || is_in(CSS_PROPERTIES, name) || any_matches(ignored, name) || skips_prefixed && has_vendor_prefix(name) { continue }
+    if name.starts_with("--") || is_in(CSS_PROPERTIES, name) || any_matches(ignored, name) || skips_prefixed && vendor_prefix(name) != "" { continue }
     l.report(directive.name, "Unexpected unknown style directive property '$name'.")
+  }
+}
+
+priv fn no_dupe_style_properties(mut l: Linter) {
+  for element in l.every(.Element).to_vec() {
+    let before = std.Map<str, runes.js.Span>.new()
+    let reported = std.IdSet.new()
+    for group in l.style_groups(element) {
+      for name in group {
+        let text = l.text(name)
+        let .Some(first) = before.lookup(text) else { continue }
+        for place in [first, name] { if reported.insert(place.start) { l.report(place, "Duplicate property '$text'.") } }
+      }
+      for name in group { before.insert(l.text(name), name) }
+    }
+  }
+}
+
+priv fn no_shorthand_style_property_overrides(mut l: Linter) {
+  for element in l.every(.Element).to_vec() {
+    let before: Vec<str> = []
+    for group in l.style_groups(element) {
+      for name in group {
+        let text = l.text(name)
+        let prefix = vendor_prefix(text)
+        let bare = text[prefix.len()..text.len()].clone()
+        for entry in SHORTHANDS {
+          if !entry.starts_with("$bare ") { continue }
+          let others = entry[bare.len() + 1..entry.len()].clone()
+          for other in others.split(" ") {
+            if before.contains("$prefix$other") { l.report(name, "Unexpected shorthand '$text' after '$prefix$other'.") }
+          }
+        }
+      }
+      for name in group { before.push(l.text(name)) }
+    }
   }
 }

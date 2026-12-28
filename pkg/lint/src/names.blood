@@ -69,9 +69,9 @@ fn Linter.calls_of(l: Linter, module: str, names: [str]) -> Vec<ImportedCall> {
       match item.kind {
         .ImportSpecifier => {
           let name = l.name(item.a)
-          for i in 0..names.len { if names[i] == name { for use_ in l.uses_of(item.b) { l.add_calls(use_, i, mut out) } } }
+          for i in 0..names.len { if names[i] == name { for use_ in l.with_aliases(l.uses_of(item.b)) { l.add_calls(use_, i, mut out) } } }
         }
-        .ImportNamespace => for use_ in l.uses_of(item.a) {
+        .ImportNamespace => for use_ in l.with_aliases(l.uses_of(item.a)) {
           let member = l.up(use_)
           if member == 0 || !(l.a.js(member).kind is .Member | .Index) || l.a.js(member).a != use_ { continue }
           let name = l.property_name(member)
@@ -94,6 +94,20 @@ fn Linter.uses_of(l: Linter, declared: u32) -> Vec<u32> {
   out
 }
 
+/// Uses of a value together with those of its other names, as `b` in `const b = a`.
+fn Linter.with_aliases(l: Linter, move uses: Vec<u32>) -> Vec<u32> {
+  let out = uses
+  let i: u64 = 0
+  while i < out.len() {
+    let parent = l.up_value(out[i])
+    if parent != 0 && l.a.js(parent).kind == .Declarator && l.a.js(parent).b == out[i] && l.a.js(l.a.js(parent).a).kind == .Identifier {
+      for id in l.uses_of(l.a.js(parent).a) { if !out.contains(id) { out.push(id) } }
+    }
+    i += 1
+  }
+  out
+}
+
 fn Linter.add_calls(l: Linter, callee: u32, name: u64, mut out: Vec<ImportedCall>) {
   let child = callee
   let parent = l.up(callee)
@@ -102,6 +116,22 @@ fn Linter.add_calls(l: Linter, callee: u32, name: u64, mut out: Vec<ImportedCall
     parent = l.up(parent)
   }
   if parent != 0 && l.a.js(parent).kind is .Call | .New && l.a.js(parent).a == child { out.push(ImportedCall { call: parent, name }) }
+}
+
+/// The uses of globals with these names, also as `window.name`, and of their aliases.
+fn Linter.uses_of_globals(l: Linter, names: [str]) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in l.all(.Identifier) {
+    let parent = l.up(id)
+    if !l.a.component.js.is_reference(id, parent) || l.a.scopes.get(l.scope_of(.Js(id)), l.a.js(id).a) != 0 { continue }
+    let name = l.name(id)
+    for wanted in names { if wanted == name { out.push(id) } }
+    if name is "window" | "globalThis" | "self" | "global" && parent != 0 && l.a.js(parent).kind is .Member | .Index && l.a.js(parent).a == id {
+      let property = l.property_name(parent)
+      for wanted in names { if wanted == property { out.push(parent) } }
+    }
+  }
+  l.with_aliases(out)
 }
 
 // Options
