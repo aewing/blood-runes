@@ -6,6 +6,17 @@ namespace runes.lint
 pub enum Rule {
   NoAtDebugTags
   NoAtHtmlTags
+  NoDupeElseIfBlocks
+  NoDupeOnDirectives
+  NoDupeUseDirectives
+  NoInspect
+  NoNotFunctionHandler
+  NoObjectInTextMustaches
+  NoRawSpecialElements
+  NoReactiveFunctions
+  NoReactiveLiterals
+  NoSvelteInternal
+  NoUselessChildrenSnippet
   RequireEachKey
 }
 
@@ -13,6 +24,17 @@ pub fn Rule.name(rule: Rule) -> str {
   match rule {
     .NoAtDebugTags => "svelte/no-at-debug-tags"
     .NoAtHtmlTags => "svelte/no-at-html-tags"
+    .NoDupeElseIfBlocks => "svelte/no-dupe-else-if-blocks"
+    .NoDupeOnDirectives => "svelte/no-dupe-on-directives"
+    .NoDupeUseDirectives => "svelte/no-dupe-use-directives"
+    .NoInspect => "svelte/no-inspect"
+    .NoNotFunctionHandler => "svelte/no-not-function-handler"
+    .NoObjectInTextMustaches => "svelte/no-object-in-text-mustaches"
+    .NoRawSpecialElements => "svelte/no-raw-special-elements"
+    .NoReactiveFunctions => "svelte/no-reactive-functions"
+    .NoReactiveLiterals => "svelte/no-reactive-literals"
+    .NoSvelteInternal => "svelte/no-svelte-internal"
+    .NoUselessChildrenSnippet => "svelte/no-useless-children-snippet"
     .RequireEachKey => "svelte/require-each-key"
   }
 }
@@ -31,8 +53,8 @@ fn Rule.named(name: str) -> Option<Rule> {
 /// The level that the recommended config of `eslint-plugin-svelte` gives it.
 pub fn Rule.recommended(rule: Rule) -> Level {
   match rule {
-    .NoAtDebugTags => .Warn
-    .NoAtHtmlTags | .RequireEachKey => .Error
+    .NoAtDebugTags | .NoInspect => .Warn
+    _ => .Error
   }
 }
 
@@ -40,6 +62,17 @@ priv fn run_rule(mut l: Linter) {
   match l.rule {
     .NoAtDebugTags => no_at_debug_tags(mut l)
     .NoAtHtmlTags => no_at_html_tags(mut l)
+    .NoDupeElseIfBlocks => no_dupe_else_if_blocks(mut l)
+    .NoDupeOnDirectives => no_dupe_on_directives(mut l)
+    .NoDupeUseDirectives => no_dupe_use_directives(mut l)
+    .NoInspect => no_inspect(mut l)
+    .NoNotFunctionHandler => no_not_function_handler(mut l)
+    .NoObjectInTextMustaches => no_object_in_text_mustaches(mut l)
+    .NoRawSpecialElements => no_raw_special_elements(mut l)
+    .NoReactiveFunctions => no_reactive_functions(mut l)
+    .NoReactiveLiterals => no_reactive_literals(mut l)
+    .NoSvelteInternal => no_svelte_internal(mut l)
+    .NoUselessChildrenSnippet => no_useless_children_snippet(mut l)
     .RequireEachKey => require_each_key(mut l)
   }
 }

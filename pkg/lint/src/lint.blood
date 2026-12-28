@@ -19,7 +19,7 @@ pub fn lint(source: [u8], path: str, config: Config) -> Vec<Finding> {
   }
   let l = Linter.new(move a, path)
   l.shared = config.shared.clone()
-  let lines = l.a.component.js.positions()
+  let lines = l.lines.clone()
   let directives = l.find_directives(lines)
   for active in config.rules_for(path) {
     l.rule = active.rule

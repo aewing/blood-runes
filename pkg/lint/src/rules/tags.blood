@@ -19,3 +19,39 @@ priv fn require_each_key(mut l: Linter) {
     l.report(runes.js.Span { start: l.a.component.node(id).start, end: l.skip_space(end) + 1 }, "Each block should have a key")
   }
 }
+
+priv fn no_raw_special_elements(mut l: Linter) {
+  for id in l.every(.Element).to_vec() {
+    let .Element(element) = l.a.data(id) else { continue }
+    let name = l.text(element.name)
+    if !(name is "head" | "body" | "window" | "document" | "element" | "options") { continue }
+    let span = l.a.component.span(id)
+    let fix: Vec<Edit> = [Edit { span: runes.js.Span { start: span.start + 1, end: span.start + 1 }, text: "svelte:" }]
+    if l.closing_tag(id) is .Some(tag) { fix.push(Edit { span: runes.js.Span { start: tag.start + 2, end: tag.start + 2 }, text: "svelte:" }) }
+    l.report_with(span, "Special $name element is deprecated in v5, use svelte:$name instead.", move fix, [])
+  }
+}
+
+/// Where `</name>` is, if the element has one.
+fn Linter.closing_tag(l: Linter, element: u32) -> Option<runes.js.Span> {
+  let span = l.a.component.span(element)
+  let source = l.source()
+  let at = span.end.to_u64()
+  while at > span.start.to_u64() + 1 {
+    at -= 1
+    if source[at] == '<' {
+      let rest = source[at..span.end.to_u64()]
+      return if rest.starts_with(b"</") { .Some(runes.js.Span { start: at.to_u32(), end: span.end }) } else { .None }
+    }
+  }
+  .None
+}
+
+priv fn no_useless_children_snippet(mut l: Linter) {
+  for id in l.every(.SnippetBlock).to_vec() {
+    let .SnippetBlock(block) = l.a.data(id) else { continue }
+    if l.name(block.name) != "children" || !l.a.component.js.list(block.parameters).is_empty() { continue }
+    let around = l.a.component.node(l.a.component.node(id).parent).parent
+    if l.a.data(around) is .Element(_) { l.report_at(id, "Found an unnecessary children snippet.") }
+  }
+}

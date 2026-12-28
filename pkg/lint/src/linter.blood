@@ -89,6 +89,7 @@ pub struct Linter {
   /// The nodes of each kind, in the order of the source.
   js: Vec<Vec<u32>>
   template: Vec<Vec<u32>>
+  lines: runes.js.Positions
   findings: Vec<Finding> = []
   /// The rule that runs, its level and its options as JSON.
   rule: Rule = Rule.NoAtDebugTags
@@ -96,11 +97,15 @@ pub struct Linter {
   options: str = "[]"
   /// The `settings` of the config, as JSON.
   shared: str = "{}"
+  /// The component is in runes mode, or this is a module.
+  has_runes: bool = true
 }
 
 fn Linter.new(move a: runes.analyze.Analysis, path: str) -> Linter {
   let l = Linter {
-    a,
+    lines: runes.js.Positions.new(a.component.js.source),
+    has_runes: a.component.instance == 0 && a.component.module == 0 && !path.ends_with(".svelte") || a.has_runes(),
+    a: move a,
     path: path.clone(),
     js: Vec.filled(runes.js.NodeKind.TypePredicate.index() + 1, []),
     template: Vec.filled(Kind.Style.index() + 1, []),
@@ -155,4 +160,104 @@ fn Linter.skip_space(l: Linter, from: u32) -> u32 {
     else { break }
   }
   at.to_u32()
+}
+
+fn Linter.report_at(mut l: Linter, id: u32, message: str) { l.report(l.a.component.span(id), message) }
+
+/// The text of an identifier or of a string.
+fn Linter.name(l: Linter, id: u32) -> str { l.a.name(l.a.js(id).a) }
+
+fn Linter.line(l: Linter, at: u32) -> u32 { l.lines.location(at).line }
+
+/// The attributes, directives and spreads of an element.
+fn Linter.attributes(l: Linter, element: u32) -> Vec<u32> {
+  match l.a.data(element) {
+    .Element(data) => l.a.component.siblings(data.attributes)
+    .Script(data) => l.a.component.siblings(data.attributes)
+    .Style(data) => l.a.component.siblings(data.attributes)
+    _ => []
+  }
+}
+
+/// The parts of a value, which are texts and expressions.
+fn Linter.parts(l: Linter, value: runes.template.Value) -> Vec<u32> {
+  match value {
+    .True => []
+    .Expression(first) | .Parts(first) => l.a.component.siblings(first)
+  }
+}
+
+/// The scope that a node is in.
+fn Linter.scope_of(l: Linter, node: runes.analyze.Ref) -> u32 {
+  let current = node
+  while !(current is .None) {
+    let scope = l.a.scopes.at(current)
+    if scope != 0 { return scope }
+    current = l.a.parent(current)
+  }
+  if l.a.scopes.instance != 0 { l.a.scopes.instance } else { l.a.scopes.module }
+}
+
+/// The binding of an identifier, or `NONE`. `$store` leads to `store`.
+fn Linter.binding_of(l: Linter, id: u32) -> u32 {
+  let scope = l.scope_of(.Js(id))
+  let found = l.a.scopes.get(scope, l.a.js(id).a)
+  if found != 0 { return found }
+  let name = l.a.text(l.a.js(id).a)
+  if name.is_empty() || name[0] != '$' { return 0 }
+  let atom = l.a.component.js.atoms.find(name[1..]) ?? return 0
+  l.a.scopes.get(scope, atom)
+}
+
+/// What an expression stands for: a name that is a `const` leads to the value it was given.
+fn Linter.root_value(l: Linter, expression: u32) -> u32 {
+  let id = expression
+  for _ in 0..64 {
+    if l.a.js(id).kind != .Identifier { return id }
+    let binding = l.binding_of(id)
+    if binding == 0 { return id }
+    let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return id
+    if found.declaration != .Const || !found.declared_by_statement { return id }
+    let .Js(initial) = found.initial else { return id }
+    id = initial
+  }
+  id
+}
+
+priv fn is_word_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte is '_' | '$' || byte >= 0x80 }
+
+/// Whether two pieces of code have the same tokens.
+fn Linter.same_code(l: Linter, a: runes.js.Span, b: runes.js.Span) -> bool {
+  let source = l.source()
+  let i = a.start
+  let j = b.start
+  let last: u8 = ' '
+  loop {
+    let after_i = std.num.min(l.skip_space(i), a.end)
+    let after_j = std.num.min(l.skip_space(j), b.end)
+    if after_i >= a.end || after_j >= b.end { return after_i >= a.end && after_j >= b.end }
+    let byte = source[after_i.to_u64()]
+    if byte != source[after_j.to_u64()] { return false }
+    // Space only matters between two words, or two signs that could be one.
+    if (after_i == i) != (after_j == j) && (is_word_byte(last) && is_word_byte(byte) || last == byte && byte is '+' | '-') { return false }
+    i = after_i + 1
+    j = after_j + 1
+    last = byte
+    if byte is '"' | '\'' | '`' {
+      // Everything counts in text.
+      loop {
+        if i >= a.end || j >= b.end { return i >= a.end && j >= b.end }
+        let inside = source[i.to_u64()]
+        if inside != source[j.to_u64()] { return false }
+        i += 1
+        j += 1
+        if inside == byte { break }
+        if inside == '\\' && i < a.end && j < b.end {
+          if source[i.to_u64()] != source[j.to_u64()] { return false }
+          i += 1
+          j += 1
+        }
+      }
+    }
+  }
 }

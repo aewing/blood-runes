@@ -1,0 +1,52 @@
+namespace runes.lint
+
+// `$:` statements of components without runes.
+
+/// The `$:` statements of the script.
+fn Linter.reactive_statements(l: Linter) -> Vec<u32> {
+  let out: Vec<u32> = []
+  if l.has_runes { return out }
+  let .Script(script) = l.a.data(l.a.component.instance) else { return out }
+  for id in l.all(.Labeled) {
+    if l.a.parent(.Js(id)) == .Js(script.program) && l.a.text(l.a.js(l.a.js(id).a).a).eq("$$") { out.push(id) }
+  }
+  out
+}
+
+/// The assignment in `$: a = b`, or `NONE`.
+priv fn reactive_assignment(l: Linter, statement: u32) -> u32 {
+  let body = l.a.js(l.a.js(statement).b)
+  if body.kind == .ExpressionStatement && l.a.js(body.a).kind == .Assign { body.a } else { 0 }
+}
+
+priv fn no_reactive_functions(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let assignment = reactive_assignment(l, id)
+    if assignment == 0 || !(l.a.js(l.a.js(assignment).b).kind is .Arrow | .FunctionExpression) { continue }
+    let span = l.a.js(id).span
+    let colon = l.skip_space(l.a.js(l.a.js(id).a).span.end) + 1
+    // `const` needs a space, unless there is one.
+    let text = if l.skip_space(colon) > colon { "const" } else { "const " }
+    l.report_with(span, "Do not create functions inside reactive statements unless absolutely necessary.", [], [Suggestion {
+      description: "Move the function out of the reactive statement", edits: [Edit { span: runes.js.Span { start: span.start, end: colon }, text }],
+    }])
+  }
+}
+
+priv fn no_reactive_literals(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let assignment = reactive_assignment(l, id)
+    if assignment == 0 { continue }
+    let value = l.a.js(l.a.js(assignment).b)
+    let is_plain = match value.kind {
+      .String | .Number | .Boolean | .Null | .BigInt | .Regex => true
+      .Array | .Object => l.a.component.js.list(value.a).is_empty()
+      _ => false
+    }
+    if !is_plain { continue }
+    let span = l.a.js(id).span
+    l.report_with(span, "Do not assign literal values inside reactive statements unless absolutely necessary.", [], [Suggestion {
+      description: "Move the literal out of the reactive statement into an assignment", edits: [Edit { span, text: "let ${l.text(l.a.js(assignment).span)}" }],
+    }])
+  }
+}
