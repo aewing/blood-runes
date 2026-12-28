@@ -1,0 +1,142 @@
+namespace runes.lint
+
+// `svelte-ignore` comments that do nothing. The compiler can tell: without the code it says the same.
+
+/// A code in such a comment.
+priv struct Code {
+  span: runes.js.Span
+  name: str
+  /// Svelte reads it in runes mode, where only a comma goes on with the list.
+  is_read: bool
+}
+
+priv fn no_unused_svelte_ignore(mut l: Linter) {
+  let codes: Vec<Code> = []
+  let source = l.source().to_vec()
+  let comments: Vec<(runes.js.Span, runes.js.Span)> = []
+  for comment in l.a.component.js.comments { comments.push((comment.span, runes.js.Span { start: comment.span.start + 2, end: if comment.block { comment.span.end - 2 } else { comment.span.end } })) }
+  for id in l.every(.Comment) { if l.a.data(id) is .Comment(inner) { comments.push((l.a.component.span(id), inner)) } }
+  for (whole, inner) in comments {
+    let at = l.white_space_end(inner.start)
+    if !source[at.to_u64()..inner.end.to_u64()].starts_with(b"svelte-ignore") { continue }
+    let start = l.white_space_end(at + 13)
+    if start == at + 13 { continue }
+    let list = source[std.num.min(start, inner.end).to_u64()..inner.end.to_u64()].to_vec()
+    if !add_codes(list, start, mut codes) { l.report(whole, "svelte-ignore comment must include the code") }
+  }
+  if codes.is_empty() || !l.path.ends_with(".svelte") { return }
+  let .Some(before) = warnings_of(l, source) else { return }
+  for code in codes {
+    let current = runes.diagnostics.current_code(code.name)
+    let is_runtime = if l.has_runes { code.is_read && is_runtime_code(code.name) } else { is_runtime_code(current) || is_runtime_code(code.name.replace("-", "_")) }
+    if is_runtime { continue }
+    // Without Sass and the like there is no telling which selectors are unused.
+    if current.starts_with("css_") && has_foreign_style(l) { continue }
+    let changed = source.clone()
+    for i in code.span.start.to_u64()..code.span.end.to_u64() { changed[i] = ' ' }
+    let .Some(after) = warnings_of(l, changed) else { continue }
+    if after <= before { l.report(code.span, "svelte-ignore comment is used, but not warned") }
+  }
+}
+
+fn Linter.white_space_end(l: Linter, from: u32) -> u32 {
+  let source = l.source()
+  let at = from.to_u64()
+  loop {
+    let width = runes.js.white_space_at(source, at)
+    if width == 0 { return at.to_u32() }
+    at += width
+  }
+}
+
+priv fn is_runtime_code(name: str) -> bool {
+  for known in runes.diagnostics.RUNTIME_CODES { if known == name { return true } }
+  false
+}
+
+/// Adds the codes of a list. Gives false if there are none. Notes in parentheses don't count.
+priv fn add_codes(list: Vec<u8>, start: u32, mut out: Vec<Code>) -> bool {
+  let text = list.clone()
+  let i: u64 = 0
+  while i < text.len() {
+    if text[i] == '(' {
+      let close = std.bytes.find_byte(text, i, text.len(), ')')
+      if close < text.len() { for k in i..=close { text[k] = ' ' } }
+    }
+    i += 1
+  }
+  // In runes mode the list ends at the first code without a comma.
+  let read_until: u64 = 0
+  i = 0
+  while i < list.len() {
+    if !is_code_byte(list[i]) {
+      i += 1
+      continue
+    }
+    read_until = i
+    while i < list.len() && is_code_byte(list[i]) { i += 1 }
+    if i >= list.len() || list[i] != ',' { break }
+  }
+  let found: Vec<(u64, u64)> = []
+  i = 0
+  let last_is_open = false
+  loop {
+    while i < text.len() && (runes.js.white_space_at(text, i) > 0 || text[i] == ',') { i += std.num.max(runes.js.white_space_at(text, i), 1) }
+    if i >= text.len() { break }
+    let from = i
+    while i < text.len() && runes.js.white_space_at(text, i) == 0 && text[i] != ',' { i += 1 }
+    found.push((from, i))
+    last_is_open = i >= text.len()
+  }
+  if found.is_empty() { return false }
+  // `eslint-plugin-svelte` doesn't see the last code if nothing follows it, unless it is the only one.
+  if last_is_open && found.len() > 1 { let _ = found.pop() ?? (0, 0) }
+  for (from, to) in found { out.push(Code { span: runes.js.Span { start: start + from.to_u32(), end: start + to.to_u32() }, name: std.text.from_utf8_lossy(text[from..to]), is_read: from <= read_until }) }
+  true
+}
+
+priv fn is_code_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte is '_' | '$' | '-' }
+
+/// The language of a style that isn't CSS.
+priv fn has_foreign_style(l: Linter) -> bool {
+  for id in l.every(.Style) { if !(l.language_of(id) is "" | "css" | "postcss") { return true } }
+  false
+}
+
+/// The `lang` of a script or style, or "".
+fn Linter.language_of(l: Linter, id: u32) -> str {
+  for attribute in l.attributes(id) {
+    let .Attribute(data) = l.a.data(attribute) else { continue }
+    if !l.a.component.slice(data.name).eq("lang") { continue }
+    let parts = l.parts(data.value)
+    if parts.len() == 1 && l.a.data(parts[0]) is .Text(_) { return std.text.from_utf8_lossy(l.a.component.data(parts[0])) }
+  }
+  ""
+}
+
+/// How many warnings the compiler has, except for those about the comments themselves. Nothing if it fails.
+priv fn warnings_of(l: Linter, source: [u8]) -> Option<u64> {
+  let text = source.to_vec()
+  for id in l.every(.Style) {
+    if l.language_of(id) is "" | "css" | "postcss" { continue }
+    let span = l.a.component.span(id)
+    let open = l.start_tag_end(id).to_u64()
+    for i in open..span.end.to_u64().saturating_sub(8) { if text[i] != '\n' { text[i] = ' ' } }
+  }
+  let result = runes.compiler.compile(text, runes.compiler.Request { filename: .Some(l.path.clone()), generate: "none", is_async: l.project.is_async, runes: l.project.runes })
+  let done = match result {
+    .Done(compiled) => compiled
+    .Asking(pending) => runes.compiler.resume(move pending, "")
+  }
+  if done.error is .Some(_) { return .None }
+  let count: u64 = 0
+  for warning in done.warnings { if !(warning.code is "unknown_code" | "legacy_code") { count += 1 } }
+  .Some(count)
+}
+
+/// The place after the `>` of a start tag.
+fn Linter.start_tag_end(l: Linter, id: u32) -> u32 {
+  let at = l.a.component.node(id).start + 1
+  for attribute in l.attributes(id) { at = std.num.max(at, l.a.component.node(attribute).end) }
+  std.bytes.find_byte(l.source(), at.to_u64(), l.source().len, '>').to_u32() + 1
+}

@@ -1,0 +1,145 @@
+namespace runes.lint
+
+// Stores that are used without their `$`.
+
+/// How a place uses a store.
+@derive(Copy)
+priv struct StoreUse {
+  /// No fix, because `$store` would mean something else.
+  is_fixed_by_hand: bool = false
+  /// It is only wrong if the name always holds a store.
+  needs_const: bool = false
+}
+
+priv struct Stores {
+  /// The bindings that hold a store, and whether they always do.
+  bindings: Map<u32, bool>
+}
+
+fn Linter.find_stores(l: Linter) -> Map<u32, bool> {
+  let out: Map<u32, bool> = Map.new()
+  for use_ in l.calls_of("svelte/store", ["writable", "readable", "derived"]) {
+    let declarator = declarator_of(l, use_.call)
+    if declarator == 0 { continue }
+    let binding = l.binding_of(l.a.js(declarator).a)
+    if binding != 0 { out.insert(binding, l.a.js(l.up(declarator)).op == .Const) }
+  }
+  out
+}
+
+priv fn check_store(mut l: Linter, stores: Stores, id: u32, u: StoreUse) {
+  if id == 0 || l.a.js(id).kind != .Identifier || l.name(id).starts_with("$$") { return }
+  let binding = l.binding_of(id)
+  let is_const = stores.bindings.lookup(binding) ?? return
+  if u.needs_const && !is_const { return }
+  let span = l.a.js(id).span
+  let scope = l.a.scopes.bindings[binding.to_u64()].scope
+  let is_top = scope == l.a.scopes.instance || scope == l.a.scopes.module
+  report_store(mut l, span, !u.is_fixed_by_hand && is_top && !l.is_in_module(span.start))
+}
+
+priv fn report_store(mut l: Linter, span: runes.js.Span, can_fix: bool) {
+  let fix: Vec<Edit> = []
+  if can_fix { fix.push(Edit { span: runes.js.Span { start: span.start, end: span.start }, text: "$$" }) }
+  l.report_with(span, "Use the $$ prefix or the get function to access reactive values instead of accessing the raw store.", fix, [])
+}
+
+/// Whether a place is in `<script module>`.
+fn Linter.is_in_module(l: Linter, at: u32) -> bool {
+  let .Script(script) = l.a.data(l.a.component.module) else { return false }
+  let span = l.a.js(script.program).span
+  span.start <= at && at < span.end
+}
+
+/// A name that isn't in the JavaScript tree, as in `use:store`.
+priv fn check_store_name(mut l: Linter, stores: Stores, holder: u32, name: runes.js.Span, can_fix: bool) {
+  let text = l.text(name)
+  if text.contains(".") || text.starts_with("$$") { return }
+  let atom = l.a.component.js.atoms.find(std.bytes.of_str(text)) ?? return
+  let binding = l.a.scopes.get(l.scope_of(.Template(holder)), atom)
+  if !stores.bindings.contains(binding) { return }
+  let scope = l.a.scopes.bindings[binding.to_u64()].scope
+  report_store(mut l, name, can_fix && (scope == l.a.scopes.instance || scope == l.a.scopes.module))
+}
+
+/// Whether what an attribute belongs to can take a store, as a component can.
+priv fn takes_stores(l: Linter, attribute: u32) -> bool {
+  if l.a.data(l.a.component.node(attribute).parent) is .Element(element) { !is_html(element.kind) } else { false }
+}
+
+priv fn require_store_reactive_access(mut l: Linter) {
+  let stores = Stores { bindings: l.find_stores() }
+  if stores.bindings.len() == 0 || !l.path.ends_with(".svelte") { return }
+  let plain = StoreUse {}
+  let always = StoreUse { needs_const: true }
+  for i in 1..l.a.component.nodes.len() {
+    let id = i.to_u32()
+    match l.a.data(id) {
+      .ExpressionTag { expression } => {
+        let parent = l.a.component.node(id).parent
+        if parent == 0 { continue }
+        if l.a.data(parent) is .Attribute(attribute) {
+          if !attribute.shorthand && l.parts(attribute.value).len() == 1 && !l.a.component.slice(attribute.name).starts_with("--") && takes_stores(l, parent) { continue }
+          if attribute.shorthand {
+            if !takes_stores(l, parent) { check_store(mut l, stores, expression, StoreUse { is_fixed_by_hand: true }) }
+            continue
+          }
+        }
+        if l.a.data(parent) is .Directive(_) { continue }
+        check_store(mut l, stores, expression, plain)
+      }
+      .HtmlTag { expression } => check_store(mut l, stores, expression, plain)
+      .SpreadAttribute { expression } => check_store(mut l, stores, expression, plain)
+      .Directive(directive) => match directive.kind {
+        .Use | .Animate | .Transition | .In | .Out => check_store_name(mut l, stores, id, directive.name, true)
+        .Bind => {
+          if !l.a.component.slice(directive.name).eq("this") && takes_stores(l, id) { continue }
+          if directive.expression != 0 && l.a.js(directive.expression).kind == .Sequence {
+            for part in l.a.component.js.list(l.a.js(directive.expression).a).to_vec() { check_store(mut l, stores, part, plain) }
+          } else { check_store(mut l, stores, directive.expression, StoreUse { is_fixed_by_hand: directive.shorthand }) }
+        }
+        .Class => check_store(mut l, stores, directive.expression, StoreUse { is_fixed_by_hand: directive.shorthand, needs_const: true })
+        .On => check_store(mut l, stores, directive.expression, plain)
+        .Let => {}
+      }
+      .StyleDirective(directive) => if directive.value is .True { check_store_name(mut l, stores, id, directive.name, false) }
+      .Element(element) => if element.this is .Expression(expression) { check_store(mut l, stores, expression, plain) }
+      .IfBlock(block) => check_store(mut l, stores, block.condition, always)
+      .AwaitBlock(block) => check_store(mut l, stores, block.expression, always)
+      .EachBlock(block) => check_store(mut l, stores, block.expression, plain)
+      _ => {}
+    }
+  }
+  for i in 1..l.a.scopes.parents.len() {
+    if l.a.scopes.parents[i] is .None { continue }
+    let node = l.a.component.js.nodes[i]
+    match node.kind {
+      .If | .While | .Conditional => check_store(mut l, stores, node.a, always)
+      .DoWhile => {
+        check_store(mut l, stores, node.a, always)
+        check_store(mut l, stores, node.b, always)
+      }
+      .For => check_store(mut l, stores, l.a.component.js.list(node.a)[1], always)
+      .ForIn | .ForOf => check_store(mut l, stores, node.b, plain)
+      .Switch | .Call | .New | .TaggedTemplate | .Update | .Spread | .ImportCall => check_store(mut l, stores, node.a, plain)
+      .Unary => check_store(mut l, stores, node.a, if node.op is .Not | .Typeof { always } else { plain })
+      .Await => check_store(mut l, stores, node.a, always)
+      .Assign => if node.op is .Or | .And | .Coalesce {
+        check_store(mut l, stores, node.a, StoreUse { is_fixed_by_hand: true })
+        if l.a.js(node.a).kind != .Identifier || !stores.bindings.contains(l.binding_of(node.a)) { check_store(mut l, stores, node.b, plain) }
+      } else if node.op != .None {
+        check_store(mut l, stores, node.a, plain)
+        check_store(mut l, stores, node.b, plain)
+      }
+      .Binary => {
+        let u = if node.op is .Equal | .NotEqual | .StrictEqual | .StrictNotEqual { always } else { plain }
+        check_store(mut l, stores, node.a, u)
+        check_store(mut l, stores, node.b, u)
+      }
+      .Logical => check_store(mut l, stores, node.a, always)
+      .Template => for part in l.a.component.js.list(node.b).to_vec() { check_store(mut l, stores, part, plain) }
+      .Property | .Field | .Method => if node.has(runes.js.FLAG_COMPUTED) { check_store(mut l, stores, node.a, plain) }
+      _ => {}
+    }
+  }
+}

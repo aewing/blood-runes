@@ -12,17 +12,19 @@ pub struct Report {
 /// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
 /// the config.
 pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> {
-  let a = try { read(source, path, project)? } catch {
+  let a = try { read(source, path, project.with_settings(config.shared))? } catch {
     runes.diagnostics.Diagnostic { message, start, end, .. } => {
       return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
     }
   }
   let l = Linter.new(move a, path)
   l.shared = config.shared.clone()
-  l.project = project.clone()
+  l.project = project.with_settings(config.shared)
   let lines = l.lines.clone()
-  let directives = l.find_directives(lines)
-  for active in config.rules_for(path) {
+  let rules = config.rules_for(path)
+  let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }))
+  let reports_unused: Option<bool> = .None
+  for active in rules {
     l.rule = active.rule
     l.is_error = active.is_error
     l.options = active.options.clone()
@@ -32,10 +34,16 @@ pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Fi
       is_off = inline.value is "\"off\"" | "0"
       l.is_error = !(inline.value is "\"warn\"" | "1")
     }
-    if !is_off { run_rule(mut l) }
+    if is_off { continue }
+    run_rule(mut l)
+    if l.rule == .CommentDirective && l.flag("reportUnusedDisableDirectives", false) { reports_unused = .Some(l.is_error) }
   }
   let out: Vec<Finding> = []
-  for finding in l.findings { if !directives.hide(finding, lines) { out.push(finding.clone()) } }
+  let ignored = l.ignored_warnings()
+  for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }
+  if reports_unused is .Some(is_error) {
+    for (span, message) in directives.unused() { out.push(Finding { rule: Rule.CommentDirective.name(), message: message.clone(), is_error, span }) }
+  }
   out.sort_by_key { finding => finding.span.start }
   out
 }

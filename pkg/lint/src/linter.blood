@@ -266,3 +266,19 @@ fn Linter.same_code(l: Linter, a: runes.js.Span, b: runes.js.Span) -> bool {
     }
   }
 }
+
+fn Linter.is_in_script(l: Linter, at: u32) -> bool {
+  for id in l.every(.Script) { if l.a.data(id) is .Script(script) && l.a.js(script.program).span.start <= at && at < l.a.js(script.program).span.end { return true } }
+  false
+}
+
+/// `settings.svelte.ignoreWarnings`: rules that say nothing outside of scripts.
+fn Linter.ignored_warnings(l: Linter) -> Vec<Matcher> {
+  let out: Vec<Matcher> = []
+  try {
+    if std.json.Cursor.new(std.bytes.of_str(l.shared)).get_field("svelte")? is .Some(svelte) && svelte.get_field("ignoreWarnings")? is .Some(list) {
+      for word in strings(list)? { out.push(Matcher.parse(word)?) }
+    }
+  } catch { std.json.Bad { .. } | BadPattern { .. } => {} }
+  out
+}
