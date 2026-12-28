@@ -105,7 +105,7 @@ TypeScript finds the uses in other files, so they have to belong to your `tsconf
 The official extension has these and `runes lsp` doesn't:
 
 - **Sass and Less.** Their names are not known. Properties and colours in them are.
-- **Formatting.** Use Prettier with `prettier-plugin-svelte`.
+- **Formatting.** Use Prettier with `prettier-plugin-svelte`, or [oxfmt](https://oxc.rs/docs/guide/usage/formatter), which is much faster and breaks some lines differently.
 - **Some quick fixes and refactorings.** TypeScript 7 can't write a missing function yet, and `runes lsp` offers no refactorings.
 - **Code lenses, and the calls and types above and below.**
 - **Your preprocessors**, as [in `runes check`](type-checking.md#what-it-leaves-out).
