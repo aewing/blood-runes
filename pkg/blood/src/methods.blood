@@ -2,7 +2,7 @@ namespace runes.blood
 
 // Written by tools/methods.mjs.
 
-priv const CHANGING_METHODS: [str; 154] = [
+priv const CHANGING_METHODS: [str; 157] = [
   "append",
   "append_cloned",
   "append_copy",
@@ -145,12 +145,15 @@ priv const CHANGING_METHODS: [str; 154] = [
   "truncate",
   "truncate_zeroize",
   "try_pop",
+  "try_push",
   "try_remove",
   "union_changed",
   "update_or_insert",
+  "update_or_insert_str",
   "values_view_mut",
   "view_of_mut",
   "with_value_mut",
+  "with_vec",
   "write_decimal",
   "write_i64",
   "write_spare",
@@ -159,7 +162,7 @@ priv const CHANGING_METHODS: [str; 154] = [
   "zeroize",
 ]
 
-priv const READING_METHODS: [str; 269] = [
+priv const READING_METHODS: [str; 276] = [
   "abs",
   "add",
   "add_days",
@@ -191,6 +194,7 @@ priv const READING_METHODS: [str; 269] = [
   "chars",
   "civil_from_days",
   "clone",
+  "cloned",
   "cluster_at",
   "cluster_bounded",
   "cluster_in",
@@ -218,6 +222,7 @@ priv const READING_METHODS: [str; 269] = [
   "eq_ignore_ascii_case",
   "err",
   "error",
+  "escape_term_hazards",
   "filled",
   "filter",
   "find",
@@ -255,6 +260,7 @@ priv const READING_METHODS: [str; 269] = [
   "from_utf8_slice",
   "from_vec",
   "from_windows_1252",
+  "from_words",
   "front",
   "get",
   "get_cloned",
@@ -274,6 +280,7 @@ priv const READING_METHODS: [str; 269] = [
   "index_of_str_opt",
   "intersection",
   "into_buf",
+  "into_bytes",
   "into_empty",
   "into_entries",
   "into_str",
@@ -300,6 +307,7 @@ priv const READING_METHODS: [str; 269] = [
   "is_some",
   "is_subset",
   "is_superset",
+  "is_term_hazard",
   "is_whitespace",
   "items",
   "items_view",
@@ -375,6 +383,7 @@ priv const READING_METHODS: [str; 269] = [
   "strip_prefix",
   "strip_suffix",
   "symmetric_difference",
+  "term_hazard_at",
   "to_f32",
   "to_f64",
   "to_hex",
@@ -424,6 +433,7 @@ priv const READING_METHODS: [str; 269] = [
   "with_capacity_default",
   "with_capacity_u8",
   "word_len",
+  "words",
   "words_views",
   "zeroed",
   "zeroed_atomic_u32",
