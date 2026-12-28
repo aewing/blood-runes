@@ -490,9 +490,85 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
+## A formatter and a linter
+
+**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at Prettier's output, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until they are ready, the docs name native tools that work today.
+
+`prettier-plugin-svelte` and `eslint-plugin-svelte` are the two tools for Svelte that nothing here replaces. We measured both in Immich (412 components) and Windmill (2,240), and tried what exists in native code. The numbers alone speak against it, as the end of this section shows, so they are also the bar: what we build has to be better than what exists.
+
+### Where the time goes
+
+| Tool, on all components | Immich | Windmill | Parsing Svelte | The plugin | The rest |
+|---|---:|---:|---:|---:|---|
+| Prettier | 6.5 s | 34 s | 5% / 12% | 3% / 12% | Prettier, its parsers and printers |
+| ESLint without types | 14.4 s | 102 s | 24% / 28% | 1% / 1% | TypeScript's parser, `typescript-eslint`, garbage collection |
+| ESLint with Immich's own config | 718 s | | 1% | under 1% | TypeScript, with 83% |
+
+The shares are Immich / Windmill, and "Parsing Svelte" is `svelte/compiler` for Prettier and `svelte-eslint-parser` for ESLint. The whole project, with all other files, takes Prettier 10.7 s in Immich and 56 s in Windmill, and ESLint 677 s in Immich. One file takes Prettier 0.4 to 0.5 s, ESLint 0.8 to 1.6 s without types, and 9.5 s with them. Windmill itself lints with oxlint, so there ESLint ran with a config of ours.
+
+### Our parser in the existing plugins
+
+It works today, and gains almost nothing.
+
+| Tool | How | Result | Before | After |
+|---|---|---|---:|---:|
+| Prettier, Immich | The option `svelte5CompilerPath` | The same bytes for all 412 files | 6.3 s | 6.0 s |
+| Prettier, Windmill | The same | The same bytes for all 2,240 files | 39.8 s | 38.8 s |
+| ESLint, Immich | A hook for modules in Node, as there is no option | The same findings | 14.4 s | 14.4 s |
+
+`svelte-eslint-parser` spends its time on converting the tree and on scopes, not in `svelte/compiler`.
+
+### Formatters in native code
+
+Each formatted the same copies with the options of the project, and we compared the bytes with those of Prettier.
+
+| Tool | Immich | Same as Prettier | Windmill | Same as Prettier |
+|---|---:|---:|---:|---:|
+| Prettier 3.10.3, plugin 4.2.0 | 5.5 s | | 36.5 s | |
+| oxfmt 0.85.0 | 0.14 s | 92.2% | 0.33 s | 64.0% |
+| `rsvelte format` 0.14.1 | 0.06 s | 99.8% | 0.18 s | 92.1% |
+| Biome 2.6.12, HTML support on | 0.26 s | 1.7% | 0.85 s | 0.6% |
+| dprint 0.67.2 with its markup plugin | 0.16 s | 67.5% | 1.1 s | 40.2% |
+
+oxfmt formats `.svelte` files without any setting. The differences we looked at were line breaks, mostly around long expressions in attributes and blocks. The repositories of SvelteKit and Skeleton format with it already. Biome and dprint also gave up on some files with an error. dprint has options of its own, so its share depends on how close we got to Prettier's.
+
+### Linters in native code
+
+| Tool | Immich | Windmill | In `.svelte` files |
+|---|---:|---:|---|
+| oxlint 1.100.0 | 0.05 s | 0.12 s | Its rules for scripts, none for Svelte |
+| Biome 2.6.12 | 0.28 s | 1.6 s | Its own rules, with 32,729 warnings in Windmill |
+| `rsvelte-lint` 0.12.8 | 0.57 s | 16.7 s | All rules of `eslint-plugin-svelte` |
+| `rsvelte lint` 0.14.1 | 0.07 s | 0.44 s | oxlint's rules and those for Svelte, but two of the recommended ones are unknown to it |
+
+With the recommended rules, ESLint names 1,448 places in both projects, and `rsvelte-lint` names 1,447 of them. It also reports 41 that ESLint didn't, 33 of them unused props, which ESLint only finds with types.
+
+**Nobody has rules with types for components.** `oxlint --type-aware` ran five such rules over Immich in 0.9 s, but only in `.ts` files. In a component it says nothing about a promise that nobody waits for, and neither does `rsvelte lint`. These rules are why ESLint takes 11 minutes in Immich.
+
+### What our own would take
+
+**A formatter.** Our printer writes what `esrap` writes. After it, 12 of 2,652 files are what Prettier makes of them, and 52 if whitespace doesn't count. So it needs new printers for JavaScript, TypeScript, CSS and the template, and Prettier's way of breaking lines. Only the parsers could stay.
+
+**A linter.** Of 21 open source projects, 12 use `eslint-plugin-svelte`, and 10 of those start from its recommended rules. There are 35 of them. We wrote a component for each, ESLint reported the rule in 29, and `runes check` reports 3 of those, because the types are wrong or missing: `no-not-function-handler`, `no-store-async` and `no-svelte-internal`. The others would be new. Projects also expect the rules of ESLint and `typescript-eslint` in the same run, and those are the larger part.
+
+### For and against
+
+| | |
+|---|---|
+| Gain for users | From 34 s to under 1 s for formatting, and from 102 s to under 1 s for linting. They can have both today, from others. |
+| Cost | Two more programs the size of the ones above, each following a project that isn't Svelte |
+| For | One tool for everything, with one parser. `rsvelte` calls itself experimental, and has one maintainer on npm. |
+| Against | The formatter would be the third native one that aims at Prettier's output, and oxfmt has 34 million downloads a week. The time is better spent on what only we have. |
+
+`runes check` already turns components into TypeScript and maps positions back, which rules with types can build on. We haven't tried whether oxlint's type-aware part could read that.
+
+### How it was measured
+
+Linux on x64 with 4 threads of a Xeon at 2.6 GHz, Node 22.24, December 2026, with nothing else running. Immich is at `85f70ad` and Windmill at `3dd7890`. Shares are from Node's CPU profiles. The comparisons with our parser took turns, and native tools ran three times, except that the formatters ran once. So did ESLint in the first table, and Prettier on Windmill there. The profiler was on for ESLint on Windmill and with Immich's config, which makes both a little slower. The first table has the versions that the projects install, the others the newest. "ESLint without types" has the recommended rules of ESLint, `typescript-eslint` and `eslint-plugin-svelte`.
+
 ## Where it stands
 
-This is version 0.10.0, in December 2026.
+This is version 0.11.0, in December 2026.
 
 | Part | State |
 |---|---|
@@ -504,9 +580,9 @@ This is version 0.10.0, in December 2026.
 
 What comes next, roughly in this order:
 
-1. Renames in Blood code. They were written and [taken out again before 0.9.0](https://github.com/aewing/blood-runes/issues/43), because a review found cases that damaged code without an error.
+1. Renames in Blood code. They were written twice and [held back twice](https://github.com/aewing/blood-runes/issues/43), because reviews found cases that damaged code without an error.
 2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-3. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
+3. [A formatter and a linter](#a-formatter-and-a-linter), the two tools for Svelte that nothing here replaces.
 4. [Template languages](#stage-3-template-languages).
 
 ## Build order

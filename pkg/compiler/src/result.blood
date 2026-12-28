@@ -122,7 +122,7 @@ priv fn write_file(mut w: std.json.Writer, file: File, has_global: Option<bool>)
 priv fn failure(origin: Origin, request: Request, error: runes.diagnostics.Diagnostic, warnings: [runes.diagnostics.Diagnostic], renamed: Option<u64>) -> Compiled {
   let positions = runes.js.Positions.new(origin.source)
   Compiled {
-    error: .Some(problem(origin, positions, error, shown_file(request, renamed is .Some(_)))),
+    error: .Some(problem(origin, positions, lines_of(origin.source), error, shown_file(request, renamed is .Some(_)))),
     warnings: problems(origin, request, warnings, renamed ?? warnings.len()),
   }
 }
@@ -131,12 +131,14 @@ priv fn problems(origin: Origin, request: Request, found: [runes.diagnostics.Dia
   // Finding the positions takes time, and most components have no warnings.
   if found.is_empty() { return [] }
   let positions = runes.js.Positions.new(origin.source)
+  // A component can have thousands of warnings.
+  let lines = lines_of(origin.source)
   let out: Vec<Problem> = []
-  for i in 0..found.len() { out.push(problem(origin, positions, found[i], shown_file(request, i >= renamed))) }
+  for i in 0..found.len() { out.push(problem(origin, positions, lines, found[i], shown_file(request, i >= renamed))) }
   out
 }
 
-priv fn problem(origin: Origin, positions: runes.js.Positions, found: runes.diagnostics.Diagnostic, file: Option<str>) -> Problem {
+priv fn problem(origin: Origin, positions: runes.js.Positions, lines: [(u64, u64)], found: runes.diagnostics.Diagnostic, file: Option<str>) -> Problem {
   let place: Option<Place> = if found.start == runes.diagnostics.NOWHERE { .None } else {
     let from = found.start
     let to = found.end
@@ -146,7 +148,7 @@ priv fn problem(origin: Origin, positions: runes.js.Positions, found: runes.diag
     }
     let start = positions.location(from)
     let end = positions.location(to)
-    .Some(Place { start, end, frame: frame(origin.source, start.line.to_u64() - 1, end.column.to_u64()) })
+    .Some(Place { start, end, frame: frame(origin.source, lines, start.line.to_u64() - 1, end.column.to_u64()) })
   }
   Problem { code: found.code.clone(), message: found.message.clone(), file: file.clone(), place }
 }
@@ -173,8 +175,8 @@ priv fn write_problem(mut w: std.json.Writer, found: Problem) {
   w.end_object()
 }
 
-/// The lines around a problem, with a `^` under it.
-priv fn frame(source: [u8], line: u64, column: u64) -> Vec<u8> {
+/// Where each line starts and ends.
+priv fn lines_of(source: [u8]) -> Vec<(u64, u64)> {
   let lines: Vec<(u64, u64)> = []
   let at = 0u64
   while at <= source.len() {
@@ -182,6 +184,11 @@ priv fn frame(source: [u8], line: u64, column: u64) -> Vec<u8> {
     lines.push((at, end))
     at = end + 1
   }
+  lines
+}
+
+/// The lines around a problem, with a `^` under it.
+priv fn frame(source: [u8], lines: [(u64, u64)], line: u64, column: u64) -> Vec<u8> {
   let first = if line > 2 { line - 2 } else { 0 }
   let last = std.num.min(line + 3, lines.len())
   let digits = "${last + 1}".len()

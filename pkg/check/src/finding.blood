@@ -30,6 +30,15 @@ priv fn add_finding(mut list: Vec<Finding>, item: Finding) {
   if !std.slice.any(list, { other => is_same(other, item) }) { list.push(item.clone()) }
 }
 
+/// The same for many, without a look at all others for each.
+priv fn add_findings(mut list: Vec<Finding>, items: [Finding]) {
+  let places = std.Set<u64>.new()
+  for item in list { places.insert(place_key(item)) }
+  for item in items { if places.insert(place_key(item)) { list.push(item.clone()) } else { add_finding(mut list, item) } }
+}
+
+priv fn place_key(f: Finding) -> u64 { f.line.to_u64() << 32 | f.column.to_u64() }
+
 /// Where a position is in a text.
 pub fn offset_at(text: [u8], line: u32, column: u32) -> u64 {
   let at: u64 = 0

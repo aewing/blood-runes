@@ -32,7 +32,12 @@ pub struct Token {
 pub struct Code {
   pub source: Vec<u8>
   pub tokens: Vec<Token> = []
+  /// How many brackets are open.
+  pub depth: u32 = 0
 }
+
+/// What goes through the code calls itself for each bracket, and the stack has an end.
+priv const MAX_DEPTH: u32 = 1000
 
 @derive(Copy, Eq)
 pub struct Range { pub from: u32, pub to: u32 }
@@ -90,6 +95,11 @@ pub fn Code.read(mut code: Code, mut from: u64, to: u64) -> Range fails { runes.
 
 priv fn add(mut code: Code, kind: TokenKind, start: u64, end: u64) { code.tokens.push(Token { kind, start: start.to_u32(), end: end.to_u32() }) }
 
+priv fn enter(mut code: Code, at: u64) fails { runes.diagnostics.Diagnostic } {
+  code.depth += 1
+  if code.depth > MAX_DEPTH { fail problem(at.saturating_sub(1), at, "This is nested too deeply") }
+}
+
 priv fn read_tokens(mut code: Code, mut at: u64, to: u64, is_inserted: bool) fails { runes.diagnostics.Diagnostic } {
   let open: Vec<u32> = []
   while at < to {
@@ -124,6 +134,7 @@ priv fn read_tokens(mut code: Code, mut at: u64, to: u64, is_inserted: bool) fai
       '(' | '[' | '{' => {
         open.push(code.tokens.len().to_u32())
         add(mut code, .Symbol, at, at + 1)
+        enter(mut code, at)?
         at += 1
       }
       ')' | ']' | '}' => {
@@ -140,6 +151,7 @@ priv fn read_tokens(mut code: Code, mut at: u64, to: u64, is_inserted: bool) fai
         let here = code.tokens.len().to_u32()
         code.tokens.push(Token { kind: .Symbol, start: at.to_u32(), end: at.to_u32() + 1, pair: opening })
         code.tokens[opening.to_u64()].pair = here
+        code.depth -= 1
         at += 1
       }
       _ if byte >= '0' && byte <= '9' => read_number(mut code, mut at, to)
@@ -243,7 +255,9 @@ priv fn read_text(mut code: Code, mut at: u64, to: u64, from: u64) fails { runes
       let open = code.tokens.len()
       add(mut code, .Symbol, at, at + 2)
       at += 2
+      enter(mut code, at)?
       read_tokens(mut code, mut at, to, true)?
+      code.depth -= 1
       if at >= to { break }
       code.tokens[open].pair = code.tokens.len().to_u32()
       code.tokens.push(Token { kind: .Symbol, start: at.to_u32(), end: at.to_u32() + 1, pair: open.to_u32() })
