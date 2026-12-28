@@ -1,0 +1,15 @@
+/// The linter: what `eslint-plugin-svelte` finds in components, without ESLint.
+Package {
+    name: "runes.lint"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
+    deps: [
+        Dep { name: "runes.js" }
+        Dep { name: "runes.css" }
+        Dep { name: "runes.template" }
+        Dep { name: "runes.analyze" }
+        Dep { name: "runes.compiler" }
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.check", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process] }
+    ]
+}

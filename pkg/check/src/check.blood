@@ -64,7 +64,7 @@ priv fn refuse(message: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn write_all(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes: the output can't be written: ${kind.message()}") } }
 
-priv fn has_colors() -> bool needs { std.sys.Env, std.sys.Stdio } {
+pub fn has_colors() -> bool needs { std.sys.Env, std.sys.Stdio } {
   if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return false }
   let forced = std.sys.Env.var("FORCE_COLOR") ?? ""
   if forced != "" { return forced != "0" }

@@ -14,6 +14,10 @@ pub fn main() -> u8 {
       return check()
     }
     if std.sys.Env.arg(0) is .Some("lsp") { return lsp() }
+    if std.sys.Env.arg(0) is .Some("lint") {
+      let _ = provide { std.os.Libc } { std.sys.enable_vt_out() }
+      return lint()
+    }
     cli.run_as<Arguments>("runes", "") { arguments => run(arguments) }
   }
 }
@@ -28,6 +32,12 @@ priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
 priv fn lsp() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, runes.lsp.Handles } {
   let arguments = try { cli.parse<runes.lsp.Arguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
   runes.lsp.run(move arguments)
+}
+
+/// `runes lint`, the linter.
+priv fn lint() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+  let arguments = try { cli.parse<runes.lint.Arguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
+  runes.lint.run(arguments)
 }
 
 priv fn words_after_command() -> Vec<str> needs { std.sys.Env } {

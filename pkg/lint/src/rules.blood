@@ -1,0 +1,45 @@
+namespace runes.lint
+
+/// Every rule, by its name in ESLint.
+@repr(u8)
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Rule {
+  NoAtDebugTags
+  NoAtHtmlTags
+  RequireEachKey
+}
+
+pub fn Rule.name(rule: Rule) -> str {
+  match rule {
+    .NoAtDebugTags => "svelte/no-at-debug-tags"
+    .NoAtHtmlTags => "svelte/no-at-html-tags"
+    .RequireEachKey => "svelte/require-each-key"
+  }
+}
+
+/// The last one in the list above.
+priv const LAST: Rule = Rule.RequireEachKey
+
+fn Rule.named(name: str) -> Option<Rule> {
+  for i in 0..LAST.index() + 1 {
+    let rule = Rule.of(i)
+    if rule.name() == name { return .Some(rule) }
+  }
+  .None
+}
+
+/// The level that the recommended config of `eslint-plugin-svelte` gives it.
+pub fn Rule.recommended(rule: Rule) -> Level {
+  match rule {
+    .NoAtDebugTags => .Warn
+    .NoAtHtmlTags | .RequireEachKey => .Error
+  }
+}
+
+priv fn run_rule(mut l: Linter) {
+  match l.rule {
+    .NoAtDebugTags => no_at_debug_tags(mut l)
+    .NoAtHtmlTags => no_at_html_tags(mut l)
+    .RequireEachKey => require_each_key(mut l)
+  }
+}

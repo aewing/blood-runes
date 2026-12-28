@@ -1,7 +1,7 @@
 namespace runes.check
 
 /// JSON with comments and commas at the end, as in a tsconfig, turned into JSON.
-priv fn plain_json(source: [u8]) -> Vec<u8> {
+pub fn plain_json(source: [u8]) -> Vec<u8> {
   let out: Vec<u8> = []
   let i: u64 = if source.starts_with([0xef, 0xbb, 0xbf]) { 3 } else { 0 }
   // Where the last comma is, if nothing but space came after it.

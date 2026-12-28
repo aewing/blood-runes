@@ -1,0 +1,83 @@
+// `runes lint` against ESLint with eslint-plugin-svelte. Build runes.cli.main into out/runes first, and run
+// `npm ci --prefix tests/lint --ignore-scripts`.
+// node tests/lint.mjs                 every test case of eslint-plugin-svelte
+// node tests/lint.mjs --rule NAME     those of one rule, with what differs
+// ESLint's answers are kept in out/lint, until a version changes.
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpus } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { cases, plain } from './lint/fixtures.mjs';
+
+const root = join(import.meta.dirname, '..');
+const out = join(root, 'out/lint');
+const versions = JSON.parse(readFileSync(join(import.meta.dirname, 'lint/package.json'), 'utf8')).dependencies;
+const version = versions['eslint-plugin-svelte'];
+const wanted = process.argv.includes('--rule') ? process.argv[process.argv.indexOf('--rule') + 1] : undefined;
+const run = promisify(execFile);
+mkdirSync(out, { recursive: true });
+
+const checkout = join(out, `eslint-plugin-svelte-${version}`);
+if (!existsSync(checkout)) {
+  execFileSync('git', ['clone', '-q', '--depth', '1', '--branch', `eslint-plugin-svelte@${version}`, 'https://github.com/sveltejs/eslint-plugin-svelte', checkout]);
+  symlinkSync(join(import.meta.dirname, 'lint/node_modules'), join(checkout, 'packages/eslint-plugin-svelte/node_modules'), 'junction');
+}
+
+// What ESLint says
+const key = JSON.stringify([versions, readFileSync(join(import.meta.dirname, 'lint/fixtures.mjs'), 'utf8')]);
+const answers = join(out, 'fixtures.json');
+let saved = existsSync(answers) ? JSON.parse(readFileSync(answers, 'utf8')) : {};
+if (saved.key !== key) {
+  const parts = cpus().length;
+  const files = await Promise.all(Array.from({ length: parts }, async (_, part) => {
+    const file = join(out, `fixtures-${part}.json`);
+    await run(process.execPath, [join(import.meta.dirname, 'lint/fixtures.mjs'), checkout, String(part), String(parts), file], { maxBuffer: 1e9 });
+    const found = JSON.parse(readFileSync(file, 'utf8'));
+    rmSync(file);
+    return found;
+  }));
+  saved = { key, results: Object.fromEntries(files.flat().map((r) => [r.name, r])) };
+  writeFileSync(answers, JSON.stringify(saved));
+}
+
+// What we say
+const fixtures = join(checkout, 'packages/eslint-plugin-svelte/tests/fixtures/rules');
+const all = cases(checkout).filter((c) => !saved.results[c.name].skipped && (!wanted || c.rule === wanted));
+const escape = (path) => path.replace(/[[\]{}*?\\]/g, '\\$&');
+// The settings can differ from case to case, so cases with the same ones run together.
+const groups = Map.groupBy(all, (c) => JSON.stringify(c.config.settings ?? {}));
+const ours = new Map();
+let unknown = new Set();
+await Promise.all([...groups].map(async ([settings, group], i) => {
+  const config = join(fixtures, `runes-lint-${i}.json`);
+  writeFileSync(config, JSON.stringify({ settings: JSON.parse(settings), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])] } })) }));
+  const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--config', config, '--format', 'json', ...group.map((c) => c.file)], { maxBuffer: 1e9 }).catch((error) => error);
+  rmSync(config);
+  if (!stdout) throw new Error(stderr);
+  for (const name of stderr.match(/checks them: (.*)/)?.[1].split(', ') ?? []) unknown.add(name);
+  for (const file of JSON.parse(stdout)) ours.set(file.filePath, file.messages.map(plain));
+}));
+
+const sorted = (list) => list.map((m) => JSON.stringify(m)).sort();
+const table = new Map();
+for (const c of all) {
+  if (unknown.has(`svelte/${c.rule}`)) continue;
+  const row = table.get(c.rule) ?? table.set(c.rule, { same: 0, different: 0 }).get(c.rule);
+  const expected = sorted(saved.results[c.name].messages);
+  const actual = sorted(ours.get(c.file) ?? []);
+  if (JSON.stringify(expected) === JSON.stringify(actual)) { row.same++; continue; }
+  row.different++;
+  if (!wanted && !process.argv.includes('--all')) continue;
+  console.log(`\n${c.name} ${JSON.stringify(c.config.options ?? [])}`);
+  for (const line of expected.filter((l) => !actual.includes(l)).slice(0, 5)) console.log(`  - ${line}`);
+  for (const line of actual.filter((l) => !expected.includes(l)).slice(0, 5)) console.log(`  + ${line}`);
+}
+let same = 0, different = 0;
+for (const [rule, row] of table) {
+  same += row.same;
+  different += row.different;
+  if (row.different) console.log(`DIFFERENT: ${rule}, ${row.different} of ${row.same + row.different}`);
+}
+console.log(`${table.size} rules, ${same} cases are the same, ${different} differ. ${unknown.size} rules are missing`);
+process.exitCode = different ? 1 : 0;

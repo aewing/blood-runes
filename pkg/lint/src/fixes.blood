@@ -1,0 +1,42 @@
+namespace runes.lint
+
+/// How often fixes are applied, as in ESLint. A fix can make another one possible.
+priv const ROUNDS: u64 = 10
+
+/// The source with the fixes of the findings, or nothing if there are none. A fix that touches one before
+/// it waits for the next round.
+priv fn apply_fixes(source: [u8], findings: [Finding]) -> Option<Vec<u8>> {
+  let merged: Vec<Edit> = []
+  for finding in findings { if whole_edit(source, finding.fix) is .Some(edit) { merged.push(edit) } }
+  if merged.is_empty() { return .None }
+  merged.sort_by { a, b => if a.span.start != b.span.start { a.span.start.cmp(b.span.start) } else { a.span.end.cmp(b.span.end) } }
+  let out: Vec<u8> = []
+  let at: u64 = 0
+  let last: Option<u64> = .None
+  for edit in merged {
+    let start = edit.span.start.to_u64()
+    if last is .Some(end) && start <= end { continue }
+    out.push_bytes(source[at..start])
+    out.push_bytes(std.bytes.of_str(edit.text))
+    at = edit.span.end.to_u64()
+    last = .Some(at)
+  }
+  out.push_bytes(source[at..])
+  .Some(out)
+}
+
+/// Several edits as one that spans them all, which is how ESLint reports a fix.
+fn whole_edit(source: [u8], edits: [Edit]) -> Option<Edit> {
+  if edits.is_empty() { return .None }
+  let list = edits.to_vec()
+  list.sort_by { a, b => if a.span.start != b.span.start { a.span.start.cmp(b.span.start) } else { a.span.end.cmp(b.span.end) } }
+  let start = list[0].span.start
+  let at = start
+  let text = ""
+  for edit in list {
+    if edit.span.start > at { text.push(std.text.from_utf8_lossy(source[at.to_u64()..edit.span.start.to_u64()])) }
+    text.push(edit.text)
+    at = edit.span.end
+  }
+  .Some(Edit { span: runes.js.Span { start, end: at }, text })
+}

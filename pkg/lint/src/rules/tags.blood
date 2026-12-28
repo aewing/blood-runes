@@ -1,0 +1,21 @@
+namespace runes.lint
+
+priv fn no_at_debug_tags(mut l: Linter) {
+  for id in l.every(.DebugTag).to_vec() {
+    let span = l.a.component.span(id)
+    l.report_with(span, "Unexpected `{@debug}`.", [], [Suggestion { description: "Remove `{@debug}` from the source", edits: [removal(span)] }])
+  }
+}
+
+priv fn no_at_html_tags(mut l: Linter) {
+  for id in l.every(.HtmlTag).to_vec() { l.report(l.a.component.span(id), "`{@html}` can lead to XSS attack.") }
+}
+
+priv fn require_each_key(mut l: Linter) {
+  for id in l.every(.EachBlock).to_vec() {
+    let .EachBlock(block) = l.a.data(id) else { continue }
+    if block.pattern == 0 || block.key != 0 { continue }
+    let end = if block.index is .Some(index) { index.end } else { l.a.js(block.pattern).span.end }
+    l.report(runes.js.Span { start: l.a.component.node(id).start, end: l.skip_space(end) + 1 }, "Each block should have a key")
+  }
+}

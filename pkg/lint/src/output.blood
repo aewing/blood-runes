@@ -1,0 +1,150 @@
+namespace runes.lint
+
+// The two formats of ESLint that people and programs read most.
+
+@derive(Copy, Eq)
+enum Format { Stylish, Json }
+
+@derive(Copy)
+struct Counts {
+  errors: u64 = 0
+  warnings: u64 = 0
+  fixable_errors: u64 = 0
+  fixable_warnings: u64 = 0
+}
+
+fn Counts.add(mut c: Counts, findings: [Finding]) {
+  for finding in findings {
+    let fixable: u64 = if finding.fix.is_empty() { 0 } else { 1 }
+    if finding.is_error {
+      c.errors += 1
+      c.fixable_errors += fixable
+    } else {
+      c.warnings += 1
+      c.fixable_warnings += fixable
+    }
+  }
+}
+
+priv fn write_edit(mut w: std.json.Writer, edit: Edit, lines: runes.js.Positions) {
+  w.begin_object()
+  w.key("range")
+  w.begin_array()
+  w.u64(lines.offset(edit.span.start).to_u64())
+  w.u64(lines.offset(edit.span.end).to_u64())
+  w.end_array()
+  w.field_str("text", edit.text)
+  w.end_object()
+}
+
+/// A file as in ESLint's `json` format.
+priv fn write_json(mut w: std.json.Writer, path: str, report: Report) {
+  let lines = runes.js.Positions.new(report.source)
+  let counts = Counts {}
+  counts.add(report.findings)
+  w.begin_object()
+  w.field_str("filePath", path)
+  w.key("messages")
+  w.begin_array()
+  for finding in report.findings {
+    let start = lines.location(finding.span.start)
+    let end = lines.location(finding.span.end)
+    w.begin_object()
+    if finding.rule == "" {
+      w.field_null("ruleId")
+      w.field_bool("fatal", true)
+    } else { w.field_str("ruleId", finding.rule) }
+    w.field_u64("severity", if finding.is_error { 2 } else { 1 })
+    w.field_str("message", finding.message)
+    w.field_u64("line", start.line.to_u64())
+    w.field_u64("column", start.column.to_u64() + 1)
+    if finding.rule != "" {
+      w.field_u64("endLine", end.line.to_u64())
+      w.field_u64("endColumn", end.column.to_u64() + 1)
+    }
+    if whole_edit(report.source, finding.fix) is .Some(edit) {
+      w.key("fix")
+      write_edit(mut w, edit, lines)
+    }
+    if !finding.suggestions.is_empty() {
+      w.key("suggestions")
+      w.begin_array()
+      for suggestion in finding.suggestions {
+        let .Some(edit) = whole_edit(report.source, suggestion.edits) else { continue }
+        w.begin_object()
+        w.field_str("desc", suggestion.description)
+        w.key("fix")
+        write_edit(mut w, edit, lines)
+        w.end_object()
+      }
+      w.end_array()
+    }
+    w.end_object()
+  }
+  w.end_array()
+  w.field_u64("errorCount", counts.errors)
+  w.field_u64("warningCount", counts.warnings)
+  w.field_u64("fixableErrorCount", counts.fixable_errors)
+  w.field_u64("fixableWarningCount", counts.fixable_warnings)
+  if report.is_changed { w.field_str("output", std.text.from_utf8_lossy(report.source)) }
+  w.end_object()
+}
+
+priv fn painted(text: str, code: str, has_colors: bool) -> str { if has_colors { "\x1b[${code}m$text\x1b[0m" } else { text.clone() } }
+
+priv fn spaces(count: u64) -> str {
+  let out = ""
+  for _ in 0..count { out.push(" ") }
+  out
+}
+
+/// A file as in ESLint's `stylish` format, or nothing if there is nothing to say.
+priv fn stylish(path: str, report: Report, has_colors: bool) -> str {
+  if report.findings.is_empty() { return "" }
+  let lines = runes.js.Positions.new(report.source)
+  let out = "\n${painted(path, "4", has_colors)}\n"
+  let widest_line: u64 = 0
+  let widest_column: u64 = 0
+  let widest_message: u64 = 0
+  let has_errors = report.findings.any { finding => finding.is_error }
+  let has_warnings = report.findings.any { finding => !finding.is_error }
+  let level_width: u64 = if has_warnings { 7 } else { 5 }
+  let _ = has_errors
+  for finding in report.findings {
+    let at = lines.location(finding.span.start)
+    widest_line = std.num.max(widest_line, "${at.line}".len())
+    widest_column = std.num.max(widest_column, "${at.column + 1}".len())
+    widest_message = std.num.max(widest_message, width_of(shown_message(finding.message)))
+  }
+  for finding in report.findings {
+    let at = lines.location(finding.span.start)
+    let line = "${at.line}"
+    let column = "${at.column + 1}"
+    let level = if finding.is_error { painted("error", "31", has_colors) } else { painted("warning", "33", has_colors) }
+    let message = shown_message(finding.message)
+    out.push("  ${spaces(widest_line - line.len())}${painted("$line:$column", "2", has_colors)}${spaces(widest_column - column.len())}  $level${spaces(level_width - if finding.is_error { 5 } else { 7 })}  $message")
+    if finding.rule != "" { out.push("${spaces(widest_message - width_of(message))}  ${painted(finding.rule, "2", has_colors)}") }
+    out.push("\n")
+  }
+  out
+}
+
+/// ESLint takes the period at the end off.
+priv fn shown_message(message: str) -> str {
+  if message.ends_with(".") && message.len() > 1 && !message.ends_with("..") { message[0..message.len() - 1].clone() } else { message.clone() }
+}
+
+priv fn width_of(text: str) -> u64 { runes.js.utf16_offsets(std.bytes.of_str(text))[text.len()].to_u64() }
+
+priv fn some(count: u64, name: str) -> str { if count == 1 { "1 $name" } else { "$count ${name}s" } }
+
+priv fn summary(c: Counts, has_colors: bool) -> str {
+  let total = c.errors + c.warnings
+  if total == 0 { return "" }
+  let color = if c.errors > 0 { "31;1" } else { "33;1" }
+  let out = "\n${painted("✖ ${some(total, "problem")} (${some(c.errors, "error")}, ${some(c.warnings, "warning")})", color, has_colors)}\n"
+  if c.fixable_errors + c.fixable_warnings > 0 {
+    out.push("${painted("  ${some(c.fixable_errors, "error")} and ${some(c.fixable_warnings, "warning")} potentially fixable with the `--fix` option.", color, has_colors)}\n")
+  }
+  out
+}

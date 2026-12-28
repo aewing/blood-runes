@@ -1,0 +1,76 @@
+namespace runes.lint
+
+/// What came of a file.
+pub struct Report {
+  pub path: str
+  pub source: Vec<u8>
+  pub findings: Vec<Finding>
+  /// It has fixes that were applied, so `source` is not what was there.
+  pub is_changed: bool = false
+}
+
+/// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
+/// the config.
+pub fn lint(source: [u8], path: str, config: Config) -> Vec<Finding> {
+  let a = try { read(source, path)? } catch {
+    runes.diagnostics.Diagnostic { message, start, end, .. } => {
+      return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
+    }
+  }
+  let l = Linter.new(move a, path)
+  l.shared = config.shared.clone()
+  let lines = l.a.component.js.positions()
+  let directives = l.find_directives(lines)
+  for active in config.rules_for(path) {
+    l.rule = active.rule
+    l.is_error = active.is_error
+    l.options = active.options.clone()
+    let is_off = false
+    for inline in directives.inline {
+      if inline.name != active.rule.name() { continue }
+      is_off = inline.value is "\"off\"" | "0"
+      l.is_error = !(inline.value is "\"warn\"" | "1")
+    }
+    if !is_off { run_rule(mut l) }
+  }
+  let out: Vec<Finding> = []
+  for finding in l.findings { if !directives.hide(finding, lines) { out.push(finding.clone()) } }
+  out.sort_by_key { finding => finding.span.start }
+  out
+}
+
+/// The tree with its scopes. Types stay in it.
+priv fn read(source: [u8], path: str) -> runes.analyze.Analysis fails { runes.diagnostics.Diagnostic } {
+  let component = if path.ends_with(".svelte") {
+    runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
+  } else {
+    let session = runes.js.Session.with_types(source, path.ends_with(".ts"), .Keep)
+    let program = try { session.program(0, source.len().to_u32())? } catch {
+      runes.js.Error { span, message } => fail runes.diagnostics.Diagnostic { code: "js_parse_error", message, start: span.start, end: span.end }
+    }
+    let tree = runes.js.Session.finish(move session)
+    tree.root = program
+    runes.template.Component.of_module(move tree)
+  }
+  let root = component.js.root
+  let a = runes.analyze.Analysis.new(move component, runes.analyze.Options { filename: .Some(path.clone()) })
+  if path.ends_with(".svelte") { a.find_scopes()? } else { a.scopes.module = a.create_scopes(.Js(root), 0, false)? }
+  a
+}
+
+/// Applies fixes until there are none left, and gives what remains.
+pub fn lint_and_fix(source: [u8], path: str, config: Config) -> Report {
+  let text = source.to_vec()
+  let findings = lint(text, path, config)
+  let is_changed = false
+  for _ in 0..ROUNDS {
+    let .Some(next) = apply_fixes(text, findings) else { break }
+    let after = lint(next, path, config)
+    // Never leave a file that can't be read behind.
+    if after.any({ finding => finding.rule == "" }) { break }
+    is_changed = true
+    text = next
+    findings = after
+  }
+  Report { path: path.clone(), source: text, findings, is_changed }
+}

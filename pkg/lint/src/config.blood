@@ -1,0 +1,152 @@
+namespace runes.lint
+
+// The config is a file of JSON, `runes-lint.json`, with comments if you like. ESLint's own config is a
+// program, which we can't run.
+
+@derive(Copy, Eq, Show)
+pub enum Level { Off, Warn, Error }
+
+/// What a config says about a rule. Without options, those of an earlier entry stay.
+pub struct Setting {
+  pub rule: Rule
+  pub level: Level
+  /// The options as a JSON array.
+  pub options: Option<str> = .None
+}
+
+/// A part of a config with the files that it is for. Without files it is for all.
+pub struct Section {
+  pub files: Vec<str> = []
+  pub settings: Vec<Setting> = []
+}
+
+pub struct Config {
+  pub sections: Vec<Section>
+  pub ignores: Vec<str> = []
+  /// `settings` as JSON, which some rules read.
+  pub shared: str = "{}"
+  /// Rules in the config that we don't have.
+  pub unknown: Vec<str> = []
+  pub reports_unused_directives: Level = Level.Off
+}
+
+/// What is wrong with a config.
+pub struct BadConfig { pub message: str }
+
+/// A rule for one file.
+struct Active {
+  rule: Rule
+  is_error: bool
+  options: str
+}
+
+/// The recommended rules, without a config.
+pub fn Config.recommended() -> Config { Config { sections: [recommended_section()] } }
+
+priv fn recommended_section() -> Section {
+  let section = Section {}
+  for i in 0..LAST.index() + 1 {
+    let rule = Rule.of(i)
+    let level = rule.recommended()
+    if level != .Off { section.settings.push(Setting { rule, level }) }
+  }
+  section
+}
+
+pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
+  let config = Config { sections: [] }
+  try {
+    let root = std.json.Cursor.new(runes.check.plain_json(source))
+    if root.get_field("extends")? is .Some(base) {
+      let name = base.as_str()?
+      if name != "recommended" { fail BadConfig { message: "`extends` can only be \"recommended\", not \"$name\"" } }
+      config.sections.push(recommended_section())
+    }
+    if root.get_field("ignores")? is .Some(list) { config.ignores = strings(list)? }
+    if root.get_field("settings")? is .Some(shared) { config.shared = std.text.from_utf8_lossy(shared.raw()?) }
+    if root.get_field("reportUnusedDisableDirectives")? is .Some(level) { config.reports_unused_directives = read_level(level)? }
+    if root.get_field("rules")? is .Some(rules) { config.sections.push(Section { settings: read_rules(rules, mut config.unknown)? }) }
+    if root.get_field("overrides")? is .Some(found) {
+      let list = found
+      while list.next_elem()? is .Some(item) {
+        let section = Section { files: strings(item.field("files")?)? }
+        if item.get_field("rules")? is .Some(rules) { section.settings = read_rules(rules, mut config.unknown)? }
+        config.sections.push(section)
+      }
+    }
+  } catch {
+    std.json.Bad { .. } => fail BadConfig { message: "it isn't valid JSON, or a value has the wrong type" }
+    BadConfig { message } => fail BadConfig { message }
+  }
+  config
+}
+
+priv fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+  let out: Vec<str> = []
+  let list = c
+  while list.next_elem()? is .Some(item) { out.push(item.as_str()?) }
+  out
+}
+
+priv fn read_level(c: std.json.Cursor) -> Level fails { std.json.Bad, BadConfig } {
+  let text = std.text.from_utf8_lossy(c.raw()?)
+  match text {
+    "\"off\"" | "0" | "false" => .Off
+    "\"warn\"" | "1" => .Warn
+    "\"error\"" | "2" | "true" => .Error
+    _ => fail BadConfig { message: "a level is \"off\", \"warn\" or \"error\", not $text" }
+  }
+}
+
+priv fn read_rules(c: std.json.Cursor, mut unknown: Vec<str>) -> Vec<Setting> fails { std.json.Bad, BadConfig } {
+  let out: Vec<Setting> = []
+  let fields = c
+  while fields.next_field()? is .Some(field) {
+    let name = std.text.from_utf8_lossy(field.key_raw)
+    let level = Level.Off
+    let options: Option<str> = .None
+    if field.value.kind()? is .Array {
+      let list = field.value
+      let rest = "["
+      let i: u64 = 0
+      while list.next_elem()? is .Some(item) {
+        if i == 0 { level = read_level(item)? } else {
+          if i > 1 { rest.push(",") }
+          rest.push(std.text.from_utf8_lossy(item.raw()?))
+        }
+        i += 1
+      }
+      rest.push("]")
+      if i > 1 { options = .Some(rest) }
+    } else { level = read_level(field.value)? }
+    if Rule.named(name) is .Some(rule) { out.push(Setting { rule, level, options }) } else if level != .Off && !unknown.contains(name) { unknown.push(name) }
+  }
+  out
+}
+
+/// The rules for a file, which is relative to the folder of the config.
+fn Config.rules_for(config: Config, path: str) -> Vec<Active> {
+  let levels = Vec.filled(LAST.index() + 1, Level.Off)
+  let options = Vec.filled(LAST.index() + 1, "[]")
+  let bytes = std.bytes.of_str(path)
+  for section in config.sections {
+    if !section.files.is_empty() && !section.files.any({ files => glob_matches(std.bytes.of_str(files), bytes) }) { continue }
+    for setting in section.settings {
+      levels[setting.rule.index()] = setting.level
+      if setting.options is .Some(text) { options[setting.rule.index()] = text.clone() }
+    }
+  }
+  let out: Vec<Active> = []
+  for i in 0..levels.len() { if levels[i] != .Off { out.push(Active { rule: Rule.of(i), is_error: levels[i] == .Error, options: options[i].clone() }) } }
+  out
+}
+
+fn Config.ignores_file(config: Config, path: str) -> bool {
+  let bytes = std.bytes.of_str(path)
+  let ignored = false
+  for pattern in config.ignores {
+    if pattern.starts_with("!") { if glob_matches(std.bytes.of_str(pattern[1..pattern.len()]), bytes) { ignored = false } }
+    else if glob_matches(std.bytes.of_str(pattern), bytes) || glob_matches(std.bytes.of_str("${pattern.strip_suffix("/") ?? pattern}/**"), bytes) { ignored = true }
+  }
+  ignored
+}

@@ -1,0 +1,145 @@
+namespace runes.lint
+
+/// Finds problems in Svelte components, with the rules of `eslint-plugin-svelte`. Experimental: rules and
+/// options can still change.
+@derive(cli.Command)
+@cli.Command(name: "runes lint")
+pub struct Arguments {
+  @cli.Command(positional: true, value_name: "PATH", help: "Components, modules, or folders. In a folder it takes *.svelte, *.svelte.js and *.svelte.ts, but not from node_modules or hidden folders. Without one it is the current folder")
+  paths: Vec<str>,
+  @cli.Command(help: "Repair what can be repaired without changing what the code does")
+  fix: bool,
+  @cli.Command(value_name: "NUMBER", help: "Fail if there are more warnings than this")
+  max_warnings: Option<u64>,
+  @cli.Command(help: "Don't show warnings")
+  quiet: bool,
+  @cli.Command(short: "c", value_name: "FILE", help: "The config. Without this it is the nearest runes-lint.json, and without one the recommended rules apply")
+  config: Option<str>,
+  @cli.Command(short: "f", value_name: "FORMAT", help: "stylish or json", default: "stylish")
+  format: str,
+  @cli.Command(help: "Use colors, also if the output goes to a file")
+  color: bool,
+  @cli.Command(help: "Don't use colors")
+  no_color: bool,
+}
+
+priv const CONFIG: str = "runes-lint.json"
+
+priv fn refuse(message: str) -> u8 needs { std.sys.Stdio } {
+  std.sys.Stdio.eprintln("runes lint: $message")
+  2
+}
+
+/// Lints what the arguments name. Gives 1 if there are errors or too many warnings, and 2 for wrong
+/// arguments or a wrong config, as ESLint does.
+pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+  let format = match a.format {
+    "stylish" => Format.Stylish
+    "json" => Format.Json
+    _ => return refuse("the format is stylish or json, not ${a.format}")
+  }
+  let folder = ""
+  let config = Config.recommended()
+  try {
+    folder = std.path.resolve(".")?
+    let file = a.config.clone()
+    if file is .None { file = nearest_config(folder) }
+    if file is .Some(path) {
+      config = Config.parse(std.sys.Fs.read(path)?)?
+      folder = std.path.resolve(runes.check.folder_of(std.path.resolve(path)?) ?? ".")?
+      if !config.unknown.is_empty() { std.sys.Stdio.eprintln("runes lint: these rules of the config don't exist here, and nothing checks them: ${std.text.join(config.unknown, ", ")}") }
+    }
+  } catch {
+    std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}")
+    BadConfig { message } => return refuse("the config: $message")
+  }
+  let files: Vec<str> = []
+  let places: [str] = if a.paths.is_empty() { ["."] } else { a.paths }
+  for place in places {
+    try { find_files(place, mut files)? } catch { std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}") }
+  }
+  let reports = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, a.fix, a.quiet) }
+  let total = Counts {}
+  let has_colors = a.color || !a.no_color && runes.check.has_colors()
+  let out = ""
+  let w = std.json.Writer.new()
+  if format == .Json { w.begin_array() }
+  for report in reports {
+    let .Some(found) = report else { continue }
+    total.add(found.findings)
+    if format == .Json { write_json(mut w, found.path, found) } else { out.push(stylish(found.path, found, has_colors)) }
+  }
+  if format == .Json {
+    w.end_array()
+    out = "${w.finish()}\n"
+  } else {
+    out.push(summary(total, has_colors))
+    if out != "" { out.push("\n") }
+  }
+  try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => return refuse("the output can't be written: ${kind.message()}") }
+  if a.max_warnings is .Some(most) && total.errors == 0 && total.warnings > most {
+    std.sys.Stdio.eprintln("runes lint: too many warnings (maximum: $most)")
+    return 1
+  }
+  if total.errors > 0 { 1 } else { 0 }
+}
+
+priv fn nearest_config(folder: str) -> Option<str> needs { std.sys.Fs } {
+  let current = folder.clone()
+  loop {
+    let path = std.path.join(current, CONFIG)
+    if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    let above = runes.check.folder_of(current) ?? return .None
+    if above == current { return .None }
+    current = above
+  }
+}
+
+priv fn is_ours(name: str) -> bool {
+  name.ends_with(".svelte") || name.contains(".svelte.") && (name.ends_with(".js") || name.ends_with(".ts")) && !name.ends_with(".d.ts")
+}
+
+/// Adds the files of a place with their full paths, sorted.
+priv fn find_files(place: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let path = std.path.resolve(place)?
+  if std.sys.Fs.stat(path)?.kind != .Dir {
+    if !out.contains(path) { out.push(path) }
+    return
+  }
+  let folders: Vec<str> = [path]
+  let found: Vec<str> = []
+  while !folders.is_empty() {
+    let folder = folders.pop() catch { std.NotFound { .. } => break }
+    for entry in std.sys.Fs.list(folder)? {
+      if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+      let inside = std.path.join(folder, entry.name)
+      if entry.kind == .Dir { folders.push(inside) } else if is_ours(entry.name) { found.push(inside) }
+    }
+  }
+  found.sort()
+  for file in found { out.push(file.clone()) }
+}
+
+priv fn lint_file(file: str, folder: str, config: Config, fix: bool, quiet: bool) -> Option<Report> needs { std.sys.Fs } {
+  let path = std.path.relative(folder, file)
+  if config.ignores_file(path) { return .None }
+  let report = try {
+    let source = std.sys.Fs.read(file)?
+    std.bytes.validate_utf8(source)?
+    if fix {
+      let done = lint_and_fix(source, path, config)
+      if done.is_changed { std.sys.Fs.write_atomic(file, done.source)? }
+      done
+    } else { Report { path: file.clone(), findings: lint(source, path, config), source } }
+  } catch {
+    std.sys.IoError { kind, .. } => unread(file, "The file can't be read or written: ${kind.message()}")
+    std.Malformed { .. } => unread(file, "The file is not UTF-8")
+  }
+  report.path = file.clone()
+  if quiet { report.findings.retain { finding => finding.is_error } }
+  .Some(report)
+}
+
+priv fn unread(path: str, message: str) -> Report {
+  Report { path: path.clone(), source: [], findings: [Finding { rule: "", message: message.clone(), is_error: true, span: runes.js.Span { start: 0, end: 0 } }] }
+}

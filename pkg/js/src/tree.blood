@@ -1,7 +1,7 @@
 namespace runes.js
 
 @repr(u8)
-@derive(Copy, Eq, Ord, Show)
+@derive(Copy, Eq, Ord, Show, std.arena.Ordinal)
 pub enum NodeKind {
   None
   Program

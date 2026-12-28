@@ -1,0 +1,158 @@
+namespace runes.lint
+
+// What the rules work with. One walk sorts the nodes of a component by their kind, and each rule looks
+// only at the kinds it is about.
+
+/// What a node of the template is, for finding all nodes of a kind.
+@repr(u8)
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+enum Kind {
+  Other
+  Text
+  Comment
+  ExpressionTag
+  HtmlTag
+  RenderTag
+  ConstTag
+  DeclarationTag
+  DebugTag
+  IfBlock
+  EachBlock
+  AwaitBlock
+  KeyBlock
+  SnippetBlock
+  Element
+  Attribute
+  SpreadAttribute
+  AttachTag
+  Directive
+  StyleDirective
+  Script
+  Style
+}
+
+priv fn kind_of(data: runes.template.Data) -> Kind {
+  match data {
+    .None | .Fragment(_) => .Other
+    .Text(_) => .Text
+    .Comment(_) => .Comment
+    .ExpressionTag { .. } => .ExpressionTag
+    .HtmlTag { .. } => .HtmlTag
+    .RenderTag { .. } => .RenderTag
+    .ConstTag { .. } => .ConstTag
+    .DeclarationTag { .. } => .DeclarationTag
+    .DebugTag { .. } => .DebugTag
+    .IfBlock(_) => .IfBlock
+    .EachBlock(_) => .EachBlock
+    .AwaitBlock(_) => .AwaitBlock
+    .KeyBlock { .. } => .KeyBlock
+    .SnippetBlock(_) => .SnippetBlock
+    .Element(_) => .Element
+    .Attribute(_) => .Attribute
+    .SpreadAttribute { .. } => .SpreadAttribute
+    .AttachTag { .. } => .AttachTag
+    .Directive(_) => .Directive
+    .StyleDirective(_) => .StyleDirective
+    .Script(_) => .Script
+    .Style(_) => .Style
+  }
+}
+
+/// Replaces a part of the source. Places are bytes.
+@derive(Eq, Show)
+pub struct Edit {
+  pub span: runes.js.Span
+  pub text: str
+}
+
+@derive(Eq, Show)
+pub struct Suggestion {
+  pub description: str
+  pub edits: Vec<Edit>
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+  /// The rule with its plugin, as in `svelte/no-at-html-tags`. Empty for what isn't from a rule.
+  pub rule: str
+  pub message: str
+  pub is_error: bool
+  pub span: runes.js.Span
+  /// The changes that repair it, in order and apart from each other.
+  pub fix: Vec<Edit> = []
+  pub suggestions: Vec<Suggestion> = []
+}
+
+pub struct Linter {
+  a: runes.analyze.Analysis
+  path: str
+  /// The nodes of each kind, in the order of the source.
+  js: Vec<Vec<u32>>
+  template: Vec<Vec<u32>>
+  findings: Vec<Finding> = []
+  /// The rule that runs, its level and its options as JSON.
+  rule: Rule = Rule.NoAtDebugTags
+  is_error: bool = true
+  options: str = "[]"
+  /// The `settings` of the config, as JSON.
+  shared: str = "{}"
+}
+
+fn Linter.new(move a: runes.analyze.Analysis, path: str) -> Linter {
+  let l = Linter {
+    a,
+    path: path.clone(),
+    js: Vec.filled(runes.js.NodeKind.TypePredicate.index() + 1, []),
+    template: Vec.filled(Kind.Style.index() + 1, []),
+  }
+  sort_nodes(mut l)
+  l
+}
+
+/// Puts each node into the list of its kind.
+priv fn sort_nodes(mut l: Linter) {
+  let ids: Vec<(u32, u32)> = []
+  for i in 1..l.a.component.nodes.len() { ids.push((l.a.component.nodes[i].start, i.to_u32())) }
+  ids.sort_by_key { id => id }
+  for (_, id) in ids { l.template[kind_of(l.a.data(id)).index()].push(id) }
+  // Only nodes with a parent are part of the component. The parser leaves others behind when it reads
+  // something a second time.
+  ids.clear()
+  for i in 1..l.a.scopes.parents.len() {
+    if !(l.a.scopes.parents[i] is .None) && l.a.component.js.nodes[i].span.start != runes.js.NOWHERE { ids.push((l.a.component.js.nodes[i].span.start, i.to_u32())) }
+  }
+  for script in [l.a.component.module, l.a.component.instance] {
+    if script != 0 && l.a.data(script) is .Script(data) { ids.push((l.a.js(data.program).span.start, data.program)) }
+  }
+  ids.sort_by_key { id => id }
+  for (_, id) in ids { l.js[l.a.js(id).kind.index()].push(id) }
+}
+
+fn Linter.all(l: Linter, kind: runes.js.NodeKind) -> [u32] { l.js[kind.index()] }
+
+fn Linter.every(l: Linter, kind: Kind) -> [u32] { l.template[kind.index()] }
+
+fn Linter.source(l: Linter) -> [u8] { l.a.component.js.source }
+
+fn Linter.text(l: Linter, span: runes.js.Span) -> str { std.text.from_utf8_lossy(l.a.component.js.slice(span)) }
+
+fn Linter.report(mut l: Linter, span: runes.js.Span, message: str) { l.report_with(span, message, [], []) }
+
+fn Linter.report_with(mut l: Linter, span: runes.js.Span, message: str, move fix: Vec<Edit>, move suggestions: Vec<Suggestion>) {
+  l.findings.push(Finding { rule: l.rule.name(), message: message.clone(), is_error: l.is_error, span, fix, suggestions })
+}
+
+fn removal(span: runes.js.Span) -> Edit { Edit { span, text: "" } }
+
+/// The place after white space and comments.
+fn Linter.skip_space(l: Linter, from: u32) -> u32 {
+  let source = l.source()
+  let at = from.to_u64()
+  while at < source.len {
+    let width = runes.js.white_space_at(source, at)
+    if width > 0 { at += width } else if source[at..].starts_with(b"//") { at = std.bytes.find_byte(source, at, source.len, '\n') }
+    else if source[at..].starts_with(b"/*") { at = std.num.min(std.bytes.find(source, at + 2, source.len, b"*/") + 2, source.len) }
+    else { break }
+  }
+  at.to_u32()
+}
