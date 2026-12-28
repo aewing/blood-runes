@@ -492,7 +492,9 @@ For the extension of VS Code we wrote a small grammar instead of taking the one 
 
 ## A formatter and a linter
 
-**Recommendation: build neither, and name the native tools in the docs.** `prettier-plugin-svelte` and `eslint-plugin-svelte` are the two tools for Svelte that nothing here replaces. We measured both in Immich (412 components) and Windmill (2,240), and tried what exists in native code. The decision is still open.
+**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at Prettier's output, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until they are ready, the docs name native tools that work today.
+
+`prettier-plugin-svelte` and `eslint-plugin-svelte` are the two tools for Svelte that nothing here replaces. We measured both in Immich (412 components) and Windmill (2,240), and tried what exists in native code. The numbers alone speak against it, as the end of this section shows, so they are also the bar: what we build has to be better than what exists.
 
 ### Where the time goes
 
@@ -558,11 +560,7 @@ With the recommended rules, ESLint names 1,448 places in both projects, and `rsv
 | For | One tool for everything, with one parser. `rsvelte` calls itself experimental, and has one maintainer on npm. |
 | Against | The formatter would be the third native one that aims at Prettier's output, and oxfmt has 34 million downloads a week. The time is better spent on what only we have. |
 
-Instead:
-
-1. Name oxfmt and oxlint in [the docs for editors](docs/editors.md), and say what they leave out.
-2. Come back to it if `rsvelte` stops and oxlint still has no rules for Svelte.
-3. If we ever lint, start with the rules about promises in components. `runes check` already turns components into TypeScript and maps positions back. We haven't tried whether oxlint's type-aware part could read that.
+`runes check` already turns components into TypeScript and maps positions back, which rules with types can build on. We haven't tried whether oxlint's type-aware part could read that.
 
 ### How it was measured
 
@@ -570,7 +568,7 @@ Linux on x64 with 4 threads of a Xeon at 2.6 GHz, Node 22.24, December 2026, wit
 
 ## Where it stands
 
-This is version 0.10.0, in December 2026.
+This is version 0.11.0, in December 2026.
 
 | Part | State |
 |---|---|
@@ -582,9 +580,9 @@ This is version 0.10.0, in December 2026.
 
 What comes next, roughly in this order:
 
-1. Renames in Blood code. They were written and [taken out again before 0.9.0](https://github.com/aewing/blood-runes/issues/43), because a review found cases that damaged code without an error.
+1. Renames in Blood code. They were written twice and [held back twice](https://github.com/aewing/blood-runes/issues/43), because reviews found cases that damaged code without an error.
 2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-3. A decision about [a formatter and a linter](#a-formatter-and-a-linter), the two tools for Svelte that nothing here replaces.
+3. [A formatter and a linter](#a-formatter-and-a-linter), the two tools for Svelte that nothing here replaces.
 4. [Template languages](#stage-3-template-languages).
 
 ## Build order
