@@ -169,7 +169,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and Windows x64, as archives and as npm packages.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and x64 and Windows x64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -500,15 +500,14 @@ This is version 0.10.0, in December 2026.
 | `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
 | `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
 | Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
-| Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon |
+| Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon and Intel |
 
 What comes next, roughly in this order:
 
 1. Renames in Blood code. They were written and [taken out again before 0.9.0](https://github.com/aewing/blood-runes/issues/43), because a review found cases that damaged code without an error.
 2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
 3. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
-4. The command for Macs with Intel.
-5. [Template languages](#stage-3-template-languages).
+4. [Template languages](#stage-3-template-languages).
 
 ## Build order
 

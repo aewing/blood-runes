@@ -44,7 +44,7 @@ export default defineConfig({
 
 With SvelteKit, write `sveltekit({ compiler })`. To switch back to Svelte's compiler, remove the option.
 
-To check types, on Linux, macOS with Apple silicon or Windows:
+To check types, on Linux, macOS or Windows:
 
 ```bash
 npm install -D "@blood-runes/cli" tsrs
