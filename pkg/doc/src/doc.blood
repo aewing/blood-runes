@@ -1,0 +1,425 @@
+namespace runes.doc
+
+// What Prettier calls a doc: text with places where a line can break. A doc is a `u32` in the arena
+// `Docs`, and `NONE` is empty text. Docs are never changed once they are made, except that printing
+// notes which groups have to break.
+
+pub const NONE: u32 = 0
+pub const LINE: u32 = 1
+pub const SOFTLINE: u32 = 2
+pub const HARDLINE_ALONE: u32 = 3
+pub const LITERALLINE_ALONE: u32 = 4
+pub const BREAK_PARENT: u32 = 5
+pub const HARDLINE: u32 = 6
+pub const LITERALLINE: u32 = 7
+pub const LINE_SUFFIX_BOUNDARY: u32 = 8
+/// Two hard lines, which leave an empty line.
+pub const BLANK_LINE: u32 = 9
+
+// One for each printable ASCII character.
+priv const FIRST_CHARACTER: u32 = 10
+priv const FIRST_FREE: u32 = 105
+
+/// The text with one printable ASCII character.
+pub fn ch(byte: u8) -> u32 { byte.to_u32() - 32 + FIRST_CHARACTER }
+
+pub const SPACE: u32 = 10
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum DocKind {
+  Text
+  Concat
+  Fill
+  Indent
+  Align
+  Group
+  IfBreak
+  IndentIfBreak
+  LineSuffix
+  LineSuffixBoundary
+  Line
+  BreakParent
+  Label
+}
+
+// Of lines.
+priv const SOFT: u8 = 1
+priv const HARD: u8 = 2
+priv const LITERAL: u8 = 4
+// Of groups.
+priv const BROKEN: u8 = 1
+priv const PROPAGATED: u8 = 2
+// Of `IndentIfBreak`.
+priv const NEGATED: u8 = 1
+
+// What `b` of an `Align` can be instead of a number of spaces.
+priv const ALIGN_DEDENT: u32 = 0xffffffff
+priv const ALIGN_ROOT: u32 = 0xfffffffe
+priv const ALIGN_MARK: u32 = 0xfffffffd
+
+@derive(Copy)
+pub struct Doc {
+  pub kind: DocKind
+  flags: u8 = 0
+  /// Text: where it starts. Concat and Fill: a list. Others: what is inside.
+  a: u32 = 0
+  /// Text: how many bytes. Align: how far. Group: a list of states. IfBreak: what a flat one has.
+  b: u32 = 0
+  /// Text: how wide it is. Group, IfBreak, IndentIfBreak: the number of a group.
+  c: u32 = 0
+}
+
+pub struct Docs {
+  priv nodes: Vec<Doc>
+  priv lists: Vec<u32>
+  priv chars: Vec<u8>
+  priv groups: u32
+}
+
+pub fn Docs.new() -> Docs {
+  let d = Docs { nodes: [], lists: [0], chars: [], groups: 0 }
+  d.nodes.push(Doc { kind: .Text })
+  d.nodes.push(Doc { kind: .Line })
+  d.nodes.push(Doc { kind: .Line, flags: SOFT })
+  d.nodes.push(Doc { kind: .Line, flags: HARD })
+  d.nodes.push(Doc { kind: .Line, flags: HARD | LITERAL })
+  d.nodes.push(Doc { kind: .BreakParent })
+  let _ = d.list_node(.Concat, [HARDLINE_ALONE, BREAK_PARENT])
+  let _ = d.list_node(.Concat, [LITERALLINE_ALONE, BREAK_PARENT])
+  d.nodes.push(Doc { kind: .LineSuffixBoundary })
+  let _ = d.list_node(.Concat, [HARDLINE, HARDLINE])
+  for byte in 32u8..127u8 {
+    let start = d.chars.len().to_u32()
+    d.chars.push(byte)
+    d.nodes.push(Doc { kind: .Text, a: start, b: 1, c: 1 })
+  }
+  d
+}
+
+/// No docs at all, to put in the place of others for a while.
+pub fn Docs.empty() -> Docs { Docs { nodes: [], lists: [], chars: [], groups: 0 } }
+
+priv fn Docs.push(mut d: Docs, doc: Doc) -> u32 {
+  let id = d.nodes.len().to_u32()
+  d.nodes.push(doc)
+  id
+}
+
+priv fn Docs.list_node(mut d: Docs, kind: DocKind, items: [u32]) -> u32 {
+  let at = d.add_list(items)
+  d.push(Doc { kind, a: at })
+}
+
+priv fn Docs.add_list(mut d: Docs, items: [u32]) -> u32 {
+  let at = d.lists.len().to_u32()
+  d.lists.push(items.len().to_u32())
+  for item in items { d.lists.push(item) }
+  at
+}
+
+pub fn Docs.node(d: Docs, id: u32) -> Doc { d.nodes[id.to_u64()] }
+
+fn Docs.items(d: Docs, at: u32) -> [u32] {
+  let start = at.to_u64()
+  d.lists[start + 1..start + 1 + d.lists[start].to_u64()]
+}
+
+/// The parts of a concat or a fill.
+pub fn Docs.parts(d: Docs, id: u32) -> [u32] { d.items(d.node(id).a) }
+
+pub fn Docs.text_of(d: Docs, id: u32) -> [u8] {
+  let node = d.node(id)
+  d.chars[node.a.to_u64()..node.a.to_u64() + node.b.to_u64()]
+}
+
+pub fn Docs.is_text(d: Docs, id: u32) -> bool { d.node(id).kind == .Text }
+
+// Making docs
+
+pub fn Docs.text(mut d: Docs, text: str) -> u32 { d.bytes(text) }
+
+pub fn Docs.bytes(mut d: Docs, text: [u8]) -> u32 {
+  if text.is_empty() { return NONE }
+  if text.len() == 1 && text[0] >= 32 && text[0] < 127 { return ch(text[0]) }
+  let start = d.chars.len().to_u32()
+  let c = width(text).to_u32()
+  d.chars.push_bytes(text)
+  d.push(Doc { kind: .Text, a: start, b: text.len().to_u32(), c })
+}
+
+pub fn Docs.concat(mut d: Docs, parts: [u32]) -> u32 {
+  // Empty text means nothing in a list, so it doesn't need a place in it.
+  let count = 0u64
+  let last = NONE
+  for part in parts {
+    if part != NONE {
+      count += 1
+      last = part
+    }
+  }
+  if count < 2 { return last }
+  let at = d.lists.len().to_u32()
+  d.lists.push(count.to_u32())
+  for part in parts { if part != NONE { d.lists.push(part) } }
+  d.push(Doc { kind: .Concat, a: at })
+}
+
+pub fn Docs.join(mut d: Docs, separator: u32, parts: [u32]) -> u32 {
+  let all: Vec<u32> = Vec.with_capacity(parts.len() * 2)
+  for i in 0..parts.len() {
+    if i > 0 { all.push(separator) }
+    all.push(parts[i])
+  }
+  d.concat(all)
+}
+
+/// Content and white space in turns. Lines break only where the next content doesn't fit.
+pub fn Docs.fill(mut d: Docs, parts: [u32]) -> u32 {
+  if parts.is_empty() { return NONE }
+  d.list_node(.Fill, parts)
+}
+
+pub fn Docs.indent(mut d: Docs, a: u32) -> u32 { if a == NONE { NONE } else { d.push(Doc { kind: .Indent, a }) } }
+
+pub fn Docs.align(mut d: Docs, spaces: u32, a: u32) -> u32 { if a == NONE { NONE } else { d.push(Doc { kind: .Align, a, b: spaces }) } }
+
+pub fn Docs.dedent(mut d: Docs, a: u32) -> u32 { d.push(Doc { kind: .Align, a, b: ALIGN_DEDENT }) }
+
+pub fn Docs.dedent_to_root(mut d: Docs, a: u32) -> u32 { d.push(Doc { kind: .Align, a, b: ALIGN_ROOT }) }
+
+pub fn Docs.mark_as_root(mut d: Docs, a: u32) -> u32 { d.push(Doc { kind: .Align, a, b: ALIGN_MARK }) }
+
+/// Lines in the doc start `size` columns from the left edge, wherever it stands.
+pub fn Docs.align_from_root(mut d: Docs, doc: u32, size: u32, tab_width: u32) -> u32 {
+  if size == 0 { return doc }
+  let aligned = doc
+  for _ in 0..size / tab_width { aligned = d.indent(aligned) }
+  aligned = d.align(size % tab_width, aligned)
+  d.dedent_to_root(aligned)
+}
+
+pub fn Docs.group(mut d: Docs, a: u32) -> u32 { d.group_with(a, 0, false) }
+
+pub fn Docs.broken_group(mut d: Docs, a: u32) -> u32 { d.group_with(a, 0, true) }
+
+pub fn Docs.group_with(mut d: Docs, a: u32, id: u32, broken: bool) -> u32 {
+  if a == NONE && id == 0 { return NONE }
+  d.push(Doc { kind: .Group, flags: if broken { BROKEN } else { 0 }, a, c: id })
+}
+
+/// The first state that fits, or the last one.
+pub fn Docs.conditional_group(mut d: Docs, states: [u32]) -> u32 {
+  let b = d.add_list(states)
+  d.push(Doc { kind: .Group, a: states[0], b })
+}
+
+/// A number for a group, so that other docs can depend on whether it is broken.
+pub fn Docs.new_id(mut d: Docs) -> u32 {
+  d.groups += 1
+  d.groups
+}
+
+pub fn Docs.if_break(mut d: Docs, broken: u32, flat: u32) -> u32 { d.if_group_breaks(broken, flat, 0) }
+
+pub fn Docs.if_group_breaks(mut d: Docs, broken: u32, flat: u32, id: u32) -> u32 {
+  if broken == NONE && flat == NONE { return NONE }
+  d.push(Doc { kind: .IfBreak, a: broken, b: flat, c: id })
+}
+
+pub fn Docs.indent_if_break(mut d: Docs, a: u32, id: u32) -> u32 { d.push(Doc { kind: .IndentIfBreak, a, c: id }) }
+
+pub fn Docs.line_suffix(mut d: Docs, a: u32) -> u32 { d.push(Doc { kind: .LineSuffix, a }) }
+
+/// Marks a doc, for those who put it into another one.
+pub fn Docs.label(mut d: Docs, label: u32, a: u32) -> u32 { if a == NONE { NONE } else { d.push(Doc { kind: .Label, a, b: label }) } }
+
+/// The label of the doc, or 0.
+pub fn Docs.label_of(d: Docs, id: u32) -> u32 {
+  let node = d.node(id)
+  if node.kind == .Label { node.b } else { 0 }
+}
+
+/// What is inside a doc with a label or a group.
+pub fn Docs.contents(d: Docs, id: u32) -> u32 { d.node(id).a }
+
+/// The text with a doc for each line break in it.
+pub fn Docs.lines(mut d: Docs, text: [u8], separator: u32) -> u32 {
+  if std.bytes.find_byte(text, 0, text.len(), '\n') == text.len() { return d.bytes(text) }
+  let parts: Vec<u32> = []
+  let start = 0u64
+  for i in 0..text.len() {
+    if text[i] != '\n' { continue }
+    parts.push(d.bytes(text[start..i]))
+    parts.push(separator)
+    start = i + 1
+  }
+  parts.push(d.bytes(text[start..]))
+  d.concat(parts)
+}
+
+// Asking about docs
+
+/// What `f` finds first, in the order of the text. Of a group with states only the first one counts.
+fn Docs.children(d: Docs, id: u32, all_states: bool, mut out: Vec<u32>) {
+  let node = d.node(id)
+  match node.kind {
+    .Text | .LineSuffixBoundary | .Line | .BreakParent => {}
+    .Concat | .Fill => {
+      let items = d.items(node.a)
+      for i in 0..items.len() { out.push(items[items.len() - 1 - i]) }
+    }
+    .IfBreak => {
+      out.push(node.b)
+      out.push(node.a)
+    }
+    .Group => {
+      if all_states && node.b != 0 {
+        let items = d.items(node.b)
+        for i in 0..items.len() { out.push(items[items.len() - 1 - i]) }
+      } else {
+        out.push(node.a)
+      }
+    }
+    .Indent | .Align | .IndentIfBreak | .LineSuffix | .Label => out.push(node.a)
+  }
+}
+
+/// Whether there is something that forces a line break.
+pub fn Docs.will_break(d: Docs, id: u32) -> bool {
+  if id <= SOFTLINE { return false }
+  let stack: Vec<u32> = [id]
+  while (try stack.pop()) is .Ok(at) {
+    let node = d.node(at)
+    if node.kind == .BreakParent || (node.kind == .Group && node.flags & BROKEN != 0) || (node.kind == .Line && node.flags & HARD != 0) { return true }
+    d.children(at, false, mut stack)
+  }
+  false
+}
+
+/// Whether there is a place where a line can break.
+pub fn Docs.can_break(d: Docs, id: u32) -> bool {
+  let stack: Vec<u32> = [id]
+  while (try stack.pop()) is .Ok(at) {
+    if d.node(at).kind == .Line { return true }
+    d.children(at, false, mut stack)
+  }
+  false
+}
+
+// Changing docs, which makes new ones
+
+/// The same doc without places to break, except for hard lines.
+pub fn Docs.remove_lines(mut d: Docs, id: u32) -> u32 {
+  let done: Map<u32, u32> = Map.new()
+  remove_lines(mut d, id, mut done)
+}
+
+priv fn remove_lines(mut d: Docs, id: u32, mut done: Map<u32, u32>) -> u32 {
+  let node = d.node(id)
+  match node.kind {
+    .Text | .LineSuffixBoundary | .BreakParent => return id
+    .Line => return if node.flags & HARD != 0 { id } else if node.flags & SOFT != 0 { NONE } else { SPACE }
+    _ => {}
+  }
+  if done.lookup(id) is .Some(known) { return known }
+  let result = match node.kind {
+    .Concat | .Fill => {
+      let parts = d.items(node.a).to_vec()
+      for i in 0..parts.len() { parts[i] = remove_lines(mut d, parts[i], mut done) }
+      if node.kind == .Fill { d.fill(parts) } else { d.concat(parts) }
+    }
+    .IfBreak => remove_lines(mut d, node.b, mut done)
+    .Group => {
+      if node.b != 0 {
+        let states = d.items(node.b).to_vec()
+        for i in 0..states.len() { states[i] = remove_lines(mut d, states[i], mut done) }
+        let b = d.add_list(states)
+        d.push(Doc { a: states[0], b, ..node })
+      } else {
+        let a = remove_lines(mut d, node.a, mut done)
+        d.push(Doc { a, ..node })
+      }
+    }
+    _ => {
+      let a = remove_lines(mut d, node.a, mut done)
+      d.push(Doc { a, ..node })
+    }
+  }
+  done.insert(id, result)
+  result
+}
+
+/// The same doc without the hard lines at its end.
+pub fn Docs.strip_trailing_hardline(mut d: Docs, id: u32) -> u32 {
+  let node = d.node(id)
+  match node.kind {
+    .Indent | .IndentIfBreak | .Group | .LineSuffix | .Label => {
+      let a = d.strip_trailing_hardline(node.a)
+      if a == node.a { return id }
+      d.push(Doc { a, ..node })
+    }
+    .IfBreak => {
+      let a = d.strip_trailing_hardline(node.a)
+      let b = d.strip_trailing_hardline(node.b)
+      d.push(Doc { a, b, ..node })
+    }
+    .Concat | .Fill => {
+      if id == HARDLINE || id == LITERALLINE || id == BLANK_LINE { return NONE }
+      let parts = d.items(node.a).to_vec()
+      while !parts.is_empty() {
+        let last = parts[parts.len() - 1]
+        if last == HARDLINE || last == LITERALLINE || last == BLANK_LINE || last == NONE {
+          parts.truncate(parts.len() - 1)
+          continue
+        }
+        if last == BREAK_PARENT && parts.len() > 1 && d.node(parts[parts.len() - 2]).kind == .Line {
+          parts.truncate(parts.len() - 2)
+          continue
+        }
+        let stripped = d.strip_trailing_hardline(last)
+        parts[parts.len() - 1] = stripped
+        if stripped != NONE { break }
+      }
+      if node.kind == .Fill { d.fill(parts) } else { d.concat(parts) }
+    }
+    .Text => {
+      let text = d.text_of(id).to_vec()
+      let end = text.len()
+      while end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r') { end -= 1 }
+      if end == text.len() { id } else { d.bytes(text[..end]) }
+    }
+    _ => id
+  }
+}
+
+/// Whether the doc is nothing but text.
+pub fn Docs.is_plain_text(d: Docs, id: u32) -> bool {
+  let node = d.node(id)
+  match node.kind {
+    .Text => true
+    .Concat => d.items(node.a).all({ part => d.node(part).kind == .Text })
+    _ => false
+  }
+}
+
+/// The columns of a doc that is only text.
+pub fn Docs.text_width(d: Docs, id: u32) -> u64 {
+  let node = d.node(id)
+  if node.kind == .Text { return node.c.to_u64() }
+  let sum = 0u64
+  for part in d.items(node.a) { sum += d.node(part).c.to_u64() }
+  sum
+}
+
+/// The first part of a list of docs, and the others.
+pub fn Docs.split_first(mut d: Docs, id: u32) -> (u32, u32) {
+  let node = d.node(id)
+  if node.kind == .Label {
+    let (first, rest) = d.split_first(node.a)
+    return (first, d.label(node.b, rest))
+  }
+  if node.kind != .Concat { return (NONE, id) }
+  let parts = d.items(node.a).to_vec()
+  (parts[0], d.concat(parts[1..]))
+}

@@ -1,0 +1,65 @@
+namespace runes.doc
+
+priv fn printed(mut d: Docs, doc: u32, print_width: u32) -> str {
+  std.text.from_utf8_lossy(d.print(doc, Style { print_width }))
+}
+
+priv fn words(mut d: Docs, list: [str]) -> Vec<u32> {
+  let parts: Vec<u32> = []
+  for word in list {
+    if !parts.is_empty() { parts.push(LINE) }
+    parts.push(d.text(word))
+  }
+  parts
+}
+
+test "groups break from the outside" {
+  let d = Docs.new()
+  let inner = d.group(d.concat([ch('('), d.indent(d.concat([SOFTLINE, d.text("bbbb")])), SOFTLINE, ch(')')]))
+  let doc = d.group(d.concat([d.text("a"), d.indent(d.concat([LINE, inner]))]))
+  assert printed(mut d, doc, 10) == "a (bbbb)"
+  assert printed(mut d, doc, 7) == "a\n  (\n    bbbb\n  )" || printed(mut d, doc, 7) == "a\n  (bbbb)"
+  assert printed(mut d, doc, 6) == "a\n  (\n    bbbb\n  )"
+}
+
+test "a fill breaks where the next word does not fit" {
+  let d = Docs.new()
+  let parts = words(mut d, ["one", "two", "three", "four"])
+  let doc = d.fill(parts)
+  assert printed(mut d, doc, 9) == "one two\nthree\nfour"
+  assert printed(mut d, doc, 10) == "one two\nthree four"
+}
+
+test "hard lines break the groups around them" {
+  let d = Docs.new()
+  let doc = d.group(d.concat([d.text("a"), LINE, d.group(d.concat([d.text("b"), HARDLINE, d.text("c")]))]))
+  assert printed(mut d, doc, 80) == "a\nb\nc"
+  let flat = d.remove_lines(d.group(d.concat([d.text("a"), LINE, d.text("b"), SOFTLINE])))
+  assert printed(mut d, flat, 1) == "a b"
+}
+
+test "comments wait for the end of the line" {
+  let d = Docs.new()
+  let doc = d.concat([d.text("a"), d.line_suffix(d.text(" // c")), ch(';'), HARDLINE, ch('b')])
+  assert printed(mut d, doc, 80) == "a; // c\nb"
+}
+
+test "tabs and alignment" {
+  let d = Docs.new()
+  let doc = d.indent(d.align(2, d.concat([HARDLINE, ch('a'), d.indent(d.concat([HARDLINE, ch('b'), d.dedent(d.concat([HARDLINE, ch('c')]))]))])))
+  assert std.text.from_utf8_lossy(d.print(doc, Style { use_tabs: true, tab_width: 4 })) == "\n\t  a\n\t\t\tb\n\t  c"
+  assert std.text.from_utf8_lossy(d.print(doc, Style { tab_width: 4 })) == "\n      a\n          b\n      c"
+}
+
+test "columns" {
+  assert width("abc") == 3
+  assert width("日本") == 4
+  assert width("é e\u{301}") == 3
+  assert width("👨‍👩‍👧") == 2
+  assert width("👋🏽") == 2
+  assert width("❤") == 1
+  assert width("❤️") == 2
+  assert width("1️⃣") == 2
+  assert width("🇩🇪🇫") == 3
+  assert width("©") == 1
+}

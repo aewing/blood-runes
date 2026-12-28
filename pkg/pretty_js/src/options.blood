@@ -1,0 +1,40 @@
+namespace runes.pretty_js
+
+/// Prettier's options that change JavaScript.
+@derive(Copy)
+pub struct Options {
+  pub style: runes.doc.Style = runes.doc.Style {}
+  pub semi: bool = true
+  pub single_quote: bool = false
+  pub quote_props: QuoteProps = QuoteProps.AsNeeded
+  pub trailing_comma: TrailingComma = TrailingComma.All
+  pub bracket_spacing: bool = true
+  pub bracket_same_line: bool = false
+  /// Whether an object stays broken when it starts with a line break.
+  pub preserve_objects: bool = true
+  pub arrow_parens: bool = true
+  pub operators_at_start: bool = false
+  pub experimental_ternaries: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum QuoteProps { AsNeeded, Consistent, Preserve }
+
+@derive(Copy, Eq)
+pub enum TrailingComma { None, Es5, All }
+
+/// Which of Prettier's parsers a piece would have. They differ in details that show.
+@derive(Copy, Eq)
+pub enum Parser { Babel, BabelTs, TypeScript }
+
+/// What a piece of source is.
+@derive(Copy, Eq)
+pub enum Piece {
+  Program
+  /// An expression in parentheses.
+  Expression
+  /// `function name(a, b) {}`, of which only `name(a, b)` counts.
+  Signature
+  /// One declaration.
+  Statement
+}

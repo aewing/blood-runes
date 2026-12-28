@@ -1,0 +1,10 @@
+/// JavaScript and TypeScript in the layout of Prettier.
+Package {
+    name: "runes.pretty_js"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.doc" }
+        Dep { name: "runes.js" }
+    ]
+}

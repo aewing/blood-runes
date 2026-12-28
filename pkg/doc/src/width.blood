@@ -1,0 +1,104 @@
+namespace runes.doc
+
+// How many columns text takes, like Prettier's `getStringWidth`.
+
+priv const VARIATION_SELECTOR: u32 = 0xfe0f
+priv const JOINER: u32 = 0x200d
+priv const KEYCAP: u32 = 0x20e3
+
+/// Columns of a text in UTF-8. Bytes that aren't are one column each.
+pub fn width(text: [u8]) -> u64 {
+  for i in 0..text.len() {
+    if text[i] < 32 || text[i] > 126 {
+      // The character before could be the digit of a key.
+      let start = if i > 0 && text[i] > 126 { i - 1 } else { i }
+      return start + width_from(text, start)
+    }
+  }
+  text.len()
+}
+
+priv fn width_from(text: [u8], from: u64) -> u64 {
+  let columns = 0u64
+  let at = from
+  while at < text.len() {
+    let c = decode(text, at)
+    at += c.length
+    if c.code < 0xa0 {
+      // A digit can become a key: 1️⃣.
+      if (c.code >= 0x30 && c.code <= 0x39) || c.code == 0x23 || c.code == 0x2a {
+        let next = decode(text, at)
+        if next.code == VARIATION_SELECTOR { next = decode(text, at + next.length) }
+        if next.code == KEYCAP {
+          at += if decode(text, at).code == KEYCAP { 3 } else { 6 }
+          columns += 2
+          continue
+        }
+      }
+      if c.code >= 0x20 && c.code < 0x7f { columns += 1 }
+      continue
+    }
+    if is_region(c.code) {
+      let next = decode(text, at)
+      if is_region(next.code) {
+        at += next.length
+        columns += 2
+      } else {
+        columns += 1
+      }
+      continue
+    }
+    let is_wide = within(WIDE, c.code)
+    if !is_wide && !within(NARROW_EMOJI, c.code) {
+      if !within(EMPTY, c.code) { columns += 1 }
+      continue
+    }
+    let end = after_emoji(text, at)
+    columns += if is_wide || end > at { 2 } else { 1 }
+    at = end
+  }
+  columns
+}
+
+/// Where a sequence such as 👩🏽‍🚀 ends that starts with the emoji before `from`.
+priv fn after_emoji(text: [u8], from: u64) -> u64 {
+  let at = from
+  while true {
+    let next = decode(text, at)
+    if next.code == VARIATION_SELECTOR || (next.code >= 0x1f3fb && next.code <= 0x1f3ff) || (next.code >= 0xe0020 && next.code <= 0xe007f) {
+      at += next.length
+      continue
+    }
+    if next.code != JOINER { return at }
+    let joined = decode(text, at + next.length)
+    if joined.code < 0x2000 || !(within(WIDE, joined.code) || within(NARROW_EMOJI, joined.code)) { return at }
+    at += next.length + joined.length
+  }
+  at
+}
+
+priv fn is_region(code: u32) -> bool { code >= 0x1f1e6 && code <= 0x1f1ff }
+
+priv fn within(ranges: [u32], code: u32) -> bool {
+  let low = 0u64
+  let high = ranges.len() / 2
+  while low < high {
+    let middle = (low + high) / 2
+    if code < ranges[middle * 2] { high = middle } else if code > ranges[middle * 2 + 1] { low = middle + 1 } else { return true }
+  }
+  false
+}
+
+@derive(Copy)
+priv struct Character { code: u32, length: u64 }
+
+/// The character at `at`, or 0 at the end.
+priv fn decode(text: [u8], at: u64) -> Character {
+  if at >= text.len() { return Character { code: 0, length: 0 } }
+  let first = text[at].to_u32()
+  let length = if first < 0xc0 { 1u64 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+  if length == 1 || at + length > text.len() { return Character { code: first, length: 1 } }
+  let code = first & (if length == 2 { 0x1fu32 } else if length == 3 { 0x0f } else { 0x07 })
+  for i in 1..length { code = code << 6 | (text[at + i].to_u32() & 0x3f) }
+  Character { code, length }
+}

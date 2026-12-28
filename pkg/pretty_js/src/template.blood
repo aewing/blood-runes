@@ -1,0 +1,125 @@
+namespace runes.pretty_js
+
+// Template literals, after `print/template-literal.js`.
+
+/// How far the last line of the text is indented, and for the first text of a template 0.
+priv fn indent_size(text: [u8], tab_width: u32) -> u32 {
+  let start = text.len()
+  while start > 0 && text[start - 1] != '\n' { start -= 1 }
+  if start == 0 { return 0 }
+  let size = 0u32
+  for i in start..text.len() {
+    if text[i] == '\t' { size += tab_width - size % tab_width } else if text[i] == ' ' { size += 1 } else { break }
+  }
+  size
+}
+
+fn P.print_template(mut p: P, id: u32) -> u32 {
+  if p.is_jest_table(id) {
+    let table = p.print_jest_table(id)
+    if table != NONE { return table }
+  }
+  let node = p.n(id)
+  let quasis = p.items(node.a)
+  let docs = p.print_template_expressions(id)
+  let parts: Vec<u32> = [BOUNDARY, ch('`')]
+  for i in 0..quasis.len() {
+    parts.push(p.print(quasis[i]))
+    if i < docs.len() { parts.push(docs[i]) }
+  }
+  parts.push(ch('`'))
+  p.cat(parts)
+}
+
+fn P.print_template_expressions(mut p: P, id: u32) -> Vec<u32> {
+  let node = p.n(id)
+  let quasis = p.items(node.a)
+  let items = p.items(node.b)
+  let docs: Vec<u32> = []
+  let width = p.opts.style.tab_width
+  let size = 0u32
+  for i in 0..items.len() {
+    let text = p.t.text(p.n(quasis[i]).b).to_vec()
+    if contains_byte(text, '\n') { size = indent_size(text, width) }
+    let doc = p.print(items[i])
+    let has_lines = has_newline_in(p.t.source, p.n(quasis[i]).span.end, p.n(quasis[i + 1]).span.start)
+    if !has_lines {
+      // No line break where there was none, unless something in it has to break.
+      let flat = p.d.print(doc, runes.doc.Style { print_width: runes.doc.ENDLESS, ..p.opts.style })
+      if contains_byte(flat, '\n') { has_lines = true } else { doc = p.d.bytes(flat) }
+    }
+    if has_lines {
+      let kind = p.kind(p.strip_chain(items[i]))
+      if p.has_comment(items[i]) || p.kind(items[i]) is .Identifier | .Conditional | .Sequence | .AsExpression | .SatisfiesExpression | .Binary | .Logical || is_member(kind) {
+        doc = p.cat([p.indent([SOFTLINE, doc]), SOFTLINE])
+      }
+    }
+    let indentation = if p.in_jest_each { std.num.max(size, width) } else { size }
+    doc = if indentation == 0 && !text.is_empty() && text[text.len() - 1] == '\n' { p.d.dedent_to_root(doc) } else { p.d.align_from_root(doc, indentation, width) }
+    docs.push(p.group([p.text("$${"), doc, BOUNDARY, ch('}')]))
+  }
+  docs
+}
+
+/// Whether it is the table of a test, as in `test.each`.
+fn P.is_jest_table(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  if up == NONE || p.kind(up) != .TaggedTemplate { return false }
+  let tag = p.n(p.n(up).a)
+  if tag.kind != .Member || !p.is_name(tag.b, "each") { return false }
+  let object = tag.a
+  if p.kind(object) == .Member {
+    let node = p.n(object)
+    if !p.is_name(node.b, "only") && !p.is_name(node.b, "skip") { return false }
+    object = node.a
+  }
+  for name in ["describe", "it", "test", "fdescribe", "fit", "ftest", "xdescribe", "xit", "xtest"] { if p.is_name(object, name) { return true } }
+  false
+}
+
+fn P.print_jest_table(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let quasis = p.items(node.a)
+  let names: Vec<Vec<u8>> = []
+  let head = trimmed(p.t.text(p.n(quasis[0]).b)).to_vec()
+  let start = 0u64
+  for i in 0..head.len() + 1 {
+    if i < head.len() && head[i] != '|' { continue }
+    names.push(trimmed(head[start..i]).to_vec())
+    start = i + 1
+  }
+  if names.len() == 1 && names[0].is_empty() { return NONE }
+  p.in_jest_each = true
+  let docs = p.print_template_expressions(id)
+  p.in_jest_each = false
+  let rows: Vec<Vec<Vec<u8>>> = [move names]
+  let row: Vec<Vec<u8>> = []
+  for i in 0..docs.len() {
+    row.push(p.d.print(docs[i], runes.doc.Style { print_width: runes.doc.ENDLESS, ..p.opts.style }))
+    if contains_byte(p.t.text(p.n(quasis[i + 1]).b), '\n') {
+      rows.push(move row)
+      row = []
+    }
+  }
+  if !row.is_empty() { rows.push(move row) }
+  let widths: Vec<u64> = []
+  for cells in rows {
+    if cells.any({ cell => contains_byte(cell, '\n') }) { continue }
+    for i in 0..cells.len() {
+      if i == widths.len() { widths.push(0) }
+      widths[i] = std.num.max(widths[i], runes.doc.width(cells[i]))
+    }
+  }
+  let parts: Vec<u32> = [HARDLINE]
+  for r in 0..rows.len() {
+    if r > 0 { parts.push(HARDLINE) }
+    let is_broken = rows[r].any({ cell => contains_byte(cell, '\n') })
+    for i in 0..rows[r].len() {
+      if i > 0 { parts.push(p.text(" | ")) }
+      let cell = rows[r][i].clone()
+      if !is_broken { for _ in runes.doc.width(cell)..widths[i] { cell.push(' ') } }
+      parts.push(p.d.bytes(cell))
+    }
+  }
+  p.cat([BOUNDARY, ch('`'), p.indent(parts), HARDLINE, ch('`')])
+}

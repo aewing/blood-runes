@@ -1,0 +1,169 @@
+namespace runes.pretty_js
+
+// Chains of operators and `? :`, after `print/binaryish.js` and `print/ternary-old.js`.
+
+/// `a && { b }`, where the object starts on the line of the operator.
+fn P.should_inline_logical(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .Logical && p.kind(node.b) is .Object | .Array && p.count(p.n(node.b).a) > 0
+}
+
+fn P.is_inline_logical(p: P, id: u32) -> bool {
+  if !p.should_inline_logical(id) { return false }
+  let node = p.n(id)
+  if is_binary(p.kind(node.a)) && should_flatten(node.op, p.n(node.a).op) { return p.is_inline_logical(node.a) }
+  true
+}
+
+fn P.print_binary(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let up = p.parent(id)
+  let parent = if up == NONE { p.nothing() } else { p.n(up) }
+  let in_parens = match parent.kind {
+    .If | .While | .Switch => parent.a == id
+    .DoWhile => parent.b == id
+    _ => false
+  }
+  let parts: Vec<u32> = []
+  // How many of the parts are the leftmost expression.
+  let head = p.collect_binary(id, false, in_parens, mut parts)
+  if in_parens { return p.cat(parts) }
+  let is_callee = parent.kind is .Call | .New && parent.a == id
+  if is_callee || (parent.kind == .Unary && !p.has_comment(id)) || parent.kind == .Member {
+    return p.group([p.indent([SOFTLINE, p.cat(parts)]), SOFTLINE])
+  }
+  let outer = if up == NONE || p.parent(up) == NONE { runes.js.NodeKind.None } else { p.kind(p.parent(up)) }
+  let stays = parent.kind is .Return | .Throw | .Yield | .Unary || (parent.kind == .Arrow && parent.c == id) || (parent.kind == .For && parent.c != id)
+    || (parent.kind == .Conditional && !(outer is .Return | .Throw | .Call | .New)) || parent.kind == .Template
+    || (parent.kind == .Call && !parent.has(runes.js.FLAG_OPTIONAL) && p.count(parent.b) == 1 && p.is_name(parent.a, "Boolean"))
+  let is_assigned = parent.kind is .Assign | .Declarator | .Field || (parent.kind == .Property && !p.is_method(up))
+  if stays || p.is_inline_logical(id) || (!p.should_inline_logical(id) && is_assigned) { return p.group(parts) }
+  p.group([p.cat(parts[..head]), p.indent(parts[head..])])
+}
+
+fn P.nothing(p: P) -> runes.js.Node { p.t.nodes[0] }
+
+/// Adds the operands and operators of a chain, and gives how many parts belong to the first operand.
+fn P.collect_binary(mut p: P, id: u32, is_nested: bool, in_parens: bool, mut parts: Vec<u32>) -> u64 {
+  // The levels that are flattened, from the outside in.
+  let levels: Vec<u32> = [id]
+  while true {
+    let node = p.n(levels[levels.len() - 1])
+    if !is_binary(p.kind(node.a)) || !should_flatten(node.op, p.n(node.a).op) { break }
+    levels.push(node.a)
+  }
+  parts.push(p.d.group(p.print(p.n(levels[levels.len() - 1]).a)))
+  let head = 1u64
+  let i = levels.len()
+  while i > 0 {
+    i -= 1
+    let level = levels[i]
+    p.add_operand(level, in_parens, mut parts)
+    if (is_nested || i > 0) && p.has_comment(level) {
+      // These aren't printed with their node, so their comments come here.
+      let leading = p.leading_doc(level, ALL, ALL)
+      let trailing = p.trailing_doc(level)
+      if leading != NONE {
+        let _ = try parts.insert(0, leading)
+        head += 1
+      }
+      if trailing != NONE { parts.push(trailing) }
+    }
+  }
+  head
+}
+
+fn P.add_operand(mut p: P, id: u32, in_parens: bool, mut parts: Vec<u32>) {
+  let node = p.n(id)
+  let inlines = p.should_inline_logical(id)
+  let inner = p.strip_one_chain(node.b)
+  let has_own_line = p.has_own_line_comment(inner)
+  let is_cast = p.has_comment(inner) && p.notes_of(inner).any({ note => note.place == .Leading && p.is_type_cast(note) })
+  let operator = p.text(node.op.text())
+  let is_start = p.opts.operators_at_start
+  let comment_before = has_own_line && !is_cast
+  let printed = p.print(node.b)
+  let right = if inlines {
+    p.cat([operator, if has_own_line { p.indent([LINE, printed]) } else { p.cat([SPACE, printed]) }])
+  } else if is_start {
+    let comment = NONE
+    if comment_before {
+      let (first, rest) = p.d.split_first(printed)
+      comment = first
+      printed = rest
+    }
+    p.cat([LINE, comment, operator, SPACE, printed])
+  } else {
+    p.cat([operator, LINE, printed])
+  }
+  let up = p.parent(id)
+  let parent = if up == NONE { runes.js.NodeKind.None } else { p.kind(up) }
+  let breaks = p.has_line_comment(node.a, .Trailing)
+  let groups = breaks || (!(in_parens && node.kind == .Logical) && parent != node.kind && p.kind(node.a) != node.kind && p.kind(node.b) != node.kind)
+  if groups { right = p.d.group_with(right, 0, breaks) }
+  if !is_start || inlines || comment_before { parts.push(SPACE) }
+  parts.push(right)
+}
+
+// a ? b : c, and the same for types
+
+/// Whether the whole expression is something like `(a ? b : c).call()` on the right side of an assignment.
+fn P.needs_extra_indent(p: P, id: u32) -> bool {
+  if p.kind(id) != .Conditional { return false }
+  let child = id
+  let up = p.parent(id)
+  while up != NONE {
+    let node = p.n(up)
+    if node.a == child && (is_chain_wrapper(node.kind) || node.kind == .Call || is_member(node.kind)) {
+      child = up
+      up = p.parent(up)
+      continue
+    }
+    if node.a == child && (node.kind == .New || is_cast(node.kind)) {
+      child = up
+      up = p.parent(up)
+    }
+    break
+  }
+  if child == id || up == NONE { return false }
+  let node = p.n(up)
+  match node.kind {
+    .Assign | .Declarator => node.b == child
+    .Return | .Throw | .Unary | .Yield | .Await => node.a == child
+    _ => false
+  }
+}
+
+fn P.print_ternary(mut p: P, id: u32, _args: Args) -> u32 {
+  let node = p.n(id)
+  let is_type = node.kind == .ConditionalType
+  let (consequent, alternate): (u32, u32) = if is_type { (p.t.list(node.c)[0], p.t.list(node.c)[1]) } else { (node.b, node.c) }
+  let up = p.parent(id)
+  let parent = if up == NONE { p.nothing() } else { p.n(up) }
+  let is_nested = parent.kind == node.kind
+  let is_test = is_nested && (parent.a == id || (is_type && parent.b == id))
+  let is_alternate = is_nested && !is_test && (if is_type { p.t.list(parent.c)[1] == id } else { parent.c == id })
+  let nested = p.kind(consequent) == node.kind
+  let consequent_doc = p.print_branch(consequent)
+  let alternate_doc = p.print_branch(alternate)
+  let part = p.cat([
+    LINE, p.text("? "), if nested { p.d.if_break(NONE, ch('(')) } else { NONE }, consequent_doc, if nested { p.d.if_break(NONE, ch(')')) } else { NONE },
+    LINE, p.text(": "), alternate_doc,
+  ])
+  if is_nested && !is_alternate && !is_test {
+    let width = p.opts.style.tab_width
+    part = if p.opts.style.use_tabs { p.d.dedent(p.d.indent(part)) } else { p.d.align(if width > 2 { width - 2 } else { 0 }, part) }
+  }
+  let head = if is_type { p.cat([p.print(node.a), p.text(" extends "), p.print(node.b)]) } else { p.print(node.a) }
+  if is_alternate { head = p.d.align(2, head) }
+  let extra = p.needs_extra_indent(id)
+  let breaks_closing = parent.kind == .Member && !is_type && !extra
+  let doc = p.cat([head, if is_nested && !is_test { part } else { p.d.indent(part) }, if breaks_closing { SOFTLINE } else { NONE }])
+  if !is_nested || is_test { doc = p.d.group(doc) }
+  if is_test || extra { p.group([p.indent([SOFTLINE, doc]), SOFTLINE]) } else { doc }
+}
+
+fn P.print_branch(mut p: P, id: u32) -> u32 {
+  let doc = p.print(id)
+  if p.opts.style.use_tabs { p.d.indent(doc) } else { p.d.align(2, doc) }
+}

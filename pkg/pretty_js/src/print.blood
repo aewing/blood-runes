@@ -1,0 +1,290 @@
+namespace runes.pretty_js
+
+// Prints any node. The functions for the kinds have the names of Prettier's in `src/language-js/print`.
+
+priv const LINE: u32 = runes.doc.LINE
+priv const SOFTLINE: u32 = runes.doc.SOFTLINE
+priv const HARDLINE: u32 = runes.doc.HARDLINE
+priv const SPACE: u32 = runes.doc.SPACE
+priv const BREAK_PARENT: u32 = runes.doc.BREAK_PARENT
+priv const BOUNDARY: u32 = runes.doc.LINE_SUFFIX_BOUNDARY
+
+/// The labels of docs.
+priv const MEMBER_CHAIN: u32 = 1
+
+priv fn ch(byte: u8) -> u32 { runes.doc.ch(byte) }
+
+/// How the two sides of an assignment share the lines.
+@derive(Copy, Eq)
+pub enum Layout { None, BreakAfterOperator, NeverBreakAfterOperator, Fluid, BreakLeft, Chain, ChainTail, ChainTailArrows, OnlyLeft }
+
+/// What the node around it tells a node.
+@derive(Copy, Eq)
+pub struct Args {
+  /// It is the first or last argument of a call, which breaks instead of the call.
+  expand_first: bool = false
+  expand_last: bool = false
+  layout: Layout = Layout.None
+}
+
+fn P.print_root(mut p: P) -> u32 { p.print(p.root) }
+
+/// The doc of a node with its comments, or nothing for `NONE`.
+pub fn P.print(mut p: P, id: u32) -> u32 { p.print_with(id, Args {}) }
+
+fn P.print_with(mut p: P, id: u32, args: Args) -> u32 {
+  if id == NONE { return NONE }
+  // Only these look at what they are told.
+  let is_told = args != (Args {}) && p.kind(id) is .Arrow | .FunctionExpression | .Conditional | .UnionType
+  if !is_told {
+    let known = p.known[id.to_u64()]
+    if known != 0 { return known - 1 }
+  }
+  let doc = p.print_node(id, args)
+  if p.has_comment(id) && !p.prints_own_comments(id) { doc = p.with_comments(id, doc) }
+  if !is_told { p.known[id.to_u64()] = doc + 1 }
+  doc
+}
+
+/// The docs of a list of nodes.
+fn P.print_all(mut p: P, list: u32) -> Vec<u32> {
+  let docs: Vec<u32> = []
+  for id in p.items(list) { docs.push(p.print(id)) }
+  docs
+}
+
+fn P.print_joined(mut p: P, list: u32, separator: u32) -> u32 {
+  let docs = p.print_all(list)
+  p.d.join(separator, docs)
+}
+
+fn P.cat(mut p: P, parts: [u32]) -> u32 { p.d.concat(parts) }
+
+fn P.text(mut p: P, text: str) -> u32 { p.d.text(text) }
+
+fn P.group(mut p: P, parts: [u32]) -> u32 { p.d.group(p.d.concat(parts)) }
+
+fn P.indent(mut p: P, parts: [u32]) -> u32 { p.d.indent(p.d.concat(parts)) }
+
+fn P.semicolon(p: P) -> u32 { if p.opts.semi { ch(';') } else { NONE } }
+
+/// The comma that is only there when the group breaks.
+fn P.trailing_comma(mut p: P, only_all: bool) -> u32 {
+  let wanted = p.opts.trailing_comma == .All || (p.opts.trailing_comma == .Es5 && !only_all)
+  if wanted { p.d.if_break(ch(','), NONE) } else { NONE }
+}
+
+/// Whether the node or what is around it takes care of its comments.
+fn P.prints_own_comments(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  if up != NONE {
+    let parent = p.n(up)
+    if parent.kind == .UnionType || p.is_called_at_once(id) { return true }
+    if is_class(parent.kind) && parent.b == id { return true }
+    if p.is_class_like(up) && (parent.a == id || p.fact(up).type_parameters == id) { return true }
+  }
+  if p.is_ignored(id) { return false }
+  match p.kind(id) {
+    .ExpressionStatement => p.is_cast_statement(id)
+    .UnionType => {
+      let kind = if up == NONE { runes.js.NodeKind.None } else { p.kind(up) }
+      !(p.should_hug_union(id) || kind == .IntersectionType || (kind == .TupleType && p.count(p.n(up).a) > 1))
+    }
+    _ => false
+  }
+}
+
+fn P.print_node(mut p: P, id: u32, args: Args) -> u32 {
+  let node = p.n(id)
+  let is_ignored = p.is_ignored(id)
+  let doc = if is_ignored { p.print_ignored(id) } else { p.print_kind(id, args) }
+  if doc == NONE || node.kind is .Method | .Field { return doc }
+  if p.has_comment(id) && p.is_called_at_once(id) && (p.has_comment_at(id, .Leading) || p.has_comment_at(id, .Trailing)) {
+    doc = p.cat([p.indent([SOFTLINE, p.with_comments(id, doc)]), SOFTLINE])
+  }
+  let decorators = if node.kind == .ClassExpression { NONE } else { p.print_decorators(id) }
+  let parens = p.needs_parens(id)
+  if decorators == NONE && !parens { return doc }
+  if decorators != NONE { doc = p.group([decorators, doc]) }
+  if !parens { return doc }
+  p.inside_label(doc, ch('('), ch(')'))
+}
+
+fn P.print_ignored(mut p: P, id: u32) -> u32 {
+  let (start, end) = (p.start(id), p.end(id))
+  p.skip_notes(start, end)
+  let text = p.t.source[start.to_u64()..end.to_u64()].to_vec()
+  if p.opts.semi {
+    if p.ends_with_semicolon(id) && !p.is_for_x_start(id) { text.push(';') }
+  } else if p.kind(id) == .ExpressionStatement && p.is_in_statements(id) && text[0] is '[' | '(' | '`' | '+' | '-' | '/' | '<' | ':' {
+    let _ = try text.insert(0, ';')
+  }
+  let doc = p.d.bytes(text)
+  if p.kind(id) == .ClassExpression && p.count(p.fact(id).decorators) > 0 { return p.cat([p.indent([SOFTLINE, doc]), SOFTLINE]) }
+  doc
+}
+
+fn P.ends_with_semicolon(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  match node.kind {
+    .ExpressionStatement | .Import | .ExportAll | .Return | .Throw | .DoWhile | .Field | .Break | .Continue | .Debugger | .VariableDeclaration => true
+    .ExportNamed | .ExportDefault => node.a == NONE || !p.ends_with_block(node.a)
+    .If => p.ends_with_semicolon(if node.c != NONE { node.c } else { node.b })
+    .ForIn | .ForOf | .For => p.ends_with_semicolon(node.c)
+    .Labeled | .With | .While => p.ends_with_semicolon(node.b)
+    _ => false
+  }
+}
+
+fn P.print_kind(mut p: P, id: u32, args: Args) -> u32 {
+  let node = p.n(id)
+  match node.kind {
+    .None | .Error | .TypeCast => NONE
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => p.print_literal(id)
+    .Program | .Block | .StaticBlock | .ModuleBlock => p.print_block(id)
+    .Empty => if p.is_meaningful_empty(id) { ch(';') } else { NONE }
+    .ExpressionStatement => p.print_expression_statement(id)
+    .Chain => p.print(node.a)
+    .Parenthesized => {
+      if p.kind(node.a) is .Object | .Array && !p.has_comment(node.a) { return p.cat([ch('('), p.print(node.a), ch(')')]) }
+      p.group([ch('('), p.indent([SOFTLINE, p.print(node.a)]), SOFTLINE, ch(')')])
+    }
+    .If => p.print_if(id)
+    .For => p.print_for(id)
+    .ForIn | .ForOf => p.print_for_x(id)
+    .While | .With => {
+      let word = p.text(if node.kind == .With { "with (" } else { "while (" })
+      p.group([word, p.print_condition(node.a, node.kind == .With), ch(')'), p.print_clause(node.b)])
+    }
+    .DoWhile => {
+      p.cat([
+        p.group([p.text("do"), p.print_clause(node.a)]), if p.kind(node.a) == .Block { SPACE } else { HARDLINE }, p.text("while ("),
+        p.print_condition(node.b, false), ch(')'), p.semicolon(),
+      ])
+    }
+    .Continue | .Break => {
+      let word = p.text(if node.kind == .Break { "break" } else { "continue" })
+      p.cat([word, if node.a != NONE { SPACE } else { NONE }, p.print(node.a), p.semicolon()])
+    }
+    .Return => p.cat([p.text("return"), p.print_argument(node.a), p.semicolon()])
+    .Throw => p.cat([p.text("throw"), p.print_argument(node.a), p.semicolon()])
+    .Yield => p.cat([p.text(if node.has(runes.js.FLAG_DELEGATE) { "yield*" } else { "yield" }), p.print_argument(node.a)])
+    .Switch => p.print_switch(id)
+    .SwitchCase => p.print_switch_case(id)
+    .Labeled => {
+      let is_empty = p.kind(node.b) == .Empty && !p.has_comment_at(node.b, .Leading)
+      p.cat([p.print(node.a), ch(':'), if is_empty { NONE } else { SPACE }, p.print(node.b)])
+    }
+    .Try => {
+      let parts: Vec<u32> = [p.text("try "), p.print(node.a)]
+      if node.b != NONE {
+        parts.push(SPACE)
+        parts.push(p.print(node.b))
+      }
+      if node.c != NONE {
+        parts.push(p.text(" finally "))
+        parts.push(p.print(node.c))
+      }
+      p.cat(parts)
+    }
+    .CatchClause => p.print_catch(id)
+    .Debugger => p.cat([p.text("debugger"), p.semicolon()])
+    .VariableDeclaration => p.print_variable_declaration(id)
+    .Declarator => {
+      let left = p.print(node.a)
+      p.print_assignment(id, left, p.text(" ="), node.b)
+    }
+    .Assign => {
+      let left = p.print(node.a)
+      p.print_assignment(id, left, p.cat([SPACE, p.text(node.op.text()), ch('=')]), node.b)
+    }
+    .FunctionDeclaration | .FunctionExpression | .DeclareFunction | .DeclareMethod => p.print_function(id, args)
+    .Arrow => p.print_arrow(id, args)
+    .ClassDeclaration | .ClassExpression => p.print_class(id)
+    .ClassBody | .InterfaceBody | .TypeLiteral => p.print_class_body(id)
+    .Method => p.print_class_method(id)
+    .Field => p.print_class_property(id)
+    .Import => p.print_import(id)
+    .ExportNamed | .ExportDefault | .ExportAll => p.print_export(id)
+    .ImportSpecifier | .ImportDefault | .ImportNamespace | .ExportSpecifier => p.print_specifier(id)
+    .ImportAttribute => p.print_property(id)
+    .Identifier => p.print_identifier(id)
+    .PrivateName => p.cat([ch('#'), p.d.bytes(private_name(p.t.text(node.a)))])
+    .This => p.text("this")
+    .Super => p.text("super")
+    .Template => p.print_template(id)
+    .TemplateElement => p.d.lines(p.t.text(node.b).to_vec(), runes.doc.LITERALLINE)
+    .TaggedTemplate => p.cat([p.print(node.a), p.print(p.fact(id).type_arguments), BOUNDARY, p.print(node.b)])
+    .Array | .ArrayPattern | .TupleType => p.print_array(id)
+    .Object | .ObjectPattern => p.print_object(id)
+    .Property => if p.is_method(id) { p.print_method(id) } else { p.print_property(id) }
+    .Spread | .Rest | .RestType => p.cat([p.text("..."), p.print(node.a), p.print_annotation(p.fact(id).annotation)])
+    .Unary => {
+      let word = p.text(node.op.text())
+      let space = if node.op is .Typeof | .Void | .Delete { SPACE } else { NONE }
+      let argument = p.print(node.a)
+      if p.has_comment(node.a) { return p.cat([word, space, p.group([ch('('), p.indent([SOFTLINE, argument]), SOFTLINE, ch(')')])]) }
+      p.cat([word, space, argument])
+    }
+    .Update => if node.has(runes.js.FLAG_PREFIX) { p.cat([p.text(node.op.text()), p.print(node.a)]) } else { p.cat([p.print(node.a), p.text(node.op.text())]) }
+    .Binary | .Logical => p.print_binary(id)
+    .Conditional | .ConditionalType => p.print_ternary(id, args)
+    .Sequence => p.print_sequence(id)
+    .Await => p.print_await(id)
+    .Member | .Index => p.print_member(id)
+    .Call | .New | .ImportCall | .ImportType | .ExternalModule => p.print_call(id)
+    .MetaProperty => p.text(if node.op == .NewTarget { "new.target" } else { "import.meta" })
+    .AssignPattern => p.cat([p.print(node.a), p.text(" = "), p.print(node.b)])
+    .Decorator => p.cat([ch('@'), p.print(node.a)])
+    .UnionType => p.print_union(id, args.layout == .BreakAfterOperator)
+    _ => p.print_typescript(id)
+  }
+}
+
+/// The name behind the `#`.
+priv fn private_name(text: [u8]) -> Vec<u8> { if !text.is_empty() && text[0] == '#' { text[1..].to_vec() } else { text.to_vec() } }
+
+fn P.print_identifier(mut p: P, id: u32) -> u32 {
+  let fact = p.fact(id)
+  let up = p.parent(id)
+  let definite = up != NONE && p.kind(up) == .Declarator && p.n(up).a == id && p.fact(up).marks.has(.Definite)
+  let name = p.name(id).to_vec()
+  p.cat([
+    p.d.bytes(name), if fact.marks.has(.Optional) { ch('?') } else { NONE }, if definite { ch('!') } else { NONE },
+    p.print_annotation(fact.annotation),
+  ])
+}
+
+fn P.print_sequence(mut p: P, id: u32) -> u32 {
+  let docs = p.print_all(p.n(id).a)
+  let up = p.parent(id)
+  let parent = if up == NONE { runes.js.NodeKind.None } else { p.kind(up) }
+  if parent is .ExpressionStatement | .For {
+    let parts: Vec<u32> = [docs[0]]
+    for i in 1..docs.len() {
+      parts.push(ch(','))
+      parts.push(p.indent([LINE, docs[i]]))
+    }
+    return p.group(parts)
+  }
+  let parts = p.d.join(p.cat([ch(','), LINE]), docs)
+  let is_argument = parent is .Return | .Throw | .Yield | .Unary && p.needs_parens(id)
+  if is_argument || (parent == .Arrow && p.n(up).c == id) {
+    return p.d.group(p.d.if_break(p.cat([p.indent([SOFTLINE, parts]), SOFTLINE]), parts))
+  }
+  p.d.group(parts)
+}
+
+fn P.print_await(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let doc = p.cat([p.text("await "), p.print(node.a)])
+  let up = p.parent(id)
+  if up == NONE { return doc }
+  let parent = p.n(up)
+  if !(parent.kind is .Call | .Member | .Index && parent.a == id) { return doc }
+  let parts = p.cat([p.indent([SOFTLINE, doc]), SOFTLINE])
+  // Not `await (await` on one line.
+  let outer = p.ancestor(id, { kind => kind is .Await | .Block })
+  if outer == NONE || p.kind(outer) != .Await || p.first_node(p.n(outer).a) != id { return p.d.group(parts) }
+  parts
+}

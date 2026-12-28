@@ -1,0 +1,6 @@
+/// Documents of text, groups and possible line breaks, and the printer that lays them out like Prettier's.
+Package {
+    name: "runes.doc"
+    src: "src"
+    caps: []
+}

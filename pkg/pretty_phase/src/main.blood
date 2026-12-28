@@ -1,0 +1,68 @@
+namespace runes.pretty_phase
+
+/// `pretty_phase LIST` formats the files of LIST. Each line has the language, the options, the file and
+/// where the result goes, with tabs between them. What can't be formatted gives a file with `.error` at its end.
+pub fn main() -> u8 {
+  provide { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() != 1 {
+      std.sys.Stdio.eprintln("usage: pretty_phase LIST")
+      return 64
+    }
+    try {
+      for line in std.sys.Fs.read_text(args[0])?.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        run(parts[0], options(parts[1]), std.sys.Fs.read(parts[2])?, parts[3])?
+      }
+      0
+    } catch {
+      std.sys.IoError { path, .. } => {
+        std.sys.Stdio.eprintln("pretty_phase: $path could not be read or written")
+        1
+      }
+      std.Malformed { .. } => 1
+    }
+  }
+}
+
+priv fn run(language: str, opts: runes.pretty_js.Options, source: [u8], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let parser: runes.pretty_js.Parser = if language == "ts" { .TypeScript } else if language == "babel-ts" { .BabelTs } else { .Babel }
+  let d = runes.doc.Docs.new()
+  let doc = try { runes.pretty_js.doc_of(mut d, source, .Program, parser, opts)? } catch {
+    runes.js.Error { span, message } => {
+      std.sys.write_text("$out.error", "${span.start}: $message")?
+      return ()
+    }
+  }
+  std.sys.Fs.write(out, d.print(doc, opts.style))?
+}
+
+/// Options as `printWidth=100,semi=false`.
+priv fn options(text: str) -> runes.pretty_js.Options {
+  let o = runes.pretty_js.Options {}
+  for part in text.split(",") {
+    let pair = part.split("=")
+    if pair.len() != 2 { continue }
+    let value = pair[1]
+    let yes = value == "true"
+    let count = (std.num.parse_u64(value) ?? 0).to_u32()
+    match pair[0] {
+      "printWidth" => o.style.print_width = count
+      "tabWidth" => o.style.tab_width = count
+      "useTabs" => o.style.use_tabs = yes
+      "semi" => o.semi = yes
+      "singleQuote" => o.single_quote = yes
+      "bracketSpacing" => o.bracket_spacing = yes
+      "bracketSameLine" => o.bracket_same_line = yes
+      "experimentalTernaries" => o.experimental_ternaries = yes
+      "arrowParens" => o.arrow_parens = value != "avoid"
+      "objectWrap" => o.preserve_objects = value == "preserve"
+      "experimentalOperatorPosition" => o.operators_at_start = value == "start"
+      "quoteProps" => o.quote_props = if value == "consistent" { .Consistent } else if value == "preserve" { .Preserve } else { .AsNeeded }
+      "trailingComma" => o.trailing_comma = if value == "none" { .None } else if value == "es5" { .Es5 } else { .All }
+      _ => {}
+    }
+  }
+  o
+}
