@@ -59,7 +59,7 @@
 					"type": "string",
 					"default": "runes",
 					"scope": "machine-overridable",
-					"markdownDescription": "The [`runes` program](https://runes.vibes.dev/docs/command/#install-it). Without folders it is looked up on the `PATH`."
+					"markdownDescription": "The [`runes` program](https://runes.vibes.dev/docs/command/#install-it). With `runes` it is the one in the project's `node_modules`, or else the one on the `PATH`."
 				},
 				"runes.typescript": {
 					"type": "string",
