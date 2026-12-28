@@ -14,7 +14,7 @@ Status: the compiler works, and passes Svelte's own tests through the npm wrappe
 
 | Finding | Effect on the design |
 |---|---|
-| Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.23, with a Linux arm64 build. | We can start now. |
+| Blood's compiler, standard library and `wasm32-unknown-unknown` target are public. The latest release is 0.0.26, with a Linux arm64 build. | We can start now. |
 | Blood is pre-alpha and promises no compatibility before 1.0. | Pin the compiler version and upgrade on purpose. |
 | Blood closures can't be stored in a local or a field. Every Svelte effect and derived stores its function. | The signals runtime can't be ported as it is. Stage 2 uses generated functions and numbers instead. |
 | Blood has one owner per value and no hidden reference counting. | Trees are flat arrays with `u32` ids, never linked objects. |
@@ -169,7 +169,7 @@ WebAssembly is the main build because one file covers every platform, `compile()
 
 ### Releases
 
-A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and Windows x64, as archives and as npm packages.
+A release has the npm package `blood-runes`, and the `runes` command for Linux x64, Linux arm64, macOS arm64 and x64 and Windows x64, as archives and as npm packages.
 
 **The same source gives the same .wasm on every machine**, so anybody can check that a release comes from it. Three things were in the way:
 
@@ -502,7 +502,7 @@ For the extension of VS Code we wrote a small grammar instead of taking the one 
 
 ## Where it stands
 
-This is version 0.9.0, in December 2026.
+This is version 0.10.0, in December 2026.
 
 | Part | State |
 |---|---|
@@ -510,15 +510,14 @@ This is version 0.9.0, in December 2026.
 | `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
 | `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
 | Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
-| Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon |
+| Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon and Intel |
 
 What comes next, roughly in this order:
 
 1. Renames in Blood code. They were written and [taken out again before 0.9.0](https://github.com/aewing/blood-runes/issues/43), because a review found cases that damaged code without an error.
 2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
 3. A decision about a formatter and a linter, the two tools for Svelte that nothing here replaces.
-4. The command for Macs with Intel.
-5. [Template languages](#stage-3-template-languages).
+4. [Template languages](#stage-3-template-languages).
 
 ## Build order
 

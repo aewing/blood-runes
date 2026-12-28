@@ -9,7 +9,7 @@ npx runes check
 
 There is nothing to configure. `tsrs` is a port of TypeScript 7 to Rust, and can stay next to the TypeScript that you have. If yours is 7.1 or newer, you don't need it.
 
-It works with any version of Svelte 5, on Linux with glibc 2.28 or newer (x64 and arm64), on Windows (x64) and on Macs with Apple silicon.
+It works with any version of Svelte 5, on Linux with glibc 2.28 or newer (x64 and arm64), on Windows (x64) and on macOS 15 or newer (Apple silicon and Intel).
 
 - [Type checking](https://runes.vibes.dev/docs/type-checking/): options, speed, and what it leaves out
 - [Editors](https://runes.vibes.dev/docs/editors/): `runes lsp`, a language server for VS Code, Neovim and others

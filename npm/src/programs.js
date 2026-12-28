@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { split } from './split.js';
 
 /** The version of Blood that the programs are written for. */
-export const BLOOD_VERSION = '0.0.23';
+export const BLOOD_VERSION = '0.0.26';
 
 const bridge = fileURLToPath(new URL('../blood/bridge', import.meta.url));
 const linker = fileURLToPath(new URL('../tools/wasm-ld', import.meta.url));

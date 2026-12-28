@@ -15,7 +15,23 @@ function command() {
 	if (settings.get('blood')) args.push('--blood', settings.get('blood'));
 	const warnings = Object.entries(settings.get('compilerWarnings') ?? {}).map(([code, level]) => `${code}:${level}`);
 	if (warnings.length) args.push('--compiler-warnings', warnings.join(','));
-	return start_with(settings.get('path') || 'runes', args);
+	const chosen = settings.get('path') || 'runes';
+	return start_with(chosen === 'runes' ? (in_project() ?? chosen) : chosen, args);
+}
+
+/** The program that npm installed into the project, seen from the open component and the folders of the window. */
+function in_project() {
+	const files = [vscode.window.activeTextEditor?.document, ...vscode.workspace.textDocuments].filter((document) => document?.uri.scheme === 'file' && document.languageId === 'svelte');
+	const folders = [...files.map(({ uri }) => path.dirname(uri.fsPath)), ...(vscode.workspace.workspaceFolders ?? []).filter(({ uri }) => uri.scheme === 'file').map(({ uri }) => uri.fsPath)];
+	const name = process.platform === 'win32' ? 'runes.cmd' : 'runes';
+	for (let folder of folders) {
+		for (;;) {
+			const file = path.join(folder, 'node_modules', '.bin', name);
+			if (fs.existsSync(file)) return file;
+			if (path.dirname(folder) === folder) break;
+			folder = path.dirname(folder);
+		}
+	}
 }
 
 /** On Windows, npm puts a `.cmd` file there, which only a shell can start. */
@@ -39,7 +55,7 @@ async function start() {
 	} catch (error) {
 		client = undefined;
 		const missing = /ENOENT/.test(String(error));
-		const choice = await vscode.window.showErrorMessage(missing ? `The program "${server.command}" was not found. Install it, and set "runes.path" if it isn't on your PATH.` : `Blood Runes can't be started: ${error}`, ...(missing ? ['How to install it', 'Settings'] : []));
+		const choice = await vscode.window.showErrorMessage(missing ? `The program "${server.command}" was not found. Add it to your project with: npm install --save-dev @blood-runes/cli tsrs` : `Blood Runes can't be started: ${error}`, ...(missing ? ['How to install it', 'Settings'] : []));
 		if (choice === 'How to install it') vscode.env.openExternal(vscode.Uri.parse('https://runes.vibes.dev/docs/command/#install-it'));
 		if (choice === 'Settings') vscode.commands.executeCommand('workbench.action.openSettings', 'runes.path');
 	}

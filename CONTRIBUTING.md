@@ -4,7 +4,7 @@ Read [DESIGN.md](DESIGN.md) first. The short version: this is a port of `svelte/
 
 ## Setup
 
-`tools/setup.sh DIR` installs Blood 0.0.23 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
+`tools/setup.sh DIR` installs Blood 0.0.26 into `~/.blood` and puts a checkout of Svelte 5.63.0 with its dependencies in `DIR`. Then `export PATH="$HOME/.blood/bin:$PATH"`. The comparison scripts take the path of `DIR/packages/svelte` as their first argument, written as `SVELTE` below.
 
 `DIR` must be a new folder or one that this script made: installing replaces its `node_modules`.
 
@@ -148,7 +148,7 @@ A build of everything can need a few gigabytes. Prefer `blood check` and targete
 
 `editors/vscode` starts `runes lsp` and colours components. Its grammars are generated: change `make-grammar.mjs` and run it. `npm run package` makes a file to install, with the version of the npm package.
 
-Nothing publishes it. That needs a publisher in the [Visual Studio Marketplace](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) whose name goes into `package.json`, a token for it, an icon, and `private` taken out. Then `npx vsce publish --packagePath FILE` uploads the file. [Open VSX](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), for editors such as VSCodium and Cursor, has accounts and tokens of its own and takes the same file with `npx ovsx publish FILE`.
+Each release has that file as `blood-runes-vscode.vsix`. Nothing publishes it in a marketplace. That needs a publisher in the [Visual Studio Marketplace](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) whose name goes into `package.json`, a token for it, an icon, and `private` taken out. Then `npx vsce publish --packagePath FILE` uploads the file. [Open VSX](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), for editors such as VSCodium and Cursor, has accounts and tokens of its own and takes the same file with `npx ovsx publish FILE`.
 
 ## The site
 
@@ -196,7 +196,7 @@ This works for versions after 0.1.0, which was built before Clang was pinned.
 
 ### npm
 
-There are five packages: `blood-runes`, `@blood-runes/cli` with the `runes` command, and one for each platform with the program, such as `@blood-runes/cli-linux-x64`. All have the version of `npm/package.json`. `tools/cli-packages.mjs` packs those of the command.
+There are seven packages: `blood-runes`, `@blood-runes/cli` with the `runes` command, and one for each platform with the program, such as `@blood-runes/cli-linux-x64`. All have the version of `npm/package.json`. `tools/cli-packages.mjs` packs those of the command.
 
 npm accepts the workflow without a token, as a trusted publisher, but only for packages that exist. A new name needs these steps by hand, shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon. The scope `@blood-runes` has to exist as an [organization](https://www.npmjs.com/org/create) first.
 
@@ -205,7 +205,7 @@ Name the exact version of npm. `npx npm@11` runs any npm 11 that is installed, a
 ```bash
 npx npm@11.21.3 login
 node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
-for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-win32-x64 cli; do
+for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-darwin-x64 cli-win32-x64 cli; do
   npm publish out/names/blood-runes-$name-0.0.0.tgz
   npx npm@11.21.3 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
 done
