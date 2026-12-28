@@ -195,7 +195,7 @@ This works for versions after 0.1.0, which was built before Clang was pinned.
 
 ### npm
 
-There are five packages: `blood-runes`, `@blood-runes/cli` with the `runes` command, and one for each platform with the program, such as `@blood-runes/cli-linux-x64`. All have the version of `npm/package.json`. `tools/cli-packages.mjs` packs those of the command.
+There are seven packages: `blood-runes`, `@blood-runes/cli` with the `runes` command, and one for each platform with the program, such as `@blood-runes/cli-linux-x64`. All have the version of `npm/package.json`. `tools/cli-packages.mjs` packs those of the command.
 
 npm accepts the workflow without a token, as a trusted publisher, but only for packages that exist. A new name needs these steps by hand, shortly before the first release that uses it, because npm drops the setting if nothing is published with it soon. The scope `@blood-runes` has to exist as an [organization](https://www.npmjs.com/org/create) first.
 
@@ -204,7 +204,7 @@ Name the exact version of npm. `npx npm@11` runs any npm 11 that is installed, a
 ```bash
 npx npm@11.21.3 login
 node tools/cli-packages.mjs out/names --placeholders   # empty packages with version 0.0.0
-for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-win32-x64 cli; do
+for name in cli-linux-x64 cli-linux-arm64 cli-darwin-arm64 cli-darwin-x64 cli-win32-x64 cli; do
   npm publish out/names/blood-runes-$name-0.0.0.tgz
   npx npm@11.21.3 trust github "@blood-runes/$name" --file release.yml --repo aewing/blood-runes --allow-publish
 done

@@ -9,18 +9,18 @@ npm install --save-dev "@blood-runes/cli"
 npx runes --version
 ```
 
-This gets the program for Linux on x64 and arm64, Windows on x64, or Macs with Apple silicon. PowerShell needs the quotes. On Linux you need glibc 2.28 or newer, which rules out Alpine. It is a package of its own, because it works with any version of Svelte 5, while `blood-runes` needs an exact one.
+This gets the program for Linux on x64 and arm64, Windows on x64, or Macs with Apple silicon or Intel. PowerShell needs the quotes. On Linux you need glibc 2.28 or newer, which rules out Alpine, and on a Mac macOS 15. It is a package of its own, because it works with any version of Svelte 5, while `blood-runes` needs an exact one.
 
 ## Download it
 
-You don't need npm or Node. [Each release](https://github.com/aewing/blood-runes/releases) has a build for Linux on x64 and arm64, Windows on x64, and Macs with Apple silicon. This gets the one for Linux on x64:
+You don't need npm or Node. [Each release](https://github.com/aewing/blood-runes/releases) has a build for Linux on x64 and arm64, Windows on x64, and Macs with Apple silicon or Intel. This gets the one for Linux on x64:
 
 ```bash
 curl -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-linux-x64.tar.gz
 tar -xzf runes-linux-x64.tar.gz runes
 ```
 
-The others are called `runes-linux-arm64.tar.gz` and `runes-macos-arm64.tar.gz`. On Windows 10 or 11, run this in PowerShell:
+The others are called `runes-linux-arm64.tar.gz`, `runes-macos-arm64.tar.gz` for Apple silicon and `runes-macos-x64.tar.gz` for Intel. On Windows 10 or 11, run this in PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-windows-x64.zip

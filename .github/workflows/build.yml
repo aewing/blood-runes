@@ -67,6 +67,13 @@ jobs:
           - name: macos-arm64
             package: darwin-arm64
             runner: macos-15
+          # Blood has no compiler for Macs with Intel, but it can build for them. Node for Intel runs the
+          # tests, which lets npm choose the packages for Intel too. `intel` below is a real one.
+          - name: macos-x64
+            package: darwin-x64
+            runner: macos-15
+            node: x64
+            target: x86_64-apple-darwin
           - name: windows-x64
             package: win32-x64
             runner: windows-latest
@@ -80,11 +87,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          architecture: ${{ matrix.node }}
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
       - run: if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$HOME/.blood/bin"; else echo "$HOME/.blood/bin"; fi >> "$GITHUB_PATH"
       # Blood's default is a CPU from 2013 or newer, and older ones stop at the first instruction they
       # don't have. This is just as fast.
-      - run: mkdir -p out && BLOOD_CPU=generic blood build runes.cli.main --release -o out/runes$SUFFIX
+      - run: mkdir -p out && BLOOD_CPU=generic blood build runes.cli.main --release ${{ matrix.target && format('--target {0}', matrix.target) }} -o out/runes$SUFFIX
         env:
           SUFFIX: ${{ runner.os == 'Windows' && '.exe' || '' }}
       # It has to start on a Windows without Visual C++.
@@ -120,15 +128,34 @@ jobs:
           path: out/release/*
           if-no-files-found: error
       # Its linker script needs links and paths of Unix.
-      - if: runner.os != 'Windows'
+      - if: runner.os != 'Windows' && !matrix.target
         run: tools/build-wasm.sh
-      - if: runner.os != 'Windows'
+      - if: runner.os != 'Windows' && !matrix.target
         run: |
           sum=$(node -p "crypto.createHash('sha256').update(fs.readFileSync('npm/dist/runes.wasm')).digest('hex')")
           echo "here $sum, in the npm package $WASM"
           [ "$sum" = "$WASM" ]
         env:
           WASM: ${{ needs.package.outputs.wasm }}
+
+  # The program for Macs with Intel on one of them, as npm installs it.
+  intel:
+    name: command on a Mac with Intel
+    needs: command
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos-x64
+          path: out/install
+      - run: node tools/cli-packages.mjs out/install
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: node tests/cli-package.mjs out/install
 
   # The release job gets the files in the same way, and has to find each where it looks.
   files:
@@ -147,8 +174,8 @@ jobs:
           path: files
       - run: |
           version=$(node -p "require('./source/npm/package.json').version")
-          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-win32-x64; do echo "$name-$version.tgz"; done > expected
-          for name in linux-x64 linux-arm64 macos-arm64; do echo "runes-$name.tar.gz"; done >> expected
+          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do echo "$name-$version.tgz"; done > expected
+          for name in linux-x64 linux-arm64 macos-arm64 macos-x64; do echo "runes-$name.tar.gz"; done >> expected
           echo runes-windows-x64.zip >> expected
           echo blood-runes-vscode.vsix >> expected
           diff <(sort expected) <(cd files && find . -type f | sed 's|^\./||' | sort)
