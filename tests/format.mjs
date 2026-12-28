@@ -157,7 +157,7 @@ async function format(jobs, out) {
 			let rest = jobs.filter((_, i) => i % count === n);
 			while (rest.length) {
 				const list = path.join(out, `list-${n}`);
-				fs.writeFileSync(list, rest.map((job) => [job.language, Object.entries(job.options).map(([key, value]) => `${key}=${value}`).join(','), job.file, job.actual].join('\t')).join('\n'));
+				fs.writeFileSync(list, rest.map((job) => [job.language, Object.entries({ ...job.options, tsFile: job.file.endsWith('.ts') }).map(([key, value]) => `${key}=${value}`).join(','), job.file, job.actual].join('\t')).join('\n'));
 				const code = await new Promise((done) => spawn(path.join(root, 'out/pretty_phase'), [list], { stdio: ['ignore', 'ignore', process.env.CRASHES ? 'inherit' : 'ignore'] }).on('close', done));
 				if (code === 0) return;
 				// It writes in order, so the first file without a result is the one it stopped at.

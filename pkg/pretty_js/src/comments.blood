@@ -131,7 +131,7 @@ fn P.leading_doc(mut p: P, id: u32, skip: u32, only: u32) -> u32 {
   let parts: Vec<u32> = []
   for i in p.owned_by(id) {
     let note = p.notes[i.to_u64()]
-    if note.place != .Leading || i == skip || (only != ALL && i != only) { continue }
+    if note.place != .Leading || note.hidden || i == skip || (only != ALL && i != only) { continue }
     parts.push(p.print_note(i.to_u64()))
     if note.block {
       let break_after = has_newline(p.t.source, note.end)
@@ -156,18 +156,22 @@ fn P.trailing_doc(mut p: P, id: u32) -> u32 {
   for i in p.owned_by(id) {
     let note = p.notes[i.to_u64()]
     if note.place != .Trailing { continue }
-    let printed = p.print_note(i.to_u64())
+    let printed = if note.hidden { NONE } else { p.print_note(i.to_u64()) }
     if (suffix_before && !block_before) || has_newline_before(p.t.source, note.start) {
       let blank = if is_previous_line_empty(p.t.source, note.start) { runes.doc.HARDLINE } else { NONE }
-      parts.push(p.d.line_suffix(p.d.concat([runes.doc.HARDLINE, blank, printed])))
+      if !note.hidden { parts.push(p.d.line_suffix(p.d.concat([runes.doc.HARDLINE, blank, printed]))) }
       suffix_before = true
     } else if !note.block || suffix_before {
-      parts.push(p.d.line_suffix(p.d.concat([runes.doc.SPACE, printed])))
-      parts.push(runes.doc.BREAK_PARENT)
+      if !note.hidden {
+        parts.push(p.d.line_suffix(p.d.concat([runes.doc.SPACE, printed])))
+        parts.push(runes.doc.BREAK_PARENT)
+      }
       suffix_before = true
     } else {
-      parts.push(runes.doc.SPACE)
-      parts.push(printed)
+      if !note.hidden {
+        parts.push(runes.doc.SPACE)
+        parts.push(printed)
+      }
       suffix_before = false
     }
     block_before = note.block
@@ -200,6 +204,11 @@ pub fn P.dangling_doc(mut p: P, id: u32) -> u32 { p.dangling_with(id, .None, fal
 
 fn P.dangling_with(mut p: P, id: u32, marker: Marker, close: bool) -> u32 {
   if !p.has_comment(id) { return NONE }
+  p.d.concat(p.dangling_docs(id, marker, close))
+}
+
+/// The comments and what is between them. `close` ones stay on one line.
+fn P.dangling_docs(mut p: P, id: u32, marker: Marker, close: bool) -> Vec<u32> {
   let parts: Vec<u32> = []
   let last_end = 0u32
   for i in p.owned_by(id) {
@@ -213,7 +222,7 @@ fn P.dangling_with(mut p: P, id: u32, marker: Marker, close: bool) -> u32 {
     parts.push(p.print_note(i.to_u64()))
     last_end = note.end
   }
-  p.d.concat(parts)
+  parts
 }
 
 fn P.indented_dangling_doc(mut p: P, id: u32) -> u32 {
@@ -232,5 +241,8 @@ fn P.dangling_in_list(mut p: P, id: u32) -> u32 {
 
 /// Marks every comment in a node as printed, because the node is printed as it is.
 fn P.skip_notes(mut p: P, start: u32, end: u32) {
-  for i in 0..p.notes.len() { if p.notes[i].start >= start && p.notes[i].end <= end { p.notes[i].printed = true } }
+  for i in 0..p.notes.len() { if p.notes[i].start >= start && p.notes[i].end <= end {
+    p.notes[i].printed = true
+    p.notes[i].hidden = true
+  } }
 }

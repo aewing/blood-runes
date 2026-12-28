@@ -17,6 +17,8 @@ pub struct P {
   /// Nodes that stood in parentheses.
   parenthesized: std.BitSet
   notes: Vec<Note>
+  /// The names of type parameters.
+  names: Map<u32, u32>
   /// The comments of each node.
   owned: Map<u32, Vec<u32>>
   /// Nodes that stay as they are because of a comment somewhere else.
@@ -50,6 +52,8 @@ pub struct Note {
   /// `prettier-ignore` that already did its work.
   spent: bool = false
   printed: bool = false
+  /// It is part of a node that is printed as it is.
+  hidden: bool = false
 }
 
 /// Makes a doc of a piece of source.
@@ -81,7 +85,7 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P 
   let count = t.nodes.len()
   let p = P {
     d: runes.doc.Docs.empty(), t, opts, parser, bare: [], parents: Vec.filled(count, 0u32), parenthesized: std.BitSet.with_capacity(count), notes,
-    owned: Map.new(), ignored: Set.new(), kids: Map.new(), kid_list: [], root, is_signature: piece == .Signature, known: Vec.filled(count, 0u32),
+    names: Map.new(), owned: Map.new(), ignored: Set.new(), kids: Map.new(), kid_list: [], root, is_signature: piece == .Signature, known: Vec.filled(count, 0u32),
   }
   p.join_docblocks()
   p.unwrap(root)
@@ -131,12 +135,51 @@ fn P.unwrap(mut p: P, root: u32) {
       if content.has(runes.js.FLAG_FACTS) { p.t.facts.insert(id, p.t.fact(inner)) }
     }
     if p.n(id).kind == .Logical { stack.push((id, true)) }
+    p.reshape(id)
     children.clear()
     p.t.children(id, mut children)
     for child in children {
       p.parents[child.to_u64()] = id
       stack.push((child, false))
     }
+  }
+}
+
+/// Changes nodes that Prettier's parsers build in another way.
+fn P.reshape(mut p: P, id: u32) {
+  let node = p.n(id)
+  match node.kind {
+    .ClassDeclaration | .ClassExpression if node.b != NONE && p.kind(node.b) == .Instantiation => {
+      // The types belong to the class.
+      let superclass = p.n(node.b)
+      let fact = p.fact(id)
+      fact.type_arguments = superclass.b
+      p.t.facts.insert(id, fact)
+      p.t.nodes[id.to_u64()] = runes.js.Node { b: superclass.a, flags: node.flags | runes.js.FLAG_FACTS, ..node }
+    }
+    .ParameterProperty => {
+      // So do decorators to the whole parameter.
+      let inner = p.fact(node.a)
+      if inner.decorators == NONE { return }
+      let fact = p.fact(id)
+      fact.decorators = inner.decorators
+      inner.decorators = NONE
+      p.t.facts.insert(id, fact)
+      p.t.facts.insert(node.a, inner)
+      p.t.nodes[id.to_u64()].flags |= runes.js.FLAG_FACTS
+    }
+    // Its name is a node, which can have comments.
+    .TypeParameter if !p.notes.is_empty() => {
+      let name = p.t.text(node.a).to_vec()
+      let start = node.span.start.to_u64()
+      for mark in [runes.js.Mark.Const, runes.js.Mark.In, runes.js.Mark.Out] { if p.fact(id).marks.has(mark) { start += mark.text().len() } }
+      while start + name.len() < node.span.end.to_u64() && !std.bytes.eq(p.t.source[start..start + name.len()], name) { start += 1 }
+      let identifier = p.t.add_identifier(name, runes.js.Span { start: start.to_u32(), end: (start + name.len()).to_u32() })
+      p.parents.push(id)
+      p.known.push(0)
+      p.names.insert(id, identifier)
+    }
+    _ => {}
   }
 }
 

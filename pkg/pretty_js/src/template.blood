@@ -31,6 +31,19 @@ fn P.print_template(mut p: P, id: u32) -> u32 {
   p.cat(parts)
 }
 
+fn P.print_tagged(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let types = p.fact(id).type_arguments
+  let quasi = p.print(node.b)
+  let space = NONE
+  for note in p.notes_of(node.b) {
+    if note.place != .Leading { continue }
+    space = if has_newline_in(p.t.source, p.end(if types != NONE { types } else { node.a }), note.start) { SOFTLINE } else { SPACE }
+    break
+  }
+  p.cat([p.print(node.a), p.print(types), space, BOUNDARY, quasi])
+}
+
 fn P.print_template_expressions(mut p: P, id: u32) -> Vec<u32> {
   let node = p.n(id)
   let quasis = p.items(node.a)

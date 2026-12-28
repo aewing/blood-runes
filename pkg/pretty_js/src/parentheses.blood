@@ -89,8 +89,12 @@ fn P.needs_parens(p: P, id: u32) -> bool {
     .Assign => {
       match parent.kind {
         .ExpressionStatement => p.kind(node.a) == .ObjectPattern
-        .PropertySignature | .Assign | .For => false
-        .Sequence => p.kind(p.parent(up)) != .For
+        .PropertySignature | .Assign => false
+        .For => p.t.list(parent.a)[1] == id
+        .Sequence => {
+          let outer = p.n(p.parent(up))
+          outer.kind != .For || p.t.list(outer.a)[1] == up
+        }
         .Property => p.kind(p.parent(up)) != .ObjectPattern
         _ => true
       }
@@ -270,7 +274,7 @@ fn P.type_needs_parens(p: P, id: u32) -> bool {
   if node.kind is .FunctionType | .ConditionalType | .ConstructorType {
     let is_extends = parent.kind == .ConditionalType && parent.b == id
     if is_extends && node.kind == .ConditionalType { return true }
-    if node.kind == .ConditionalType && parent.kind == .TypeParameter && parent.b == id { return true }
+    if node.kind == .ConditionalType && parent.kind == .TypeParameter && parent.b == id && p.kind(p.parent(up)) != .MappedType { return true }
     if parent.kind == .ConditionalType && parent.a == id { return true }
     if is_extends {
       let result = p.bare_type(p.return_type(id))

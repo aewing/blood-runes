@@ -214,7 +214,7 @@ fn P.print_kind(mut p: P, id: u32, args: Args) -> u32 {
     .Super => p.text("super")
     .Template => p.print_template(id)
     .TemplateElement => p.d.lines(p.t.text(node.b).to_vec(), runes.doc.LITERALLINE)
-    .TaggedTemplate => p.cat([p.print(node.a), p.print(p.fact(id).type_arguments), BOUNDARY, p.print(node.b)])
+    .TaggedTemplate => p.print_tagged(id)
     .Array | .ArrayPattern | .TupleType => p.print_array(id)
     .Object | .ObjectPattern => p.print_object(id)
     .Property => if p.is_method(id) { p.print_method(id) } else { p.print_property(id) }

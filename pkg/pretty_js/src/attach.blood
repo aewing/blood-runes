@@ -136,6 +136,7 @@ fn P.kids_of(mut p: P, id: u32) -> (u32, u32) {
 
 fn P.add_kids(p: P, id: u32, mut found: Vec<(u32, u32, u32)>) {
   let children: Vec<u32> = []
+  if p.names.lookup(id) is .Some(name) { children.push(name) }
   p.t.children(id, mut children)
   let last = NONE
   for child in children {
@@ -150,6 +151,7 @@ fn P.can_attach(p: P, id: u32, parent: u32) -> bool {
   let around = p.n(parent)
   match node.kind {
     .TemplateElement | .Chain => return false
+    .TypeParameter if around.kind == .MappedType => return false
     .DeclareMethod => return around.kind != .Method
     .FunctionExpression if around.kind == .Method => {
       let fact = p.fact(id)
@@ -218,6 +220,11 @@ fn P.spot(mut p: P, note: u64) -> Spot {
     if following != NONE && p.quasi_index(enclosing, p.start(following)) != index { following = NONE }
   }
   if enclosing == NONE { enclosing = p.root }
+  if p.kind(enclosing) == .EnumDeclaration && preceding == p.n(enclosing).a {
+    // What is in the braces is a node of its own for Prettier.
+    p.need_bare()
+    if start > find(p.bare, "{", p.end(preceding)) { preceding = NONE }
+  }
   Spot { note, start, end, block, enclosing, preceding, following }
 }
 
@@ -322,7 +329,7 @@ fn P.is_function_like(p: P, id: u32) -> bool {
 }
 
 fn P.ignore_comment(mut p: P, c: Spot) -> bool {
-  if p.kind_or_none(c.enclosing) != .MappedType || !p.is_ignore(p.notes[c.note]) || c.following != p.n(c.enclosing).a { return false }
+  if p.kind_or_none(c.enclosing) != .MappedType || !p.is_ignore(p.notes[c.note]) || Option.Some(c.following) != p.names.lookup(p.n(c.enclosing).a) { return false }
   let _ = p.ignored.insert(c.enclosing)
   p.notes[c.note].spent = true
   p.notes[c.note].printed = true
@@ -377,6 +384,7 @@ fn P.class_comment(mut p: P, c: Spot) -> bool {
     _ => NONE
   }
   if c.following != NONE && c.following == body { return p.first_in_block(body, c) }
+  if node.kind == .EnumDeclaration && c.preceding == node.a { return p.first_in_block(id, c) }
   if !p.is_class_like(id) { return false }
   let fact = p.fact(id)
   if p.count(fact.decorators) > 0 && p.kind_or_none(c.following) != .Decorator {

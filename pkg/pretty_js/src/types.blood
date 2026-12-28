@@ -199,7 +199,7 @@ fn P.print_type_list(mut p: P, id: u32) -> u32 {
     if dangling != NONE && p.has_line_comment(id, .Dangling) { dangling = p.cat([p.indent([HARDLINE, dangling]), HARDLINE]) }
     return p.cat([ch('<'), p.d.join(p.text(", "), docs), dangling, ch('>')])
   }
-  let comma = if node.kind == .TypeArguments { NONE } else if list.len() == 1 && p.n(list[0]).b == NONE && p.kind(up) == .Arrow { ch(',') } else { p.trailing_comma(false) }
+  let comma = if node.kind == .TypeArguments { NONE } else if list.len() == 1 && p.n(list[0]).b == NONE && p.kind(up) == .Arrow && !p.opts.is_ts_file { ch(',') } else { p.trailing_comma(false) }
   let all = p.d.join(p.cat([ch(','), LINE]), docs)
   p.group([ch('<'), p.indent([SOFTLINE, all]), comma, SOFTLINE, ch('>')])
 }
@@ -218,11 +218,11 @@ fn P.is_type_of_arrow_variable(p: P, id: u32) -> bool {
 
 fn P.print_type_parameter(mut p: P, id: u32) -> u32 {
   let node = p.n(id)
-  let name = p.t.text(node.a).to_vec()
-  if p.kind(p.parent(id)) == .MappedType { return p.cat([p.d.bytes(name), p.text(" in "), p.print(node.b)]) }
+  let name = if p.names.lookup(id) is .Some(name) { p.print(name) } else { p.d.bytes(p.t.text(node.a).to_vec()) }
+  if p.kind(p.parent(id)) == .MappedType { return p.cat([name, p.text(" in "), p.print(node.b)]) }
   let parts: Vec<u32> = []
   p.add_marks(id, [.Const, .In, .Out], mut parts)
-  parts.push(p.d.bytes(name))
+  parts.push(name)
   for (word, part) in [(" extends", node.b), (" =", node.c)] {
     if part == NONE { continue }
     let group_id = p.d.new_id()
@@ -308,12 +308,15 @@ fn P.print_mapped(mut p: P, id: u32) -> u32 {
     breaks = has_newline_in(p.t.source, start, next.to_u32())
   }
   let spacing = if p.opts.bracket_spacing { LINE } else { SOFTLINE }
-  let dangling = p.dangling_doc(id)
-  if dangling != NONE {
-    let last: Option<Note> = .None
-    for note in p.notes_of(id) { if note.place == .Dangling { last = .Some(note) } }
-    let ends_line = if last is .Some(note) { !note.block || has_newline(p.t.source, note.end) } else { false }
-    dangling = p.group([dangling, if ends_line { HARDLINE } else { LINE }])
+  // The last comment can share its line with what follows.
+  let comments = p.dangling_docs(id, .None, false)
+  let dangling = NONE
+  if !comments.is_empty() {
+    let ends_line = false
+    for note in p.notes_of(id) { if note.place == .Dangling { ends_line = !note.block || has_newline(p.t.source, note.end) } }
+    let last = comments.len() - 1
+    comments[last] = p.group([comments[last], if ends_line { HARDLINE } else { LINE }])
+    dangling = p.cat(comments)
   }
   let readonly = mapped_modifier(node.flags & 3, "readonly")
   let optional = mapped_modifier(node.flags >> 2 & 3, "?")

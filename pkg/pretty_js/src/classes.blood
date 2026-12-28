@@ -20,7 +20,7 @@ fn P.groups_class_head(p: P, id: u32) -> bool {
   let list = p.items(fact.heritage)
   if list.is_empty() { return false }
   let first = p.n(list[0])
-  is_member(p.kind(first.a)) && first.b == NONE
+  (is_member(p.kind(first.a)) || p.kind(first.a) == .QualifiedName) && first.b == NONE
 }
 
 fn P.print_class(mut p: P, id: u32) -> u32 {
@@ -243,7 +243,19 @@ priv fn is_simple_number(text: [u8]) -> bool {
 /// Whether the text is a name in ECMAScript 5, which every tool can read without quotes.
 priv fn is_es5_name(text: [u8]) -> bool {
   if text.is_empty() || is_digit(text[0]) { return false }
-  for byte in text { if !(std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$') { return false } }
+  for byte in text {
+    if byte >= 0x80 { return is_unicode_name(text) }
+    if !(std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$') { return false }
+  }
+  true
+}
+
+priv fn is_unicode_name(text: [u8]) -> bool {
+  let is_first = true
+  for c in std.text.from_utf8_lossy(text).chars() {
+    if c >= 0x10000 || !(if is_first { runes.js.is_identifier_start(c) } else { runes.js.is_identifier_part(c) }) { return false }
+    is_first = false
+  }
   true
 }
 

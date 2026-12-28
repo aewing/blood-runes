@@ -29,13 +29,17 @@ pub fn main() -> u8 {
 priv fn run(language: str, opts: runes.pretty_js.Options, source: [u8], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
   let parser: runes.pretty_js.Parser = if language == "ts" { .TypeScript } else if language == "babel-ts" { .BabelTs } else { .Babel }
   let d = runes.doc.Docs.new()
+  let has_mark = std.bytes.starts_with(source, b"\xef\xbb\xbf")
+  let source = if has_mark { source[3..] } else { source }
   let doc = try { runes.pretty_js.doc_of(mut d, source, .Program, parser, opts)? } catch {
     runes.js.Error { span, message } => {
       std.sys.write_text("$out.error", "${span.start}: $message")?
       return ()
     }
   }
-  std.sys.Fs.write(out, d.print(doc, opts.style))?
+  let result: Vec<u8> = if has_mark { b"\xef\xbb\xbf".to_vec() } else { [] }
+  result.push_bytes(d.print(doc, opts.style))
+  std.sys.Fs.write(out, result)?
 }
 
 /// Options as `printWidth=100,semi=false`.
@@ -60,6 +64,7 @@ priv fn options(text: str) -> runes.pretty_js.Options {
       "objectWrap" => o.preserve_objects = value == "preserve"
       "experimentalOperatorPosition" => o.operators_at_start = value == "start"
       "quoteProps" => o.quote_props = if value == "consistent" { .Consistent } else if value == "preserve" { .Preserve } else { .AsNeeded }
+      "tsFile" => o.is_ts_file = yes
       "trailingComma" => o.trailing_comma = if value == "none" { .None } else if value == "es5" { .Es5 } else { .All }
       _ => {}
     }
