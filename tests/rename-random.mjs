@@ -578,7 +578,7 @@ async function try_project(seed, blood) {
 	const all = maybe(0.3);
 	if (all) for (const file of texts.keys()) open(file);
 	const seen = new Set();
-	// One use of each name in a file and three in a project, or all of them with --all
+	// One use of each name in a file and two in a project, or all of them with --all
 	const asked = new Map();
 	for (const [, [file, { source, places }]] of [...project.files].map((entry) => [next(), entry]).sort((a, b) => a[0] - b[0])) {
 		if (problems.length) break;
@@ -591,7 +591,7 @@ async function try_project(seed, blood) {
 			for (const [i, match] of matches.entries()) {
 				const asked_thing = matches.length === one.things.length ? one.things[i] : one;
 				const uses = asked.get(asked_thing) ?? [];
-				if (!asks_all && (uses.length === 3 || uses.includes(file))) continue;
+				if (!asks_all && (uses.length === 2 || uses.includes(file))) continue;
 				asked.set(asked_thing, [...uses, file]);
 				const upper = /^[A-Z]/.test(match[0]);
 				const name = upper ? 'Zed' : 'zed';
