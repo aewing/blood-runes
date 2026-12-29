@@ -198,3 +198,71 @@ priv fn check_member(mut l: Linter, mut check: PropCheck, member: TypeMember, ab
   }
   check_type(mut l, mut check, member.type_, path)
 }
+
+// Names of events
+
+/// Whether a type is written as `void`, `undefined`, `null` or a promise of these.
+priv fn is_written_as_nothing(l: Linter, type_: u32) -> bool {
+  if type_ == 0 { return false }
+  let node = l.a.js(type_)
+  match node.kind {
+    .ParenthesizedType | .TypeAnnotation => is_written_as_nothing(l, node.a)
+    .UnionType => {
+      for part in l.a.component.js.list(node.a) { if !is_written_as_nothing(l, part) { return false } }
+      true
+    }
+    .TypeReference => {
+      let arguments: [u32] = if node.b == 0 { [] } else { l.a.component.js.list(l.a.js(node.b).a) }
+      l.text(l.a.js(node.a).span) is "Promise" | "PromiseLike" && arguments.len == 1 && is_written_as_nothing(l, arguments[0])
+    }
+    _ => l.text(node.span) is "void" | "undefined" | "null"
+  }
+}
+
+/// The signatures that a member of a type has, if it is written as a function.
+priv fn signatures_of(l: Linter, member: u32) -> Vec<u32> {
+  let node = l.a.js(member)
+  if node.kind == .PropertySignature {
+    let type_ = l.annotation_of(member)
+    return if type_ != 0 && l.a.js(type_).kind == .FunctionType { [type_] } else { [] }
+  }
+  let out: Vec<u32> = []
+  if node.kind != .MethodSignature { return out }
+  for other in l.all(.MethodSignature) { if l.up(other) == l.up(member) && key_name(l, l.a.js(other).a) == key_name(l, node.a) { out.push(other) } }
+  out
+}
+
+priv fn require_event_prefix(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let kind = if l.flag("checkAsyncFunctions", false) { TypeQuestion.NoAwaitedResult } else { TypeQuestion.NoResult }
+  let has_generics = l.every(.Script).any({ id => l.attribute(id, "generics") is .Some(_) })
+  for call in l.all(.Call).to_vec() {
+    let node = l.a.js(call)
+    let declarator = l.up(call)
+    if !l.is_name(node.a, "$$props") || declarator == 0 || l.a.js(declarator).kind != .Declarator { continue }
+    let type_ = l.annotation_of(l.a.js(declarator).a)
+    let given = l.a.component.js.fact(call).type_arguments
+    if type_ == 0 && given != 0 { type_ = l.a.component.js.list(l.a.js(given).a)[0] }
+    if type_ == 0 { continue }
+    for member in l.whole_shape(type_, 0).members {
+      if member.at == 0 || member.name.starts_with("on") { continue }
+      let signatures = signatures_of(l, member.at)
+      if signatures.is_empty() || has_generics && !signatures.all({ id => is_written_as_nothing(l, l.a.js(id).c) }) { continue }
+      let shape = ""
+      let results: Vec<str> = []
+      for i in 0..signatures.len() {
+        shape.push("(...a: any): infer R$i; ")
+        results.push("__Result<R$i>")
+      }
+      let quoted = std.json.Writer.new()
+      quoted.str(member.name)
+      let asked = Question {
+        kind,
+        span: l.a.js(member.at).span,
+        anchor: node.span,
+        type_: "NonNullable<(${l.text(l.a.js(type_).span)})[${quoted.finish()}]> extends { $shape} ? ${std.text.join(results, " | ")} : 'other'",
+      }
+      if l.holds_for(asked) { l.report(asked.span, "Component event name must start with \"on\".") }
+    }
+  }
+}

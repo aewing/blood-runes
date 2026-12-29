@@ -104,6 +104,10 @@ pub struct Linter {
   shared: str = "{}"
   /// The component is in runes mode, or this is a module.
   has_runes: bool = true
+  /// What rules want to know about types, while they are asked for that, and the questions that hold.
+  questions: Vec<Question> = []
+  answers: Vec<Question> = []
+  is_asking: bool = false
 }
 
 fn Linter.new(move a: runes.analyze.Analysis, file: [u8], path: str) -> Linter {

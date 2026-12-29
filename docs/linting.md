@@ -51,6 +51,8 @@ npm install --save-dev oxlint-tsgolint
 
 [`tsrs`](https://github.com/oxc-project/tsrs), which `runes check` uses, works too if `oxlint-tsgolint` isn't there. It is three times as fast, but `no-unnecessary-condition` finds less with it: it accepts `record[key]?.name` where typescript-eslint doesn't.
 
+Three rules of `eslint-plugin-svelte` ask about types too. `svelte/require-event-prefix` always needs the program. `svelte/require-store-reactive-access` and `svelte/no-navigation-without-resolve` do without, and find more in `<script lang="ts">` once one of the rules above is on: a store that comes in as a prop, or a path of the type `ResolvedPathname`. That adds about half to the time.
+
 Seconds for these four rules on all components, on a virtual machine with 4 threads of an Intel Xeon at 2.6 GHz, December 2026:
 
 | Project | Components and modules | With `tsrs` | With `oxlint-tsgolint` |
@@ -63,6 +65,7 @@ With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
 ## Differences from ESLint
 
 - **Components have types.** ESLint knows nothing about what a `.svelte` file exports, so it says nothing about `dialog.open()` if that returns a promise that nobody waits for. We report it. We also look at conditions in the template, such as `{#if save()}`.
+- **Props from other files.** `svelte/require-event-prefix` looks at props whose type is declared in the component.
 - **A newer check is missing.** typescript-eslint also reports `a ?? undefined` as unnecessary. The programs with the types don't have that yet.
 - **Snippets.** `svelte/prefer-svelte-reactivity` also finds a `Map` or `Date` that is changed inside a `{#snippet}`, where ESLint loses track of variables. It also finds a second one that is assigned to the same variable.
 - **`svelte-ignore` around a snippet.** Svelte applies such a comment to what is in the snippet, and so do we. ESLint calls it unused if there is another one inside.

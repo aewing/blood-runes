@@ -7,6 +7,8 @@ struct TypeMember {
   name: str
   /// `NONE` if it isn't known, or if it can be `undefined`, so that nothing can be read from it for sure.
   type_: u32
+  /// Where it is declared first, or `NONE`.
+  at: u32 = 0
 }
 
 /// What a type is made of.
@@ -81,7 +83,7 @@ fn Linter.shape_of(l: Linter, type_: u32, depth: u64) -> TypeShape {
 }
 
 /// The shape with what comes from the types that it extends.
-priv fn Linter.whole_shape(l: Linter, type_: u32, depth: u64) -> TypeShape {
+fn Linter.whole_shape(l: Linter, type_: u32, depth: u64) -> TypeShape {
   let shape = l.shape_of(type_, depth)
   if depth > 20 { return shape }
   for base in shape.bases.clone() {
@@ -164,7 +166,7 @@ priv fn add_member(l: Linter, id: u32, mut shape: TypeShape) {
       if node.has(runes.js.FLAG_COMPUTED) && l.a.js(node.a).kind == .Identifier { return }
       let name = key_name(l, node.a) ?? return
       let is_open = node.kind == .MethodSignature || node.has(runes.js.FLAG_OPTIONAL) || l.a.component.js.fact(id).marks.has(.Optional)
-      if !shape.members.any({ own => own.name == name }) { shape.members.push(TypeMember { name, type_: if is_open { 0 } else { l.annotation_of(id) } }) }
+      if !shape.members.any({ own => own.name == name }) { shape.members.push(TypeMember { name, type_: if is_open { 0 } else { l.annotation_of(id) }, at: id }) }
     }
     _ => {}
   }

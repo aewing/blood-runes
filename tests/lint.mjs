@@ -58,15 +58,20 @@ const groups = Map.groupBy(all, (c) => JSON.stringify(settingsOf(c)));
 // Upstream takes its own folder for one with SvelteKit 2.
 const withKit = (settings) => ({ ...settings, svelte: { ...settings.svelte, kit: { version: 2, ...settings.svelte?.kit } } });
 const ours = new Map();
+// TypeScript 7 doesn't have ES5 any more.
+const tsconfig = join(fixtures, 'tsconfig.json');
+writeFileSync(tsconfig, readFileSync(tsconfig, 'utf8').replace('"es5"', '"es2022"'));
+// With this rule on, others ask about types too, as they do in ESLint as soon as it has them.
+const starts = '@typescript-eslint/await-thenable';
 let unknown = new Set();
 await Promise.all([...groups].map(async ([settings, group], i) => {
   const config = join(fixtures, `runes-lint-${i}.json`);
-  writeFileSync(config, JSON.stringify({ settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])] } })) }));
+  writeFileSync(config, JSON.stringify({ settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])], ...(/^(require-store-reactive|no-navigation-without-resolve)/.test(c.rule) && { [starts]: 'error' }) } })) }));
   const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--config', config, '--format', 'json', ...group.map((c) => c.file)], { maxBuffer: 1e9 }).catch((error) => error);
   rmSync(config);
   if (!stdout) throw new Error(stderr);
   for (const name of stderr.match(/checks them: (.*)/)?.[1].split(', ') ?? []) unknown.add(name);
-  for (const file of JSON.parse(stdout)) ours.set(file.filePath, file.messages.map(plain));
+  for (const file of JSON.parse(stdout)) ours.set(file.filePath, file.messages.filter((m) => m.ruleId !== starts).map(plain));
 }));
 
 const sorted = (list) => list.map((m) => JSON.stringify(m)).sort();

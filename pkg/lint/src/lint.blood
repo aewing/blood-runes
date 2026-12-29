@@ -11,10 +11,10 @@ pub struct Report {
 
 /// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
 /// the config.
-pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> { lint_with(source, path, config, project, []) }
+pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> { lint_with(source, path, config, project, [], []) }
 
 /// The same with what rules about types found in this source.
-fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [Finding]) -> Vec<Finding> {
+fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [Finding], answers: [Question]) -> Vec<Finding> {
   let a = try { read(source, path, project.with_settings(config.shared))? } catch {
     runes.diagnostics.Diagnostic { message, start, end, .. } => {
       return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
@@ -23,6 +23,7 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   let l = Linter.new(move a, source, path)
   l.shared = config.shared.clone()
   l.project = project.with_settings(config.shared)
+  l.answers = answers.to_vec()
   let lines = l.lines.clone()
   let rules = config.rules_for(path)
   let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }))

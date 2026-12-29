@@ -18,6 +18,11 @@ const EXPECTED = [
   'Page.svelte 21:26 no-floating-promises',
   'Page.svelte 22:6 no-misused-promises',
   'Page.svelte 22:6 no-unnecessary-condition',
+  'Stores.svelte 17:35 svelte/require-store-reactive-access',
+  'Stores.svelte 17:6 no-unnecessary-condition',
+  'Stores.svelte 17:6 svelte/require-store-reactive-access',
+  'Stores.svelte 18:64 svelte/require-store-reactive-access',
+  'Stores.svelte 8:5 svelte/require-event-prefix',
   'state.svelte.ts 3:1 no-floating-promises',
 ];
 

@@ -150,28 +150,34 @@ priv struct Targets {
   allowed: Allowed
 }
 
-priv fn is_target_fine(l: Linter, t: Targets, id: u32, depth: u64) -> bool {
+priv fn is_target_fine(mut l: Linter, t: Targets, id: u32, depth: u64) -> bool {
   if id == 0 || depth > DEEPEST { return false }
   let node = l.a.js(id)
+  let is_plain = node.kind is .String | .Null || node.kind == .Call && t.resolvers.contains(node.a)
+  if !is_plain && l.holds(if t.allowed.nullish { .PathOrNullish } else { .Path }, id) { return true }
   match node.kind {
     .Identifier => {
       let binding = l.binding_of(id)
       if binding != 0 {
         let declared = l.a.scopes.bindings[binding.to_u64()].node
+        // What it was declared as, and not only what is in it here.
+        let type_ = l.annotation_of(declared)
+        let kind = if t.allowed.nullish { TypeQuestion.PathOrNullish } else { TypeQuestion.Path }
+        if type_ != 0 && l.holds_for(Question { kind, span: l.a.js(type_).span, anchor: node.span, type_: l.text(l.a.js(type_).span) }) { return true }
         let around = l.up(declared)
-        if around != 0 && l.a.js(around).kind == .Declarator { return is_target_fine(l, t, l.a.js(around).b, depth + 1) }
-        if is_each_fine(l, t, declared, .None, depth) { return true }
+        if around != 0 && l.a.js(around).kind == .Declarator { return is_target_fine(mut l, t, l.a.js(around).b, depth + 1) }
+        if is_each_fine(mut l, t, declared, .None, depth) { return true }
       }
       if t.allowed.nullish && l.name(id) == "undefined" { return true }
     }
     .Member | .Index => {
       let key = key_of(l, id)
       if key is .Some(name) {
-        if l.a.js(node.a).kind == .Identifier && l.binding_of(node.a) != 0 && is_each_fine(l, t, l.a.scopes.bindings[l.binding_of(node.a).to_u64()].node, .Some(name.clone()), depth) { return true }
-        if entry(l, node.a, name, 0) is .Found(value) && is_target_fine(l, t, value, depth + 1) { return true }
+        if l.a.js(node.a).kind == .Identifier && l.binding_of(node.a) != 0 && is_each_fine(mut l, t, l.a.scopes.bindings[l.binding_of(node.a).to_u64()].node, .Some(name.clone()), depth) { return true }
+        if entry(l, node.a, name, 0) is .Found(value) && is_target_fine(mut l, t, value, depth + 1) { return true }
       }
     }
-    .Conditional => return is_target_fine(l, t, node.b, depth + 1) && is_target_fine(l, t, node.c, depth + 1)
+    .Conditional => return is_target_fine(mut l, t, node.b, depth + 1) && is_target_fine(mut l, t, node.c, depth + 1)
     .Call => if t.resolvers.contains(node.a) { return true }
     .Null => if t.allowed.nullish { return true }
     .String => if t.allowed.empty && l.name(id) == "" { return true }
@@ -182,7 +188,7 @@ priv fn is_target_fine(l: Linter, t: Targets, id: u32, depth: u64) -> bool {
 }
 
 /// Whether each item that a block goes through is fine, or a property of it.
-priv fn is_each_fine(l: Linter, t: Targets, name: u32, key: Option<str>, depth: u64) -> bool {
+priv fn is_each_fine(mut l: Linter, t: Targets, name: u32, key: Option<str>, depth: u64) -> bool {
   let .EachBlock(block) = l.a.data(each_of(l, name)) else { return false }
   let array = literal_of(l, block.expression, .Array, 0)
   if array == 0 { return false }
@@ -190,7 +196,7 @@ priv fn is_each_fine(l: Linter, t: Targets, name: u32, key: Option<str>, depth: 
     if item == 0 || l.a.js(item).kind == .Spread { return false }
     let value = taken_apart(l, block.pattern, item, name)
     if value != 0 && key is .Some(wanted) { value = if entry(l, value, wanted, 0) is .Found(inner) { inner } else { 0 } }
-    if !is_target_fine(l, t, value, depth + 1) { return false }
+    if !is_target_fine(mut l, t, value, depth + 1) { return false }
   }
   true
 }
@@ -291,7 +297,7 @@ priv fn no_navigation_without_resolve(mut l: Linter) {
     let arguments = l.a.component.js.list(l.a.js(use_.call).b)
     if skipped[use_.name] || arguments.is_empty() || l.a.js(use_.call).kind != .Call { continue }
     let target = arguments[0]
-    if is_target_fine(l, Targets { resolvers: resolvers.clone(), allowed: Allowed { empty: use_.name > 0 } }, target, 0) { continue }
+    if is_target_fine(mut l, Targets { resolvers: resolvers.clone(), allowed: Allowed { empty: use_.name > 0 } }, target, 0) { continue }
     l.report(l.a.js(target).span, "Unexpected ${names[use_.name]}() call without resolve().")
   }
   if l.flag("ignoreLinks", false) { return }
@@ -305,7 +311,7 @@ priv fn no_navigation_without_resolve(mut l: Linter) {
     let parts = l.parts(attribute.value)
     if parts.is_empty() || l.is_external(element) { continue }
     // Only the start of the link counts.
-    let is_fine = if l.a.data(parts[0]) is .ExpressionTag { expression } { is_target_fine(l, t, expression, 0) } else {
+    let is_fine = if l.a.data(parts[0]) is .ExpressionTag { expression } { is_target_fine(mut l, t, expression, 0) } else {
       let text = std.text.from_utf8_lossy(l.a.component.data(parts[0]))
       has_protocol(text) || text.starts_with("#")
     }

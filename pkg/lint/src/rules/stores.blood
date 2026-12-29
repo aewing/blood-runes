@@ -9,6 +9,12 @@ priv struct StoreUse {
   is_fixed_by_hand: bool = false
   /// It is only wrong if the name always holds a store.
   needs_const: bool = false
+  /// A store that is a function too is fine here.
+  can_be_called: bool = false
+  /// The expression around it, if nothing but a name can stand here, as in `store += 1`.
+  around: u32 = 0
+  /// TypeScript itself complains about a store here, so its type isn't asked for.
+  has_types_already: bool = false
 }
 
 priv struct Stores {
@@ -28,14 +34,68 @@ fn Linter.find_stores(l: Linter) -> Map<u32, bool> {
 }
 
 priv fn check_store(mut l: Linter, stores: Stores, id: u32, u: StoreUse) {
-  if id == 0 || l.a.js(id).kind != .Identifier || l.name(id).starts_with("$$") { return }
-  let binding = l.binding_of(id)
-  let is_const = stores.bindings.lookup(binding) ?? return
-  if u.needs_const && !is_const { return }
+  if id == 0 { return }
+  let is_name = l.a.js(id).kind == .Identifier
+  let is_plain = is_name && !l.name(id).starts_with("$$")
+  let binding = if is_plain { l.binding_of(id) } else { 0 }
+  let known = stores.bindings.lookup(binding)
+  if known is .None || u.needs_const && known == .Some(false) { if !is_store(mut l, id, u) { return } }
   let span = l.a.js(id).span
-  let scope = l.a.scopes.bindings[binding.to_u64()].scope
-  let is_top = scope == l.a.scopes.instance || scope == l.a.scopes.module
+  let scope = if binding == 0 { 0 } else { l.a.scopes.bindings[binding.to_u64()].scope }
+  let is_top = scope != 0 && (scope == l.a.scopes.instance || scope == l.a.scopes.module)
   report_store(mut l, span, !u.is_fixed_by_hand && is_top && !l.is_in_module(span.start))
+}
+
+/// Whether the type of an expression is that of a store, in a place where that is a mistake.
+priv fn is_store(mut l: Linter, id: u32, u: StoreUse) -> bool {
+  let node = l.a.js(id)
+  if node.kind is .String | .Number | .Boolean | .Null | .Regex | .BigInt | .Template | .Arrow | .FunctionExpression | .Binary | .Unary | .Update | .Array || node.span.end - node.span.start > LONGEST_QUESTION { return false }
+  if node.kind == .Identifier && is_in(RUNES, l.name(id)) || node.kind == .Member && l.is_name(node.b, "length") || u.has_types_already { return false }
+  let anchor = if u.around == 0 { node.span } else { l.a.js(u.around).span }
+  l.holds_for(Question { kind: if u.needs_const { .Store } else if u.can_be_called { .UncallableStore } else { .SomeStore }, span: node.span, anchor })
+}
+
+/// Whether a name is declared as a function.
+priv fn is_function_name(l: Linter, id: u32) -> bool {
+  let binding = l.binding_of(id)
+  if binding == 0 { return false }
+  let parent = l.up(l.a.scopes.bindings[binding.to_u64()].node)
+  parent != 0 && (l.a.js(parent).kind == .FunctionDeclaration || l.a.js(parent).kind == .Declarator && l.a.js(parent).b != 0 && l.a.js(l.a.js(parent).b).kind is .Arrow | .FunctionExpression)
+}
+
+/// The code of a question has the expression twice, which adds up if they are inside of each other.
+priv const LONGEST_QUESTION: u32 = 300
+
+/// Whether `a ?? b` asks if there is a store at all, as `getContext('key') ?? readable(0)` does.
+priv fn asks_for_store(mut l: Linter, left: u32, right: u32, around: u32) -> bool {
+  let anchor = l.a.js(around).span
+  let left_holds = l.holds_for(Question { kind: .SomeStore, span: l.a.js(left).span, anchor })
+  let right_holds = l.holds_for(Question { kind: .SomeStore, span: l.a.js(right).span, anchor })
+  left_holds && right_holds && can_miss_store(l, left)
+}
+
+/// Whether a value comes from a call that may not have a store to give.
+priv fn can_miss_store(l: Linter, id: u32) -> bool {
+  let value = last_choice(l, id)
+  if l.a.js(value).kind == .Identifier {
+    let binding = l.binding_of(value)
+    if binding == 0 { return false }
+    let parent = l.up(l.a.scopes.bindings[binding.to_u64()].node)
+    if parent == 0 || !(l.a.js(parent).kind is .Declarator | .AssignPattern) || l.a.js(parent).b == 0 { return false }
+    value = last_choice(l, l.a.js(parent).b)
+  }
+  if l.a.js(value).kind == .Await { value = l.a.js(value).a }
+  while l.a.js(value).kind.is_type_wrapper() || l.a.js(value).kind == .Chain { value = l.a.js(value).a }
+  l.a.js(value).kind == .Call && !l.calls_of("svelte/store", ["writable", "readable", "derived"]).any({ found => found.call == value })
+}
+
+/// The `b` of `a ?? b`, without `as` and the like.
+priv fn last_choice(l: Linter, id: u32) -> u32 {
+  let value = id
+  loop {
+    let node = l.a.js(value)
+    if node.kind.is_type_wrapper() { value = node.a } else if node.kind == .Logical && node.op == .Coalesce { value = node.b } else { return value }
+  }
 }
 
 priv fn report_store(mut l: Linter, span: runes.js.Span, can_fix: bool) {
@@ -52,12 +112,13 @@ fn Linter.is_in_module(l: Linter, at: u32) -> bool {
 }
 
 /// A name that isn't in the JavaScript tree, as in `use:store`.
-priv fn check_store_name(mut l: Linter, stores: Stores, holder: u32, name: runes.js.Span, can_fix: bool) {
+priv fn check_store_name(mut l: Linter, stores: Stores, holder: u32, name: runes.js.Span, can_be_called: bool, can_fix: bool) {
   let text = l.text(name)
   if text.contains(".") || text.starts_with("$$") { return }
   let atom = l.a.component.js.atoms.find(std.bytes.of_str(text)) ?? return
   let binding = l.a.scopes.get(l.scope_of(.Template(holder)), atom)
-  if !stores.bindings.contains(binding) { return }
+  let has_type = l.holds_for(Question { kind: if can_be_called { .UncallableStore } else { .SomeStore }, span: name, anchor: name })
+  if !stores.bindings.contains(binding) && !has_type { return }
   let scope = l.a.scopes.bindings[binding.to_u64()].scope
   report_store(mut l, name, can_fix && (scope == l.a.scopes.instance || scope == l.a.scopes.module))
 }
@@ -69,9 +130,10 @@ priv fn takes_stores(l: Linter, attribute: u32) -> bool {
 
 priv fn require_store_reactive_access(mut l: Linter) {
   let stores = Stores { bindings: l.find_stores() }
-  if stores.bindings.len() == 0 || !l.path.ends_with(".svelte") { return }
+  if stores.bindings.len() == 0 && !l.is_asking && l.answers.is_empty() || !l.path.ends_with(".svelte") { return }
   let plain = StoreUse {}
   let always = StoreUse { needs_const: true }
+  let callable = StoreUse { can_be_called: true }
   for i in 1..l.a.component.nodes.len() {
     let id = i.to_u32()
     match l.a.data(id) {
@@ -81,7 +143,11 @@ priv fn require_store_reactive_access(mut l: Linter) {
         if l.a.data(parent) is .Attribute(attribute) {
           if !attribute.shorthand && l.parts(attribute.value).len() == 1 && !l.a.component.slice(attribute.name).starts_with("--") && takes_stores(l, parent) { continue }
           if attribute.shorthand {
-            if !takes_stores(l, parent) { check_store(mut l, stores, expression, StoreUse { is_fixed_by_hand: true }) }
+            if !takes_stores(l, parent) { check_store(mut l, stores, expression, StoreUse { is_fixed_by_hand: true, can_be_called: l.a.component.slice(attribute.name).starts_with(b"on") }) }
+            continue
+          }
+          if l.parts(attribute.value).len() == 1 && l.a.component.slice(attribute.name).starts_with(b"on") {
+            check_store(mut l, stores, expression, callable)
             continue
           }
         }
@@ -91,7 +157,7 @@ priv fn require_store_reactive_access(mut l: Linter) {
       .HtmlTag { expression } => check_store(mut l, stores, expression, plain)
       .SpreadAttribute { expression } => check_store(mut l, stores, expression, plain)
       .Directive(directive) => match directive.kind {
-        .Use | .Animate | .Transition | .In | .Out => check_store_name(mut l, stores, id, directive.name, true)
+        .Use | .Animate | .Transition | .In | .Out => check_store_name(mut l, stores, id, directive.name, true, true)
         .Bind => {
           if !l.a.component.slice(directive.name).eq("this") && takes_stores(l, id) { continue }
           if directive.expression != 0 && l.a.js(directive.expression).kind == .Sequence {
@@ -99,10 +165,10 @@ priv fn require_store_reactive_access(mut l: Linter) {
           } else { check_store(mut l, stores, directive.expression, StoreUse { is_fixed_by_hand: directive.shorthand }) }
         }
         .Class => check_store(mut l, stores, directive.expression, StoreUse { is_fixed_by_hand: directive.shorthand, needs_const: true })
-        .On => check_store(mut l, stores, directive.expression, plain)
+        .On => check_store(mut l, stores, directive.expression, callable)
         .Let => {}
       }
-      .StyleDirective(directive) => if directive.value is .True { check_store_name(mut l, stores, id, directive.name, false) }
+      .StyleDirective(directive) => if directive.value is .True { check_store_name(mut l, stores, id, directive.name, false, false) }
       .IfBlock(block) => check_store(mut l, stores, block.condition, always)
       .AwaitBlock(block) => check_store(mut l, stores, block.expression, always)
       .EachBlock(block) => check_store(mut l, stores, block.expression, plain)
@@ -114,29 +180,33 @@ priv fn require_store_reactive_access(mut l: Linter) {
     let node = l.a.component.js.nodes[i]
     match node.kind {
       .If | .While | .Conditional => check_store(mut l, stores, node.a, always)
-      .DoWhile => {
-        check_store(mut l, stores, node.a, always)
-        check_store(mut l, stores, node.b, always)
-      }
+      .DoWhile => check_store(mut l, stores, node.b, always)
       .For => check_store(mut l, stores, l.a.component.js.list(node.a)[1], always)
       .ForIn | .ForOf => check_store(mut l, stores, node.b, plain)
-      .Switch | .Call | .New | .TaggedTemplate | .Update | .Spread | .ImportCall => check_store(mut l, stores, node.a, plain)
+      .Call | .TaggedTemplate => check_store(mut l, stores, node.a, StoreUse { can_be_called: true, has_types_already: l.a.js(node.a).kind != .Identifier || is_function_name(l, node.a) })
+      .Switch | .New | .Spread | .ImportCall => check_store(mut l, stores, node.a, plain)
+      .Update => check_store(mut l, stores, node.a, StoreUse { around: i.to_u32() })
       .Unary => check_store(mut l, stores, node.a, if node.op is .Not | .Typeof { always } else { plain })
       .Await => check_store(mut l, stores, node.a, always)
       .Assign => if node.op is .Or | .And | .Coalesce {
-        check_store(mut l, stores, node.a, StoreUse { is_fixed_by_hand: true })
-        if l.a.js(node.a).kind != .Identifier || !stores.bindings.contains(l.binding_of(node.a)) { check_store(mut l, stores, node.b, plain) }
+        if node.op == .Coalesce && asks_for_store(mut l, node.a, node.b, i.to_u32()) { continue }
+        let is_known = l.a.js(node.a).kind == .Identifier && stores.bindings.contains(l.binding_of(node.a))
+        check_store(mut l, stores, node.a, StoreUse { is_fixed_by_hand: true, needs_const: !is_known, around: i.to_u32() })
+        if !is_known && !l.holds_for(Question { kind: .SomeStore, span: l.a.js(node.a).span, anchor: node.span }) { check_store(mut l, stores, node.b, plain) }
       } else if node.op != .None {
-        check_store(mut l, stores, node.a, plain)
+        check_store(mut l, stores, node.a, StoreUse { around: i.to_u32() })
         check_store(mut l, stores, node.b, plain)
       }
       .Binary => {
-        let u = if node.op is .Equal | .NotEqual | .StrictEqual | .StrictNotEqual { always } else { plain }
+        let is_comparison = node.op is .Equal | .NotEqual | .StrictEqual | .StrictNotEqual
+        let is_plain = l.a.js(node.a).kind is .String | .Number | .Boolean || l.a.js(node.b).kind is .String | .Number | .Boolean
+        let u = StoreUse { needs_const: is_comparison, has_types_already: is_comparison && is_plain }
         check_store(mut l, stores, node.a, u)
         check_store(mut l, stores, node.b, u)
       }
-      .Logical => check_store(mut l, stores, node.a, always)
-      .Template => for part in l.a.component.js.list(node.b).to_vec() { check_store(mut l, stores, part, plain) }
+      .Logical => if node.op != .Coalesce || !asks_for_store(mut l, node.a, node.b, i.to_u32()) { check_store(mut l, stores, node.a, always) }
+      // `${A}` in a type has types in it.
+      .Template => if l.a.js(l.up(i.to_u32())).kind != .LiteralType { for part in l.a.component.js.list(node.b).to_vec() { check_store(mut l, stores, part, plain) } }
       .Property | .Field | .Method => if node.has(runes.js.FLAG_COMPUTED) { check_store(mut l, stores, node.a, plain) }
       _ => {}
     }

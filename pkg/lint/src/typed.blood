@@ -13,11 +13,15 @@ priv struct Typed {
   code: Vec<u8>
   mappings: Vec<runes.tsx.Mapping>
   rules: Vec<Active>
+  /// Only for a copy with questions: these, and where they are in the code.
+  questions: Vec<Question> = []
+  places: std.Map<u32, (u32, u64)> = std.Map.new()
 }
 
 /// What came of it: findings by the path of the file, and what went wrong.
 pub struct TypedResult {
   pub findings: std.Map<str, Vec<Finding>>
+  answers: std.Map<str, Vec<Question>>
   pub failure: str = ""
 }
 
@@ -25,11 +29,12 @@ pub struct TypedResult {
 struct TypedFile {
   path: str
   rules: Vec<Active>
+  questions: Vec<Question>
 }
 
 /// Runs the rules with types on all files, a program for each tsconfig.
 priv fn lint_types(files: [TypedFile], folder: str) -> TypedResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-  let result = TypedResult { findings: std.Map.new() }
+  let result = TypedResult { findings: std.Map.new(), answers: std.Map.new() }
   let linter = runes.check.find_type_linter(folder) ?? {
     result.failure = "the rules with types need a program that knows TypeScript:\n    npm install --save-dev oxlint-tsgolint"
     return result
@@ -41,8 +46,8 @@ priv fn lint_types(files: [TypedFile], folder: str) -> TypedResult needs { std.s
   }
   for config in groups.keys() {
     let members: Vec<TypedFile> = []
-    for i in groups.lookup(config) ?? [] { members.push(TypedFile { path: files[i].path.clone(), rules: files[i].rules.clone() }) }
-    try { lint_project(linter, config, members, mut result.findings)? } catch {
+    for i in groups.lookup(config) ?? [] { members.push(TypedFile { path: files[i].path.clone(), rules: files[i].rules.clone(), questions: files[i].questions.clone() }) }
+    try { lint_project(linter, config, members, mut result)? } catch {
       runes.check.Refusal { message } => result.failure = message
       std.sys.IoError { kind, .. } => result.failure = "${linter.program} can't be run: ${kind.message()}"
       std.json.Bad { .. } => result.failure = "${linter.program} gave an answer that can't be read"
@@ -51,12 +56,12 @@ priv fn lint_types(files: [TypedFile], folder: str) -> TypedResult needs { std.s
   result
 }
 
-priv fn lint_project(linter: runes.check.TypeLinter, tsconfig: str, files: [TypedFile], mut findings: std.Map<str, Vec<Finding>>)
+priv fn lint_project(linter: runes.check.TypeLinter, tsconfig: str, files: [TypedFile], mut result: TypedResult)
   needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { runes.check.Refusal, std.sys.IoError, std.json.Bad } {
   let project = runes.check.open_typed_project(tsconfig)?
   let typed: Vec<Typed> = []
   let converted = std.tasks.par_map_dynamic(files, 1) { file => convert(file, project.converter) }
-  for done in converted { if done is .Some(one) { typed.push(one.clone()) } }
+  for done in converted { for one in done { typed.push(one.clone()) } }
   if typed.is_empty() { return }
   let twins: Vec<str> = []
   for one in typed { twins.push(one.twin.clone()) }
@@ -90,20 +95,34 @@ priv fn lint_project(linter: runes.check.TypeLinter, tsconfig: str, files: [Type
     let kind = bytes[at + 4]
     at += 5
     if at + length > bytes.len { break }
-    if kind == 1 { read_finding(bytes[at..at + length], typed, places, mut findings)? }
+    if kind == 1 { read_finding(bytes[at..at + length], typed, places, mut result)? }
     if kind == 0 { fail runes.check.Refusal { message: "${linter.program}: ${std.json.Cursor.new(bytes[at..at + length]).str_or("error", "it failed")?}" } }
     at += length
   }
 }
 
-priv fn convert(file: TypedFile, converter: runes.check.Converter) -> Option<Typed> needs { std.sys.Fs } {
-  let source = try { std.sys.Fs.read(file.path)? } catch { std.sys.IoError { .. } => return .None }
-  if !file.path.ends_with(".svelte") { return .Some(Typed { path: file.path.clone(), twin: file.path.clone(), source, code: [], mappings: [], rules: file.rules.clone() }) }
-  let .Some(output) = converter.convert(file.path, source) else { return .None }
-  // A module can have the name already, as `x.svelte.ts` next to `x.svelte`.
-  let twin = "${file.path}.ts"
-  if runes.check.file_exists(twin) { twin = "${file.path}.tsx" }
-  .Some(Typed { path: file.path.clone(), twin, source, code: output.code, mappings: output.mappings, rules: file.rules.clone() })
+/// The file as the program sees it, and a copy with questions if there are any.
+priv fn convert(file: TypedFile, converter: runes.check.Converter) -> Vec<Typed> needs { std.sys.Fs } {
+  let source = try { std.sys.Fs.read(file.path)? } catch { std.sys.IoError { .. } => return [] }
+  let out: Vec<Typed> = []
+  let code: Vec<u8> = []
+  let mappings: Vec<runes.tsx.Mapping> = []
+  let twin = file.path.clone()
+  if file.path.ends_with(".svelte") {
+    let .Some(output) = converter.convert(file.path, source) else { return [] }
+    code = output.code
+    mappings = output.mappings
+    // A module can have the name already, as `x.svelte.ts` next to `x.svelte`.
+    twin = "${file.path}.ts"
+    if runes.check.file_exists(twin) { twin = "${file.path}.tsx" }
+  }
+  if !file.questions.is_empty() {
+    let asked = ask_in(if code.is_empty() { source } else { code }, mappings, file.questions)
+    let rules: Vec<Active> = [Active { rule: .NoMisusedPromises, is_error: true, options: "[{\"checksVoidReturn\":false,\"checksSpreads\":false}]" }]
+    out.push(Typed { path: file.path.clone(), twin: "${file.path}.asked.ts", source: [], code: asked.code, mappings: [], rules, questions: file.questions.clone(), places: asked.places })
+  }
+  if !file.rules.is_empty() { out.push(Typed { path: file.path.clone(), twin, source, code, mappings, rules: file.rules.clone() }) }
+  out
 }
 
 /// The question in the protocol of `tsgolint`. Files with the same rules are asked about together.
@@ -153,7 +172,7 @@ fn bare_name(rule: Rule) -> str {
   name.strip_prefix("@typescript-eslint/") ?? name
 }
 
-priv fn read_finding(message: [u8], typed: [Typed], places: std.Map<str, u64>, mut findings: std.Map<str, Vec<Finding>>) fails { std.json.Bad, runes.check.Refusal } {
+priv fn read_finding(message: [u8], typed: [Typed], places: std.Map<str, u64>, mut result: TypedResult) fails { std.json.Bad, runes.check.Refusal } {
   let found = std.json.Cursor.new(message)
   let text = found.field("message")?
   let id = text.str_or("id", "")?
@@ -167,6 +186,10 @@ priv fn read_finding(message: [u8], typed: [Typed], places: std.Map<str, u64>, m
   let range = found.field("range")?
   let start = range.u64_or("pos", 0)?.to_u32()
   let end = range.u64_or("end", 0)?.to_u32()
+  if !typed[i].questions.is_empty() {
+    if typed[i].places.lookup(start) is .Some((stop, which)) && stop == end { result.answers.push_entry(typed[i].path.clone(), typed[i].questions[which].clone()) }
+    return
+  }
   let span = runes.js.Span { start, end }
   if !typed[i].code.is_empty() {
     let .Some(place) = place_of(typed[i].mappings, start, end) else { return }
@@ -177,7 +200,7 @@ priv fn read_finding(message: [u8], typed: [Typed], places: std.Map<str, u64>, m
   let .Some(active) = wanted else { return }
   if id == "neverOptionalChain" { span = question_mark(typed[i].source, span) }
   let words = message_for("$name/$id") ?? text.str_or("description", "")?
-  findings.push_entry(typed[i].path.clone(), Finding { rule: active.rule.name(), message: words, is_error: active.is_error, span })
+  result.findings.push_entry(typed[i].path.clone(), Finding { rule: active.rule.name(), message: words, is_error: active.is_error, span })
 }
 
 /// The place in the component, or nothing for code that nobody wrote.

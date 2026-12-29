@@ -87,6 +87,7 @@ pub enum Rule {
   ConsistentSelectorStyle
   PreferConst
   ValidCompile
+  RequireEventPrefix
   // These need types.
   AwaitThenable
   NoFloatingPromises
@@ -179,6 +180,7 @@ pub fn Rule.name(rule: Rule) -> str {
     .ConsistentSelectorStyle => "svelte/consistent-selector-style"
     .PreferConst => "svelte/prefer-const"
     .ValidCompile => "svelte/valid-compile"
+    .RequireEventPrefix => "svelte/require-event-prefix"
     .AwaitThenable => "@typescript-eslint/await-thenable"
     .NoFloatingPromises => "@typescript-eslint/no-floating-promises"
     .NoMisusedPromises => "@typescript-eslint/no-misused-promises"
@@ -190,6 +192,8 @@ pub fn Rule.name(rule: Rule) -> str {
 priv const LAST: Rule = Rule.NoUnnecessaryCondition
 
 fn Rule.named(name: str) -> Option<Rule> {
+  // It is deprecated, and the other one does the same here.
+  if name == "svelte/@typescript-eslint/no-unnecessary-condition" { return .Some(.NoUnnecessaryCondition) }
   for i in 0..LAST.index() + 1 {
     let rule = Rule.of(i)
     if rule.name() == name { return .Some(rule) }
@@ -202,7 +206,7 @@ pub fn Rule.recommended(rule: Rule) -> Level {
   match rule {
     .NoAtDebugTags | .NoInspect => .Warn
     // Not recommended.
-    .ValidCompile | .PreferConst | .ValidStyleParse | .NoUnusedClassName | .ConsistentSelectorStyle | .RequireStoreCallbacksUseSetParam | .DerivedHasSameInputsOutputs | .PreferDestructuredStoreProps | .PreferDerivedOverDerivedBy | .MaxLinesPerBlock | .NoConflictingModuleNames | .NoTopLevelBrowserGlobals | .PreferAttributeInterpolation | .PreferClassDirective | .RequireOptimizedStyleAttribute | .PreferStyleDirective | .NoGotoWithoutBase | .NoNavigationWithoutBase | .BlockLang | .MaxAttributesPerLine | .FirstAttributeLinebreak | .HtmlClosingBracketSpacing | .HtmlClosingBracketNewLine | .HtmlSelfClosing | .HtmlQuotes | .NoTrailingSpaces | .MustacheSpacing | .SortAttributes | .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
+    .RequireEventPrefix | .ValidCompile | .PreferConst | .ValidStyleParse | .NoUnusedClassName | .ConsistentSelectorStyle | .RequireStoreCallbacksUseSetParam | .DerivedHasSameInputsOutputs | .PreferDestructuredStoreProps | .PreferDerivedOverDerivedBy | .MaxLinesPerBlock | .NoConflictingModuleNames | .NoTopLevelBrowserGlobals | .PreferAttributeInterpolation | .PreferClassDirective | .RequireOptimizedStyleAttribute | .PreferStyleDirective | .NoGotoWithoutBase | .NoNavigationWithoutBase | .BlockLang | .MaxAttributesPerLine | .FirstAttributeLinebreak | .HtmlClosingBracketSpacing | .HtmlClosingBracketNewLine | .HtmlSelfClosing | .HtmlQuotes | .NoTrailingSpaces | .MustacheSpacing | .SortAttributes | .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
     // They need another program, so they have to be asked for.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => .Off
     _ => .Error
@@ -297,6 +301,7 @@ priv fn run_rule(mut l: Linter) {
     .ConsistentSelectorStyle => consistent_selector_style(mut l)
     .PreferConst => prefer_const(mut l)
     .ValidCompile => valid_compile(mut l)
+    .RequireEventPrefix => require_event_prefix(mut l)
     // `typed.blood` has run them already.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => {}
   }
