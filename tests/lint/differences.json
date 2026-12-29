@@ -1,0 +1,7 @@
+[
+  {
+    "rule": "svelte/no-unused-svelte-ignore",
+    "cases": ["no-unused-svelte-ignore/invalid/style-lang03-input.svelte", "no-unused-svelte-ignore/invalid/style-lang05-input.svelte", "no-unused-svelte-ignore/invalid/style-lang06-input.svelte"],
+    "reason": "Which selectors of a style in Sass, Less or Stylus are unused can't be told without those programs, so a comment about them is never called unused."
+  }
+]

@@ -73,13 +73,17 @@ const without = (some, others) => {
   const rest = [...others];
   return some.filter((line) => { const at = rest.indexOf(line); if (at < 0) return true; rest.splice(at, 1); return false; });
 };
+// Differences on purpose, each with a reason.
+const known = new Set(JSON.parse(readFileSync(join(import.meta.dirname, 'lint/differences.json'), 'utf8')).flatMap((d) => d.cases));
+let named = 0;
 const table = new Map();
 for (const c of all) {
   if (unknown.has(`svelte/${c.rule}`)) continue;
   const row = table.get(c.rule) ?? table.set(c.rule, { same: 0, different: 0 }).get(c.rule);
   const expected = sorted(saved.results[c.name].messages);
   const actual = sorted(ours.get(c.file) ?? []);
-  if (JSON.stringify(expected) === JSON.stringify(actual)) { row.same++; continue; }
+  if (JSON.stringify(expected) === JSON.stringify(actual)) { row.same++; if (known.has(c.name)) console.log(`${c.name} is the same now, so take it out of differences.json`); continue; }
+  if (known.has(c.name)) { named++; continue; }
   row.different++;
   if (!wanted && !process.argv.includes('--all')) continue;
   console.log(`\n${c.name} ${JSON.stringify(c.config.options ?? [])}`);
@@ -92,5 +96,5 @@ for (const [rule, row] of table) {
   different += row.different;
   if (row.different) console.log(`DIFFERENT: ${rule}, ${row.different} of ${row.same + row.different}`);
 }
-console.log(`${table.size} rules, ${same} cases are the same, ${different} differ. ${unknown.size} rules are missing`);
+console.log(`${table.size} rules, ${same} cases are the same, ${different} differ, and ${named} on purpose. ${unknown.size} rules are missing`);
 process.exitCode = different ? 1 : 0;

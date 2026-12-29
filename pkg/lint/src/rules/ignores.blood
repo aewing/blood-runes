@@ -18,6 +18,7 @@ priv fn no_unused_svelte_ignore(mut l: Linter) {
   for id in l.every(.Comment) { if l.a.data(id) is .Comment(inner) { comments.push((l.a.component.span(id), inner)) } }
   for (whole, inner) in comments {
     let at = l.white_space_end(inner.start)
+    if at >= inner.end { continue }
     if !source[at.to_u64()..inner.end.to_u64()].starts_with(b"svelte-ignore") { continue }
     let start = l.white_space_end(at + 13)
     if start == at + 13 { continue }
