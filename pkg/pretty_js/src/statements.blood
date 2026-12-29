@@ -1,0 +1,278 @@
+namespace runes.pretty_js
+
+// Statements and blocks, after `print/block.js`, `print/statement-sequence.js`, `print/clause.js` and those
+// of the single statements.
+
+fn P.print_block(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let body = p.print_block_body(id)
+  if node.kind == .Program { return if body == NONE { NONE } else { p.cat([body, HARDLINE]) } }
+  let start = p.text(if node.kind == .StaticBlock { "static {" } else { "{" })
+  if body != NONE { return p.cat([start, p.indent([HARDLINE, body]), HARDLINE, ch('}')]) }
+  let up = p.parent(id)
+  let parent = p.n(up)
+  let stays_together = node.kind == .StaticBlock || parent.kind is .Arrow | .FunctionExpression | .FunctionDeclaration | .For | .While | .DoWhile
+    | .ModuleDeclaration || (parent.kind == .CatchClause && p.n(p.parent(up)).c == NONE)
+  p.cat([start, if stays_together { NONE } else { HARDLINE }, ch('}')])
+}
+
+fn P.print_block_body(mut p: P, id: u32) -> u32 {
+  let statements = p.print_statements(p.items(p.n(id).a))
+  p.cat([statements, p.dangling_doc(id)])
+}
+
+/// Statements on lines of their own, with the empty lines between them.
+fn P.print_statements(mut p: P, list: Vec<u32>) -> u32 {
+  let last = NONE
+  for id in list { if p.kind(id) != .Empty { last = id } }
+  let parts: Vec<u32> = []
+  for id in list {
+    if p.kind(id) == .Empty { continue }
+    // An empty statement between directives ends them, but not for the parsers.
+    parts.push(p.print(id))
+    if id == last { break }
+    parts.push(HARDLINE)
+    if p.is_next_line_empty(id) { parts.push(HARDLINE) }
+  }
+  p.cat(parts)
+}
+
+// Expressions as statements
+
+/// Whether the statement is one of a list, and not the body of an `if`.
+fn P.is_in_statements(p: P, id: u32) -> bool { p.parent(id) != NONE && p.kind(p.parent(id)) is .Program | .Block | .StaticBlock | .ModuleBlock | .SwitchCase }
+
+/// Whether a semicolon has to stand in front, because the line before would go on otherwise.
+fn P.needs_leading_semicolon(p: P, id: u32) -> bool { !p.options.semi && p.is_in_statements(id) && !p.n(id).has(runes.js.FLAG_DIRECTIVE) && p.is_hazard(p.n(id).a) }
+
+fn P.is_hazard(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  match node.kind {
+    .Parenthesized | .TypeAssertion | .Array | .ArrayPattern | .Template | .Regex => return true
+    .Arrow => if !p.prints_bare_parameter(id) { return true }
+    .Unary => if node.op is .Plus | .Minus { return true }
+    _ => {}
+  }
+  p.needs_parens(id) || (p.has_naked_left_side(id) && p.is_hazard(p.left_side(id)))
+}
+
+/// Whether the semicolon goes between a comment such as `/** @type {A} */` and the others.
+fn P.is_cast_statement(p: P, id: u32) -> bool {
+  if !p.has_comment(id) || !p.needs_leading_semicolon(id) { return false }
+  let last: Option<Note> = .None
+  for note in p.notes_of(id) { if note.place == .Leading { last = .Some(note) } }
+  if last is .Some(note) { p.is_type_cast(note) } else { false }
+}
+
+fn P.print_expression_statement(mut p: P, id: u32) -> u32 {
+  let doc = p.print(p.n(id).a)
+  if p.needs_leading_semicolon(id) {
+    if !p.is_cast_statement(id) { return p.cat([ch(';'), doc]) }
+    let cast = NONE
+    for i in p.owned_by(id) { if p.notes[i.to_u64()].place == .Leading { cast = i } }
+    let comment = p.leading_doc(id, ALL, cast)
+    return p.with_comments_but(id, p.cat([ch(';'), comment, doc]), cast)
+  }
+  p.cat([doc, p.semicolon()])
+}
+
+// The parts of `if` and loops
+
+/// The statement that an `if` or a loop controls.
+fn P.print_clause(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let doc = p.print(id)
+  if node.kind == .Empty { return if p.has_comment_at(id, .Leading) { p.cat([SPACE, doc]) } else { doc } }
+  if p.has_comment(id) {
+    for note in p.notes_of(id) {
+      if note.place != .Leading { continue }
+      if has_newline_in(p.t.source, note.start, note.end) || has_newline_before(p.t.source, note.start) {
+        let parts = p.cat([HARDLINE, doc])
+        return if node.kind == .Block { parts } else { p.d.indent(parts) }
+      }
+      break
+    }
+  }
+  let up = p.n(p.parent(id))
+  if node.kind == .Block || (node.kind == .If && up.kind == .If && up.c == id) { return p.cat([SPACE, doc]) }
+  p.indent([LINE, doc])
+}
+
+/// What stands in the parentheses of an `if`, `while` or `with`.
+fn P.print_condition(mut p: P, id: u32, _is_with: bool) -> u32 {
+  let doc = p.print(id)
+  let node = p.n(id)
+  if node.kind == .Unary && node.op == .Not && !p.has_comment(id) {
+    let inner = p.n(node.a)
+    if inner.kind == .Unary && inner.op == .Not { inner = p.n(inner.a) }
+    if inner.kind == .Logical { return doc }
+  }
+  p.group([p.indent([SOFTLINE, doc]), SOFTLINE])
+}
+
+fn P.print_if(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let opening = p.group([p.text("if ("), p.print_condition(node.a, false), ch(')'), p.print_clause(node.b)])
+  if node.c == NONE { return opening }
+  let is_block = p.kind(node.b) == .Block
+  let parts: Vec<u32> = [opening]
+  if !is_block { parts.push(HARDLINE) }
+  let needs_space = is_block
+  let dangling = p.notes_of(id)
+  dangling.retain { note => note.place == .Dangling }
+  if !dangling.is_empty() {
+    let first = dangling[0]
+    let last = dangling[dangling.len() - 1]
+    if is_previous_line_empty(p.t.source, first.start) {
+      parts.push(if is_block { runes.doc.BLANK_LINE } else { HARDLINE })
+    } else if has_newline_before(p.t.source, first.start) {
+      parts.push(if is_block { HARDLINE } else { NONE })
+    } else {
+      parts.push(SPACE)
+    }
+    parts.push(p.dangling_doc(id))
+    parts.push(if !last.block || has_newline(p.t.source, last.end) { HARDLINE } else { SPACE })
+    needs_space = false
+  }
+  if needs_space { parts.push(SPACE) }
+  parts.push(p.text("else"))
+  parts.push(p.group([p.print_clause(node.c)]))
+  p.cat(parts)
+}
+
+fn P.print_for(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let body = p.print_clause(node.c)
+  let dangling = p.dangling_doc(id)
+  let comments = if dangling == NONE { NONE } else { p.cat([dangling, SOFTLINE]) }
+  let head = p.items(node.a)
+  if head[0] == NONE && head[1] == NONE && head[2] == NONE { return p.cat([comments, p.group([p.text("for (;;)"), body])]) }
+  let update = if head[2] == NONE { NONE } else { p.cat([LINE, p.print(head[2])]) }
+  let parts = p.indent([SOFTLINE, p.print(head[0]), ch(';'), LINE, p.print(head[1]), ch(';'), update])
+  p.cat([comments, p.group([p.text("for ("), p.group([parts, SOFTLINE]), ch(')'), body])])
+}
+
+fn P.print_for_x(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let word = p.text(if node.has(runes.js.FLAG_AWAIT) && node.kind == .ForOf { "for await (" } else { "for (" })
+  let middle = p.text(if node.kind == .ForOf { " of " } else { " in " })
+  p.group([word, p.print(node.a), p.d.align(1, BOUNDARY), middle, p.print(node.b), ch(')'), p.print_clause(node.c)])
+}
+
+fn P.print_switch(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let head = p.group([p.text("switch ("), p.indent([SOFTLINE, p.print(node.a)]), SOFTLINE, ch(')')])
+  let cases = p.items(node.b)
+  let parts: Vec<u32> = [HARDLINE]
+  for i in 0..cases.len() {
+    if i > 0 { parts.push(HARDLINE) }
+    parts.push(p.print(cases[i]))
+    if i + 1 < cases.len() && p.is_next_line_empty(cases[i]) { parts.push(HARDLINE) }
+  }
+  p.cat([head, p.text(" {"), if cases.is_empty() { p.indented_dangling_doc(id) } else { p.indent(parts) }, HARDLINE, ch('}')])
+}
+
+fn P.print_switch_case(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let parts: Vec<u32> = []
+  if node.a != NONE {
+    parts.push(p.text("case "))
+    parts.push(p.print(node.a))
+    parts.push(ch(':'))
+  } else {
+    parts.push(p.text("default:"))
+  }
+  let dangling = p.dangling_doc(id)
+  if dangling != NONE {
+    parts.push(SPACE)
+    parts.push(dangling)
+  }
+  let statements = p.items(node.b)
+  statements.retain { child => p.kind(child) != .Empty }
+  if !statements.is_empty() {
+    let is_block = statements.len() == 1 && p.kind(statements[0]) == .Block
+    let docs = p.print_statements(statements)
+    parts.push(if is_block { p.cat([SPACE, docs]) } else { p.indent([HARDLINE, docs]) })
+  }
+  p.cat(parts)
+}
+
+fn P.print_catch(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if node.a == NONE { return p.cat([p.text("catch "), p.print(node.b)]) }
+  let source_has_line = false
+  for note in p.notes_of(node.a) {
+    if !note.block || (note.place == .Leading && has_newline(p.t.source, note.end)) || (note.place == .Trailing && has_newline_before(p.t.source, note.start)) {
+      source_has_line = true
+    }
+  }
+  let parameter = p.print(node.a)
+  if source_has_line { parameter = p.cat([p.indent([SOFTLINE, parameter]), SOFTLINE]) }
+  p.cat([p.text("catch ("), parameter, p.text(") "), p.print(node.b)])
+}
+
+/// What follows `return`, `throw` or `yield`.
+fn P.print_argument(mut p: P, id: u32) -> u32 {
+  if id == NONE { return NONE }
+  let doc = p.print(id)
+  if p.argument_has_leading_comment(id) { return p.cat([p.text(" ("), p.indent([HARDLINE, doc]), HARDLINE, ch(')')]) }
+  let node = p.n(id)
+  let breaks = is_binary(node.kind)
+    || (p.options.experimental_ternaries && node.kind == .Conditional && (p.kind(node.b) == .Conditional || p.kind(node.c) == .Conditional))
+  if !breaks { return p.cat([SPACE, doc]) }
+  p.cat([SPACE, p.group([p.d.if_break(ch('('), NONE), p.indent([SOFTLINE, doc]), SOFTLINE, p.d.if_break(ch(')'), NONE)])])
+}
+
+fn P.print_variable_declaration(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let list = p.items(node.a)
+  let docs = p.print_all(node.a)
+  let is_for = p.is_for_x_start(id)
+  let has_value = false
+  for item in list { if p.n(item).b != NONE { has_value = true } }
+  let first = if docs.len() == 1 && !p.has_comment(list[0]) { docs[0] } else { p.d.indent(docs[0]) }
+  let rest: Vec<u32> = []
+  for i in 1..docs.len() {
+    rest.push(ch(','))
+    rest.push(if has_value && !is_for { HARDLINE } else { LINE })
+    rest.push(docs[i])
+  }
+  let declare = if p.fact(id).marks.has(.Declare) { p.text("declare ") } else { NONE }
+  p.group([declare, p.text(node.op.text()), SPACE, first, p.indent(rest), if is_for { NONE } else { p.semicolon() }])
+}
+
+/// The decorators in front of a class or parameter.
+fn P.print_decorators(mut p: P, id: u32) -> u32 {
+  let list = p.fact(id).decorators
+  if p.count(list) == 0 { return NONE }
+  let up = p.parent(id)
+  if (up != NONE && p.has_decorators_before_export(up)) || p.is_ignored(id) { return NONE }
+  let parts: Vec<u32> = []
+  if up != NONE && p.kind(up) is .ExportNamed | .ExportDefault && p.n(up).a == id {
+    if !p.has_comment_at(id, .Leading) { parts.push(HARDLINE) }
+  } else if is_class(p.kind(id)) || p.has_newline_after_decorator(id) {
+    parts.push(BREAK_PARENT)
+  }
+  parts.push(p.print_joined(list, LINE))
+  parts.push(LINE)
+  p.cat(parts)
+}
+
+fn P.has_newline_after_decorator(p: P, id: u32) -> bool {
+  for item in p.items(p.fact(id).decorators) { if has_newline(p.t.source, p.end(item)) { return true } }
+  false
+}
+
+fn P.has_decorators_before_export(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if !(node.kind is .ExportNamed | .ExportDefault) || node.a == NONE { return false }
+  let list = p.items(p.fact(node.a).decorators)
+  !list.is_empty() && p.start(list[0]) == p.start(id)
+}
+
+/// Those of a member of a class.
+fn P.print_member_decorators(mut p: P, id: u32) -> u32 {
+  let list = p.fact(id).decorators
+  if p.count(list) == 0 { return NONE }
+  p.group([p.print_joined(list, LINE), if p.has_newline_after_decorator(id) { HARDLINE } else { LINE }])
+}

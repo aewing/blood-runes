@@ -13,6 +13,10 @@ pub fn main() -> u8 {
       let _ = provide { std.os.Libc } { std.sys.enable_vt_out() }
       return check()
     }
+    if std.sys.Env.arg(0) is .Some("format") {
+      let arguments = try { cli.parse<FormatArguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
+      return format(arguments)
+    }
     if std.sys.Env.arg(0) is .Some("lsp") { return lsp() }
     if std.sys.Env.arg(0) is .Some("lint") {
       let _ = provide { std.os.Libc } { std.sys.enable_vt_out() }

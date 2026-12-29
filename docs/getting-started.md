@@ -62,7 +62,8 @@ Other tools bring their own copy of Svelte's compiler. They keep working, but th
 
 - `svelte-check`, which [`runes check`](type-checking.md) can replace
 - the Svelte extension of your editor, which [`runes lsp`](editors.md) can replace
-- `eslint-plugin-svelte` and `prettier-plugin-svelte`
+- `prettier-plugin-svelte`, which [`runes format`](formatting.md) can replace
+- `eslint-plugin-svelte`
 - `svelte-package`
 - Storybook, when it reads the `.stories.svelte` files themselves
 - SvelteKit and `@sveltejs/enhanced-img`, for some CSS and markup that they parse on their own

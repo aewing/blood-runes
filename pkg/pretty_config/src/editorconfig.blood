@@ -1,0 +1,89 @@
+namespace runes.pretty_config
+
+// `.editorconfig`, as far as Prettier reads it.
+
+struct EditorSection {
+  pattern: str
+  /// Names in lower case and what they are set to.
+  settings: Vec<(str, str)>
+}
+
+struct EditorFile {
+  folder: str
+  /// No file further up counts.
+  is_root: bool
+  sections: Vec<EditorSection>
+}
+
+priv fn read_editorconfig(folder: str, source: str) -> EditorFile {
+  let file = EditorFile { folder: folder.clone(), is_root: false, sections: [] }
+  for raw in source.split("\n") {
+    let line = raw.trim()
+    if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+    if line.starts_with("[") && line.ends_with("]") {
+      file.sections.push(EditorSection { pattern: line[1..line.len() - 1].clone(), settings: [] })
+      continue
+    }
+    let text = std.bytes.of_str(line)
+    let equals = std.bytes.find_byte(text, 0, text.len(), '=')
+    if equals == text.len() { continue }
+    let key = std.text.ascii_lower_str(line[..equals].trim())
+    let value = std.text.ascii_lower_str(line[equals + 1..].trim())
+    if file.sections.is_empty() {
+      if key == "root" { file.is_root = value == "true" }
+    } else { file.sections[file.sections.len() - 1].settings.push((key, value)) }
+  }
+  file
+}
+
+/// What the files set for a path, the closest file last.
+priv fn editor_settings(files: [EditorFile], path: str) -> std.Map<str, str> {
+  let found = std.Map<str, str>.new()
+  for file in files {
+    let place = with_slashes(std.path.relative_in(HOST, file.folder, path))
+    for section in file.sections {
+      let pattern = if !section.pattern.contains("/") { "**/${section.pattern}" } else { (section.pattern.strip_prefix("/") ?? section.pattern).clone() }
+      let applies = false
+      for simple in without_braces(pattern) { if fits(std.bytes.of_str(simple), 0, std.bytes.of_str(place), 0, .Editor) { applies = true } }
+      if !applies { continue }
+      for setting in section.settings {
+        let (key, value) = setting
+        found.insert(key.clone(), value.clone())
+      }
+    }
+  }
+  if found.lookup("indent_style") is .Some("tab") && found.lookup("indent_size") is .None { found.insert("indent_size", "tab") }
+  let size = found.lookup("indent_size") ?? ""
+  if size == "tab" {
+    if found.lookup("tab_width") is .Some(width) { found.insert("indent_size", width.clone()) }
+  } else if !size.is_empty() && found.lookup("tab_width") is .None { found.insert("tab_width", size.clone()) }
+  found
+}
+
+priv fn count_of(text: Option<str>) -> Option<u32> {
+  let .Some(text) = text else { return .None }
+  let .Some(count) = whole_number(text) else { return .None }
+  if count > 0 && count < 1000000 { .Some(count.to_u32()) } else { .None }
+}
+
+fn Settings.apply_editorconfig(mut s: Settings, found: std.Map<str, str>) {
+  let style = found.lookup("indent_style") ?? ""
+  let size = found.lookup("indent_size") ?? ""
+  let js = s.options.js
+  let is_spaces = style == "space"
+  if is_spaces { js.style.use_tabs = false } else if style == "tab" || size == "tab" { js.style.use_tabs = true }
+  if is_spaces && count_of(found.lookup("indent_size")) is .Some(count) { js.style.tab_width = count } else if count_of(found.lookup("tab_width")) is .Some(count) { js.style.tab_width = count }
+  if found.lookup("max_line_length") is .Some("off") { js.style.print_width = runes.doc.ENDLESS } else if count_of(found.lookup("max_line_length")) is .Some(count) { js.style.print_width = count }
+  match found.lookup("quote_type") ?? "" {
+    "single" => js.single_quote = true
+    "double" => js.single_quote = false
+    _ => {}
+  }
+  match found.lookup("end_of_line") ?? "" {
+    "lf" => s.ending = .Lf
+    "crlf" => s.ending = .CrLf
+    "cr" => s.ending = .Cr
+    _ => {}
+  }
+  s.options.js = js
+}

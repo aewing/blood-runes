@@ -1,0 +1,98 @@
+namespace runes.pretty
+
+// Takes white space from the ends of docs, after the plugin's `print/doc-helpers.ts`.
+
+/// What counts as white space besides lines.
+@derive(Copy, Eq)
+enum Blank { Lines, LinesAndText, Semicolon, Parentheses }
+
+/// Whether it is a line, or a list of nothing but lines.
+priv fn is_line(d: runes.doc.Docs, id: u32) -> bool {
+  match d.node(id).kind {
+    .Line => true
+    .Concat => {
+      if id == runes.doc.HARDLINE || id == runes.doc.LITERALLINE || id == runes.doc.BLANK_LINE { return true }
+      for part in d.parts(id) { if !is_line(d, part) { return false } }
+      true
+    }
+    _ => false
+  }
+}
+
+priv fn is_empty_doc(d: runes.doc.Docs, id: u32) -> bool {
+  match d.node(id).kind {
+    .Text => id == runes.doc.NONE
+    .Line => true
+    .Fill => {
+      for part in d.parts(id) { if !is_empty_doc(d, part) { return false } }
+      true
+    }
+    .Group | .Indent | .Align | .IndentIfBreak | .LineSuffix | .Label => is_empty_doc(d, d.contents(id))
+    _ => false
+  }
+}
+
+priv fn is_blank(d: runes.doc.Docs, id: u32, blank: Blank) -> bool {
+  match blank {
+    .Lines => is_line(d, id)
+    .LinesAndText => is_line(d, id) || id == runes.doc.BREAK_PARENT || (d.is_text(id) && is_only_space(d.text_of(id)))
+    .Semicolon => id == runes.doc.ch(';')
+    .Parentheses => id == runes.doc.ch('(') || id == runes.doc.ch(')')
+  }
+}
+
+/// White space that HTML collapses.
+priv fn is_html_space(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 0x0c }
+
+priv fn is_only_space(text: [u8]) -> bool {
+  for byte in text { if !is_html_space(byte) { return false } }
+  true
+}
+
+/// Trims the start or the end of a list of docs, wherever that is inside.
+priv fn trim_parts(mut d: runes.doc.Docs, parts: Vec<u32>, blank: Blank, at_end: bool) -> Vec<u32> {
+  let count = parts.len()
+  if count == 0 { return parts.clone() }
+  let first = 0u64
+  while first < count {
+    let part = parts[if at_end { count - 1 - first } else { first }]
+    if !is_empty_doc(d, part) && !is_blank(d, part, blank) { break }
+    first += 1
+  }
+  if first > 0 {
+    let had_blank = false
+    for i in 0..first { if !is_empty_doc(d, parts[if at_end { count - 1 - i } else { i }]) { had_blank = true } }
+    let rest = if at_end { parts[..count - first].to_vec() } else { parts[first..].to_vec() }
+    return if had_blank { rest } else { trim_parts(mut d, rest, blank, at_end) }
+  }
+  let index = if at_end { count - 1 } else { 0 }
+  let result = parts.clone()
+  result[index] = trim_inside(mut d, parts[index], blank, at_end)
+  result
+}
+
+priv fn trim_inside(mut d: runes.doc.Docs, id: u32, blank: Blank, at_end: bool) -> u32 {
+  match d.node(id).kind {
+    .Concat | .Fill => {
+      let trimmed = trim_parts(mut d, d.parts(id).to_vec(), blank, at_end)
+      d.with_parts(id, trimmed)
+    }
+    .Group => {
+      let inner = d.contents(id)
+      let trimmed = trim_inside(mut d, inner, blank, at_end)
+      if trimmed == inner { id } else { d.with_contents(id, trimmed) }
+    }
+    _ => id
+  }
+}
+
+priv fn trim_right(mut d: runes.doc.Docs, id: u32, blank: Blank) -> u32 {
+  let parts = trim_parts(mut d, [id], blank, true)
+  d.concat(parts)
+}
+
+priv fn trim_both(mut d: runes.doc.Docs, id: u32, blank: Blank) -> u32 {
+  let parts = trim_parts(mut d, [id], blank, false)
+  let trimmed = trim_parts(mut d, parts, blank, true)
+  d.concat(trimmed)
+}

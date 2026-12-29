@@ -18,5 +18,6 @@ Package {
         Dep { name: "runes.css" }
         Dep { name: "runes.blood" }
         Dep { name: "runes.draft" }
+        Dep { name: "runes.pretty_config", caps: [.Fs] }
     ]
 }

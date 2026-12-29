@@ -1,0 +1,364 @@
+namespace runes.pretty_js
+
+// The tree, made ready for printing: no parentheses, parents for every node, and comments that belong to
+// nodes. After Prettier's `parse/postprocess` and `location`.
+
+pub const NONE: u32 = 0
+
+/// A piece of JavaScript that is being printed.
+pub struct P {
+  d: runes.doc.Docs
+  t: runes.js.Tree
+  options: Options
+  parser: Parser
+  /// The source with spaces instead of comments. Empty as long as nobody needs it.
+  bare: Vec<u8>
+  parents: Vec<u32>
+  /// Nodes that stood in parentheses.
+  parenthesized: std.BitSet
+  notes: Vec<Note>
+  /// The names of type parameters.
+  names: Map<u32, u32>
+  /// The comments of each node.
+  owned: Map<u32, Vec<u32>>
+  /// Nodes that stay as they are because of a comment somewhere else.
+  ignored: Set<u32>
+  /// Children of nodes, in order, for finding where comments belong.
+  kids: Map<u32, (u32, u32)>
+  kid_list: Vec<u32>
+  root: u32
+  is_signature: bool
+  is_bare: bool = false
+  /// The docs of nodes that are printed already, plus 1.
+  known: Vec<u32>
+  /// Whether an argument can't be printed the way its call wanted it.
+  bailed: bool = false
+  in_jest_each: bool = false
+  is_json: bool = false
+  /// Something came up that has no text.
+  has_error: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Place { Leading, Trailing, Dangling }
+
+@derive(Copy, Eq)
+pub enum Marker { None, BeforeArrow, Implements, Extends }
+
+/// A comment.
+@derive(Copy)
+pub struct Note {
+  start: u32
+  end: u32
+  block: bool
+  place: Place = Place.Dangling
+  marker: Marker = Marker.None
+  /// `prettier-ignore` that already did its work.
+  spent: bool = false
+  printed: bool = false
+  /// It is part of a node that is printed as it is.
+  hidden: bool = false
+}
+
+/// Makes a doc of a piece of source.
+pub fn doc_of(mut d: runes.doc.Docs, source: [u8], piece: Piece, parser: Parser, options: Options) -> u32 fails { runes.js.Error } {
+  let p = prepare(source, piece, parser, options)?
+  std.mem.swap(mut d, mut p.d)
+  p.attach_comments()
+  let doc = if piece == .Signature { print_signature(mut p, p.root) } else { p.print_root() }
+  std.mem.swap(mut d, mut p.d)
+  if p.has_error { fail runes.js.Error { span: p.n(p.root).span, message: "Something here can't be printed" } }
+  for note in p.notes {
+    if !note.printed {
+      fail runes.js.Error { span: runes.js.Span { start: note.start, end: note.end }, message: "This comment would get lost" }
+    }
+  }
+  doc
+}
+
+priv fn prepare(source: [u8], piece: Piece, parser: Parser, options: Options) -> P fails { runes.js.Error } {
+  let session = runes.js.Session.with_types(source, parser != .Babel, .Keep)
+  session.for_type_checker()
+  session.keep_parentheses()
+  let root = session.program(0, source.len().to_u32())?
+  let t = session_tree(move session)
+  let notes: Vec<Note> = []
+  for comment in t.comments {
+    if !notes.is_empty() && comment.span.start < notes[notes.len() - 1].end { continue }
+    notes.push(Note { start: comment.span.start, end: comment.span.end, block: comment.block })
+  }
+  let count = t.nodes.len()
+  let p = P {
+    d: runes.doc.Docs.empty(), t, options, parser, bare: [], parents: Vec.filled(count, 0u32), parenthesized: std.BitSet.with_capacity(count), notes,
+    names: Map.new(), owned: Map.new(), ignored: Set.new(), kids: Map.new(), kid_list: [], root, is_signature: piece == .Signature, known: Vec.filled(count, 0u32),
+  }
+  p.join_docblocks()
+  p.unwrap(root)
+  if piece != .Program {
+    let body = p.items(p.n(root).a)
+    if body.is_empty() { fail runes.js.Error { span: p.n(root).span, message: "Nothing to format" } }
+    p.root = body[0]
+    if piece is .Expression | .Bare | .Json {
+      if p.n(body[0]).kind != .ExpressionStatement { fail runes.js.Error { span: p.n(root).span, message: "This is no expression" } }
+      p.root = p.n(body[0]).a
+      // Comments can't belong to what is only around `a?.b`.
+      while p.n(p.root).kind == .Chain { p.root = p.n(p.root).a }
+      p.is_bare = piece == .Bare
+      if p.has_type_outside() { fail runes.js.Error { span: p.n(root).span, message: "A type can't be here" } }
+    }
+  }
+  p.parents[p.root.to_u64()] = NONE
+  if piece == .Json {
+    p.options.quote_props = .Preserve
+    p.options.single_quote = false
+    p.options.trailing_comma = .None
+    p.is_json = true
+    p.check_json(p.root)?
+  }
+  p
+}
+
+/// Fails if something isn't a value of JSON. Names as keys are fine, as Prettier gives them quotes.
+priv fn P.check_json(p: P, id: u32) fails { runes.js.Error } {
+  let node = p.n(id)
+  let is_value = match node.kind {
+    .Null | .Boolean | .Number | .String => true
+    .Identifier => p.source_of(id).eq("NaN") || p.source_of(id).eq("Infinity") || p.source_of(id).eq("undefined")
+    .Unary => p.source_of(id)[0] is '-' | '+' && p.n(node.a).kind is .Number | .Identifier
+    .Array | .Object => {
+      for item in p.items(node.a) { if item != NONE { p.check_json(item)? } }
+      true
+    }
+    .Property => {
+      if node.has(runes.js.FLAG_COMPUTED) || node.has(runes.js.FLAG_SHORTHAND) { false } else {
+        if p.n(node.a).kind != .Identifier { p.check_json(node.a)? }
+        p.check_json(node.b)?
+        true
+      }
+    }
+    _ => false
+  }
+  if !is_value { fail runes.js.Error { span: node.span, message: "This isn't JSON" } }
+}
+
+/// `name: Type` is only read because it could have been a parameter.
+priv fn P.has_type_outside(p: P) -> bool {
+  let node = p.n(p.root)
+  node.kind == .Assign && (p.n(node.a).kind == .TypeCast || p.fact(node.a).annotation != NONE)
+}
+
+priv fn session_tree(move session: runes.js.Session) -> runes.js.Tree { session.finish() }
+
+/// `/** a *//** b */` is one comment.
+fn P.join_docblocks(mut p: P) {
+  if p.notes.len() < 2 { return }
+  let i = p.notes.len() - 1
+  while i > 0 {
+    i -= 1
+    let (a, b) = (p.notes[i], p.notes[i + 1])
+    if a.end == b.start && p.is_docblock(a) && p.is_docblock(b) {
+      p.notes[i].end = b.end
+      let _ = p.notes.remove_copy(i + 1) ?? b
+    }
+  }
+}
+
+/// Takes parentheses out of the tree, except those of a cast like `/** @type {A} */ (b)`, and notes parents.
+fn P.unwrap(mut p: P, root: u32) {
+  // Nodes come twice: first to change them, and once their children are done.
+  let stack: Vec<(u32, bool)> = [(root, false)]
+  let children: Vec<u32> = []
+  while (try stack.pop()) is .Ok(entry) {
+    let (id, done) = entry
+    if done {
+      p.balance(id)
+      continue
+    }
+    while p.is_wrapper(id) {
+      let node = p.n(id)
+      let inner = if node.kind is .UnionType | .IntersectionType { p.t.list(node.a)[0] } else { node.a }
+      if node.kind == .Parenthesized { let _ = p.parenthesized.set(id.to_u64()) }
+      let content = p.n(inner)
+      p.t.nodes[id.to_u64()] = content
+      if content.has(runes.js.FLAG_FACTS) { p.t.facts.insert(id, p.t.fact(inner)) }
+    }
+    if p.n(id).kind == .Logical { stack.push((id, true)) }
+    p.reshape(id)
+    children.clear()
+    p.t.children(id, mut children)
+    for child in children {
+      p.parents[child.to_u64()] = id
+      stack.push((child, false))
+    }
+  }
+}
+
+/// Changes nodes that Prettier's parsers build in another way.
+fn P.reshape(mut p: P, id: u32) {
+  let node = p.n(id)
+  match node.kind {
+    .ClassDeclaration | .ClassExpression if node.b != NONE && p.kind(node.b) == .Instantiation => {
+      // The types belong to the class.
+      let superclass = p.n(node.b)
+      let fact = p.fact(id)
+      fact.type_arguments = superclass.b
+      p.t.facts.insert(id, fact)
+      p.t.nodes[id.to_u64()] = runes.js.Node { b: superclass.a, flags: node.flags | runes.js.FLAG_FACTS, ..node }
+    }
+    .ParameterProperty => {
+      // So do decorators to the whole parameter.
+      let inner = p.fact(node.a)
+      if inner.decorators == NONE { return }
+      let fact = p.fact(id)
+      fact.decorators = inner.decorators
+      inner.decorators = NONE
+      p.t.facts.insert(id, fact)
+      p.t.facts.insert(node.a, inner)
+      p.t.nodes[id.to_u64()].flags |= runes.js.FLAG_FACTS
+    }
+    // Its name is a node, which can have comments.
+    .TypeParameter if !p.notes.is_empty() => {
+      let name = p.t.text(node.a).to_vec()
+      let start = node.span.start.to_u64()
+      for mark in [runes.js.Mark.Const, runes.js.Mark.In, runes.js.Mark.Out] { if p.fact(id).marks.has(mark) { start += mark.text().len() } }
+      while start + name.len() < node.span.end.to_u64() && !std.bytes.eq(p.t.source[start..start + name.len()], name) { start += 1 }
+      let identifier = p.t.add_identifier(name, runes.js.Span { start: start.to_u32(), end: (start + name.len()).to_u32() })
+      p.parents.push(id)
+      p.known.push(0)
+      p.names.insert(id, identifier)
+    }
+    _ => {}
+  }
+}
+
+fn P.is_wrapper(mut p: P, id: u32) -> bool {
+  let node = p.n(id)
+  match node.kind {
+    .Parenthesized => p.parser == .TypeScript || !p.has_type_cast_before(node.span.start)
+    .ParenthesizedType => true
+    .UnionType | .IntersectionType => p.t.list(node.a).len() == 1
+    _ => false
+  }
+}
+
+/// Whether a comment such as `/** @type {A} */` stands right in front of the position.
+fn P.has_type_cast_before(p: P, position: u32) -> bool {
+  let i = std.slice.partition_point(p.notes, { (note: Note) -> bool => note.end <= position })
+  while i > 0 {
+    i -= 1
+    if !p.is_type_cast(p.notes[i]) { continue }
+    return trimmed(p.t.source[p.notes[i].end.to_u64()..position.to_u64()]).is_empty()
+  }
+  false
+}
+
+/// `a && (b && c)` is the same as `a && b && c`.
+fn P.balance(mut p: P, id: u32) {
+  let node = p.n(id)
+  if node.kind != .Logical { return }
+  let right = p.n(node.b)
+  if right.kind != .Logical || right.op != node.op { return }
+  let joined = node.b
+  p.t.nodes[joined.to_u64()] = runes.js.Node { span: runes.js.Span { start: p.start(node.a), end: p.end(right.a) }, a: node.a, b: right.a, ..right }
+  p.t.nodes[id.to_u64()] = runes.js.Node { a: joined, b: right.b, ..node }
+  p.parents[node.a.to_u64()] = joined
+  p.parents[right.a.to_u64()] = joined
+  p.parents[right.b.to_u64()] = id
+  p.parents[joined.to_u64()] = id
+  p.balance(joined)
+  p.balance(id)
+}
+
+// Looking at the tree
+
+pub fn P.n(p: P, id: u32) -> runes.js.Node { p.t.nodes[id.to_u64()] }
+
+pub fn P.kind(p: P, id: u32) -> runes.js.NodeKind { p.t.nodes[id.to_u64()].kind }
+
+pub fn P.items(p: P, list: u32) -> Vec<u32> { if list == NONE { [] } else { p.t.list(list).to_vec() } }
+
+pub fn P.count(p: P, list: u32) -> u64 { if list == NONE { 0 } else { p.t.list(list).len() } }
+
+pub fn P.parent(p: P, id: u32) -> u32 { p.parents[id.to_u64()] }
+
+pub fn P.fact(p: P, id: u32) -> runes.js.Fact { p.t.fact(id) }
+
+pub fn P.source_of(p: P, id: u32) -> [u8] { p.t.slice(p.n(id).span) }
+
+pub fn P.name(p: P, id: u32) -> [u8] { p.t.text(p.n(id).a) }
+
+/// Whether the node is an identifier with this name.
+pub fn P.is_name(p: P, id: u32, name: str) -> bool { p.kind(id) == .Identifier && p.name(id).eq(name) }
+
+/// The nearest node around this one for which `f` is true, or `NONE`.
+fn P.ancestor(p: P, id: u32, f: runes.js.NodeKind -> bool) -> u32 {
+  let i = p.parent(id)
+  while i != NONE && !f(p.kind(i)) { i = p.parent(i) }
+  i
+}
+
+/// Where a node starts, with its decorators.
+pub fn P.start(p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let start = node.span.start
+  let owner = if node.kind is .ExportNamed | .ExportDefault && node.a != NONE { node.a } else { id }
+  let list = p.fact(owner).decorators
+  if list != NONE && p.count(list) > 0 { start = std.num.min(start, p.n(p.t.list(list)[0]).span.start) }
+  start
+}
+
+/// Where a node ends, without its semicolon.
+pub fn P.end(p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  match node.kind {
+    .If => p.end(if node.c != NONE { node.c } else { node.b })
+    .ForIn | .ForOf | .For => p.end(node.c)
+    .Labeled | .With | .While => p.end(node.b)
+    .Break | .Continue if node.a != NONE => p.end(node.a)
+    .Break => node.span.start + 5
+    .Continue | .Debugger => node.span.start + 8
+    .VariableDeclaration => {
+      let list = p.t.list(node.a)
+      p.end(list[list.len() - 1])
+    }
+    .ExportNamed | .ExportDefault if node.a != NONE && p.ends_with_block(node.a) => node.span.end
+    .ExpressionStatement | .Import | .ExportNamed | .ExportDefault | .ExportAll | .Return | .Throw | .DoWhile | .Field => {
+      let end = node.span.end.to_u64()
+      let source: [u8] = p.t.source
+      if end == 0 || source[end - 1] != ';' { return node.span.end }
+      end -= 1
+      while end > node.span.start.to_u64() {
+        if is_blank(source[end - 1]) {
+          end -= 1
+          continue
+        }
+        // A comment in front of the semicolon.
+        let i = std.slice.partition_point(p.notes, { (note: Note) -> bool => note.end.to_u64() < end })
+        if i < p.notes.len() && p.notes[i].end.to_u64() == end && p.notes[i].start >= node.span.start {
+          end = p.notes[i].start.to_u64()
+          continue
+        }
+        break
+      }
+      end.to_u32()
+    }
+    _ => node.span.end
+  }
+}
+
+/// Whether it is a declaration after which there is never a semicolon.
+fn P.ends_with_block(p: P, id: u32) -> bool {
+  p.kind(id) is .ClassDeclaration | .FunctionDeclaration | .InterfaceDeclaration | .EnumDeclaration | .ModuleDeclaration
+}
+
+/// The source without its comments, at the same positions.
+fn P.need_bare(mut p: P) {
+  if !p.bare.is_empty() || p.t.source.is_empty() { return }
+  let bare = p.t.source.clone()
+  for note in p.notes {
+    for i in note.start.to_u64()..note.end.to_u64() {
+      if bare[i] != '\n' && bare[i] != '\r' { bare[i] = ' ' }
+    }
+  }
+  p.bare = move bare
+}

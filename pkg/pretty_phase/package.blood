@@ -1,0 +1,16 @@
+/// Formats many files for the comparison tests. Not part of the product.
+Package {
+    name: "runes.pretty_phase"
+    version: "0.11.0"
+    src: "src"
+    entry: "runes.pretty_phase.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "runes.doc" }
+        Dep { name: "runes.js" }
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.pretty" }
+        Dep { name: "runes.pretty_css" }
+        Dep { name: "runes.pretty_js" }
+    ]
+}

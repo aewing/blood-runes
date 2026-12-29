@@ -1,0 +1,309 @@
+namespace runes.pretty
+
+// The parts of a component in their order, after `printTopLevelParts` of the plugin.
+
+/// What became of a component.
+pub struct Formatted {
+  pub text: Vec<u8>
+  pub left_alone: Vec<LeftAlone>
+}
+
+/// A script or style that stays as it is.
+pub struct LeftAlone {
+  /// Where the reason is in the source.
+  pub at: u64
+  pub message: str
+  /// It couldn't be read. Otherwise it is in a language that isn't supported.
+  pub is_error: bool
+}
+
+pub fn format(source: [u8], options: Options) -> Formatted fails { runes.diagnostics.Diagnostic } {
+  let Snipped { text, contents, typescript, is_blood } = snip(source)
+  if nesting_place(text) is .Some(at) { fail runes.diagnostics.Diagnostic { code: "nested_too_deeply", message: "This is nested too deeply", start: at.to_u32(), end: at.to_u32() } }
+  let start = 0u64
+  let end = text.len()
+  while start < end && is_space(text[start]) { start += 1 }
+  while end > start && is_space(text[end - 1]) { end -= 1 }
+  let body = text[start..end].to_vec()
+  // Blood in the markup is a name while the rest is read, which is as long, so that everything stays in its place.
+  let masked = if is_blood { runes.blood.masked(body)? } else { body.clone() }
+  let c = runes.template.parse(masked, runes.template.ParseOptions { keep_types: true })?
+  if is_blood { for i in 0..body.len() { c.js.source[i] = body[i] } }
+  let length = c.length.to_u64()
+  let top = c.siblings(c.first(c.fragment))
+  let t = Printer { d: runes.doc.Docs.new(), c, options, contents: contents.clone(), typescript, is_blood, length, top, texts: Map.new(), notes: Map.new(), moved: Map.new() }
+  t.move_comments()
+  t.attach_comments()
+  let doc = t.print_parts()
+  if options.insert_pragma && !has_pragma(source) { doc = t.cat([t.text("<!-- @format -->"), HARDLINE, doc]) }
+  let text = t.d.print(doc, options.js.style)
+  let left_alone = t.left_alone.clone()
+  for item in 0..left_alone.len() { left_alone[item].at = place_of(source, contents, left_alone[item].at) }
+  Formatted { text, left_alone }
+}
+
+/// Whether the component starts with `<!-- @format -->` or `<!-- @prettier -->`.
+pub fn has_pragma(source: [u8]) -> bool {
+  let i = 0u64
+  while i < source.len() && is_space(source[i]) { i += 1 }
+  if !starts_at(source, i, "<!--") { return false }
+  i += 4
+  while i < source.len() && is_space(source[i]) { i += 1 }
+  for word in ["@format", "@prettier"] {
+    let end = i + word.len()
+    if starts_at(source, i, word) && end < source.len() && !std.text.is_ascii_alnum(source[end]) && source[end] != '_' { return true }
+  }
+  false
+}
+
+// Comments above scripts and styles
+
+fn Printer.move_comments(mut t: Printer) {
+  for id in [t.c.module, t.c.instance, t.c.style] {
+    if id == NONE { continue }
+    let comments: Vec<MovedComment> = []
+    let gone: Vec<u32> = []
+    let blank = false
+    let gap = NONE
+    let at = t.c.node(id).start
+    while true {
+      let before = NONE
+      for child in t.top { if t.c.node(child).end == at { before = child } }
+      if before == NONE { break }
+      if t.comment_text(before) is .Some(_) && !t.is_range_directive(before) {
+        comments.push(MovedComment { node: before, blank_line_after: blank })
+        gone.push(before)
+        if gap != NONE { gone.push(gap) }
+        gap = NONE
+        blank = false
+      } else if t.is_empty_text(before) {
+        gap = before
+        let lines = 0u64
+        for byte in t.raw(before) { if byte == '\n' { lines += 1 } }
+        blank = lines > 1
+      } else {
+        break
+      }
+      at = t.c.node(before).start
+    }
+    if comments.is_empty() { continue }
+    t.top.retain { child => !gone.contains(child) }
+    comments.reverse()
+    t.moved.insert(id, move comments)
+  }
+}
+
+// Comments between attributes
+
+fn Printer.attach_comments(mut t: Printer) {
+  let left: Vec<TagComment> = []
+  for comment in t.c.js.comments { left.push(TagComment { span: comment.span, block: comment.block, place: .Leading }) }
+  if left.is_empty() { return }
+  for id in 1..t.c.nodes.len().to_u32() {
+    let .Some(element) = t.element(id) else { continue }
+    if element.kind == .SvelteOptions { continue }
+    let node = t.c.node(id)
+    let attributes = t.c.siblings(element.attributes)
+    if attributes.is_empty() {
+      let from = node.start + 1 + (element.name.end - element.name.start)
+      match element.this {
+        .None => {}
+        .Expression(expression) => from = std.num.max(from, t.c.js.node(expression).span.end)
+        .Text(text) => from = std.num.max(from, t.c.node(text).end)
+      }
+      if t.tag_end(from, node.end, left) is .Some(end) { t.take_comments(id, from, end, .Dangling, mut left) }
+      continue
+    }
+    let from = node.start + 2
+    for attribute in attributes {
+      t.take_comments(attribute, from, t.c.node(attribute).start, .Leading, mut left)
+      from = t.c.node(attribute).end
+    }
+    if t.tag_end(from, node.end, left) is .Some(end) { t.take_comments(attributes[attributes.len() - 1], from, end, .Trailing, mut left) }
+  }
+}
+
+fn Printer.take_comments(mut t: Printer, id: u32, start: u32, end: u32, place: Place, mut left: Vec<TagComment>) {
+  let found: Vec<TagComment> = []
+  for comment in left { if comment.span.start >= start && comment.span.end <= end { found.push(TagComment { place, ..comment }) } }
+  if found.is_empty() { return }
+  left.retain { comment => !(comment.span.start >= start && comment.span.end <= end) }
+  let all = t.comments_of(id)
+  for comment in found { all.push(comment) }
+  t.notes.insert(id, move all)
+}
+
+/// Where the `>` of an opening tag is.
+fn Printer.tag_end(t: Printer, from: u32, limit: u32, comments: [TagComment]) -> Option<u32> {
+  let at = from
+  while at < limit {
+    if t.c.js.source[at.to_u64()] == '>' { return .Some(at) }
+    let next = at + 1
+    if t.c.js.source[at.to_u64()] == '/' { for comment in comments { if comment.span.start == at { next = comment.span.end } } }
+    at = next
+  }
+  .None
+}
+
+// The parts
+
+fn Printer.print_parts(mut t: Printer) -> u32 {
+  if t.options.sort_order.none { return t.print_in_place() }
+  // What stands behind a part and closes a region stays there.
+  let hoisted: Vec<u32> = []
+  for id in [t.c.options.node, t.c.module, t.c.instance, t.c.style] { if id != NONE { hoisted.push(id) } }
+  hoisted.sort_by({ (a: u32, b: u32) -> Ordering => t.c.node(b).end.cmp(t.c.node(a).end) })
+  let trails: Map<u32, u32> = Map.new()
+  for id in hoisted {
+    let trail = t.take_region_end(t.c.node(id).end)
+    if trail != NONE { trails.insert(id, trail) }
+  }
+  let scripts: Vec<u32> = []
+  for id in [t.c.module, t.c.instance] { if id != NONE { scripts.push(t.with_trail(t.print_script_or_style(id, true), trails.lookup(id) ?? NONE)) } }
+  let styles: Vec<u32> = []
+  if t.c.style != NONE { styles.push(t.with_trail(t.print_script_or_style(t.c.style, true), trails.lookup(t.c.style) ?? NONE)) }
+  let options: Vec<u32> = []
+  if t.c.options.node != NONE {
+    let comment = t.take_options_comment()
+    options.push(t.with_trail(t.print_options(comment, true), trails.lookup(t.c.options.node) ?? NONE))
+  }
+  t.merge_texts()
+  let markup: Vec<u32> = []
+  let html = t.print_markup()
+  if html != NONE { markup.push(html) }
+  let docs: Vec<u32> = []
+  for part in t.options.sort_order.parts {
+    match part {
+      .Options => docs.append_copy(options)
+      .Scripts => docs.append_copy(scripts)
+      .Markup => docs.append_copy(markup)
+      .Styles => docs.append_copy(styles)
+    }
+  }
+  t.d.group(t.d.join(HARDLINE, docs))
+}
+
+fn Printer.with_trail(mut t: Printer, doc: u32, trail: u32) -> u32 { if trail == NONE { doc } else { t.group([doc, trail]) } }
+
+/// Takes `<!-- #endregion -->` out of the markup if it follows a part.
+fn Printer.take_region_end(mut t: Printer, end: u32) -> u32 {
+  let index = t.top.len()
+  for i in 0..t.top.len() {
+    if t.c.node(t.top[i]).start >= end {
+      index = i
+      break
+    }
+  }
+  let space = NONE
+  for i in index..std.num.min(index + 2, t.top.len()) {
+    let child = t.top[i]
+    if t.is_empty_text(child) {
+      space = child
+      continue
+    }
+    let .Some(text) = t.comment_text(child) else { return NONE }
+    if !is_region_end(t.c.slice(text)) { return NONE }
+    let line = NONE
+    if space != NONE {
+      let raw = t.raw(space)
+      let from = if !raw.is_empty() && raw[0] == '\n' { 1u64 } else { 0 }
+      line = white_space(raw[from..])
+    }
+    let doc = t.group([line, t.comment_doc(child), HARDLINE])
+    let rest = t.top[..index].to_vec()
+    rest.append_copy(t.top[i + 1..].to_vec())
+    t.top = move rest
+    return doc
+  }
+  NONE
+}
+
+priv fn is_region_end(text: [u8]) -> bool {
+  let at = 0u64
+  while index_of(text, "#", at) is .Some(i) {
+    at = i + 1
+    let word = at
+    while word < text.len() && is_space(text[word]) { word += 1 }
+    let end = word + 9
+    if end <= text.len() && std.bytes.eq_ignore_ascii_case(text, word, end, "endregion") && (end == text.len() || !(std.text.is_ascii_alnum(text[end]) || text[end] == '_')) { return true }
+  }
+  false
+}
+
+/// The comment right above `<svelte:options>`, which moves with it.
+fn Printer.take_options_comment(mut t: Printer) -> u32 {
+  let start = t.c.node(t.c.options.node).start
+  for i in 0..t.top.len() {
+    let child = t.top[i]
+    if t.comment_text(child) is .None || t.is_range_directive(child) { continue }
+    let count = 1u64
+    if t.c.node(child).end != start {
+      if i + 1 == t.top.len() || !t.is_empty_text(t.top[i + 1]) || t.c.node(t.top[i + 1]).end != start { continue }
+      count = 2
+    }
+    let rest = t.top[..i].to_vec()
+    rest.append_copy(t.top[i + count..].to_vec())
+    t.top = move rest
+    return child
+  }
+  NONE
+}
+
+fn Printer.print_options(mut t: Printer, comment: u32, with_line: bool) -> u32 {
+  let .Some(element) = t.element(t.c.options.node) else { return NONE }
+  let list = t.c.siblings(element.attributes)
+  let line = t.attribute_line(list.len(), false)
+  let attributes = t.print_attributes(list, line)
+  let same_line = t.options.js.bracket_same_line
+  let inner = t.group([t.d.concat(attributes), if same_line { NONE } else { t.d.dedent(LINE) }])
+  let doc = t.cat([t.text("<svelte:options"), t.d.indent(inner), if same_line { SPACE } else { NONE }, t.text("/>")])
+  if !with_line { return t.d.group(doc) }
+  doc = t.group([doc, HARDLINE])
+  if comment == NONE { doc } else { t.group([t.comment_doc(comment), HARDLINE, doc]) }
+}
+
+/// Texts that have nothing between them any more, because a script stood there, become one.
+fn Printer.merge_texts(mut t: Printer) {
+  let result: Vec<u32> = []
+  for id in t.top.clone() {
+    let last = if result.is_empty() { NONE } else { result[result.len() - 1] }
+    if t.is_text(id) && t.is_text(last) {
+      t.trim_text(last, true)
+      let text = t.raw(last)
+      text.push_bytes(t.raw(id))
+      t.texts.insert(last, move text)
+    } else {
+      result.push(id)
+    }
+  }
+  t.top = move result
+}
+
+fn Printer.print_markup(mut t: Printer) -> u32 {
+  let children = t.top.clone()
+  let first = children.len()
+  let last = 0u64
+  for i in 0..children.len() {
+    if t.is_empty_text(children[i]) { continue }
+    if first == children.len() { first = i }
+    last = i
+  }
+  if first == children.len() { return NONE }
+  for i in 0..first + 1 { if t.is_text(children[i]) { t.trim_text(children[i], false) } }
+  for i in last..children.len() { if t.is_text(children[i]) { t.trim_text(children[i], true) } }
+  let doc = trim_both(mut t.d, t.print_children(children), .LinesAndText)
+  if is_empty_doc(t.d, doc) { return NONE }
+  t.group([doc, HARDLINE])
+}
+
+/// With `svelteSortOrder: none`.
+fn Printer.print_in_place(mut t: Printer) -> u32 {
+  for id in [t.c.options.node, t.c.module, t.c.instance, t.c.style] {
+    if id == NONE { continue }
+    let i = 0u64
+    while i < t.top.len() && t.c.node(t.top[i]).start < t.c.node(id).start { i += 1 }
+    t.top.insert(i, id) ?? ()
+  }
+  t.merge_texts()
+  t.print_markup()
+}

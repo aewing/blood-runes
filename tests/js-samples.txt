@@ -431,3 +431,27 @@ function g() {} ({ async, async a() {}, async: 1, async() {}, async *b() {} }); 
 /a/gg;
 =====
 /a/uv;
+=====
+class A {
+	static
+	a = 1
+	static
+	b() {}
+	static
+	#c
+	get
+	d() {}
+}
+=====
+class A { private
+	a = 1; readonly
+	b; private static
+	c: string; static readonly
+	d; override
+	e() {} }
+=====
+type T = { get
+	a(): string; set
+	b(x: string); readonly
+	c: string; get
+	d: 1 }

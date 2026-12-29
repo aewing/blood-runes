@@ -8,6 +8,7 @@ What changed for people who use Blood Runes. Each [release](https://github.com/a
 - `runes lsp` starts Blood without a shell.
 - `runes check --no-tsconfig` finds all errors while another check of the same folder runs, such as one with `--watch`. It could miss some.
 - `runes lint` finds problems in components: the rules of `eslint-plugin-svelte`, the recommended ones of ESLint and typescript-eslint, and rules that need types. `runes lint --init` takes over the config of your ESLint, and `runes lsp` shows the problems. It is experimental.
+- `runes format`, an experimental formatter with the layout of Prettier 3.10.3 and `prettier-plugin-svelte` 4.2.0. [What it does](docs/formatting.md). `runes lsp` formats with it too.
 
 ## 0.11.0
 

@@ -1,0 +1,483 @@
+namespace runes.pretty
+
+// Prints the template of a component, after `print/index.ts` and `embed.ts` of prettier-plugin-svelte.
+
+priv const NONE: u32 = 0
+priv const LINE: u32 = runes.doc.LINE
+priv const SOFTLINE: u32 = runes.doc.SOFTLINE
+priv const HARDLINE: u32 = runes.doc.HARDLINE
+priv const LITERALLINE: u32 = runes.doc.LITERALLINE
+priv const SPACE: u32 = runes.doc.SPACE
+priv const BREAK_PARENT: u32 = runes.doc.BREAK_PARENT
+
+/// A comment between the attributes of a tag.
+@derive(Copy)
+struct TagComment {
+  span: runes.js.Span
+  block: bool
+  place: Place
+}
+
+@derive(Copy, Eq)
+enum Place { Leading, Trailing, Dangling }
+
+/// A comment above a script or style, which moves with it.
+@derive(Copy)
+struct MovedComment { node: u32, blank_line_after: bool }
+
+/// A component that is being printed.
+struct Printer {
+  d: runes.doc.Docs
+  c: runes.template.Component
+  options: Options
+  contents: Vec<Vec<u8>>
+  typescript: bool
+  is_blood: bool
+  /// How long the source is, without what the parser added.
+  length: u64
+  /// The nodes at the top. Scripts, styles and some comments aren't among them.
+  top: Vec<u32>
+  /// Texts that lost white space.
+  texts: Map<u32, Vec<u8>>
+  /// Comments of attributes and tags, and those above scripts and styles.
+  notes: Map<u32, Vec<TagComment>>
+  moved: Map<u32, Vec<MovedComment>>
+  ignore_next: bool = false
+  ignore_range: bool = false
+  /// How many elements and attributes around the node keep their white space.
+  verbatim: u32 = 0
+  /// Whether the text belongs to an attribute.
+  in_attribute: bool = false
+  /// Whether an attribute with quotes is around the expression.
+  in_quotes: bool = false
+  left_alone: Vec<LeftAlone> = []
+}
+
+priv fn ch(byte: u8) -> u32 { runes.doc.ch(byte) }
+
+fn Printer.cat(mut t: Printer, parts: [u32]) -> u32 { t.d.concat(parts) }
+
+fn Printer.text(mut t: Printer, text: str) -> u32 { t.d.text(text) }
+
+fn Printer.group(mut t: Printer, parts: [u32]) -> u32 { t.d.group(t.d.concat(parts)) }
+
+fn Printer.indent(mut t: Printer, parts: [u32]) -> u32 { t.d.indent(t.d.concat(parts)) }
+
+fn Printer.source(t: Printer) -> [u8] { t.c.js.source[..t.length] }
+
+fn Printer.slice(t: Printer, start: u32, end: u32) -> [u8] { t.c.js.source[start.to_u64()..end.to_u64()] }
+
+/// The source between two places.
+fn Printer.span_doc(mut t: Printer, start: u32, end: u32) -> u32 { t.d.bytes(t.c.js.source[start.to_u64()..end.to_u64()]) }
+
+fn Printer.name(mut t: Printer, span: runes.js.Span) -> u32 { t.d.bytes(t.c.slice(span)) }
+
+fn Printer.element(t: Printer, id: u32) -> Option<runes.template.Element> { if t.c.node(id).data is .Element(element) { .Some(element) } else { .None } }
+
+// Texts
+
+fn Printer.is_text(t: Printer, id: u32) -> bool { id != NONE && t.c.node(id).data is .Text(_) }
+
+fn Printer.raw(t: Printer, id: u32) -> Vec<u8> {
+  if t.texts.get_view(id) is .Some(text) { return text.to_owned() }
+  t.c.raw(id).to_vec()
+}
+
+fn Printer.is_empty_text(t: Printer, id: u32) -> bool { t.is_text(id) && is_only_space(t.raw(id)) }
+
+/// Whether the text starts with so many line breaks and other white space between them.
+priv fn starts_with_lines(text: [u8], count: u64) -> bool {
+  let left = count
+  for byte in text {
+    if left == 0 { return true }
+    if byte == '\n' { left -= 1 } else if !is_html_space(byte) { return false }
+  }
+  left == 0
+}
+
+priv fn ends_with_lines(text: [u8], count: u64) -> bool {
+  let left = count
+  let i = text.len()
+  while i > 0 && left > 0 {
+    i -= 1
+    if text[i] == '\n' { left -= 1 } else if !is_html_space(text[i]) { return false }
+  }
+  left == 0
+}
+
+fn Printer.starts_with_lines(t: Printer, id: u32, count: u64) -> bool { t.is_text(id) && starts_with_lines(t.raw(id), count) }
+
+fn Printer.ends_with_lines(t: Printer, id: u32, count: u64) -> bool { t.is_text(id) && ends_with_lines(t.raw(id), count) }
+
+fn Printer.starts_with_space(t: Printer, id: u32) -> bool {
+  if !t.is_text(id) { return false }
+  let raw = t.raw(id)
+  !raw.is_empty() && is_html_space(raw[0])
+}
+
+fn Printer.ends_with_space(t: Printer, id: u32) -> bool {
+  if !t.is_text(id) { return false }
+  let raw = t.raw(id)
+  !raw.is_empty() && is_html_space(raw[raw.len() - 1])
+}
+
+fn Printer.trim_text(mut t: Printer, id: u32, at_end: bool) {
+  let raw = t.raw(id)
+  let start = 0u64
+  let end = raw.len()
+  if at_end { while end > 0 && is_html_space(raw[end - 1]) { end -= 1 } } else { while start < end && is_html_space(raw[start]) { start += 1 } }
+  t.texts.insert(id, raw[start..end].to_vec())
+}
+
+// Elements
+
+fn Printer.is_block_element(t: Printer, id: u32) -> bool {
+  if id == NONE || t.options.whitespace == .Strict { return false }
+  let .Some(element) = t.element(id) else { return false }
+  element.kind == .Regular && (t.options.whitespace == .Ignore || is_block_name(t.c.slice(element.name)))
+}
+
+priv fn is_block_name(name: [u8]) -> bool {
+  let names: [str; 35] = [
+    "address", "article", "aside", "blockquote", "details", "dialog", "dd", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+    "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "menu", "nav", "ol", "p", "pre", "section", "table",
+    "ul", "",
+  ]
+  for word in names { if name.eq(word) && !word.is_empty() { return true } }
+  false
+}
+
+fn Printer.is_inline_element(t: Printer, id: u32) -> bool {
+  if id == NONE || t.verbatim > 0 || t.is_block_element(id) { return false }
+  if t.element(id) is .Some(element) { element.kind == .Regular } else { false }
+}
+
+/// The nodes in an element, block or component.
+fn Printer.children(t: Printer, fragment: u32) -> Vec<u32> { if fragment == NONE { [] } else if fragment == t.c.fragment { t.top.clone() } else { t.c.siblings(t.c.first(fragment)) } }
+
+// Comments that say something to the formatter
+
+fn Printer.comment_text(t: Printer, id: u32) -> Option<runes.js.Span> { if id != NONE && t.c.node(id).data is .Comment(span) { .Some(span) } else { .None } }
+
+fn Printer.is_directive(t: Printer, id: u32, word: str) -> bool {
+  let .Some(span) = t.comment_text(id) else { return false }
+  let text = t.c.slice(span)
+  let start = 0u64
+  let end = text.len()
+  while start < end && is_space(text[start]) { start += 1 }
+  while end > start && is_space(text[end - 1]) { end -= 1 }
+  text[start..end].eq(word)
+}
+
+fn Printer.is_range_directive(t: Printer, id: u32) -> bool { t.is_directive(id, "prettier-ignore-start") || t.is_directive(id, "prettier-ignore-end") }
+
+/// The doc of any node in the markup.
+fn Printer.print(mut t: Printer, id: u32) -> u32 {
+  let node = t.c.node(id)
+  if (t.ignore_next || (t.ignore_range && !t.is_directive(id, "prettier-ignore-end"))) && !t.is_empty_text(id) && !t.is_embedded_element(id) {
+    t.ignore_next = false
+    let text = unsnip(t.slice(node.start, node.end), t.contents)
+    return t.d.lines(text, LITERALLINE)
+  }
+  match node.data {
+    .Text(_) => t.print_text(id)
+    .Comment(_) => t.print_comment(id)
+    .Element(element) if element.kind == .SvelteOptions => t.print_options(NONE, false)
+    .Element(element) => t.print_element(id, element)
+    .IfBlock(block) => t.print_if(block)
+    .EachBlock(block) => t.print_each(block)
+    .AwaitBlock(block) => t.print_await(block)
+    .KeyBlock { expression, fragment } => {
+      let head = t.cat([t.text("{#key "), t.print_js(expression, .FlatExpression), ch('}')])
+      t.group([head, t.print_block_fragment(fragment), t.text("{/key}"), BREAK_PARENT])
+    }
+    .SnippetBlock(block) => t.cat([t.text("{#snippet "), t.print_signature(block), ch('}'), t.print_block_fragment(block.body), t.text("{/snippet}")])
+    .ExpressionTag { expression } => t.cat([ch('{'), t.print_js(expression, if t.in_quotes { .QuotedExpression } else { .Expression }), ch('}')])
+    .HtmlTag { expression } => t.print_tag("{@html ", expression, .Expression)
+    .RenderTag { expression } => t.print_tag("{@render ", expression, .Expression)
+    .AttachTag { expression } => t.print_tag("{@attach ", expression, .Expression)
+    .SpreadAttribute { expression } => t.print_tag("{...", expression, .Expression)
+    .ConstTag { declaration } => t.print_tag("{@const ", t.c.js.list(t.c.js.node(declaration).a)[0], .Declarator)
+    .DeclarationTag { declaration } => t.print_tag("{", declaration, .Statement)
+    .DebugTag { names } => {
+      let docs: Vec<u32> = []
+      for name in t.c.list(names).to_vec() { docs.push(t.d.bytes(t.js_name(name).to_vec())) }
+      t.cat([t.text("{@debug"), if docs.is_empty() { NONE } else { SPACE }, t.d.join(t.text(", "), docs), ch('}')])
+    }
+    .Attribute(attribute) => t.print_attribute(id, attribute)
+    .Directive(directive) => t.print_directive(directive)
+    .StyleDirective(directive) => t.print_style_directive(id, directive)
+    .Script(_) | .Style(_) => t.print_script_or_style(id, true)
+    .None | .Fragment(_) => NONE
+  }
+}
+
+fn Printer.print_tag(mut t: Printer, open: str, expression: u32, piece: JsPiece) -> u32 { t.cat([t.text(open), t.print_js(expression, piece), ch('}')]) }
+
+/// The name of an identifier.
+fn Printer.js_name(t: Printer, id: u32) -> [u8] {
+  if t.is_blood { return t.c.js.slice(t.c.js.node(id).span) }
+  t.c.js.text(t.c.js.node(id).a)
+}
+
+fn Printer.print_comment(mut t: Printer, id: u32) -> u32 {
+  if t.top.contains(id) && t.is_range_directive(id) { t.ignore_range = t.is_directive(id, "prettier-ignore-start") } else if t.is_directive(id, "prettier-ignore") { t.ignore_next = true }
+  t.comment_doc(id)
+}
+
+fn Printer.comment_doc(mut t: Printer, id: u32) -> u32 {
+  let node = t.c.node(id)
+  t.d.group(t.d.bytes(unsnip(t.slice(node.start, node.end), t.contents)))
+}
+
+// Text
+
+fn Printer.print_text(mut t: Printer, id: u32) -> u32 {
+  let raw = t.raw(id)
+  if t.verbatim > 0 {
+    if !t.in_attribute { return t.d.bytes(raw) }
+    let text = if t.is_class_of_element(id) { collapse_classes(raw, t.c.node(id).next == NONE) } else { raw }
+    return t.d.lines(text, LITERALLINE)
+  }
+  if is_only_space(raw) { return white_space(raw) }
+  let parts: Vec<u32> = []
+  let start = 0u64
+  while start < raw.len() {
+    let end = start
+    if is_html_space(raw[start]) {
+      while end < raw.len() && is_html_space(raw[end]) { end += 1 }
+      parts.push(LINE)
+    } else {
+      while end < raw.len() && !is_html_space(raw[end]) { end += 1 }
+      parts.push(t.d.bytes(raw[start..end]))
+    }
+    start = end
+  }
+  if starts_with_lines(raw, 1) { parts[0] = HARDLINE }
+  if starts_with_lines(raw, 2) { parts.insert(0, HARDLINE) ?? () }
+  if ends_with_lines(raw, 1) { parts[parts.len() - 1] = HARDLINE }
+  if ends_with_lines(raw, 2) { parts.push(HARDLINE) }
+  t.d.fill(parts)
+}
+
+/// The lines for a text that is only white space.
+priv fn white_space(text: [u8]) -> u32 {
+  let lines = 0u64
+  for byte in text { if byte == '\n' { lines += 1 } }
+  if lines > 1 { runes.doc.BLANK_LINE } else if lines == 1 { HARDLINE } else if !text.is_empty() { LINE } else { NONE }
+}
+
+/// Whether the text is in the `class` of an HTML element.
+fn Printer.is_class_of_element(t: Printer, id: u32) -> bool {
+  let up = t.c.node(id).parent
+  let .Attribute(attribute) = t.c.node(up).data else { return false }
+  if !t.c.slice(attribute.name).eq("class") { return false }
+  if t.element(t.c.node(up).parent) is .Some(element) { element.kind == .Regular } else { false }
+}
+
+/// Classes with one space between them, on the lines that they were on.
+priv fn collapse_classes(raw: [u8], is_last: bool) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let i = 0u64
+  while i < raw.len() {
+    let is_run = (raw[i] == ' ' || raw[i] == '\t') && i > 0 && !(raw[i - 1] is ' ' | '\t' | '\n')
+    if !is_run {
+      out.push(raw[i])
+      i += 1
+      continue
+    }
+    let end = i
+    while end < raw.len() && (raw[end] == ' ' || raw[end] == '\t') { end += 1 }
+    if end == raw.len() { if !is_last { out.push(' ') } } else if raw[end] != '\n' { out.push(' ') }
+    i = end
+  }
+  out
+}
+
+// Attributes
+
+/// Prints with `verbatim` set, as attributes keep their white space.
+fn Printer.print_value(mut t: Printer, value: runes.template.Value) -> (u32, bool) {
+  let was = (t.in_attribute, t.in_quotes)
+  let (docs, quotes): (Vec<u32>, bool) = match value {
+    .True => ([], false)
+    .Expression(id) => ([t.print_plain(id, false)], false)
+    .Parts(first) => {
+      let ids = t.c.siblings(first)
+      let is_lone = ids.len() == 1 && !t.is_text(ids[0])
+      let docs: Vec<u32> = []
+      for id in ids { docs.push(t.print_plain(id, !is_lone)) }
+      (docs, !is_lone)
+    }
+  }
+  t.in_attribute = was.0
+  t.in_quotes = was.1
+  let all = t.d.concat(docs)
+  // The plugin writes `"` even around text that has one.
+  let quote: u8 = if t.has_double_quote(value) { '\'' } else { '"' }
+  (if quotes { t.cat([ch(quote), all, ch(quote)]) } else { all }, quotes)
+}
+
+priv fn Printer.has_double_quote(t: Printer, value: runes.template.Value) -> bool {
+  let .Parts(first) = value else { return false }
+  for id in t.c.siblings(first) { if t.is_text(id) && std.bytes.find_byte(t.raw(id), 0, t.raw(id).len(), '"') < t.raw(id).len() { return true } }
+  false
+}
+
+fn Printer.print_plain(mut t: Printer, id: u32, quotes: bool) -> u32 {
+  t.in_quotes = quotes
+  t.print(id)
+}
+
+/// The identifier in `name={name}`, or nothing.
+fn Printer.is_shorthand(t: Printer, name: runes.js.Span, value: runes.template.Value) -> bool {
+  let id = match value {
+    .True => return false
+    .Expression(id) => id
+    .Parts(first) => first
+  }
+  if id == NONE || t.c.node(id).next != NONE { return false }
+  let .ExpressionTag { expression } = t.c.node(id).data else { return false }
+  t.is_named(expression, name)
+}
+
+fn Printer.is_named(t: Printer, expression: u32, name: runes.js.Span) -> bool {
+  expression != NONE && t.c.js.node(expression).kind == .Identifier && std.bytes.eq(t.js_name(expression), t.c.slice(name)) && !t.has_js_comments(expression)
+}
+
+/// Whether a name can be written as a value too. In `class:size-{size}` it can't, and Svelte takes that.
+fn Printer.is_variable(t: Printer, name: runes.js.Span) -> bool {
+  for byte in t.c.slice(name) { if !(std.text.is_ascii_alnum(byte) || byte is '_' | '$' || byte >= 0x80) { return false } }
+  true
+}
+
+fn Printer.print_attribute(mut t: Printer, _id: u32, attribute: runes.template.Attribute) -> u32 {
+  let name = t.name(attribute.name)
+  if t.is_shorthand(attribute.name, attribute.value) {
+    return if t.options.allow_shorthand { t.cat([ch('{'), name, ch('}')]) } else { t.cat([name, t.text("={"), name, ch('}')]) }
+  }
+  if attribute.value is .True { return name }
+  t.verbatim += 1
+  let was = t.in_attribute
+  t.in_attribute = true
+  let (value, _) = t.print_value(attribute.value)
+  t.in_attribute = was
+  t.verbatim -= 1
+  t.cat([name, ch('='), value])
+}
+
+fn Printer.print_modifiers(mut t: Printer, modifiers: u32) -> u32 {
+  let bounds = t.c.list(modifiers).to_vec()
+  let parts: Vec<u32> = []
+  for i in 0..bounds.len() / 2 {
+    parts.push(ch('|'))
+    parts.push(t.span_doc(bounds[i * 2], bounds[i * 2 + 1]))
+  }
+  t.d.concat(parts)
+}
+
+fn Printer.print_style_directive(mut t: Printer, _id: u32, directive: runes.template.StyleDirective) -> u32 {
+  let name = t.name(directive.name)
+  let head = t.cat([t.text("style:"), name, t.print_modifiers(directive.modifiers)])
+  if directive.value is .True || t.is_shorthand(directive.name, directive.value) {
+    return if t.options.allow_shorthand || !t.is_variable(directive.name) { head } else { t.cat([head, t.text("={"), name, ch('}')]) }
+  }
+  let was = t.in_attribute
+  t.in_attribute = false
+  let (value, _) = t.print_value(directive.value)
+  t.in_attribute = was
+  t.cat([head, ch('='), value])
+}
+
+fn Printer.print_directive(mut t: Printer, directive: runes.template.Directive) -> u32 {
+  let word = match directive.kind {
+    .Animate => "animate:"
+    .Bind => "bind:"
+    .Class => "class:"
+    .In => "in:"
+    .Let => "let:"
+    .On => "on:"
+    .Out => "out:"
+    .Transition => "transition:"
+    .Use => "use:"
+  }
+  let has_modifiers = directive.kind is .On | .In | .Out | .Transition
+  let head = t.cat([t.text(word), t.name(directive.name), if has_modifiers { t.print_modifiers(directive.modifiers) } else { NONE }])
+  if directive.expression == NONE { return head }
+  let is_short = t.is_named(directive.expression, directive.name)
+  if is_short && (directive.kind == .Let || (directive.kind is .Bind | .Class && (t.options.allow_shorthand || !t.is_variable(directive.name)))) { return head }
+  let piece: JsPiece = if directive.kind == .Bind { .Binding } else { .Expression }
+  t.cat([head, t.text("={"), t.print_js(directive.expression, piece), ch('}')])
+}
+
+// The comments of a tag
+
+fn Printer.has_comments(t: Printer, id: u32) -> bool { t.notes.contains(id) }
+
+fn Printer.comments_of(t: Printer, id: u32) -> Vec<TagComment> { t.notes.lookup(id) ?? [] }
+
+/// An attribute with the comments that belong to it, after Prettier's `printComments`.
+fn Printer.print_with_comments(mut t: Printer, id: u32) -> u32 {
+  let doc = t.print(id)
+  if !t.has_comments(id) { return doc }
+  let before: Vec<u32> = []
+  let after: Vec<u32> = []
+  let has_suffix = false
+  let was_block = false
+  for comment in t.comments_of(id) {
+    let text = t.span_doc(comment.span.start, comment.span.end)
+    let source = t.source()
+    let breaks_after = runes.pretty_js.has_newline(source, comment.span.end)
+    let breaks_before = runes.pretty_js.has_newline_before(source, comment.span.start)
+    if comment.place == .Leading {
+      before.push(text)
+      before.push(if !comment.block { HARDLINE } else if !breaks_after { SPACE } else if breaks_before { HARDLINE } else { LINE })
+      if runes.pretty_js.is_line_after_empty(source, comment.span.end) { before.push(HARDLINE) }
+      continue
+    }
+    if (has_suffix && !was_block) || breaks_before {
+      let blank = if runes.pretty_js.is_previous_line_empty(source, comment.span.start) { HARDLINE } else { NONE }
+      after.push(t.d.line_suffix(t.cat([HARDLINE, blank, text])))
+      has_suffix = true
+    } else if !comment.block || has_suffix {
+      after.push(t.d.line_suffix(t.cat([SPACE, text])))
+      after.push(BREAK_PARENT)
+      has_suffix = true
+    } else {
+      after.push(SPACE)
+      after.push(text)
+      has_suffix = false
+    }
+    was_block = comment.block
+  }
+  t.cat([t.d.concat(before), doc, t.d.concat(after)])
+}
+
+/// The attributes of a tag, each behind a line.
+fn Printer.print_attributes(mut t: Printer, attributes: Vec<u32>, line: u32) -> Vec<u32> {
+  let docs: Vec<u32> = []
+  for id in attributes {
+    docs.push(line)
+    docs.push(t.print_with_comments(id))
+  }
+  docs
+}
+
+/// Attributes without the one that `snip` added.
+fn Printer.attributes(t: Printer, first: u32) -> Vec<u32> {
+  let ids = t.c.siblings(first)
+  ids.retain { id => t.snipped_content(id) is .None }
+  ids
+}
+
+/// The number of the content that the attribute stands for.
+fn Printer.snipped_content(t: Printer, id: u32) -> Option<u64> {
+  let .Attribute(attribute) = t.c.node(id).data else { return .None }
+  if !t.c.slice(attribute.name).eq(MARK) { return .None }
+  let .Parts(first) = attribute.value else { return .None }
+  try { .Some(std.num.parse_u64(std.text.from_utf8_lossy(t.c.data(first)))?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+fn Printer.attribute_line(t: Printer, count: u64, has_this: bool) -> u32 {
+  if t.options.single_attribute_per_line && (count > 1 || (count == 1 && has_this)) { HARDLINE } else { LINE }
+}

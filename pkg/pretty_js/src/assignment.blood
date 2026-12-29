@@ -1,0 +1,135 @@
+namespace runes.pretty_js
+
+// Everything with a left and a right side, after `print/assignment.js`.
+
+/// `node` is what holds both sides, and `right` the node on the right.
+fn P.print_assignment(mut p: P, node: u32, left: u32, operator: u32, right: u32) -> u32 {
+  let layout = p.choose_layout(node, left, right)
+  let doc = p.print_with(right, Args { layout })
+  match layout {
+    .None | .OnlyLeft => left
+    .BreakAfterOperator => p.group([p.d.group(left), operator, p.group([p.indent([LINE, doc])])])
+    .NeverBreakAfterOperator => p.group([p.d.group(left), operator, SPACE, doc])
+    .Fluid => {
+      let id = p.d.new_id()
+      p.group([p.d.group(left), operator, p.d.group_with(p.d.indent(LINE), id, false), BOUNDARY, p.d.indent_if_break(doc, id)])
+    }
+    .BreakLeft => p.group([left, operator, SPACE, p.d.group(doc)])
+    .Chain => p.cat([p.d.group(left), operator, LINE, doc])
+    .ChainTail => p.cat([p.d.group(left), operator, p.indent([LINE, doc])])
+    .ChainTailArrows => p.cat([p.d.group(left), operator, doc])
+  }
+}
+
+fn P.choose_layout(mut p: P, id: u32, left: u32, right: u32) -> Layout {
+  if right == NONE { return .OnlyLeft }
+  let node = p.n(id)
+  let value = p.n(right)
+  let is_tail = value.kind != .Assign
+  let up = p.parent(id)
+  if node.kind == .Assign && up != NONE && p.kind(up) is .Assign | .Declarator {
+    let outer = p.parent(up)
+    let outer_kind = if outer == NONE { runes.js.NodeKind.None } else { p.kind(outer) }
+    if !is_tail || !(outer_kind is .ExpressionStatement | .VariableDeclaration) {
+      if !is_tail { return .Chain }
+      return if value.kind == .Arrow && p.kind(value.c) == .Arrow { .ChainTailArrows } else { .ChainTail }
+    }
+  }
+  let is_head_of_long_chain = !is_tail && p.kind(value.b) == .Assign
+  if is_head_of_long_chain || (value.kind == .UnionType && !p.should_hug_union(right)) || p.has_own_line_comment(right)
+    || (p.has_comment(right) && p.notes_of(right).any({ note => note.place == .Leading && p.is_docblock(note) })) { return .BreakAfterOperator }
+  if node.kind == .ImportAttribute || (value.kind == .Call && p.is_name(value.a, "require")) { return .NeverBreakAfterOperator }
+  let can_break_left = p.d.can_break(left)
+  if p.is_complex_destructuring(id) || p.has_complex_annotation(id) || (node.kind == .Declarator && value.kind == .Arrow && can_break_left) { return .BreakLeft }
+  let has_short_key = node.kind == .Property && !p.is_method(id) && p.d.is_plain_text(left)
+    && p.d.text_width(left) < p.options.style.tab_width.to_u64() + 3
+  if p.should_break_after_operator(right, has_short_key) { return .BreakAfterOperator }
+  if node.kind == .TypeAlias && p.has_complex_type_parameters(id) { return .BreakLeft }
+  if !can_break_left && (has_short_key || value.kind is .Template | .TaggedTemplate | .Boolean | .Number | .ClassExpression
+    || (value.kind == .LiteralType && false)) { return .NeverBreakAfterOperator }
+  .Fluid
+}
+
+fn P.should_break_after_operator(mut p: P, right: u32, has_short_key: bool) -> bool {
+  let node = p.n(right)
+  if is_binary(node.kind) && !p.should_inline_logical(right) { return true }
+  match node.kind {
+    .Sequence => return true
+    .ConditionalType => if p.options.experimental_ternaries || p.is_generic(node.a) || p.is_generic(node.b) { return true }
+    .Conditional => {
+      if p.options.experimental_ternaries { return p.kind(node.b) == .Conditional || p.kind(node.c) == .Conditional }
+      return is_binary(p.kind(node.a)) && !p.should_inline_logical(node.a)
+    }
+    .ClassExpression => return p.count(p.fact(right).decorators) > 0
+    _ => {}
+  }
+  if has_short_key { return false }
+  let i = right
+  while p.kind(i) is .Unary | .Await | .NonNull || (p.kind(i) == .Yield && p.n(i).a != NONE) { i = p.n(i).a }
+  p.kind(i) == .String || p.is_poorly_breakable(i, false)
+}
+
+fn P.is_generic(p: P, id: u32) -> bool {
+  match p.kind(id) {
+    .FunctionType | .ConstructorType => p.fact(id).type_parameters != NONE
+    .TypeReference => p.n(id).b != NONE
+    _ => false
+  }
+}
+
+/// Whether a pattern has so much in it that it breaks before what is assigned to it.
+fn P.is_complex_destructuring(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if !(node.kind is .Assign | .Declarator) || p.kind(node.a) != .ObjectPattern { return false }
+  let list = p.items(p.n(node.a).a)
+  list.len() > 2 && list.any({ item => p.is_complex_property(item) })
+}
+
+fn P.is_complex_property(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .Property && (!node.has(runes.js.FLAG_SHORTHAND) || p.kind(node.b) == .AssignPattern)
+}
+
+fn P.has_complex_type_parameters(p: P, id: u32) -> bool {
+  let types = p.fact(id).type_parameters
+  if types == NONE { return false }
+  let list = p.items(p.n(types).a)
+  list.len() > 1 && list.any({ item => p.n(item).b != NONE || p.n(item).c != NONE })
+}
+
+/// The types in the `<>` of a reference.
+fn P.type_arguments_of(p: P, id: u32) -> Vec<u32> {
+  let node = p.n(id)
+  if node.kind != .TypeReference || node.b == NONE { [] } else { p.items(p.n(node.b).a) }
+}
+
+fn P.has_complex_annotation(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if node.kind != .Declarator { return false }
+  let annotation = p.fact(node.a).annotation
+  if annotation == NONE { return false }
+  let list = p.type_arguments_of(p.bare_type(annotation))
+  list.len() > 1 && list.any({ item => p.kind(item) == .ConditionalType || p.type_arguments_of(item).len() > 0 })
+}
+
+/// Whether it is a chain that has no good place to break, because its calls have no or only short arguments.
+fn P.is_poorly_breakable(mut p: P, id: u32, deep: bool) -> bool {
+  let node = p.n(id)
+  match node.kind {
+    .Chain | .NonNull | .Member | .Index => p.is_poorly_breakable(node.a, true)
+    .Call => {
+      let list = p.items(node.b)
+      if list.len() > 1 || (list.len() == 1 && !p.is_lone_short_argument(list[0])) { return false }
+      if p.d.label_of(p.print_call(id)) == MEMBER_CHAIN { return false }
+      let types = p.fact(id).type_arguments
+      if types != NONE {
+        let params = p.items(p.n(types).a)
+        if params.len() > 1 || (params.len() == 1 && p.kind(params[0]) is .UnionType | .IntersectionType | .TypeLiteral) { return false }
+        if p.d.will_break(p.print(types)) { return false }
+      }
+      p.is_poorly_breakable(node.a, true)
+    }
+    .Identifier | .This => deep
+    _ => false
+  }
+}

@@ -77,6 +77,7 @@ After the start, the first types appear in 0.6 seconds with `tsrs`, and in 10.5 
 - **Explanations** of elements, attributes, selectors, properties and Svelte's own blocks, with a link to MDN or Svelte's docs. A hover over a selector shows its specificity, and one over a variable of CSS its values.
 - **Colours** in styles, with the editor's colour picker.
 - **Tags** that change together, an outline, and folding.
+- **Formatting** like Prettier, with the settings of your project. It is [experimental](formatting.md).
 - In VS Code also Emmet, and the end of a tag when you type its `>`.
 
 ## Components with Blood
@@ -96,7 +97,6 @@ An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Varia
 The official extension has these and `runes lsp` doesn't:
 
 - **Sass and Less.** Their names are not known. Properties and colours in them are.
-- **Formatting.** Use Prettier with `prettier-plugin-svelte`, or [oxfmt](https://oxc.rs/docs/guide/usage/formatter), which is much faster and breaks some lines differently.
 - **Some quick fixes and refactorings.** TypeScript 7 can't write a missing function yet, and `runes lsp` offers no refactorings.
 - **Code lenses, and the calls and types above and below.**
 - **Your preprocessors**, as [in `runes check`](type-checking.md#what-it-leaves-out).

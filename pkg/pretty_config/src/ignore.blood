@@ -1,0 +1,88 @@
+namespace runes.pretty_config
+
+// `.prettierignore` and `.gitignore`.
+
+struct Rule {
+  /// Without the marks around it, in lower case.
+  pattern: Vec<u8>
+  is_negative: bool
+  only_folders: bool
+}
+
+/// The rules of one file.
+struct Rules {
+  list: Vec<Rule>
+}
+
+priv fn read_rules(source: str) -> Rules {
+  let list: Vec<Rule> = []
+  for raw in source.split("\n") {
+    let line = (raw.strip_suffix("\r") ?? raw).clone()
+    while line.ends_with(" ") && !line.ends_with("\\ ") { line = line[..line.len() - 1].clone() }
+    if line.is_empty() || line.starts_with("#") { continue }
+    let is_negative = line.starts_with("!")
+    if is_negative { line = line[1..].clone() }
+    let only_folders = line.ends_with("/")
+    if only_folders { line = line[..line.len() - 1].clone() }
+    if line.is_empty() { continue }
+    let is_anchored = line.contains("/")
+    let bare = line.strip_prefix("/") ?? line
+    let text = std.text.ascii_lower_str(bare)
+    list.push(Rule { pattern: std.bytes.of_str(if is_anchored { text } else { "**/$text" }).clone(), is_negative, only_folders })
+  }
+  Rules { list }
+}
+
+/// Whether a path relative to the file with the rules is ignored, or a folder that it is in.
+fn Rules.ignores(r: Rules, path: str) -> bool {
+  let text = std.bytes.of_str(std.text.ascii_lower_str(path)).clone()
+  let end = 0u64
+  while end < text.len() {
+    end = std.bytes.find_byte(text, end + 1, text.len(), '/')
+    let is_folder = end < text.len()
+    let is_ignored = false
+    for rule in r.list {
+      if rule.only_folders && !is_folder { continue }
+      if fits(rule.pattern, 0, text[..end], 0, .Ignore) { is_ignored = !rule.is_negative }
+    }
+    if is_ignored { return true }
+  }
+  false
+}
+
+/// The ignore files of a folder, which Prettier takes from where it runs.
+pub struct Ignored {
+  priv folder: str
+  priv files: Vec<Rules>
+}
+
+pub fn Ignored.of(folder: str) -> Ignored needs { std.sys.Fs } fails { std.sys.IoError } {
+  let files: Vec<Rules> = []
+  for name in [".gitignore", ".prettierignore"] {
+    let path = std.path.join_in(HOST, folder, name)
+    if std.sys.Fs.exists(path)? { files.push(read_rules(std.text.from_utf8_lossy(without_mark(std.sys.Fs.read(path)?)))) }
+  }
+  Ignored { folder: folder.clone(), files }
+}
+
+/// The ignore files for a file in an editor: those of the closest folder with a `package.json`, where people
+/// run commands.
+pub fn Ignored.near(path: str) -> Ignored needs { std.sys.Fs } fails { std.sys.IoError } {
+  let folder = (std.path.parent_in(HOST, path) ?? ".").clone()
+  let at = folder.clone()
+  loop {
+    if std.sys.Fs.exists(std.path.join_in(HOST, at, "package.json"))? { return Ignored.of(at)? }
+    let parent = std.path.parent_in(HOST, at) ?? at
+    if parent == at || parent.is_empty() { return Ignored.of(folder)? }
+    at = parent.clone()
+  }
+}
+
+/// Whether the file with that full path shouldn't be formatted.
+pub fn Ignored.has(i: Ignored, path: str) -> bool {
+  let place = with_slashes(std.path.relative_in(HOST, i.folder, path))
+  if place.starts_with("../") || place == ".." { return false }
+  for part in place.split("/") { if part == "node_modules" { return true } }
+  for file in i.files { if file.ignores(place) { return true } }
+  false
+}

@@ -83,3 +83,82 @@ test "two files can't have the same result" {
 test "a missing file is reported" {
   provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert outcome("Nothing.svelte")?.code == 2 }
 }
+
+/// Formats in the folder where the command runs.
+priv fn formatting(line: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { cli.Usage, std.Malformed } {
+  std.sys.Stdio.Capture.clear_stderr()
+  let code = format(cli.parse<FormatArguments>(line.split(" "))?)
+  Outcome { code, shown: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+test "formatting writes what changes, and checking only tells" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("src")?
+    std.sys.write_text("src/A.svelte", "<p >a</p>")?
+    std.sys.write_text("src/B.svelte", "<p>b</p>\n")?
+    std.sys.write_text("src/C.svelte", "{#if}")?
+    let result = formatting("src --check")?
+    assert result.code == 2
+    assert result.shown.contains("src/C.svelte:1: error: ")
+    assert std.sys.Fs.read_text("src/A.svelte")? == "<p >a</p>"
+    assert formatting("src/A.svelte src/B.svelte --check")?.code == 1
+    assert formatting("src/A.svelte src/B.svelte")?.shown.contains("2 files, 1 changed")
+    assert std.sys.Fs.read_text("src/A.svelte")? == "<p>a</p>\n"
+    assert formatting("src/A.svelte src/B.svelte --check")?.code == 0
+    assert std.sys.Fs.read_text("src/C.svelte")? == "{#if}"
+  }
+}
+
+test "a plugin that changes components is refused, unless it is named" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("p")?
+    std.sys.write_text("p/A.svelte", "<p >a</p>")?
+    std.sys.write_text("p/.prettierrc", "{ \"plugins\": [\"prettier-plugin-svelte\", \"prettier-plugin-tailwindcss\"] }")?
+    let result = formatting("p/A.svelte")?
+    assert result.code == 2
+    assert result.shown.contains("prettier-plugin-tailwindcss")
+    assert std.sys.Fs.read_text("p/A.svelte")? == "<p >a</p>"
+    assert formatting("p/A.svelte --ignore-plugin prettier-plugin-tailwindcss")?.code == 0
+  }
+}
+
+test "what stays as it is gets a message" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.write_text("A.svelte", "<p >a</p>\n<script>\n  let a:=1\n</script>")?
+    std.sys.write_text("B.svelte", "<style lang=\"scss\">\n  a{b:c}\n</style>\n")?
+    for line in ["A.svelte", "A.svelte --check"] {
+      let result = formatting(line)?
+      assert result.code == 2
+      assert result.shown.contains("A.svelte:") && result.shown.contains(": error: ") && result.shown.contains("stays as it is")
+    }
+    let result = formatting("B.svelte --check")?
+    assert result.code == 0
+    assert result.shown.contains("B.svelte:1: note: ")
+    assert !formatting("B.svelte --check -q")?.shown.contains("note")
+  }
+}
+
+test "files that are ignored, patterns and exclusions" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("src/x")?
+    std.sys.write_text(".prettierignore", "C.svelte\n")?
+    for name in ["src/A.svelte", "src/x/B.svelte", "C.svelte"] { std.sys.write_text(name, "<p >a</p>")? }
+    // What runs before a commit names each file.
+    assert formatting("C.svelte --check")?.code == 0
+    assert formatting("src/**/*.svelte --check")?.shown.contains("2 files, 2 not formatted")
+    assert formatting("src/**/*.svelte !src/x/** --check")?.shown.contains("1 file, 1 not formatted")
+    assert formatting("src !src/x --check")?.shown.contains("1 file, 1 not formatted")
+    assert formatting("nothing/*.svelte")?.code == 2
+  }
+}
+
+test "a project with another version of the plugin" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("node_modules/prettier-plugin-svelte")?
+    std.sys.write_text("node_modules/prettier-plugin-svelte/package.json", "{ \"version\": \"3.5.2\" }")?
+    std.sys.write_text("A.svelte", "<p>a</p>\n")?
+    let result = formatting("A.svelte --check")?
+    assert result.code == 0
+    assert result.shown.contains("warning: ") && result.shown.contains("3.5.2")
+  }
+}

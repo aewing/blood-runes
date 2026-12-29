@@ -1,0 +1,12 @@
+/// Stylesheets in the layout of Prettier.
+Package {
+    name: "runes.pretty_css"
+    version: "0.11.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.doc" }
+        Dep { name: "runes.js" }
+        Dep { name: "runes.pretty_js" }
+    ]
+}
