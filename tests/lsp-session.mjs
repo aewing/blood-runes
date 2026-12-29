@@ -543,7 +543,7 @@ async function doubts() {
 	// A type that a component with TypeScript has for what one with Blood gives it
 	client.open('src/lib/List.svelte', '<script lang="ts">\n\timport type { Entry } from \'./tools\';\n\tlet { entries }: { entries: Entry[] } = $props();\n</script>\n\n{#each entries as entry}{entry.id}{/each}\n');
 	client.open('src/parents/Gives.svelte', '<script lang="blood">\n\timport List from \'../lib/List.svelte\'\n\tstruct Entry { id: i64, title: str }\n\tlet all: Vec<Entry> = $state([])\n</script>\n\n<List entries={all} />\n');
-	check('a field that a parent with Blood fills', await rename('src/lib/tools.ts', 'id: number'), '`id` at tools.ts:2 can be a field, and `Item` in Barrel.svelte also has one with that name, whose values go to JavaScript or come from there. Nothing shows whether they are the same, so change both by hand.');
+	check('a field that a parent with Blood fills', await rename('src/lib/tools.ts', 'id: number'), '`id` at tools.ts:2 can be a field, and `Item` in Row.svelte also has one with that name, whose values go to JavaScript or come from there. Nothing shows whether they are the same, so change both by hand.');
 	// Props that SvelteKit passes, in a file whose address can be written in two ways
 	client.open('src/parents/+page.svelte', '<script lang="blood">\n\tlet { data }: { data: str } = $props()\n</script>\n\n{data}\n');
 	client.open('src/parents/+layout.svelte', '<script lang="ts">\n\tlet { data }: { data: string } = $props();\n</script>\n\n{data}\n');
@@ -702,7 +702,7 @@ async function lost() {
 		// The same for a TypeScript that stops in the middle
 		const frozen = await open(folder, ['only/src/Child.svelte']);
 		await rename(frozen, 'only/src/Child.svelte', 'size: i64');
-		const [typescript] = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' }).split('\n').map((line) => /^ *(\d+) +(\d+) (.*)/.exec(line)).filter((found) => Number(found?.[2]) === frozen.child.pid && !found[3].includes('blood lsp')).map((found) => Number(found[1]));
+		const [typescript] = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' }).split('\n').map((line) => /^ *(\d+) +(\d+) (.*)/.exec(line)).filter((found) => Number(found?.[2]) === frozen.child.pid && !/blood(\.exe)? (lsp|map)/.test(found[3])).map((found) => Number(found[1]));
 		process.kill(typescript, 'SIGSTOP');
 		const asked = performance.now();
 		const nothing = await rename(frozen, 'only/src/Child.svelte', 'size: i64');

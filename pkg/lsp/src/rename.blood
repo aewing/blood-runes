@@ -247,6 +247,8 @@ fn Server.files_around(s: Server, paths: [str], has_scripts: bool) -> Vec<str> n
     searched.push(folder.clone())
     for path in runes.check.components_in(folder, has_scripts) { if known.insert(path.clone()) { result.push(path.clone()) } }
   }
+  // A refusal names the first file with a reason, and that should always be the same one.
+  result.sort()
   result
 }
 

@@ -162,6 +162,7 @@ fn Server.check_uses(s: Server, component: str, uses: [(str, Reach)], e: Edited,
   if runes.check.has_declaration(component) { fail runes.check.Refusal { message: "$base has its types in a file next to it, so it isn't certain what others use of it." } }
   let paths: Vec<str> = []
   for (path, _) in uses { add_once(mut paths, path) }
+  paths.sort()
   for path in paths {
     if path.contains("/node_modules/") { fail runes.check.Refusal { message: "A package uses $base, and can't be changed." } }
     let code = s.code_of(path)
