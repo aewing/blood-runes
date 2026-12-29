@@ -41,7 +41,7 @@ priv fn lint_types(files: [TypedFile], folder: str) -> TypedResult needs { std.s
   }
   let groups: std.Map<str, Vec<u64>> = std.Map.new()
   for i in 0..files.len {
-    let config = runes.check.tsconfig_for(runes.check.folder_of(files[i].path) ?? "/") ?? continue
+    let config = runes.check.tsconfig_for(files[i].path) ?? continue
     groups.push_entry(config, i)
   }
   for config in groups.keys() {

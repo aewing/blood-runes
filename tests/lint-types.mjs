@@ -2,7 +2,7 @@
 // first, and run `npm ci --prefix tests/lint --ignore-scripts`.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -49,6 +49,16 @@ for (const name of ['oxlint-tsgolint', 'tsrs']) {
 const alone = mkdtempSync(join(tmpdir(), 'runes-lint-'));
 cpSync(project, alone, { recursive: true });
 const { stderr, status } = spawnSync(join(root, 'out/runes'), ['lint', 'src'], { cwd: alone, encoding: 'utf8' });
+
+// Vite makes a tsconfig that only names others.
+renameSync(join(alone, 'tsconfig.json'), join(alone, 'tsconfig.app.json'));
+writeFileSync(join(alone, 'tsconfig.node.json'), '{ "include": ["vite.config.ts"] }');
+writeFileSync(join(alone, 'tsconfig.json'), '{ "files": [], "references": [{ "path": "./tsconfig.node.json" }, { "path": "./tsconfig.app.json" }] }');
+mkdirSync(join(alone, 'node_modules'));
+for (const name of ['svelte', 'oxlint-tsgolint']) symlinkSync(join(packages, name), join(alone, 'node_modules', name), 'junction');
+const referenced = spawnSync(join(root, 'out/runes'), ['lint', '--format', 'json', 'src'], { cwd: alone, encoding: 'utf8' });
 rmSync(alone, { recursive: true });
+assert.equal(referenced.stderr, '');
+assert.equal(JSON.parse(referenced.stdout).flatMap((file) => file.messages).length, EXPECTED.length);
 assert.match(stderr, /npm install --save-dev oxlint-tsgolint/);
 assert.equal(status, 2);

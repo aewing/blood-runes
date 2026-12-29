@@ -25,6 +25,17 @@ if (!existsSync(checkout)) {
   symlinkSync(join(import.meta.dirname, 'lint/node_modules'), join(checkout, 'packages/eslint-plugin-svelte/node_modules'), 'junction');
 }
 
+// Upstream has the cases of this rule in its test instead of in files.
+const inline = readFileSync(join(checkout, 'packages/eslint-plugin-svelte/tests/src/rules/comment-directive.ts'), 'utf8');
+const directives = join(checkout, 'packages/eslint-plugin-svelte/tests/fixtures/rules/comment-directive/valid');
+inline.split("describe('reportUnusedDisableDirectives'").forEach((text, reports) => {
+  const folder = join(directives, reports ? 'reports-unused' : 'plain');
+  mkdirSync(folder, { recursive: true });
+  const rules = { 'svelte/no-at-html-tags': 'error', ...(reports && { 'svelte/no-at-debug-tags': 'error' }) };
+  writeFileSync(join(folder, '_config.json'), JSON.stringify({ options: reports ? [{ reportUnusedDisableDirectives: true }] : [], rules, processor: 'svelte/svelte' }));
+  [...text.matchAll(/const code = `([^`]*)`/g)].forEach(([, code], i) => writeFileSync(join(folder, `${String(i).padStart(2, '0')}-input.svelte`), code));
+});
+
 // What ESLint says
 const key = JSON.stringify([versions, readFileSync(join(import.meta.dirname, 'lint/fixtures.mjs'), 'utf8')]);
 const answers = join(out, 'fixtures.json');
@@ -66,7 +77,7 @@ const starts = '@typescript-eslint/await-thenable';
 let unknown = new Set();
 await Promise.all([...groups].map(async ([settings, group], i) => {
   const config = join(fixtures, `runes-lint-${i}.json`);
-  writeFileSync(config, JSON.stringify({ settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])], ...(/^(require-store-reactive|no-navigation-without-resolve)/.test(c.rule) && { [starts]: 'error' }) } })) }));
+  writeFileSync(config, JSON.stringify({ settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { ...c.config.rules, [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])], ...(/^(require-store-reactive|no-navigation-without-resolve)/.test(c.rule) && { [starts]: 'error' }) } })) }));
   const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--config', config, '--format', 'json', ...group.map((c) => c.file)], { maxBuffer: 1e9 }).catch((error) => error);
   rmSync(config);
   if (!stdout) throw new Error(stderr);

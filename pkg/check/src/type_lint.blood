@@ -23,8 +23,39 @@ pub struct TypeLinter {
   pub arguments: Vec<str>
 }
 
-/// The tsconfig that a file belongs to: the nearest one.
-pub fn tsconfig_for(folder: str) -> Option<str> needs { std.sys.Fs } { nearest_tsconfig(folder) }
+/// The tsconfig that a file belongs to: the nearest one, or one that it references, as in projects that Vite makes.
+pub fn tsconfig_for(file: str) -> Option<str> needs { std.sys.Fs } {
+  let found = nearest_tsconfig(folder_of(file) ?? "/") ?? return .None
+  let folder = folder_of(found) ?? "/"
+  let text = try { plain_json(std.sys.Fs.read(found)?) } catch { std.sys.IoError { .. } => return .Some(found) }
+  if takes_in(text, folder, file) { return .Some(found) }
+  for reference in try { references_of(text, folder)? } catch { std.json.Bad { .. } => [] } {
+    let inner = try { plain_json(std.sys.Fs.read(reference)?) } catch { std.sys.IoError { .. } => continue }
+    if takes_in(inner, folder_of(reference) ?? "/", file) { return .Some(reference.clone()) }
+  }
+  .Some(found)
+}
+
+/// Whether the `include` or `files` of a tsconfig can have a file in them, as far as the folder goes.
+priv fn takes_in(config: [u8], folder: str, file: str) -> bool {
+  try {
+    let root = std.json.Cursor.new(config)
+    let include = root.get_field("include")?
+    if include is .None { return root.get_field("files")? is .None && file.starts_with("$folder/") }
+    if include is .Some(list) {
+      let items = list
+      while items.next_elem()? is .Some(item) {
+        let pattern = item.as_str()?
+        let end: u64 = 0
+        while end < pattern.len() && !(pattern.byte(end) is '*' | '?') { end += 1 }
+        // Without a wildcard it is a folder or a file.
+        let start = std.path.join(folder, pattern[0..end].clone())
+        if file == start || end < pattern.len() && file.starts_with(start) || file.starts_with("$start/") { return true }
+      }
+    }
+    false
+  } catch { std.json.Bad { .. } => true }
+}
 
 /// Looks for `tsgolint` first, which is closer to typescript-eslint, and then for `tsrs`.
 pub fn find_type_linter(folder: str) -> Option<TypeLinter> needs { std.sys.Fs } {

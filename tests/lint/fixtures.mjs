@@ -81,7 +81,7 @@ async function main([checkout, part, parts, out]) {
     const parser = named ? require(named) : /\.svelte(\.[jt]s)?$/.test(file) ? svelteParser : file.endsWith('.ts') ? tsParser : undefined;
     const code = readFileSync(file, 'utf8');
     const messages = new Linter({ cwd: join(checkout, 'packages/eslint-plugin-svelte') }).verify(code, {
-      files: ['**'], ...rest, plugins: { svelte: plugin }, rules: { [`svelte/${rule}`]: ['error', ...options] },
+      files: ['**'], ...rest, plugins: { svelte: plugin }, rules: { ...rest.rules, [`svelte/${rule}`]: ['error', ...options] },
       linterOptions: { reportUnusedDisableDirectives: 'off' },
       languageOptions: {
         globals: globals.browser, ecmaVersion: 'latest', sourceType: 'module', ...language,

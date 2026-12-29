@@ -51,7 +51,14 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   let ignored = l.ignored_warnings()
   for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }
   if reports_unused is .Some(is_error) {
-    for (span, message) in directives.unused() { out.push(Finding { rule: Rule.CommentDirective.name(), message: message.clone(), is_error, span }) }
+    let kept: Vec<Finding> = []
+    for (span, message) in directives.unused() {
+      let finding = Finding { rule: Rule.CommentDirective.name(), message: message.clone(), is_error, span }
+      // Another comment can turn this off too, and has a use then.
+      if !directives.hide(finding, lines) { kept.push(finding) }
+    }
+    let unused = directives.unused()
+    for finding in kept { if unused.any({ other => other.0 == finding.span }) { out.push(finding.clone()) } }
   }
   out.sort_by_key { finding => finding.span.start }
   out
