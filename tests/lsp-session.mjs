@@ -532,6 +532,8 @@ async function doubts() {
 	check('and one that ranges have as well', await rename('src/lib/Row.svelte', 'end: u64', 1), ['lib/Row.svelte 5']);
 	check('a variant that `Option` has as well', await rename('src/lib/Row.svelte', 'None, Less', 0, 'Other'), ['lib/Row.svelte 2']);
 	check('references of a field', (await client.request('textDocument/references', { ...client.at('src/lib/Row.svelte', 'key: str'), context: { includeDeclaration: true } })).map((item) => item.range.start.line + 1), [3, 14, 28, 28]);
+	for (const [name, word] of [['src/lib/Local.svelte', '\n'], ['src/lib/Row.svelte', '\n\n'], ['src/lib/Local.svelte', '= $props']]) await rename(name, word);
+	check('renames where no name is', client.ended, undefined);
 	check('children are what is between the tags', await rename('src/lib/Row.svelte', 'children: Option'), "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name.");
 	check('also for a component with TypeScript', await rename('src/lib/types.ts', 'children'), "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name.");
 	check('and no prop becomes them', (await rename('src/lib/types.ts', 'footer', 0, 'children')).startsWith('`children` is what stands'), true);

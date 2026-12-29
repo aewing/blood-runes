@@ -22,6 +22,7 @@ export class Client {
 		this.closed = new Promise((resolve) => this.child.on('close', (code, signal) => resolve(code ?? signal)));
 		this.child.stdin.on('error', () => {});
 		this.closed.then((code) => {
+			this.ended = code;
 			for (const { reject, method } of this.#pending.values()) reject(new Error(`${method}: the server ended with ${code}\n${this.errors}`));
 			this.#pending.clear();
 		});
@@ -67,6 +68,7 @@ export class Client {
 	}
 
 	request(method, params) {
+		if (this.ended !== undefined) return Promise.reject(new Error(`${method}: the server ended with ${this.ended}\n${this.errors}`));
 		const id = this.#next++;
 		const answer = new Promise((resolve, reject) => this.#pending.set(id, { resolve, reject, method }));
 		answer.id = id;

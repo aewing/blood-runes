@@ -93,12 +93,13 @@ An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Varia
 
 A rename changes every use, or nothing. It is refused, with the reason, where a use could be missed:
 
-- a field or variant of a type that goes to JavaScript or comes from there, for example in a prop. There it is the name of a property or a text, and nothing ties the two together.
+- a field or variant of a type that goes to JavaScript or comes from there, for example in a prop. There it is the name of a property or a text, and nothing ties the two together. The same holds for a field in TypeScript, if a component with Blood nearby has one with that name in such a type.
+- a prop that a TypeScript file passes in an object, as in `{...props}` or `mount(App, { props })`
 - `children`, and the props of SvelteKit's `+page.svelte` and `+layout.svelte`, which nobody passes by name
-- while a component of the project that has the name can't be read
-- for a field, while the Blood code has an error. Blood says which uses are meant, so it has to be there, and it needs about half a second.
+- while a component that has the name can't be read, or imports one that isn't there
+- for a field, while the Blood code has an error. Blood says which uses are meant, so it has to be there, and it needs about half a second. After ten seconds without an answer, there is no rename.
 
-TypeScript finds the uses in other files, so they have to belong to your `tsconfig.json`.
+TypeScript finds the uses in other files, so they have to belong to a `tsconfig.json`. In a monorepo, a rename reaches every project in the folders that are open.
 
 ## What it leaves out
 

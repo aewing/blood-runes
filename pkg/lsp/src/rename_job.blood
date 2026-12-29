@@ -247,6 +247,7 @@ fn Server.doubts_of(s: Server, job: RenameJob) -> Vec<Suspect> needs { std.sys.F
   }
   names.retain { name => name != "" && name != "default" }
   let result: Vec<Suspect> = []
+  if names.is_empty() { return result }
   let is_local = is_component(q.path) && !runes.check.is_blood(source) && !is_known_outside(source, names[0]) && std.slice.all(list, { change => (path_of(change.uri) ?? "") == q.path })
   if is_local || list.is_empty() && !q.known { return result }
   for (path, start) in changed { if is_component(path) && is_in_exported_pattern(s.text_at(path), start) { fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has this prop in `export let { … }`, where TypeScript can't change it everywhere. Give it an `export let` of its own first." } } }

@@ -269,6 +269,26 @@ jobs:
       - run: tools/build-wasm.sh
       - run: ${{ matrix.run }}
 
+  # Renames in the editor: every name of random projects, whose components use each other in random ways.
+  renames:
+    name: renames from ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 101, 201, 301]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: node tests/rename-random.mjs --seed ${{ matrix.seed }} --rounds 40 --verbose
+
   # A whole SvelteKit app: its build, its dev server and hot reload in a browser, with each compiler.
   app:
     runs-on: ubuntu-latest

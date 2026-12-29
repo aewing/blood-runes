@@ -628,6 +628,12 @@ async function try_project(seed, blood) {
 				if (doubts.length) report(`${at}: right for the model, but not for ${doubts.join('; ')}`);
 			}
 		}
+		// Anywhere else there is some answer as well.
+		for (let i = 0; i < 5; i++) await client.request('textDocument/rename', { textDocument: { uri: uri(path.join(folder, file)) }, position: position(source, Math.floor(next() * source.length)), newName: 'zed' }).catch(() => {});
+		if (client.ended !== undefined) {
+			report(`the server ended with ${client.ended} in ${file}: ${client.errors.slice(-500)}`);
+			break;
+		}
 		if (!all) close(file);
 	}
 	await client.stop();
