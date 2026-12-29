@@ -361,7 +361,8 @@ jobs:
       - run: |
           PATH=$(echo "$PATH" | tr ':' '\n' | grep -v LLVM | paste -sd ':')
           if command -v clang; then exit 1; fi
-          npm test
+          # It can get stuck like the job above
+          timeout -k 10 300 npm test
         working-directory: tests/blood
       # SvelteKit, whose server and browser both run the components: this site, while it is edited
       - run: npm ci --prefix site
