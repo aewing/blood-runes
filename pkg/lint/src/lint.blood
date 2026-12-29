@@ -26,11 +26,11 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   l.answers = answers.to_vec()
   l.environment = config.environment
   l.globals = config.globals_for(path)
-  l.noted = l.find_noted_names()
+  l.noted = if config.ignores_comments { [] } else { l.find_noted_names() }
   let lines = l.lines.clone()
   let rules = config.rules_for(path)
-  let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }))
-  for inline in directives.inline { set_inline(inline, mut rules) }
+  let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }), config.ignores_comments)
+  for inline in directives.inline { if set_inline(inline, mut rules) is .Some(problem) { l.findings.push(problem) } }
   if rules.any({ active => !active.rule.name().starts_with("svelte/") || active.rule == .PreferConst }) {
     l.add_loose_nodes()
     l.names = l.find_names()
@@ -51,6 +51,7 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   let out: Vec<Finding> = []
   let ignored = l.ignored_warnings()
   for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }
+  if config.ignores_comments { for span in l.config_comments() { out.push(Finding { rule: UNUSED, message: "'${l.text(span)}' has no effect because you have 'noInlineConfig' setting in your config.", is_error: false, span }) } }
   for span in directives.mistakes { out.push(Finding { rule: UNUSED, message: "eslint-disable-line comment should not span multiple lines.", is_error: true, span }) }
   if config.reports_unused_directives != .Off {
     let known: Vec<str> = []
@@ -72,29 +73,38 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
 }
 
 /// Changes the rules as `/* eslint a: off, b: ["error", { "x": 1 }] */` says. Without options, those of the
-/// config stay.
-priv fn set_inline(inline: Inline, mut rules: Vec<Active>) {
-  let rule = Rule.named(inline.name) ?? return
+/// config stay. Gives what is wrong with the comment.
+priv fn set_inline(inline: Inline, mut rules: Vec<Active>) -> Option<Finding> {
+  let is_off = inline.value is "\"off\"" | "0"
+  let rule = Rule.named(inline.name) ?? return if is_off { .None } else { .Some(Finding { rule: UNKNOWN, message: "The rule ${inline.name} doesn't exist here, so nothing checks it.", is_error: false, span: inline.place }) }
   let items: Vec<str> = if inline.value.starts_with("[") { json_items(inline.value) } else { [inline.value.clone()] }
-  if items.is_empty() { return }
+  if items.is_empty() { return .None }
   let is_error = match items[0] {
     "\"off\"" | "0" => {
       rules.retain { active => active.rule != rule }
-      return
+      return .None
     }
     "\"warn\"" | "1" => false
     "\"error\"" | "2" => true
-    _ => return
+    _ => return .Some(wrong_inline(inline, "a level is \"off\", \"warn\" or \"error\", not ${items[0]}"))
   }
   let options: Option<str> = if items.len() > 1 { .Some("[${std.text.join(items[1..items.len()].to_vec(), ",")}]") } else { .None }
+  let wrong = if options is .Some(own) { wrong_options(rule, own) } else { "" }
+  if wrong != "" { return .Some(wrong_inline(inline, wrong)) }
   for i in 0..rules.len() {
     if rules[i].rule != rule { continue }
     rules[i].is_error = is_error
     if options is .Some(own) { rules[i].options = own.clone() }
-    return
+    return .None
   }
   rules.push(Active { rule, is_error, options: options ?? "[]" })
+  .None
 }
+
+/// Stands for a rule that a comment asks for and that doesn't exist here.
+const UNKNOWN: str = "unknown-rule"
+
+priv fn wrong_inline(inline: Inline, reason: str) -> Finding { Finding { rule: inline.name.clone(), message: "This comment doesn't set ${inline.name}: $reason", is_error: true, span: inline.place } }
 
 /// The tree with its scopes. Types stay in it.
 priv fn read(source: [u8], path: str, project: Project) -> runes.analyze.Analysis fails { runes.diagnostics.Diagnostic } {
@@ -122,19 +132,17 @@ priv fn read(source: [u8], path: str, project: Project) -> runes.analyze.Analysi
   a
 }
 
-/// Applies fixes until there are none left, and gives what remains.
-pub fn lint_and_fix(source: [u8], path: str, config: Config, project: Project) -> Report {
+/// Applies fixes until there are none left, and gives what remains. With `only_errors`, warnings stay.
+pub fn lint_and_fix(source: [u8], path: str, config: Config, project: Project, only_errors: bool) -> Report {
   let text = source.to_vec()
   let findings = lint(text, path, config, project)
   let is_changed = false
   for _ in 0..ROUNDS {
-    let .Some(next) = apply_fixes(text, findings) else { break }
-    let after = lint(next, path, config, project)
-    // Never leave a file that can't be read behind.
-    if after.any({ finding => finding.rule == "" }) { break }
+    if only_errors { findings.retain { finding => finding.is_error } }
+    let .Some(next) = apply_safely(text, mut findings, path, project) else { break }
     is_changed = true
     text = next
-    findings = after
+    findings = lint(text, path, config, project)
   }
   Report { path: path.clone(), source: text, findings, is_changed }
 }

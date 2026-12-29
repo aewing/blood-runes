@@ -4,7 +4,7 @@ namespace runes.lint
 
 priv fn repaired(source: str, rule: str, options: str) -> str fails { BadConfig } {
   let config = Config.parse(std.bytes.of_str("{ \"rules\": { \"svelte/$rule\": [\"error\"$options] } }"))?
-  std.text.from_utf8_lossy(lint_and_fix(std.bytes.of_str(source), "x.svelte", config, Project {}).source)
+  std.text.from_utf8_lossy(lint_and_fix(std.bytes.of_str(source), "x.svelte", config, Project {}, false).source)
 }
 
 test "a repair keeps the code whole" {

@@ -561,7 +561,7 @@ priv fn read_template(l: Linter, mut n: Names, scope: u32, id: u32) {
   match l.a.data(id) {
     .ExpressionTag { expression } | .HtmlTag { expression } | .RenderTag { expression } | .SpreadAttribute { expression } | .AttachTag { expression } => read_node(l, mut n, scope, expression)
     .ConstTag { declaration } | .DeclarationTag { declaration } => read_node(l, mut n, scope, declaration)
-    .DebugTag { names } => read_list(l, mut n, scope, js.list(names))
+    .DebugTag { names } => read_list(l, mut n, scope, l.a.component.list(names))
     .IfBlock(block) => {
       read_node(l, mut n, scope, block.condition)
       read_fragment(l, mut n, scope, block.consequent)

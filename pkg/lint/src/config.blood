@@ -25,6 +25,8 @@ pub struct Setting {
 /// A part of a config with the files that it is for. Without files it is for all.
 pub struct Section {
   pub files: Vec<str> = []
+  /// Files that it isn't for.
+  pub ignores: Vec<str> = []
   pub settings: Vec<Setting> = []
   /// Names that exist without being declared.
   pub globals: Vec<(str, Global)> = []
@@ -49,6 +51,8 @@ pub struct Config {
   pub unknown: Vec<str> = []
   pub reports_unused_directives: Level = Level.Warn
   pub environment: Environment = Environment {}
+  /// Comments in scripts can't change what the rules do.
+  pub ignores_comments: bool = false
 }
 
 /// What is wrong with a config.
@@ -102,6 +106,8 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
   let config = Config { sections: [] }
   try {
     let root = std.json.Cursor.new(runes.check.plain_json(source))
+    check_keys(root, ["$$schema", "extends", "env", "globals", "ignores", "settings", "reportUnusedDisableDirectives", "noInlineConfig", "rules", "overrides"], "the config")?
+    if root.get_field("noInlineConfig")? is .Some(value) { config.ignores_comments = value.as_bool()? }
     if root.get_field("extends")? is .Some(base) {
       let names: Vec<str> = if base.kind()? is .Array { strings(base)? } else { [base.as_str()?] }
       // Each knows better than those before what is fine in a component.
@@ -114,14 +120,16 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
       config.environment = Environment { has_browser: names.contains("browser"), has_node: names.contains("node") }
     }
     if root.get_field("globals")? is .Some(names) { config.sections.push(Section { globals: read_globals(names)? }) }
-    if root.get_field("ignores")? is .Some(list) { config.ignores = strings(list)? }
+    if root.get_field("ignores")? is .Some(list) { config.ignores = patterns(list)? }
     if root.get_field("settings")? is .Some(shared) { config.shared = std.text.from_utf8_lossy(shared.raw()?) }
     if root.get_field("reportUnusedDisableDirectives")? is .Some(level) { config.reports_unused_directives = read_level(level)? }
     if root.get_field("rules")? is .Some(rules) { config.sections.push(Section { settings: read_rules(rules, mut config.unknown)? }) }
     if root.get_field("overrides")? is .Some(found) {
       let list = found
       while list.next_elem()? is .Some(item) {
-        let section = Section { files: strings(item.field("files")?)? }
+        check_keys(item, ["files", "ignores", "rules", "globals"], "`overrides`")?
+        let section = Section { files: patterns(item.get_field("files")? ?? fail BadConfig { message: "each part of `overrides` needs `files`" })? }
+        if item.get_field("ignores")? is .Some(list) { section.ignores = patterns(list)? }
         if item.get_field("rules")? is .Some(rules) { section.settings = read_rules(rules, mut config.unknown)? }
         if item.get_field("globals")? is .Some(names) { section.globals = read_globals(names)? }
         config.sections.push(section)
@@ -132,6 +140,28 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
     BadConfig { message } => fail BadConfig { message }
   }
   config
+}
+
+/// Refuses keys that nothing reads, as they would look as if they did something.
+priv fn check_keys(c: std.json.Cursor, known: [str], place: str) fails { std.json.Bad, BadConfig } {
+  let fields = c
+  while fields.next_field()? is .Some(field) {
+    let name = field.key_str()?
+    if known.any({ other => other == name }) { continue }
+    let advice = if name == "excludedFiles" { ". It is called `ignores` here" } else if name == "extends" { ". Only the config itself can have it" } else { ", only ${std.text.join(known.to_vec(), ", ")}" }
+    fail BadConfig { message: "$place has no `$name`$advice" }
+  }
+}
+
+/// Patterns for paths, which start in the folder of the config with or without a `./`.
+priv fn patterns(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+  let out: Vec<str> = []
+  for text in strings(c)? {
+    let (sign, rest) = if text.starts_with("!") { ("!", text[1..text.len()].clone()) } else { ("", text.clone()) }
+    while rest.starts_with("./") { rest = rest[2..rest.len()].clone() }
+    out.push("$sign$rest")
+  }
+  out
 }
 
 priv fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
@@ -189,9 +219,17 @@ priv fn read_rules(c: std.json.Cursor, mut unknown: Vec<str>) -> Vec<Setting> fa
       rest.push("]")
       if i > 1 { options = .Some(rest) }
     } else { level = read_level(field.value)? }
+    if Rule.named(name) is .Some(rule) {
+      let wrong = if options is .Some(text) { wrong_options(rule, text) } else { "" }
+      if wrong != "" { fail BadConfig { message: "the options of $name: $wrong" } }
+    }
     if Rule.named(name) is .Some(rule) { out.push(Setting { rule, level, options }) } else if level != .Off && !unknown.contains(name) { unknown.push(name) }
   }
   out
+}
+
+fn Section.is_for(section: Section, path: [u8]) -> bool {
+  (section.files.is_empty() || section.files.any({ files => glob_matches(std.bytes.of_str(files), path) })) && !is_ignored(section.ignores, path)
 }
 
 /// The rules for a file, which is relative to the folder of the config.
@@ -200,7 +238,7 @@ fn Config.rules_for(config: Config, path: str) -> Vec<Active> {
   let options = Vec.filled(LAST.index() + 1, "[]")
   let bytes = std.bytes.of_str(path)
   for section in config.sections {
-    if !section.files.is_empty() && !section.files.any({ files => glob_matches(std.bytes.of_str(files), bytes) }) { continue }
+    if !section.is_for(bytes) { continue }
     for setting in section.settings {
       levels[setting.rule.index()] = setting.level
       if setting.options is .Some(text) { options[setting.rule.index()] = text.clone() }
@@ -216,16 +254,17 @@ fn Config.globals_for(config: Config, path: str) -> Map<str, Global> {
   let out: Map<str, Global> = Map.new()
   let bytes = std.bytes.of_str(path)
   for section in config.sections {
-    if section.globals.is_empty() || !section.files.is_empty() && !section.files.any({ files => glob_matches(std.bytes.of_str(files), bytes) }) { continue }
+    if section.globals.is_empty() || !section.is_for(bytes) { continue }
     for (name, global) in section.globals { out.insert(name.clone(), global) }
   }
   out
 }
 
-fn Config.ignores_file(config: Config, path: str) -> bool {
-  let bytes = std.bytes.of_str(path)
+fn Config.ignores_file(config: Config, path: str) -> bool { is_ignored(config.ignores, std.bytes.of_str(path)) }
+
+priv fn is_ignored(patterns: [str], bytes: [u8]) -> bool {
   let ignored = false
-  for pattern in config.ignores {
+  for pattern in patterns {
     if pattern.starts_with("!") { if glob_matches(std.bytes.of_str(pattern[1..pattern.len()]), bytes) { ignored = false } }
     else if glob_matches(std.bytes.of_str(pattern), bytes) || glob_matches(std.bytes.of_str("${pattern.strip_suffix("/") ?? pattern}/**"), bytes) { ignored = true }
   }

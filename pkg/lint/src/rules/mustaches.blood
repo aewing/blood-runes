@@ -43,7 +43,8 @@ priv fn no_useless_mustaches(mut l: Linter) {
     let is_template = node.kind == .Template
     if !(node.kind == .String || is_template && l.a.component.js.list(node.b).is_empty()) { continue }
     let around = l.a.component.node(id).parent
-    if l.a.data(around) is .Directive(_) { continue }
+    // What `<svelte:element this={"p"}>` would mean without braces depends on the version of Svelte.
+    if l.a.data(around) is .Directive(_) || l.every(.Element).any({ element => l.a.data(element) is .Element(data) && data.this is .Expression(this) && this == expression }) { continue }
     let raw = l.text(runes.js.Span { start: node.span.start + 1, end: node.span.end - 1 })
     let span = l.a.component.span(id)
     let has_comment = l.a.component.js.comments.any { comment => comment.span.start >= span.start && comment.span.end <= span.end }
@@ -52,7 +53,7 @@ priv fn no_useless_mustaches(mut l: Linter) {
     let has_escape = has_useful_escape(raw)
     if skips_escapes && has_escape { continue }
     let edits: Vec<Edit> = []
-    if !has_comment && !has_escape && !raw.contains("\n") && !has_outer_space(raw) {
+    if !has_comment && !has_escape && !raw.contains("\n") && !has_outer_space(raw) && !has_entity(raw) {
       let text = without_escapes(raw)
       let value: Option<runes.template.Value> = match l.a.data(around) {
         .Attribute(attribute) => .Some(attribute.value)
@@ -73,6 +74,13 @@ priv fn no_useless_mustaches(mut l: Linter) {
     }
     l.report_with(span, "Unexpected mustache interpolation with a string literal value.", edits, [])
   }
+}
+
+/// Whether HTML would read a part of a text as another character, as in `&amp;`.
+priv fn has_entity(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  for i in 1..bytes.len() { if bytes[i - 1] == '&' && (bytes[i] == '#' || std.text.is_ascii_alnum(bytes[i])) { return true } }
+  false
 }
 
 priv fn has_outer_space(text: str) -> bool {

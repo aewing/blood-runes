@@ -12,6 +12,7 @@ const names = [
   '{#await p then v}{/await}{#await p}{:then w}{w}{:catch e}{/await}',
   '{#snippet s(x, y)}{y}{/snippet}{#snippet t()}{/snippet}{@render t()}',
   '<script>\n\timport Comp from "./Comp.svelte";\n\tlet { q } = $props();\n</script>\n<Comp let:item={yy} let:zz={{ q, r }} let:other={[s, ...t]}>{q}{s}</Comp>{q}',
+  '{@debug foo, bar}{@debug}',
   '{typeof nope}{#if $store}{/if}{@html html}{#key key}{/key}',
   '<input bind:value bind:this={el}><svelte:window bind:innerWidth={width} on:click={handle} />',
   '<script lang="ts" generics="T extends X, U = Y<T>">\n\tlet { a, b }: { a: T; b: U } = $props();\n</script>\n{a}{b}',

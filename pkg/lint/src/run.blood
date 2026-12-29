@@ -40,52 +40,50 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
     "json" => Format.Json
     _ => return refuse("the format is stylish or json, not ${a.format}")
   }
-  let folder = ""
-  let config = Config.recommended()
-  try {
-    folder = std.path.resolve(".")?
-    let file = a.config.clone()
-    if file is .None && !a.init { file = nearest_config(folder) }
-    if file is .Some(path) {
-      config = Config.parse(std.sys.Fs.read(path)?)?
-      folder = std.path.resolve(runes.check.folder_of(std.path.resolve(path)?) ?? ".")?
-      if !config.unknown.is_empty() { std.sys.Stdio.eprintln("runes lint: these rules of the config don't exist here, and nothing checks them: ${std.text.join(config.unknown, ", ")}") }
-    }
-  } catch {
-    std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}")
-    BadConfig { message } => return refuse("the config: $message")
-  }
   let files: Vec<str> = []
   let places: [str] = if a.paths.is_empty() { ["."] } else { a.paths }
-  for place in places {
-    try { find_files(place, mut files)? } catch { std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}") }
-  }
-  if a.init { return init(folder, files) }
-  let projects = std.Map<str, Project>.new()
-  for file in files {
-    let inside = runes.check.folder_of(file) ?? continue
-    if !projects.contains(inside) { projects.insert(inside.clone(), find_project(inside)) }
-  }
+  let current = ""
+  try {
+    current = std.path.resolve(".")?
+    for place in places { find_files(place, mut files)? }
+  } catch { std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}") }
+  if a.init { return init(current, files) }
+  let homes: Vec<Home> = []
+  let jobs = try { plan(a, current, files, mut homes)? } catch { BadConfig { message } => return refuse(message) }
+  for home in homes { if !home.config.unknown.is_empty() { std.sys.Stdio.eprintln("runes lint: these rules of ${home.name} don't exist here, and nothing checks them: ${std.text.join(home.config.unknown, ", ")}") } }
+
   // Fixes come first, because types are about what is there then.
-  if a.fix { let _ = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, projects, [], [], true, a.quiet) } }
-  let reports: Vec<Option<Report>> = []
+  let has_failed = false
+  if a.fix {
+    for failure in std.tasks.par_map_dynamic(jobs, 1, { job => fix_file(job, homes[job.home].config, a.quiet) }) {
+      if failure == "" { continue }
+      std.sys.Stdio.eprintln("runes lint: $failure")
+      has_failed = true
+    }
+  }
+  let reports: Vec<Report> = []
   for _ in 0..TYPED_ROUNDS {
     let typed = TypedResult { findings: std.Map.new(), answers: std.Map.new() }
     let wanted: Vec<TypedFile> = []
-    for found in std.tasks.par_map_dynamic(files, 1, { file => wants_types(file, folder, config, projects) }) { if found is .Some(one) { wanted.push(one.clone()) } }
-    if !wanted.is_empty() { typed = lint_types(wanted, folder) }
+    for found in std.tasks.par_map_dynamic(jobs, 1, { job => wants_types(job, homes[job.home].config) }) { if found is .Some(one) { wanted.push(one.clone()) } }
+    if !wanted.is_empty() { typed = lint_types(wanted, if homes.is_empty() { current } else { homes[0].folder }) }
     if typed.failure != "" { return refuse(typed.failure) }
-    reports = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, projects, typed.findings.lookup(file) ?? [], typed.answers.lookup(file) ?? [], false, a.quiet) }
+    reports = std.tasks.par_map_dynamic(jobs, 1) { job => lint_file(job, homes[job.home].config, typed.findings.lookup(job.file) ?? [], typed.answers.lookup(job.file) ?? [], a.quiet) }
     // Some repairs are only known with types.
-    if !a.fix || !repair(reports) { break }
+    if !a.fix || has_failed || !repair(mut reports, jobs, mut has_failed) { break }
   }
+  let missing: Vec<str> = []
+  for i in 0..reports.len() {
+    for finding in reports[i].findings { if finding.rule == UNKNOWN && !missing.contains(finding.message) { missing.push(finding.message.clone()) } }
+    reports[i].findings.retain { finding => finding.rule != UNKNOWN }
+  }
+  for message in missing { std.sys.Stdio.eprintln("runes lint: a comment turns a rule on. $message") }
   let total = Counts {}
   let has_colors = a.color || !a.no_color && runes.check.has_colors()
   let out = ""
   let w = std.json.Writer.new()
   if format == .Json { w.begin_array() }
-  for report in reports {
-    let .Some(found) = report else { continue }
+  for found in reports {
     total.add(found.findings)
     if format == .Json { write_json(mut w, found.path, found) } else { out.push(stylish(found.path, found, has_colors)) }
   }
@@ -97,6 +95,7 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
     if out != "" { out.push("\n") }
   }
   try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => return refuse("the output can't be written: ${kind.message()}") }
+  if has_failed { return 2 }
   if a.max_warnings is .Some(most) && total.errors == 0 && total.warnings > most {
     std.sys.Stdio.eprintln("runes lint: too many warnings (maximum: $most)")
     return 1
@@ -107,34 +106,93 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
 /// How often files are repaired and looked at again with types.
 priv const TYPED_ROUNDS: u64 = 4
 
+/// A config with the folder that its patterns start in.
+priv struct Home {
+  config: Config
+  folder: str
+  /// For messages.
+  name: str
+}
+
+/// A file to look at.
+priv struct Target {
+  file: str
+  /// Its path in the folder of the config.
+  path: str
+  /// The place of the config in the list of them.
+  home: u64
+  project: Project
+}
+
+/// Finds the config for each file: the nearest one at or above it, unless the arguments name one.
+priv fn plan(a: Arguments, current: str, files: [str], mut homes: Vec<Home>) -> Vec<Target> needs { std.sys.Fs } fails { BadConfig } {
+  let jobs: Vec<Target> = []
+  let known = std.Map<str, u64>.new()
+  let projects = std.Map<str, Project>.new()
+  for file in files {
+    let folder = runes.check.folder_of(file) ?? continue
+    let home = known.lookup(folder) ?? {
+      let path = a.config.clone()
+      if path is .None { path = nearest_config(folder) }
+      let (name, own) = if path is .Some(one) {
+        let full = try { std.path.resolve(one)? } catch { std.sys.IoError { kind, .. } => fail BadConfig { message: "$one: ${kind.message()}" } }
+        (one.clone(), runes.check.folder_of(full) ?? "/")
+      } else { ("", current.clone()) }
+      let found: Option<u64> = .None
+      for i in 0..homes.len() { if homes[i].name == name { found = .Some(i) } }
+      if found is .None {
+        homes.push(Home { config: if name == "" { Config.recommended() } else { read_config(name)? }, folder: own, name })
+        found = .Some(homes.len() - 1)
+      }
+      known.insert(folder.clone(), found ?? 0)
+      found ?? 0
+    }
+    if !projects.contains(folder) { projects.insert(folder.clone(), find_project(folder)) }
+    let path = std.path.relative(homes[home].folder, file)
+    if homes[home].config.ignores_file(path) { continue }
+    let project = projects.lookup(folder) ?? Project {}
+    if homes[home].config.rules_for(path).any({ active => active.rule == .NoConflictingModuleNames }) { project.twin = twin_of(file) }
+    jobs.push(Target { file: file.clone(), path, home, project })
+  }
+  jobs
+}
+
+fn read_config(path: str) -> Config needs { std.sys.Fs } fails { BadConfig } {
+  let source = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail BadConfig { message: "$path: ${kind.message()}" } }
+  try { Config.parse(source)? } catch { BadConfig { message } => fail BadConfig { message: "$path: $message" } }
+}
+
 /// Applies what fixes are left. Says whether there were any.
-priv fn repair(reports: [Option<Report>]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn repair(mut reports: Vec<Report>, jobs: [Target], mut has_failed: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } {
   let is_changed = false
-  for report in reports {
-    let .Some(found) = report else { continue }
-    let next = apply_fixes(found.source, found.findings) ?? continue
+  for i in 0..reports.len() {
+    let source = reports[i].source.clone()
+    let next = apply_safely(source, mut reports[i].findings, jobs[i].path, jobs[i].project) ?? continue
     try {
-      std.sys.Fs.write_atomic(found.path, next)?
+      runes.files.replace(jobs[i].file, next)?
       is_changed = true
-    } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("runes lint: ${found.path} can't be written: ${kind.message()}") }
+    } catch {
+      std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln("runes lint: ${jobs[i].file} can't be written: ${kind.message()}")
+        has_failed = true
+      }
+    }
   }
   is_changed
 }
 
 /// What there is to do with types in a file.
-priv fn wants_types(file: str, folder: str, config: Config, projects: std.Map<str, Project>) -> Option<TypedFile> needs { std.sys.Fs } {
-  let path = std.path.relative(folder, file)
-  if config.ignores_file(path) { return .None }
-  let rules = config.rules_for(path)
+priv fn wants_types(job: Target, config: Config) -> Option<TypedFile> needs { std.sys.Fs } {
+  let rules = config.rules_for(job.path)
   // Without another rule that needs types, those that can do without don't start the program.
   if !rules.any({ active => active.rule.needs_types() || active.rule.needs_answers() }) { return .None }
   let questions: Vec<Question> = []
   if rules.any({ active => active.rule.asks_types() }) {
-    let source = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => return .None }
-    questions = questions_of(source, path, config, projects.lookup(runes.check.folder_of(file) ?? "") ?? Project {})
+    let source = try { std.sys.Fs.read(job.file)? } catch { std.sys.IoError { .. } => return .None }
+    questions = questions_of(source, job.path, config, job.project)
   }
   rules.retain { active => active.rule.needs_types() }
-  if rules.is_empty() && questions.is_empty() { .None } else { .Some(TypedFile { path: file.clone(), rules, questions }) }
+  if rules.is_empty() && questions.is_empty() { .None } else { .Some(TypedFile { path: job.file.clone(), rules, questions }) }
 }
 
 priv fn nearest_config(folder: str) -> Option<str> needs { std.sys.Fs } {
@@ -173,26 +231,32 @@ priv fn find_files(place: str, mut out: Vec<str>) needs { std.sys.Fs } fails { s
   for file in found { out.push(file.clone()) }
 }
 
-priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str, Project>, typed: Vec<Finding>, answers: Vec<Question>, fix: bool, quiet: bool) -> Option<Report> needs { std.sys.Fs } {
-  let path = std.path.relative(folder, file)
-  if config.ignores_file(path) { return .None }
-  let project = projects.lookup(runes.check.folder_of(file) ?? "") ?? Project {}
-  if config.rules_for(path).any({ active => active.rule == .NoConflictingModuleNames }) { project.twin = twin_of(file) }
-  let report = try {
-    let source = std.sys.Fs.read(file)?
+/// Repairs a file. Gives what went wrong, or "".
+priv fn fix_file(job: Target, config: Config, quiet: bool) -> str needs { std.sys.Fs } {
+  try {
+    let source = std.sys.Fs.read(job.file)?
     std.bytes.validate_utf8(source)?
-    if fix {
-      let done = lint_and_fix(source, path, config, project)
-      if done.is_changed { std.sys.Fs.write_atomic(file, done.source)? }
-      done
-    } else { Report { path: file.clone(), findings: lint_with(source, path, config, project, typed, answers, true), source } }
+    let done = lint_and_fix(source, job.path, config, job.project, quiet)
+    if done.is_changed { runes.files.replace(job.file, done.source)? }
+    ""
   } catch {
-    std.sys.IoError { kind, .. } => unread(file, "The file can't be read or written: ${kind.message()}")
-    std.Malformed { .. } => unread(file, "The file is not UTF-8")
+    std.sys.IoError { kind, .. } => "${job.file} can't be read or written: ${kind.message()}"
+    // The report says so.
+    std.Malformed { .. } => ""
   }
-  report.path = file.clone()
+}
+
+priv fn lint_file(job: Target, config: Config, typed: Vec<Finding>, answers: Vec<Question>, quiet: bool) -> Report needs { std.sys.Fs } {
+  let report = try {
+    let source = std.sys.Fs.read(job.file)?
+    std.bytes.validate_utf8(source)?
+    Report { path: job.file.clone(), findings: lint_with(source, job.path, config, job.project, typed, answers, true), source }
+  } catch {
+    std.sys.IoError { kind, .. } => unread(job.file, "The file can't be read: ${kind.message()}")
+    std.Malformed { .. } => unread(job.file, "The file is not UTF-8")
+  }
   if quiet { report.findings.retain { finding => finding.is_error } }
-  .Some(report)
+  report
 }
 
 priv fn unread(path: str, message: str) -> Report {

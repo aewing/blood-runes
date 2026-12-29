@@ -51,15 +51,17 @@ const main = sorted[0];
 // Patterns for some of the files: an ending, folders, or the files one by one
 function patterns(some) {
   const has = new Set(some), out = [];
+  // SvelteKit has folders such as `[id]`.
+  const exact = (path) => path.replace(/[[\]{}*?\\]/g, '\\$&');
   if (files.every((file) => has.has(file))) return ['**'];
   const rest = files.filter((file) => { const all = files.filter((other) => kind(other) === kind(file)); return !all.every((other) => has.has(other)); });
   for (const ending of ['.svelte', '.js', '.ts']) if (some.some((file) => kind(file) === ending) && !rest.some((file) => kind(file) === ending)) out.push(`**/*${ending}`);
   (function look(folder, inside) {
     const wanted = inside.filter((file) => has.has(file));
     if (!wanted.length) return;
-    if (folder && wanted.length === inside.length) { out.push(`${folder}/**`); return; }
+    if (folder && wanted.length === inside.length) { out.push(`${exact(folder)}/**`); return; }
     const parts = Object.groupBy(inside, (file) => file.slice(folder ? folder.length + 1 : 0).split('/')[0]);
-    for (const [part, list] of Object.entries(parts)) { const path = folder ? `${folder}/${part}` : part; if (list.length === 1 && list[0] === path) { if (has.has(path)) out.push(path); } else look(path, list); }
+    for (const [part, list] of Object.entries(parts)) { const path = folder ? `${folder}/${part}` : part; if (list.length === 1 && list[0] === path) { if (has.has(path)) out.push(exact(path)); } else look(path, list); }
   })('', rest);
   return out;
 }
@@ -100,6 +102,7 @@ if (main) {
   if (Object.keys(main.config.settings?.svelte ?? {}).length) result.settings = { svelte: main.config.settings.svelte };
   const unused = main.config.linterOptions?.reportUnusedDisableDirectives ?? main.config.reportUnusedDisableDirectives ?? 1;
   if (![1, 'warn', true].includes(unused)) result.reportUnusedDisableDirectives = [2, 'error'].includes(unused) ? 'error' : 'off';
+  if (main.config.linterOptions?.noInlineConfig ?? main.config.noInlineConfig) result.noInlineConfig = true;
   const own = changes(main);
   if (Object.keys(own).length) result.rules = own;
   sections.push({ rules: own });

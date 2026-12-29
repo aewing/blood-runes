@@ -31,6 +31,8 @@ struct Inline {
   name: str
   /// The setting as JSON, or what is close to it.
   value: str
+  /// The comment that it is in.
+  place: runes.js.Span
 }
 
 /// Stands for a rule in what is said about a comment that does nothing. ESLint has no name for it.
@@ -68,16 +70,30 @@ priv fn directive_of(comment: [u8]) -> Option<(str, str)> {
   .None
 }
 
-fn Linter.find_directives(l: Linter, lines: runes.js.Positions, reads_html: bool) -> Directives {
+/// The comments in scripts that would change what the rules do.
+fn Linter.config_comments(l: Linter) -> Vec<runes.js.Span> {
+  let out: Vec<runes.js.Span> = []
+  for comment in l.a.component.js.comments {
+    let text = std.text.from_utf8_lossy(l.a.component.js.slice(runes.js.Span { start: comment.span.start + 2, end: comment.span.end })).trim().clone()
+    let end: u64 = 0
+    while end < text.len() && (std.text.is_ascii_alpha(text.byte(end)) || text.byte(end) == '-') { end += 1 }
+    let word = text[0..end].clone()
+    if word is "eslint-disable-line" | "eslint-disable-next-line" || comment.block && (word is "eslint" | "eslint-disable" | "eslint-enable" | "global" | "globals" | "exported") { out.push(comment.span) }
+  }
+  out
+}
+
+fn Linter.find_directives(l: Linter, lines: runes.js.Positions, reads_html: bool, ignores_scripts: bool) -> Directives {
   let found = Directives {}
   for comment in l.a.component.js.comments {
     let span = comment.span
+    if ignores_scripts { continue }
     let inner = runes.js.Span { start: span.start + 2, end: if comment.block { span.end - 2 } else { span.end } }
     let .Some((word, rest)) = directive_of(l.a.component.js.slice(inner)) else { continue }
     let first = lines.location(span.start).line
     let last = lines.location(span.end).line
     if word == "eslint" {
-      if comment.block { add_inline(rest, mut found.inline) }
+      if comment.block { add_inline(rest, span, mut found.inline) }
       continue
     }
     // `eslint-disable-line` has to be on one line, and in `//` the others mean nothing.
@@ -156,8 +172,47 @@ priv fn add_html_rules(l: Linter, mut out: Vec<Directive>, reach: Reach, word: s
   if is_all { out.push(Directive { reach, rule: .None, at: from, is_html: true, word: word.clone(), place: comment }) }
 }
 
+/// ESLint also takes names of options without quotes, and texts in single ones.
+priv fn as_json(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let out: Vec<u8> = []
+  let i: u64 = 0
+  while i < bytes.len() {
+    if bytes[i] is '"' | '\'' {
+      let quote = bytes[i]
+      out.push('"')
+      i += 1
+      while i < bytes.len() && bytes[i] != quote {
+        if bytes[i] == '\\' && i + 1 < bytes.len() {
+          out.push(bytes[i])
+          i += 1
+        }
+        out.push(bytes[i])
+        i += 1
+      }
+      out.push('"')
+      i += 1
+      continue
+    }
+    let start = i
+    while i < bytes.len() && (is_word_byte(bytes[i]) || bytes[i] == '-') { i += 1 }
+    if i == start {
+      out.push(bytes[i])
+      i += 1
+      continue
+    }
+    let after = i
+    while after < bytes.len() && std.text.is_ascii_space(bytes[after]) { after += 1 }
+    let is_name = after < bytes.len() && bytes[after] == ':'
+    if is_name { out.push('"') }
+    out.push_bytes(bytes[start..i])
+    if is_name { out.push('"') }
+  }
+  std.text.from_utf8_lossy(out)
+}
+
 /// Reads `a: off, b: ["error", { x: 1 }]`.
-priv fn add_inline(text: str, mut out: Vec<Inline>) {
+priv fn add_inline(text: str, place: runes.js.Span, mut out: Vec<Inline>) {
   let bytes = std.bytes.of_str(text)
   let depth: u64 = 0
   let start: u64 = 0
@@ -172,7 +227,7 @@ priv fn add_inline(text: str, mut out: Vec<Inline>) {
     let colon = part.find(":") catch { std.NotFound { .. } => continue }
     let value = part[colon + 1..part.len()].trim().clone()
     if !value.is_empty() && std.text.is_ascii_alpha(value.byte(0)) { value = "\"$value\"" }
-    out.push(Inline { name: part[0..colon].trim().replace("\"", ""), value })
+    out.push(Inline { name: part[0..colon].trim().replace("\"", "").replace("'", ""), value: as_json(value), place })
   }
 }
 

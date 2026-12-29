@@ -5,6 +5,7 @@ Package {
     src: "src"
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
     deps: [
+        Dep { name: "runes.files", caps: [.Fs] }
         Dep { name: "runes.js" }
         Dep { name: "runes.css" }
         Dep { name: "runes.template" }

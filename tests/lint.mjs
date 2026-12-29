@@ -73,6 +73,8 @@ const ours = new Map();
 const tsconfig = join(fixtures, 'tsconfig.json');
 writeFileSync(tsconfig, readFileSync(tsconfig, 'utf8').replace('"es5"', '"es2022"'));
 // With this rule on, others ask about types too, as they do in ESLint as soon as it has them.
+// Here the repair of this rule is a suggestion, because the code does something else after it.
+const asked = (m) => (m.ruleId === 'svelte/require-store-reactive-access' && !m.fix && m.suggestions ? { ...m, fix: m.suggestions[0].fix, suggestions: undefined } : m);
 const starts = '@typescript-eslint/await-thenable';
 let unknown = new Set();
 await Promise.all([...groups].map(async ([settings, group], i) => {
@@ -82,7 +84,7 @@ await Promise.all([...groups].map(async ([settings, group], i) => {
   rmSync(config);
   if (!stdout) throw new Error(stderr);
   for (const name of stderr.match(/checks them: (.*)/)?.[1].split(', ') ?? []) unknown.add(name);
-  for (const file of JSON.parse(stdout)) ours.set(file.filePath, file.messages.filter((m) => m.ruleId !== starts).map(plain));
+  for (const file of JSON.parse(stdout)) ours.set(file.filePath, file.messages.filter((m) => m.ruleId !== starts).map(asked).map(plain));
 }));
 
 const sorted = (list) => list.map((m) => JSON.stringify(m)).sort();

@@ -25,6 +25,67 @@ priv fn apply_fixes(source: [u8], findings: [Finding]) -> Option<Vec<u8>> {
   .Some(out)
 }
 
+/// What is wrong with a text according to the compiler, or "".
+priv fn compiler_error_in(source: [u8], path: str, project: Project) -> str {
+  let request = runes.compiler.Request { filename: .Some(path.clone()), generate: "none", is_async: project.is_async, runes: project.runes, typescript: path.ends_with(".ts") }
+  let done = if path.ends_with(".svelte") {
+    match runes.compiler.compile(without_foreign_styles(source), request) {
+      .Done(done) => done
+      .Asking(pending) => runes.compiler.resume(move pending, "")
+    }
+  } else { runes.compiler.compile_module(source, request) }
+  if done.error is .Some(problem) { "${problem.code} ${problem.message}" } else { "" }
+}
+
+/// Tells whether changes to a text are fine: the compiler has to take it as well as before.
+struct Judge {
+  path: str
+  project: Project
+  before: str
+}
+
+fn Judge.new(source: [u8], path: str, project: Project) -> Judge { Judge { path: path.clone(), project: project.clone(), before: compiler_error_in(source, path, project) } }
+
+fn Judge.takes(j: Judge, next: [u8]) -> bool {
+  let now = compiler_error_in(next, j.path, j.project)
+  if now == "" { return true }
+  if now != j.before { return false }
+  // The compiler stops at the first mistake, so the rest has to be read at least.
+  try {
+    let _ = read(next, j.path, j.project)?
+    true
+  } catch { runes.diagnostics.Diagnostic { .. } => false }
+}
+
+/// The source with the fixes that leave it in order, or nothing if there are none. A fix that would break it is
+/// taken out of its finding.
+fn apply_safely(source: [u8], mut findings: Vec<Finding>, path: str, project: Project) -> Option<Vec<u8>> {
+  let whole = apply_fixes(source, findings) ?? return .None
+  let judge = Judge.new(source, path, project)
+  if judge.takes(whole) { return .Some(whole) }
+  let fixable: Vec<u64> = []
+  for i in 0..findings.len() { if !findings[i].fix.is_empty() { fixable.push(i) } }
+  let kept: Vec<u64> = []
+  keep_fine(source, findings, fixable, judge, mut kept)
+  for i in fixable { if !kept.contains(i) { findings[i].fix = [] } }
+  apply_fixes(source, findings)
+}
+
+/// Adds those of `tried` to `kept` that are fine together with it.
+priv fn keep_fine(source: [u8], findings: [Finding], tried: [u64], judge: Judge, mut kept: Vec<u64>) {
+  let some: Vec<Finding> = []
+  for i in kept { some.push(findings[i].clone()) }
+  for i in tried { some.push(findings[i].clone()) }
+  let next = apply_fixes(source, some) ?? return
+  if judge.takes(next) {
+    kept.append_copy(tried.to_vec())
+    return
+  }
+  if tried.len < 2 { return }
+  keep_fine(source, findings, tried[..tried.len / 2], judge, mut kept)
+  keep_fine(source, findings, tried[tried.len / 2..], judge, mut kept)
+}
+
 /// Several edits as one that spans them all, which is how ESLint reports a fix.
 pub fn whole_edit(source: [u8], edits: [Edit]) -> Option<Edit> {
   if edits.is_empty() { return .None }

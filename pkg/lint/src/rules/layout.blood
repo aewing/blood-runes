@@ -149,7 +149,9 @@ priv fn first_attribute_linebreak(mut l: Linter) {
     let is_beside = (if is_single { singleline } else { multiline }) == "beside"
     if is_beside == (l.line(l.tag_name(element).end) == l.line(first.start)) { continue }
     let message = if is_beside { "Expected no linebreak before this attribute." } else { "Expected a linebreak before this attribute." }
-    l.report_with(first, message, [Edit { span: space_before(l, first.start), text: if is_beside { " " } else { "\n" } }], [])
+    // Beside a `//` it would be a part of the comment.
+    let can_fix = !is_beside || !l.has_comment(runes.js.Span { start: l.tag_name(element).end, end: first.start })
+    l.report_with(first, message, if can_fix { [Edit { span: space_before(l, first.start), text: if is_beside { " " } else { "\n" } }] } else { [] }, [])
   }
 }
 
@@ -282,12 +284,30 @@ priv fn html_quotes(mut l: Linter) {
         let is_invalid = l.a.component.slice(inner).any({ byte => byte is '"' | '\'' | '<' | '=' | '>' | '`' || std.text.is_ascii_space(byte) })
         if !(follows_html && is_invalid) { wanted = ' ' }
       }
-      check_quotes(mut l, span, wanted)
+      check_quotes(mut l, span, wanted, !(l.a.component.slice(attribute.key).eq("class") && is_class_list(l, attribute)))
     }
   }
 }
 
-priv fn check_quotes(mut l: Linter, span: runes.js.Span, preferred: u8) {
+/// Whether `class={value}` can have a list or an object. In quotes it would become a text.
+priv fn is_class_list(l: Linter, attribute: Written) -> bool {
+  let .Attribute(data) = l.a.data(attribute.id) else { return false }
+  let parts = l.parts(data.value)
+  if parts.len() != 1 || l.source()[l.a.component.node(parts[0]).start.to_u64() - 1] is '"' | '\'' { return false }
+  if l.a.data(parts[0]) is .ExpressionTag { expression } { !is_text(l, expression) } else { false }
+}
+
+priv fn is_text(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .String | .Template | .Number | .Binary => true
+    .Conditional => is_text(l, node.b) && is_text(l, node.c)
+    .Logical => is_text(l, node.a) && is_text(l, node.b)
+    _ => false
+  }
+}
+
+priv fn check_quotes(mut l: Linter, span: runes.js.Span, preferred: u8, can_fix: bool) {
   let first = l.source()[span.start.to_u64()]
   let actual: u8 = if first is '"' | '\'' { first } else { ' ' }
   if actual == preferred { return }
@@ -302,10 +322,8 @@ priv fn check_quotes(mut l: Linter, span: runes.js.Span, preferred: u8) {
     message = "Expected to be enclosed by quotes."
   }
   let quote = if wanted == ' ' { "" } else if wanted == '"' { "\"" } else { "'" }
-  l.report_with(span, message, [
-    Edit { span: runes.js.Span { start: span.start, end: span.start + width }, text: quote.clone() },
-    Edit { span: runes.js.Span { start: span.end - width, end: span.end }, text: quote },
-  ], [])
+  let first_edit = Edit { span: runes.js.Span { start: span.start, end: span.start + width }, text: quote.clone() }
+  l.report_with(span, message, if can_fix { [first_edit, Edit { span: runes.js.Span { start: span.end - width, end: span.end }, text: quote }] } else { [] }, [])
 }
 
 priv fn no_trailing_spaces(mut l: Linter) {

@@ -99,9 +99,10 @@ priv fn last_choice(l: Linter, id: u32) -> u32 {
 }
 
 priv fn report_store(mut l: Linter, span: runes.js.Span, can_fix: bool) {
-  let fix: Vec<Edit> = []
-  if can_fix { fix.push(Edit { span: runes.js.Span { start: span.start, end: span.start }, text: "$$" }) }
-  l.report_with(span, "Use the $$ prefix or the get function to access reactive values instead of accessing the raw store.", fix, [])
+  // The code does something else then, so people have to look at it. ESLint takes it for a repair.
+  let ways: Vec<Suggestion> = []
+  if can_fix { ways.push(Suggestion { description: "Read what is in the store.", edits: [Edit { span: runes.js.Span { start: span.start, end: span.start }, text: "$$" }] }) }
+  l.report_with(span, "Use the $$ prefix or the get function to access reactive values instead of accessing the raw store.", [], ways)
 }
 
 /// Whether a place is in `<script module>`.

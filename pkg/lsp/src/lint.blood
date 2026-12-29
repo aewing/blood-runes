@@ -19,6 +19,7 @@ fn Server.find_lint(mut s: Server, folder: str) needs { std.sys.Fs, std.sys.Stdi
       .None
     }
   }
+  if setup is .Some(found) && found.unknown() != "" { s.show_once("runes lint: these rules of the config don't exist here, and nothing checks them: ${found.unknown()}") }
   s.lints.insert(folder.clone(), move setup)
 }
 
@@ -88,8 +89,8 @@ fn Server.lint_actions(s: Server, path: str, text: [u8], params: std.json.Cursor
     for finding in findings {
       let place = reach_of_finding(finding)
       if finding.rule != code || finding.message != message || place.start != reach.start || place.end != reach.end { continue }
-      if !finding.fix.is_empty() { result.push("{\"title\":\"Fix $code\",\"isPreferred\":true,$about,\"edit\":{\"changes\":{$uri:${write_edits(text, finding.fix)}}}}") }
-      for suggestion in finding.suggestions { result.push("{\"title\":${std.json.encode(suggestion.description)},$about,\"edit\":{\"changes\":{$uri:${write_edits(text, suggestion.edits)}}}}") }
+      if is_fine(setup, path, text, finding.fix) { result.push("{\"title\":\"Fix $code\",\"isPreferred\":true,$about,\"edit\":{\"changes\":{$uri:${write_edits(text, finding.fix)}}}}") }
+      for suggestion in finding.suggestions { if is_fine(setup, path, text, suggestion.edits) { result.push("{\"title\":${std.json.encode(suggestion.description)},$about,\"edit\":{\"changes\":{$uri:${write_edits(text, suggestion.edits)}}}}") } }
       let (line, _) = runes.check.position_of(text, place.start)
       if disabled.any({ known => known.0 == code && known.1 == line }) { break }
       disabled.push((code.clone(), line))
@@ -98,6 +99,15 @@ fn Server.lint_actions(s: Server, path: str, text: [u8], params: std.json.Cursor
     }
   }
   result
+}
+
+/// Whether there are edits, and the compiler takes what comes of them.
+priv fn is_fine(setup: runes.lint.Setup, path: str, text: [u8], edits: [runes.lint.Edit]) -> bool needs { std.sys.Fs } {
+  let edit = runes.lint.whole_edit(text, edits) ?? return false
+  let next = text[..edit.span.start.to_u64()].to_vec()
+  next.push_bytes(std.bytes.of_str(edit.text))
+  next.push_bytes(text[edit.span.end.to_u64()..])
+  setup.takes(path, text, next)
 }
 
 priv fn write_edits(text: [u8], edits: [runes.lint.Edit]) -> str {
