@@ -35,6 +35,8 @@ pub enum Piece {
   Program
   /// An expression in parentheses.
   Expression
+  /// The same, but the parentheses that a sequence or an assignment needs are around it already.
+  Bare
   /// `function name(a, b) {}`, of which only `name(a, b)` counts.
   Signature
   /// One declaration.

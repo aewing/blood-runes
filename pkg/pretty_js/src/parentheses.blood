@@ -145,7 +145,7 @@ fn P.needs_parens(p: P, id: u32) -> bool {
 }
 
 /// The root of an expression has no node around it, but Prettier treats it as part of a file.
-fn P.root_needs_parens(p: P, id: u32) -> bool { p.kind(id) is .Sequence | .Assign }
+fn P.root_needs_parens(p: P, id: u32) -> bool { !p.is_bare && p.kind(id) is .Sequence | .Assign }
 
 priv fn is_statement(kind: runes.js.NodeKind) -> bool {
   kind is .Block | .Break | .ClassBody | .ClassDeclaration | .Field | .Continue | .Debugger | .DoWhile | .ExportAll | .ExportDefault | .ExportNamed

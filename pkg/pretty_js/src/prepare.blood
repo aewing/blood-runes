@@ -28,6 +28,7 @@ pub struct P {
   kid_list: Vec<u32>
   root: u32
   is_signature: bool
+  is_bare: bool = false
   /// The docs of nodes that are printed already, plus 1.
   known: Vec<u32>
   /// Whether an argument can't be printed the way its call wanted it.
@@ -93,7 +94,11 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P 
     let body = p.items(p.n(root).a)
     if body.is_empty() { fail runes.js.Error { span: p.n(root).span, message: "Nothing to format" } }
     p.root = body[0]
-    if piece == .Expression { p.root = p.n(body[0]).a }
+    if piece is .Expression | .Bare {
+      if p.n(body[0]).kind != .ExpressionStatement { fail runes.js.Error { span: p.n(root).span, message: "This is no expression" } }
+      p.root = p.n(body[0]).a
+      p.is_bare = piece == .Bare
+    }
   }
   p.parents[p.root.to_u64()] = NONE
   p

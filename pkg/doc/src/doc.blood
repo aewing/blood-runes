@@ -423,3 +423,13 @@ pub fn Docs.split_first(mut d: Docs, id: u32) -> (u32, u32) {
   let parts = d.items(node.a).to_vec()
   (parts[0], d.concat(parts[1..]))
 }
+
+/// The same doc with something else inside, for docs that have one doc in them.
+pub fn Docs.with_contents(mut d: Docs, id: u32, a: u32) -> u32 {
+  let node = d.node(id)
+  if node.kind == .Group && a == NONE && node.c == 0 { return NONE }
+  d.push(Doc { a, ..node })
+}
+
+/// The same list with other parts.
+pub fn Docs.with_parts(mut d: Docs, id: u32, parts: [u32]) -> u32 { if d.node(id).kind == .Fill { d.fill(parts) } else { d.concat(parts) } }

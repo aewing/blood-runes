@@ -1,0 +1,13 @@
+/// Svelte components in the layout of Prettier with prettier-plugin-svelte.
+Package {
+    name: "runes.pretty"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.doc" }
+        Dep { name: "runes.js" }
+        Dep { name: "runes.pretty_js" }
+        Dep { name: "runes.template" }
+    ]
+}

@@ -139,9 +139,7 @@ fn P.leading_doc(mut p: P, id: u32, skip: u32, only: u32) -> u32 {
     } else {
       parts.push(runes.doc.HARDLINE)
     }
-    let source: [u8] = p.t.source
-    let next = skip_newline(source, skip_spaces(source, note.end.to_i64(), false), false)
-    if next < source.len().to_i64() && has_newline(source, next.to_u32()) { parts.push(runes.doc.HARDLINE) }
+    if is_line_after_empty(p.t.source, note.end) { parts.push(runes.doc.HARDLINE) }
   }
   p.d.concat(parts)
 }

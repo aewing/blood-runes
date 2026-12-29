@@ -1,0 +1,167 @@
+namespace runes.pretty
+
+// Takes the contents of `<script>` and `<style>` out before the template is parsed, after the plugin's
+// `lib/snipTagContent.ts`. An attribute tells which content it was.
+
+priv const MARK: str = "✂prettier:content✂"
+
+/// A component without the contents of its scripts and styles.
+priv struct Snipped {
+  text: Vec<u8>
+  contents: Vec<Vec<u8>>
+  typescript: bool
+}
+
+/// What the plugin finds with its regular expressions: a comment, or an element with content.
+@derive(Copy)
+priv struct Tag {
+  start: u64
+  /// Behind `<script`.
+  attributes: u64
+  /// Behind the `>`.
+  content: u64
+  content_end: u64
+  end: u64
+  is_comment: bool
+}
+
+priv fn is_space(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 0x0b | 0x0c }
+
+priv fn starts_at(text: [u8], at: u64, word: str) -> bool { at + word.len() <= text.len() && text[at..at + word.len()].eq(word) }
+
+priv fn index_of(text: [u8], word: str, from: u64) -> Option<u64> {
+  let i = from
+  while i + word.len() <= text.len() {
+    i = std.bytes.find_byte(text, i, text.len(), word.byte(0))
+    if i == text.len() { return .None }
+    if starts_at(text, i, word) { return .Some(i) }
+    i += 1
+  }
+  .None
+}
+
+/// Where the attributes of a tag end, which is at its `>`, or nothing if something else is there.
+priv fn after_attributes(text: [u8], from: u64) -> Option<u64> {
+  let i = from
+  while i < text.len() {
+    let before = i
+    while i < text.len() && is_space(text[i]) { i += 1 }
+    if i == text.len() { return .None }
+    if text[i] == '>' { return .Some(i) }
+    if i == before { return .None }
+    let name = i
+    while i < text.len() && !(text[i] is '=' | '>' | '\'' | '"' | '/') && !is_space(text[i]) { i += 1 }
+    if i == name || i == text.len() { return .None }
+    if text[i] != '=' { continue }
+    i += 1
+    if i == text.len() { return .None }
+    if text[i] == '"' || text[i] == '\'' {
+      let close = std.bytes.find_byte(text, i + 1, text.len(), text[i])
+      if close == text.len() { return .None }
+      i = close + 1
+      continue
+    }
+    let value = i
+    while i < text.len() && text[i] != '>' && !is_space(text[i]) { i += 1 }
+    if i == value { return .None }
+  }
+  .None
+}
+
+/// The next comment or tag with this name from a position on.
+priv fn next_tag(text: [u8], name: str, from: u64) -> Option<Tag> {
+  let i = from
+  while i < text.len() {
+    i = std.bytes.find_byte(text, i, text.len(), '<')
+    if i == text.len() { return .None }
+    if starts_at(text, i, "<!--") {
+      if index_of(text, "-->", i + 4) is .Some(close) { return .Some(Tag { start: i, attributes: i, content: i, content_end: i, end: close + 3, is_comment: true }) }
+    }
+    if starts_at(text, i + 1, name) {
+      let attributes = i + 1 + name.len()
+      if after_attributes(text, attributes) is .Some(close) {
+        let at = close + 1
+        while index_of(text, "</", at) is .Some(end) {
+          at = end + 2
+          if !starts_at(text, at, name) { continue }
+          let last = at + name.len()
+          while last < text.len() && is_space(text[last]) { last += 1 }
+          if last < text.len() && text[last] == '>' { return .Some(Tag { start: i, attributes, content: close + 1, content_end: end, end: last + 1, is_comment: false }) }
+        }
+      }
+    }
+    i += 1
+  }
+  .None
+}
+
+/// Where the elements with this name are, without comments.
+priv fn spans_of(text: [u8], name: str) -> Vec<(u64, u64)> {
+  let spans: Vec<(u64, u64)> = []
+  let at = 0u64
+  while next_tag(text, name, at) is .Some(tag) {
+    if !tag.is_comment { spans.push((tag.start, tag.end)) }
+    at = tag.end
+  }
+  spans
+}
+
+priv fn says_typescript(attributes: [u8]) -> bool {
+  let at = 0u64
+  while index_of(attributes, "lang=", at) is .Some(i) {
+    let value = i + 5
+    if value < attributes.len() && (attributes[value] == '"' || attributes[value] == '\'') { value += 1 }
+    if i > 0 && is_space(attributes[i - 1]) && starts_at(attributes, value, "ts") { return true }
+    at = i + 1
+  }
+  false
+}
+
+priv fn snip(source: [u8]) -> Snipped {
+  let out = Snipped { text: source.to_vec(), contents: [], typescript: false }
+  for name in ["script", "style"] {
+    // A script in a style is only text, and the other way around.
+    let others = spans_of(out.text, if name == "script" { "style" } else { "script" })
+    let text: Vec<u8> = []
+    let at = 0u64
+    let from = 0u64
+    while next_tag(out.text, name, at) is .Some(tag) {
+      at = tag.end
+      if tag.is_comment || others.any({ span => tag.start > span.0 && tag.start < span.1 }) { continue }
+      let attributes = out.text[tag.attributes..tag.content - 1]
+      if says_typescript(attributes) { out.typescript = true }
+      text.push_bytes(out.text[from..tag.content - 1])
+      text.push_bytes(" $MARK=\"${out.contents.len()}\">")
+      if name == "script" { text.push_bytes("{}") }
+      text.push_bytes("</$name>")
+      out.contents.push(out.text[tag.content..tag.content_end].to_vec())
+      from = tag.end
+    }
+    text.push_bytes(out.text[from..])
+    out.text = move text
+  }
+  out
+}
+
+/// Text with the contents of its scripts and styles in their places again.
+priv fn unsnip(text: [u8], contents: [Vec<u8>]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let from = 0u64
+  while index_of(text, MARK, from) is .Some(i) {
+    let number = i + MARK.len() + 2
+    let end = std.bytes.find_byte(text, number, text.len(), '"')
+    let close = index_of(text, "</", end) ?? text.len()
+    let index = std.num.parse_u64(std.text.from_utf8_lossy(text[number..end])) ?? contents.len()
+    if index >= contents.len() { break }
+    // The space in front of the attribute came with it.
+    let start = i
+    while start > from && is_space(text[start - 1]) { start -= 1 }
+    out.push_bytes(text[from..start])
+    out.push('>')
+    let content = unsnip(contents[index], contents)
+    out.push_bytes(content)
+    from = close
+  }
+  out.push_bytes(text[from..])
+  out
+}

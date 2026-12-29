@@ -62,8 +62,31 @@ function fixtures(folder, languages) {
 
 const known = new Set(['printWidth', 'tabWidth', 'useTabs', 'semi', 'singleQuote', 'bracketSpacing', 'bracketSameLine', 'arrowParens', 'objectWrap', 'experimentalOperatorPosition', 'quoteProps', 'trailingComma', 'svelteSortOrder', 'svelteAllowShorthand', 'svelteIndentScriptAndStyle', 'htmlWhitespaceSensitivity', 'singleAttributePerLine']);
 
+/** The components of a project. */
+const components = (folder, options) => fs.globSync('**/*.svelte', { cwd: folder }).sort().map((file) => ({ file: path.join(folder, file), parser: 'svelte', language: 'svelte', options }));
+
 const parts = {
 	js: (folder) => fixtures(path.join(folder, 'prettier/tests/format/js'), { js: { parsers: ['babel'], name: 'js' }, mjs: { parsers: ['babel'], name: 'js' }, cjs: { parsers: ['babel'], name: 'js' } }),
+	plugin: (folder) => {
+		const read = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+		const tests = path.join(folder, 'plugin/test');
+		const jobs = [];
+		for (const name of fs.readdirSync(path.join(tests, 'formatting/samples'))) {
+			if (name.endsWith('.skip')) continue;
+			const { expectSyntaxErrors, ...options } = read(path.join(tests, 'formatting/samples', name, 'options.json'));
+			jobs.push({ file: path.join(tests, 'formatting/samples', name, 'input.html'), options });
+		}
+		for (const name of fs.readdirSync(path.join(tests, 'printer/samples'))) {
+			if (name.endsWith('.html')) jobs.push({ file: path.join(tests, 'printer/samples', name), options: read(path.join(tests, 'printer/samples', name.replace('.html', '.options.json'))) });
+		}
+		return jobs.map((job) => ({ ...job, options: { tabWidth: 4, ...job.options }, parser: 'svelte', language: 'svelte' }));
+	},
+	immich: (folder) => components(path.join(folder, 'immich/web'), { printWidth: 120, semi: true, singleQuote: true, trailingComma: 'all' }),
+	windmill: (folder) => components(path.join(folder, 'windmill/frontend'), { useTabs: true, singleQuote: true, trailingComma: 'none', printWidth: 100, htmlWhitespaceSensitivity: 'strict', semi: false }),
+	// The projects are formatted already, so only other options show whether we lay out anything ourselves.
+	'immich-other': (folder) => components(path.join(folder, 'immich/web'), { printWidth: 70, semi: false, singleQuote: false, trailingComma: 'none', tabWidth: 4, arrowParens: 'avoid', bracketSameLine: true }),
+	'windmill-other': (folder) => components(path.join(folder, 'windmill/frontend'), { printWidth: 80 }),
+	libraries: (folder) => components(path.join(folder, 'libraries'), {}),
 	ts: (folder) => fixtures(path.join(folder, 'prettier/tests/format/typescript'), { ts: { parsers: ['typescript'], name: 'ts' } }),
 };
 
@@ -91,6 +114,10 @@ async function main() {
 	const [folder, ...chosen] = args.filter((arg) => !arg.startsWith('--'));
 	if (!folder) throw new Error('usage: node tests/format.mjs FOLDER [PART...]');
 	git(folder, 'prettier', 'https://github.com/prettier/prettier', '3.10.3', ['tests/format']);
+	git(folder, 'plugin', 'https://github.com/sveltejs/prettier-plugin-svelte', 'ae7a08a');
+	git(folder, 'immich', 'https://github.com/immich-app/immich', '85f70ad87', ['web']);
+	git(folder, 'windmill', 'https://github.com/windmill-labs/windmill', '3dd789021', ['frontend']);
+	if (!fs.existsSync(path.join(folder, 'libraries'))) spawnSync('node', [path.join(root, 'tests/libraries.mjs'), path.join(folder, 'libraries')], { stdio: 'inherit' });
 	const out = path.join(root, 'out/format');
 	fs.mkdirSync(path.join(out, 'expected'), { recursive: true });
 	fs.mkdirSync(path.join(out, 'actual'), { recursive: true });
@@ -105,7 +132,7 @@ async function main() {
 		}
 		await expect(jobs.filter((job) => !fs.existsSync(job.target)));
 		await format(jobs, path.join(out, 'actual'));
-		const counts = { same: 0, different: 0, refused: 0, unknown: 0 };
+		const counts = { same: 0, different: 0, refused: 0, unknown: 0, left: 0, unchanged: 0 };
 		for (const job of jobs) {
 			const expected = fs.readFileSync(job.target, 'utf8');
 			if (expected[0] === '-') {
@@ -117,8 +144,13 @@ async function main() {
 				if (list) console.log(`refused ${path.relative(folder, job.file)}: ${fs.existsSync(`${job.actual}.error`) ? fs.readFileSync(`${job.actual}.error`, 'utf8') : 'crash'}`);
 				continue;
 			}
+			if (fs.existsSync(`${job.actual}.left`)) {
+				counts.left++;
+				if (list) console.log(`left ${path.relative(folder, job.file)}: ${fs.readFileSync(`${job.actual}.left`, 'utf8')}`);
+			}
 			if (fs.readFileSync(job.actual, 'utf8') === expected.slice(1)) {
 				counts.same++;
+				if (job.source === expected.slice(1)) counts.unchanged++;
 				continue;
 			}
 			counts.different++;
@@ -130,7 +162,7 @@ async function main() {
 			}
 		}
 		const total = counts.same + counts.different;
-		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
+		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
 	}
 }
 
@@ -151,6 +183,7 @@ async function format(jobs, out) {
 		job.actual = path.join(out, job.name);
 		fs.rmSync(job.actual, { force: true });
 		fs.rmSync(`${job.actual}.error`, { force: true });
+		fs.rmSync(`${job.actual}.left`, { force: true });
 	}
 	await Promise.all(
 		Array.from({ length: count }, async (_, n) => {

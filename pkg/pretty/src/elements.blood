@@ -1,0 +1,380 @@
+namespace runes.pretty
+
+// Elements and what is in them.
+
+priv fn is_self_closing_name(name: [u8]) -> bool {
+  for word in ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"] { if name.eq(word) { return true } }
+  false
+}
+
+/// The value of `lang` or `type`, without `text/`.
+fn Printer.language(t: Printer, first: u32) -> str {
+  for name in ["lang", "type"] {
+    for id in t.c.siblings(first) {
+      let .Attribute(attribute) = t.c.node(id).data else { continue }
+      if !t.c.slice(attribute.name).eq(name) { continue }
+      if attribute.value is .Parts(parts) {
+        for part in t.c.siblings(parts) {
+          if !t.is_text(part) { continue }
+          let value = std.text.from_utf8_lossy(t.c.data(part))
+          if value.is_empty() { break }
+          return if value.starts_with("text/") { value[5..].clone() } else { value }
+        }
+      }
+      break
+    }
+  }
+  ""
+}
+
+priv fn is_supported(language: str) -> bool { !(language is "coffee" | "coffeescript" | "styl" | "stylus" | "sass") }
+
+/// Whether the element is a script or style inside of the markup.
+fn Printer.is_embedded_element(t: Printer, id: u32) -> bool {
+  let .Some(element) = t.element(id) else { return false }
+  if element.kind != .Regular { return false }
+  let name = t.c.slice(element.name)
+  name.eq("script") || name.eq("style") || (name.eq("template") && t.language(element.attributes) == "pug")
+}
+
+/// Whether Svelte drops the white space at the edges of the element.
+fn Printer.can_ignore_edges(t: Printer, element: runes.template.Element) -> bool {
+  t.opts.whitespace != .Strict && !(t.c.options.preserve_whitespace ?? false) && element.kind != .Title && t.verbatim == 0
+}
+
+fn Printer.should_hug(t: Printer, id: u32, element: runes.template.Element, is_supported: bool, children: [u32], at_end: bool) -> bool {
+  if !is_supported { return true }
+  if element.kind == .SvelteBoundary || t.is_block_element(id) { return false }
+  if children.is_empty() { return true }
+  if t.opts.whitespace == .Ignore || t.can_ignore_edges(element) { return false }
+  if at_end { !t.ends_with_space(children[children.len() - 1]) } else { !t.starts_with_space(children[0]) }
+}
+
+/// What `this=` of `<svelte:element>` and `<svelte:component>` is.
+fn Printer.print_this(mut t: Printer, element: runes.template.Element, line: u32) -> u32 {
+  match element.this {
+    .None => NONE
+    .Text(id) => t.cat([line, t.text("this=\""), t.d.bytes(t.c.data(id)), ch('"')])
+    .Expression(expression) => {
+      let node = t.c.js.node(expression)
+      let start = node.span.start.to_u64()
+      if element.kind == .SvelteElement && node.kind == .String && !(start > 0 && t.c.js.source[start - 1] == '{') {
+        return t.cat([line, t.text("this=\""), t.d.bytes(t.c.js.text(node.a).to_vec()), ch('"')])
+      }
+      t.cat([line, t.text("this={"), t.print_js(expression, .Expression), ch('}')])
+    }
+  }
+}
+
+fn Printer.print_element(mut t: Printer, id: u32, element: runes.template.Element) -> u32 {
+  if t.is_embedded_element(id) { return t.print_script_or_style(id, false) }
+  let name_text = t.c.slice(element.name).to_vec()
+  let keeps_space = element.kind == .Regular && (std.bytes.eq_ignore_ascii_case(name_text, 0, name_text.len(), "pre") || std.bytes.eq_ignore_ascii_case(name_text, 0, name_text.len(), "textarea"))
+  if keeps_space { t.verbatim += 1 }
+  let doc = t.print_any_element(id, element, name_text)
+  if keeps_space { t.verbatim -= 1 }
+  doc
+}
+
+fn Printer.print_any_element(mut t: Printer, id: u32, element: runes.template.Element, name_text: [u8]) -> u32 {
+  let node = t.c.node(id)
+  let name = t.d.bytes(name_text)
+  let supported = !(name_text.eq("template") && !is_supported(t.language(element.attributes)))
+  let children = t.children(element.fragment)
+  let is_empty = true
+  for child in children { if !t.is_empty_text(child) { is_empty = false } }
+  let is_doctype = std.bytes.eq_ignore_ascii_case(name_text, 0, name_text.len(), "!doctype")
+  let did_self_close = node.end >= 2 && t.c.js.source[node.end.to_u64() - 2] == '/'
+  let same_line = t.opts.js.bracket_same_line
+  let is_self_closing = is_empty && ((did_self_close && element.kind != .SvelteOptions) || element.kind == .SvelteWindow || is_self_closing_name(name_text) || is_doctype)
+
+  let list = t.attributes(element.attributes)
+  let has_this = !(element.this is .None)
+  let line = t.attribute_line(list.len(), has_this)
+  let attributes = t.print_attributes(list, line)
+  let ends_in_comment = t.add_dangling_comments(id, mut attributes)
+  let this = t.print_this(element, line)
+
+  if is_self_closing {
+    let last = if same_line || is_doctype || ends_in_comment { NONE } else { t.d.dedent(LINE) }
+    let inner = t.group([this, t.d.concat(attributes), last])
+    return t.group([
+      ch('<'), name, t.indent([inner]), if same_line && !is_doctype && !ends_in_comment { SPACE } else { NONE }, t.text(if is_doctype { ">" } else { "/>" }),
+    ])
+  }
+
+  let hug_start = t.should_hug(id, element, supported, children, false)
+  let hug_end = t.should_hug(id, element, supported, children, true)
+  let last = if ends_in_comment || (hug_start && !is_empty) { NONE } else if !same_line && t.verbatim == 0 && (!attributes.is_empty() || this != NONE) { t.d.dedent(SOFTLINE) } else { NONE }
+  let opening = t.cat([ch('<'), name, t.indent([t.group([this, t.d.concat(attributes), last])])])
+  let closing_start = t.cat([t.text("</"), name])
+  let closing = t.cat([closing_start, ch('>')])
+  let omits_last_line = same_line && (!t.hugs_next(node.end) || t.is_last_in_block(id))
+  let inline = t.is_inline_element(id)
+
+  if !supported && !is_empty {
+    let body = t.d.bytes(t.raw_children(children, true))
+    return t.group([opening, ch('>'), t.group([HARDLINE, body, HARDLINE]), closing])
+  }
+  if hug_start && hug_end {
+    let body = t.print_body(element, children, is_empty, inline)
+    let hugged = t.cat([if ends_in_comment { NONE } else { SOFTLINE }, t.group([ch('>'), body, closing_start])])
+    let omits = (is_empty && !same_line) || omits_last_line
+    return t.group([opening, t.d.group(if is_empty { hugged } else { t.d.indent(hugged) }), if omits { NONE } else { SOFTLINE }, ch('>')])
+  }
+
+  // Either it is a block element, or there is white space at an edge.
+  let start_line = SOFTLINE
+  let end_line = SOFTLINE
+  if t.verbatim > 0 {
+    start_line = NONE
+    end_line = NONE
+  } else if !children.is_empty() {
+    let first = children[0]
+    let final_ = children[children.len() - 1]
+    let is_end_set = false
+    if !hug_start && t.is_text(first) {
+      if t.starts_with_lines(first, 1) && first != final_ && (!inline || t.ends_with_space(final_)) {
+        start_line = HARDLINE
+        end_line = HARDLINE
+        is_end_set = true
+      } else if inline && t.starts_with_space(first) {
+        start_line = LINE
+      }
+    }
+    // The empty element looks at the text before it is trimmed.
+    if is_empty {
+      let body = t.print_body(element, children, true, inline)
+      if hug_start { return t.group([opening, t.indent([if ends_in_comment { NONE } else { SOFTLINE }, t.group([ch('>'), body])]), end_line, closing]) }
+      return t.group([opening, ch('>'), body, closing])
+    }
+    if !hug_start && t.is_text(first) { t.trim_text(first, false) }
+    if !hug_end && t.is_text(final_) {
+      if inline && !is_end_set && t.ends_with_space(final_) { end_line = LINE }
+      t.trim_text(final_, true)
+    }
+  }
+  let body = t.print_body(element, children, is_empty, inline)
+  if hug_start { return t.group([opening, t.indent([if ends_in_comment { NONE } else { SOFTLINE }, t.group([ch('>'), body])]), end_line, closing]) }
+  if hug_end { return t.group([opening, ch('>'), t.indent([start_line, t.group([body, closing_start])]), if omits_last_line { NONE } else { SOFTLINE }, ch('>')]) }
+  if is_empty { return t.group([opening, ch('>'), body, closing]) }
+  t.group([opening, ch('>'), t.indent([start_line, body]), end_line, closing])
+}
+
+fn Printer.print_body(mut t: Printer, element: runes.template.Element, children: Vec<u32>, is_empty: bool, inline: bool) -> u32 {
+  if is_empty {
+    if inline && !children.is_empty() && t.starts_with_space(children[0]) { return LINE }
+    return if t.opts.js.bracket_same_line { SOFTLINE } else { NONE }
+  }
+  if t.verbatim == 0 { return t.print_children(children) }
+  let parts: Vec<u32> = []
+  for child in children {
+    if t.is_text(child) {
+      let node = t.c.node(child)
+      parts.push(t.d.lines(t.slice(node.start, node.end).to_vec(), LITERALLINE))
+    } else {
+      parts.push(t.print(child))
+    }
+  }
+  t.d.concat(parts)
+}
+
+/// Whether something follows the element without space between them.
+fn Printer.hugs_next(t: Printer, end: u32) -> bool { end.to_u64() < t.length && !is_html_space(t.c.js.source[end.to_u64()]) }
+
+fn Printer.is_last_in_block(t: Printer, id: u32) -> bool {
+  let fragment = t.c.node(id).parent
+  if fragment == NONE || !t.is_block_element(t.c.node(fragment).parent) { return false }
+  let last = NONE
+  for child in t.children(fragment) { if !t.is_empty_text(child) { last = child } }
+  last == id
+}
+
+/// The comments of a tag without attributes. Gives whether a line comment is the last thing in the tag.
+fn Printer.add_dangling_comments(mut t: Printer, id: u32, mut parts: Vec<u32>) -> bool {
+  let ends_in_line = false
+  for comment in t.comments_of(id) {
+    if comment.place != .Dangling { continue }
+    parts.push(LINE)
+    parts.push(t.span_doc(comment.span.start, comment.span.end))
+    if !comment.block { parts.push(BREAK_PARENT) }
+    ends_in_line = !comment.block
+  }
+  if ends_in_line { parts.push(t.d.dedent(HARDLINE)) }
+  ends_in_line
+}
+
+/// The source of the nodes.
+fn Printer.raw_children(t: Printer, children: [u32], strips_lines: bool) -> Vec<u8> {
+  if children.is_empty() { return [] }
+  let raw = unsnip(t.slice(t.c.node(children[0]).start, t.c.node(children[children.len() - 1]).end), t.contents)
+  if !strips_lines { return raw }
+  let start = 0u64
+  let end = raw.len()
+  if starts_with_lines(raw, 1) { start = std.bytes.find_byte(raw, 0, raw.len(), '\n') + 1 }
+  if ends_with_lines(raw[start..], 1) {
+    while raw[end - 1] != '\n' { end -= 1 }
+    end -= 1
+  }
+  raw[start..end].to_vec()
+}
+
+/// Nodes one after another, with the white space between them where it may break.
+fn Printer.print_children(mut t: Printer, all: Vec<u32>) -> u32 {
+  if t.verbatim > 0 {
+    let docs: Vec<u32> = []
+    for id in all { docs.push(t.print(id)) }
+    return t.d.concat(docs)
+  }
+  let children: Vec<u32> = []
+  for id in all { if !(t.is_text(id) && t.raw(id).is_empty()) { children.push(id) } }
+  let docs: Vec<u32> = []
+  // Whether the space at the end of the last text still has to be printed.
+  let owes_line = false
+  let has_block = false
+  for i in 0..children.len() {
+    let child = children[i]
+    let before = if i > 0 { children[i - 1] } else { NONE }
+    let after = if i + 1 < children.len() { children[i + 1] } else { NONE }
+    if t.is_text(child) {
+      owes_line = false
+      if before == NONE || after == NONE {
+        docs.push(t.print(child))
+        continue
+      }
+      if t.starts_with_space(child) && !t.is_empty_text(child) && !t.starts_with_lines(child, 1) {
+        if t.is_inline_element(before) {
+          t.trim_text(child, false)
+          let last = docs.pop() ?? NONE
+          docs.push(t.group([last, LINE]))
+        }
+        if t.is_block_element(before) { t.trim_text(child, false) }
+      }
+      if t.ends_with_space(child) {
+        let trims = (t.is_inline_element(after) && !t.ends_with_lines(child, 1)) || (t.is_block_element(after) && !t.ends_with_lines(child, 2))
+        if trims {
+          owes_line = !t.is_block_element(before)
+          t.trim_text(child, true)
+        }
+      }
+      docs.push(t.print(child))
+    } else if t.is_block_element(child) {
+      has_block = true
+      if before != NONE && !t.is_block_element(before) && (!t.is_text(before) || owes_line || !t.ends_with_space(before)) { docs.push(SOFTLINE) }
+      docs.push(t.print(child))
+      if after != NONE {
+        let second = if i + 2 < children.len() { children[i + 2] } else { NONE }
+        if !t.is_text(after) || ((!t.is_empty_text(after) || t.is_inline_element(second)) && !t.starts_with_lines(after, 1)) { docs.push(SOFTLINE) }
+      }
+      owes_line = false
+    } else {
+      let doc = t.print(child)
+      docs.push(if t.is_inline_element(child) && owes_line { t.group([LINE, doc]) } else { doc })
+      owes_line = false
+    }
+  }
+  if children.len() > 1 && has_block { docs.push(BREAK_PARENT) }
+  t.d.concat(docs)
+}
+
+// Blocks
+
+fn Printer.print_block_fragment(mut t: Printer, fragment: u32) -> u32 {
+  let children = t.children(fragment)
+  if children.is_empty() { return NONE }
+  let first = children[0]
+  let last = children[children.len() - 1]
+  let source = t.source()
+  // 0 is no space, 1 is space and 2 a line break. The parser can leave out white space, so the source counts too.
+  let start: u32 = if t.starts_with_lines(first, 1) { 2 } else if t.starts_with_space(first) { 1 } else {
+    let at = t.c.node(first).start.to_u64()
+    let i = std.num.min(at + 1, source.len())
+    while i > 0 && source[i - 1] != '}' { i -= 1 }
+    if i > 1 && at > i && is_only_space(source[i..at]) { if starts_with_lines(source[i..at], 1) { 2 } else { 1 } } else { 0 }
+  }
+  let end: u32 = if t.ends_with_lines(last, 1) { 2 } else if t.ends_with_space(last) { 1 } else {
+    let at = t.c.node(last).end.to_u64()
+    let i = std.bytes.find_byte(source, at, source.len(), '{')
+    if i < source.len() && i > at && is_only_space(source[at..i]) { if ends_with_lines(source[at..i], 1) { 2 } else { 1 } } else { 0 }
+  }
+  let line = if start == 2 || end == 2 { HARDLINE } else { LINE }
+  if t.starts_with_space(first) { t.trim_text(first, false) }
+  if t.ends_with_space(last) { t.trim_text(last, true) }
+  let body = t.d.group(t.print_children(children))
+  t.cat([t.indent([if start == 0 { NONE } else { line }, body]), if end == 0 { NONE } else { line }])
+}
+
+fn Printer.print_if(mut t: Printer, block: runes.template.IfBlock) -> u32 {
+  let head = t.cat([t.text("{#if "), t.print_js(block.condition, .FlatExpression), ch('}'), t.print_block_fragment(block.consequent)])
+  let rest = t.print_else(block.alternate)
+  t.group([head, rest, t.text("{/if}"), BREAK_PARENT])
+}
+
+fn Printer.print_else(mut t: Printer, fragment: u32) -> u32 {
+  if fragment == NONE { return NONE }
+  let children = t.children(fragment)
+  if children.len() == 1 && t.c.node(children[0]).data is .IfBlock(block) && block.elseif {
+    let head = t.cat([t.text("{:else if "), t.print_js(block.condition, .FlatExpression), ch('}'), t.print_block_fragment(block.consequent)])
+    return t.cat([head, t.print_else(block.alternate)])
+  }
+  t.cat([t.text("{:else}"), t.print_block_fragment(fragment)])
+}
+
+fn Printer.print_each(mut t: Printer, block: runes.template.EachBlock) -> u32 {
+  let parts: Vec<u32> = [t.text("{#each "), t.print_js(block.expression, .FlatExpression)]
+  if block.pattern != NONE {
+    parts.push(t.text(" as"))
+    parts.push(t.print_pattern(block.pattern))
+  }
+  if block.index is .Some(index) {
+    parts.push(t.text(", "))
+    parts.push(t.name(index))
+  }
+  if block.key != NONE {
+    parts.push(t.text(" ("))
+    parts.push(t.print_js(block.key, .FlatExpression))
+    parts.push(ch(')'))
+  }
+  parts.push(ch('}'))
+  parts.push(t.print_block_fragment(block.body))
+  if block.fallback != NONE {
+    parts.push(t.text("{:else}"))
+    parts.push(t.print_block_fragment(block.fallback))
+  }
+  parts.push(t.text("{/each}"))
+  parts.push(BREAK_PARENT)
+  t.group(parts)
+}
+
+fn Printer.has_content(t: Printer, fragment: u32) -> bool {
+  for child in t.children(fragment) { if !t.is_empty_text(child) { return true } }
+  false
+}
+
+fn Printer.print_await(mut t: Printer, block: runes.template.AwaitBlock) -> u32 {
+  let has_pending = t.has_content(block.pending)
+  let has_then = t.has_content(block.fulfilled)
+  let has_catch = block.rejected != NONE
+  let head = t.cat([t.text("{#await "), t.print_js(block.expression, .FlatExpression)])
+  let parts: Vec<u32> = []
+  if !has_pending && has_then {
+    parts.push(t.group([head, t.text(" then"), t.print_pattern(block.value), ch('}')]))
+    parts.push(t.print_block_fragment(block.fulfilled))
+  } else if !has_pending && has_catch {
+    parts.push(t.group([head, t.text(" catch"), t.print_pattern(block.error), ch('}')]))
+    parts.push(t.print_block_fragment(block.rejected))
+  } else {
+    parts.push(t.group([head, ch('}')]))
+    if has_pending { parts.push(t.print_block_fragment(block.pending)) }
+    if has_then {
+      parts.push(t.group([t.text("{:then"), t.print_pattern(block.value), ch('}')]))
+      parts.push(t.print_block_fragment(block.fulfilled))
+    }
+  }
+  if (has_pending || has_then) && has_catch {
+    parts.push(t.group([t.text("{:catch"), t.print_pattern(block.error), ch('}')]))
+    parts.push(t.print_block_fragment(block.rejected))
+  }
+  parts.push(t.text("{/await}"))
+  t.group(parts)
+}

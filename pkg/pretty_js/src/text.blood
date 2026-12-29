@@ -82,6 +82,12 @@ pub fn is_previous_line_empty(text: [u8], from: u32) -> bool {
   i != skip_newline(text, i, true)
 }
 
+/// Whether the line after the one with the position is empty.
+pub fn is_line_after_empty(text: [u8], from: u32) -> bool {
+  let next = skip_newline(text, skip_spaces(text, from.to_i64(), false), false)
+  next < text.len().to_i64() && has_newline(text, next.to_u32())
+}
+
 /// Where the next character is that is neither space nor in a comment.
 priv fn next_character_index(text: [u8], from: u32) -> i64 {
   let i = from.to_i64()
@@ -95,6 +101,9 @@ priv fn next_character_index(text: [u8], from: u32) -> i64 {
   }
   i
 }
+
+/// Where code goes on after space and comments, or the end of the text.
+pub fn next_code(text: [u8], from: u32) -> u32 { std.num.min(next_character_index(text, from), text.len().to_i64()).to_u32() }
 
 priv fn next_character(text: [u8], from: u32) -> u8 { at(text, next_character_index(text, from)) }
 
