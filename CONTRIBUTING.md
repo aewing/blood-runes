@@ -48,6 +48,8 @@ node tests/lsp-session.mjs                      # configs that change, scripts, 
 node tests/typing.mjs DIR... [--every N]        # every text that is there while someone types these components, converted and compiled. Nothing may stop
 node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
+node tests/format.mjs FOLDER [PART...] [--safe] # `runes format` against Prettier: its fixtures, two projects and the libraries. `npm ci --prefix tests/format --ignore-scripts` first, and build runes.pretty_phase.main into out/pretty_phase. --safe compiles components before and after
+node tests/format-settings.mjs RUNES            # the config files that `runes format` reads, against Prettier
 node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
 node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs
 node tests/incremental.mjs                      # `runes check --incremental` against a new check, after changes and with a damaged cache. With a PROJECT it makes random changes to that one
@@ -67,6 +69,7 @@ node bench/build.mjs                    # the same for a whole Vite build
 node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/shims.mjs tests/check        # type definitions of svelte2tsx, and `node tools/since.mjs FOLDER` which version brought each warning
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
+node tools/widths.mjs                   # how wide Prettier thinks each character is
 node tools/web-names.mjs                # the names and texts of HTML and CSS for `runes lsp`, and tools/bridge.mjs its copy of pkg/bridge
 ```
 

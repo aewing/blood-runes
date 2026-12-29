@@ -108,7 +108,7 @@ function fixtures(folder, languages) {
 				const parser = language.parsers.find((name) => parsers.includes(name));
 				if (!parser) continue;
 				const { errors, snippets, ...rest } = options;
-				if (Object.keys(rest).some((key) => !known.has(key))) continue;
+				if (Object.keys(rest).some((key) => !supported.has(key))) continue;
 				jobs.push({ file, parser, language: language.name ?? parser, options: rest });
 			}
 		}
@@ -116,7 +116,7 @@ function fixtures(folder, languages) {
 	return jobs;
 }
 
-const known = new Set(['printWidth', 'tabWidth', 'useTabs', 'semi', 'singleQuote', 'bracketSpacing', 'bracketSameLine', 'arrowParens', 'objectWrap', 'experimentalOperatorPosition', 'quoteProps', 'trailingComma', 'svelteSortOrder', 'svelteAllowShorthand', 'svelteIndentScriptAndStyle', 'htmlWhitespaceSensitivity', 'singleAttributePerLine']);
+const supported = new Set(['printWidth', 'tabWidth', 'useTabs', 'semi', 'singleQuote', 'bracketSpacing', 'bracketSameLine', 'arrowParens', 'objectWrap', 'experimentalOperatorPosition', 'quoteProps', 'trailingComma', 'svelteSortOrder', 'svelteAllowShorthand', 'svelteIndentScriptAndStyle', 'htmlWhitespaceSensitivity', 'singleAttributePerLine']);
 
 /** The components of a project. */
 const components = (folder, options) => fs.globSync('**/*.svelte', { cwd: folder }).sort().map((file) => ({ file: path.join(folder, file), parser: 'svelte', language: 'svelte', options }));
@@ -146,6 +146,10 @@ const parts = {
 	css: (folder) => fixtures(path.join(folder, 'prettier/tests/format/css'), { css: { parsers: ['css'] } }),
 	ts: (folder) => fixtures(path.join(folder, 'prettier/tests/format/typescript'), { ts: { parsers: ['typescript'], name: 'ts' } }),
 };
+
+/** How many files of a part differ, and how many we don't read. More of them is a failure. What is left are
+ * other languages in template strings, front matter, JSX, Flow and proposals for JavaScript. */
+const known = { js: [36, 339], ts: [9, 42], css: [4, 8] };
 
 function git(folder, name, url, revision, paths) {
 	const target = path.join(folder, name);
@@ -221,6 +225,11 @@ async function main() {
 		}
 		const total = counts.same + counts.different;
 		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
+		const [different, refused] = known[part] ?? [0, 0];
+		if (!only && (counts.different > different || counts.refused > refused)) {
+			console.log(`  only ${different} should differ, and ${refused} not be read`);
+			process.exitCode = 1;
+		}
 		if (safe) await check(jobs.filter((job) => fs.existsSync(job.actual)), list);
 	}
 }

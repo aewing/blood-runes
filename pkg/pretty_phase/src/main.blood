@@ -13,7 +13,7 @@ pub fn main() -> u8 {
       for line in std.sys.Fs.read_text(args[0])?.split("\n") {
         if line.is_empty() { continue }
         let parts = line.split("\t")
-        run(parts[0], options(parts[1]), std.sys.Fs.read(parts[2])?, parts[3])?
+        run(parts[0], options(parts[1]), parts[1].contains("requirePragma=true"), std.sys.Fs.read(parts[2])?, parts[3])?
       }
       0
     } catch {
@@ -26,10 +26,14 @@ pub fn main() -> u8 {
   }
 }
 
-priv fn run(language: str, all: runes.pretty.Options, source: [u8], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn run(language: str, all: runes.pretty.Options, needs_pragma: bool, source: [u8], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
   let opts = all.js
   if language == "svelte" {
     let text = without_returns(source)
+    if needs_pragma && !runes.pretty.has_pragma(text) {
+      std.sys.Fs.write(out, source.to_vec())?
+      return ()
+    }
     let result = try { runes.pretty.format(text, all)? } catch {
       runes.diagnostics.Diagnostic { message, start, .. } => {
         std.sys.write_text("$out.error", "$start: $message")?

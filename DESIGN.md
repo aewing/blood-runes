@@ -492,9 +492,26 @@ For the extension of VS Code we wrote a small grammar instead of taking the one 
 
 ## A formatter and a linter
 
-**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at Prettier's output, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until they are ready, the docs name native tools that work today.
+**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at Prettier's output, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until the linter is ready and the formatter isn't experimental any more, the docs name native tools that work today.
 
 `prettier-plugin-svelte` and `eslint-plugin-svelte` are the two tools for Svelte that nothing here replaces. We measured both in Immich (412 components) and Windmill (2,240), and tried what exists in native code. The numbers alone speak against it, as the end of this section shows, so they are also the bar: what we build has to be better than what exists.
+
+### How the formatter works
+
+It is a port of Prettier's algorithm and not another layout that comes close, because only that gives the same bytes in the cases that nobody thought of.
+
+| Package | What it has |
+|---|---|
+| `pkg/doc` | Prettier's document printer: groups, fills, indents, and where lines break |
+| `pkg/pretty_js` | JavaScript and TypeScript, and where comments go |
+| `pkg/pretty_css` | CSS, with the parsers of PostCSS that Prettier uses, because it prints what isn't quite CSS by the trees of those |
+| `pkg/pretty` | The markup, after the plugin. Like the plugin it gives each expression to the printer for JavaScript as a text of its own |
+| `pkg/pretty_config` | The settings of a project |
+
+- **Our parsers read JavaScript and templates.** Prettier has three parsers for scripts, which differ in details that show. So the printer knows which of them a piece would have.
+- **Expressions are parsed again, one by one.** Prettier does the same, and their positions and comments mean something else within a component. It costs little next to the layout.
+- **Blood is masked** with names of the same length, as in the compiler. The text of Blood code never goes through a printer, since `'a'` and `"a"` are two things there.
+- **What isn't ported is refused or stays as it is**, and [the docs list it](docs/formatting.md#what-differs-from-prettier). A plugin that could change components is an error, because output that is almost right shows up as a diff in somebody's pull request.
 
 ### Where the time goes
 
@@ -575,6 +592,7 @@ This is version 0.11.0, in December 2026.
 | The compiler, with runes and the Svelte 4 syntax | Complete for Svelte 5.63.0, without known failures. A daily job looks for new versions of Svelte |
 | `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
 | `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
+| `runes format` | Experimental. The same bytes as Prettier for [all components that we compare](docs/formatting.md#how-close-it-is) |
 | Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
 | Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon and Intel |
 
@@ -582,7 +600,7 @@ What comes next, roughly in this order:
 
 1. Renames in Blood code. They were written twice and [held back twice](https://github.com/aewing/blood-runes/issues/43), because reviews found cases that damaged code without an error.
 2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-3. [A formatter and a linter](#a-formatter-and-a-linter), the two tools for Svelte that nothing here replaces.
+3. [The linter](#a-formatter-and-a-linter), the one tool for Svelte that nothing here replaces, and a formatter that isn't experimental any more.
 4. [Template languages](#stage-3-template-languages).
 
 ## Build order
