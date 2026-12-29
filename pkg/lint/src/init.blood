@@ -25,7 +25,7 @@ const { ESLint } = require('eslint');
 let builtin; try { builtin = require('eslint/use-at-your-own-risk').builtinRules; } catch {}
 const eslint = new ESLint();
 const ours = new Set(known), missing = new Set(), ignored = [], groups = new Map();
-const kind = (file) => file.match(/\.svelte(\.[jt]s)?$/)[0];
+const kind = (file) => file.match(/\.(svelte|[jt]s)$/)[0];
 
 // Files with the same rules
 for (const file of files) {
@@ -53,7 +53,7 @@ function patterns(some) {
   const has = new Set(some), out = [];
   if (files.every((file) => has.has(file))) return ['**'];
   const rest = files.filter((file) => { const all = files.filter((other) => kind(other) === kind(file)); return !all.every((other) => has.has(other)); });
-  for (const ending of ['.svelte', '.svelte.js', '.svelte.ts']) if (some.some((file) => kind(file) === ending) && !rest.some((file) => kind(file) === ending)) out.push(`**/*${ending}`);
+  for (const ending of ['.svelte', '.js', '.ts']) if (some.some((file) => kind(file) === ending) && !rest.some((file) => kind(file) === ending)) out.push(`**/*${ending}`);
   (function look(folder, inside) {
     const wanted = inside.filter((file) => has.has(file));
     if (!wanted.length) return;
@@ -199,6 +199,28 @@ priv fn ask_eslint(files: [str], folder: str) -> Option<NewConfig> needs { std.s
   }
 }
 
+/// The rules in lines, each plugin on its own.
+priv fn by_plugin(rules: [str]) -> str {
+  let out = ""
+  let last = "-"
+  let width: u64 = 0
+  for name in rules {
+    let slash: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '/' { slash = i } }
+    let plugin = name[0..slash].clone()
+    let is_new = plugin != last
+    if is_new || width + name.len() - slash > 100 {
+      out.push("${if is_new { "" } else { "," }}\n  ${if !is_new { "  " } else if plugin.is_empty() { "ESLint itself: " } else { "$plugin: " }}")
+      width = 0
+    } else { out.push(", ") }
+    let short = if slash == 0 { name.clone() } else { name[slash + 1..name.len()].clone() }
+    width += short.len() + 2
+    out.push(short)
+    last = plugin
+  }
+  out
+}
+
 /// Writes the config into the current folder.
 fn init(folder: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
   let path = std.path.join(folder, CONFIG)
@@ -219,6 +241,6 @@ fn init(folder: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
   std.sys.Stdio.eprintln("Wrote $CONFIG with ${made.count} rules, which do what ESLint does here.")
   if !made.typed.is_empty() { std.sys.Stdio.eprintln("\nThese need types, and for that a program: npm install --save-dev oxlint-tsgolint\n  ${std.text.join(made.typed, "\n  ")}") }
   if made.missing.is_empty() { std.sys.Stdio.eprintln("\nAll rules for components are there, so ESLint can leave them out: add { ignores: [\"**/*.svelte\", \"**/*.svelte.*\"] } to its config.") }
-  else { std.sys.Stdio.eprintln("\nThese ${made.missing.len()} rules don't exist here. Go without them, or keep ESLint for them:\n  ${std.text.join(made.missing, "\n  ")}") }
+  else { std.sys.Stdio.eprintln("\nThese ${made.missing.len()} rules don't exist here. Go without them, or keep ESLint for them:${by_plugin(made.missing)}") }
   0
 }

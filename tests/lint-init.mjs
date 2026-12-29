@@ -30,6 +30,7 @@ const files = {
   'package.json': '{ "type": "module" }',
   'src/App.svelte': '<script lang="ts">\n  let { html, _x }: { html: any; _x: NodeJS.Timeout } = $props();\n  counter = 1;\n  try { html() } catch {}\n  const f = (_a: string, b: number) => missing;\n</script>\n{@html html}<button type="reset">{_x}{typeof f}</button>\n',
   'src/state.svelte.ts': 'export let a = $state(1);\nif (a) {}\nvar b: any = 1;\n',
+  'src/state.svelte.spec.ts': 'debugger;\n',
   'src/admin/Panel.svelte': '<script lang="ts">\n  let { html }: { html: any } = $props();\n  try { html() } catch {}\n</script>\n{@html html}\n',
   'src/generated/Big.svelte': '{@html 1}<button>a</button>\n',
 };
@@ -50,9 +51,9 @@ assert.deepEqual(config, {
     'svelte/button-has-type': ['warn', { reset: false }],
     'svelte/no-at-html-tags': 'off',
   },
-  overrides: [{ files: ['src/admin/**'], rules: { '@typescript-eslint/no-explicit-any': 'off', 'no-empty': ['error', { allowEmptyCatch: false }], 'svelte/no-at-html-tags': 'warn' } }, { files: ['**/*.svelte.ts'], rules: { 'no-undef': 'error' } }],
+  overrides: [{ files: ['src/admin/**'], rules: { '@typescript-eslint/no-explicit-any': 'off', 'no-empty': ['error', { allowEmptyCatch: false }], 'svelte/no-at-html-tags': 'warn' } }, { files: ['**/*.ts'], rules: { 'no-undef': 'error' } }],
 });
-assert.match(said.stderr, /These 2 rules don't exist here[^]*\n {2}curly\n {2}own\/banana\n/);
+assert.match(said.stderr, /These 2 rules don't exist here[^]*\n {2}ESLint itself: curly\n {2}own: banana\n/);
 assert.equal(runes('--init').status, 2, 'it never writes over a config');
 
 const list = (json, known = () => true) => JSON.parse(json).flatMap((f) => f.messages.filter((m) => known(m.ruleId)).map((m) => `${relative(project, f.filePath)}:${m.line}:${m.column} ${m.severity} ${m.ruleId} ${m.message}`)).sort();
