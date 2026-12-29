@@ -1,6 +1,6 @@
 # Linting
 
-`runes lint` finds in components what [`eslint-plugin-svelte`](https://sveltejs.github.io/eslint-plugin-svelte/) finds, with the same rules, messages and positions. It is **experimental**: rules are still missing, and options can change.
+`runes lint` finds in components what [`eslint-plugin-svelte`](https://sveltejs.github.io/eslint-plugin-svelte/) finds, with the same rules, messages and positions. It is **experimental**: options can change.
 
 ```bash
 npx runes lint src
@@ -77,4 +77,5 @@ With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
 - **Animations and empty classes.** `svelte/consistent-selector-style` doesn't take the `from` and `50%` of `@keyframes`, or what is in `:nth-child()` and `::part()`, for elements. `svelte/no-unused-class-name` doesn't report a class without a name, which ESLint finds in `class="{a} {b}"`.
 - **What the compiler says.** `svelte/valid-compile` compiles the component as it is. It says nothing about components with an `enum` and the like, because they need a preprocessor first. `warningFilter` of your Svelte config counts if it only compares codes, and `onwarn` doesn't.
 - **Safer repairs.** `svelte/prefer-style-directive` keeps the parentheses of a condition, and leaves a property alone that is there twice or has `!important` in an expression. `svelte/html-self-closing` doesn't take `<Cell>&nbsp;</Cell>` for empty. `svelte/html-closing-bracket-new-line` doesn't delete a comment before the bracket.
+- **No `svelte/indent`.** Leave the layout to a formatter.
 - **Rules for Svelte 3 and 4.** `svelte/require-event-dispatcher-types` and `svelte/experimental-require-strict-events` never report anything in a project with Svelte 5. They are accepted and do nothing.
