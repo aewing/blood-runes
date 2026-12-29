@@ -123,7 +123,7 @@ jobs:
       - run: npm ci --prefix tests/lint --ignore-scripts
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
       - run: node tests/lint-types.mjs
-      # Those that differ need types, which this comparison doesn't have.
+      # Those that differ ask for types that we don't look up yet.
       - run: node tests/lint.mjs --known 21
 
   # `runes lsp` next to the official server, in VS Code, with our extension, and in Neovim, with the setup from the docs.

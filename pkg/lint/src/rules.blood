@@ -29,6 +29,7 @@ pub enum Rule {
   NoSvelteInternal
   NoUnknownStyleDirectiveProperty
   NoUnnecessaryStateWrap
+  NoUnusedProps
   NoUnusedSvelteIgnore
   NoUselessChildrenSnippet
   NoUselessMustaches
@@ -74,6 +75,7 @@ pub fn Rule.name(rule: Rule) -> str {
     .NoSvelteInternal => "svelte/no-svelte-internal"
     .NoUnknownStyleDirectiveProperty => "svelte/no-unknown-style-directive-property"
     .NoUnnecessaryStateWrap => "svelte/no-unnecessary-state-wrap"
+    .NoUnusedProps => "svelte/no-unused-props"
     .NoUnusedSvelteIgnore => "svelte/no-unused-svelte-ignore"
     .NoUselessChildrenSnippet => "svelte/no-useless-children-snippet"
     .NoUselessMustaches => "svelte/no-useless-mustaches"
@@ -143,6 +145,7 @@ priv fn run_rule(mut l: Linter) {
     .NoSvelteInternal => no_svelte_internal(mut l)
     .NoUnknownStyleDirectiveProperty => no_unknown_style_directive_property(mut l)
     .NoUnnecessaryStateWrap => no_unnecessary_state_wrap(mut l)
+    .NoUnusedProps => no_unused_props(mut l)
     .NoUnusedSvelteIgnore => no_unused_svelte_ignore(mut l)
     .NoUselessChildrenSnippet => no_useless_children_snippet(mut l)
     .NoUselessMustaches => no_useless_mustaches(mut l)

@@ -1,7 +1,19 @@
 [
   {
     "rule": "svelte/no-unused-svelte-ignore",
-    "cases": ["no-unused-svelte-ignore/invalid/style-lang03-input.svelte", "no-unused-svelte-ignore/invalid/style-lang05-input.svelte", "no-unused-svelte-ignore/invalid/style-lang06-input.svelte"],
+    "cases": [
+      "no-unused-svelte-ignore/invalid/style-lang03-input.svelte",
+      "no-unused-svelte-ignore/invalid/style-lang05-input.svelte",
+      "no-unused-svelte-ignore/invalid/style-lang06-input.svelte"
+    ],
     "reason": "Which selectors of a style in Sass, Less or Stylus are unused can't be told without those programs, so a comment about them is never called unused."
+  },
+  {
+    "rule": "svelte/no-unused-props",
+    "cases": [
+      "no-unused-props/invalid/custom-config-combination-input.svelte",
+      "no-unused-props/invalid/imported-type-check-input.svelte"
+    ],
+    "reason": "With checkImportedTypes the rule needs types from other files. We read only those in the component, which is all that the rule reports without the option."
   }
 ]

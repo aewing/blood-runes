@@ -67,5 +67,6 @@ With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
 
 - **Snippets.** `svelte/prefer-svelte-reactivity` also finds a `Map` or `Date` that is changed inside a `{#snippet}`, where ESLint loses track of variables. It also finds a second one that is assigned to the same variable.
 - **`svelte-ignore` around a snippet.** Svelte applies such a comment to what is in the snippet, and so do we. ESLint calls it unused if there is another one inside.
+- **Unused props.** `svelte/no-unused-props` works without a program for types, because it reads the types that are written in the component. So its option `checkImportedTypes` has no effect, and types that TypeScript has to work out, such as mapped and conditional ones, count as used.
 - **Sass, Less and Stylus.** A `svelte-ignore` comment about unused selectors in front of such a style is never called unused, because that takes compiling the style.
 - **Rules for Svelte 3 and 4.** `svelte/require-event-dispatcher-types` and `svelte/experimental-require-strict-events` never report anything in a project with Svelte 5. They are accepted and do nothing.
