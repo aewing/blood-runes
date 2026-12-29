@@ -325,7 +325,7 @@ priv fn is_never_read(l: Linter, flow: Flow, reached: [Reached], w: Watching, in
   let variable = l.names.variables[target.variable.to_u64()]
   let reads: Vec<Use> = []
   for at in variable.uses { if l.names.uses[at.to_u64()].reads { reads.push(l.names.uses[at.to_u64()]) } }
-  if reads.is_empty() || variable.uses.any({ at => l.names.uses[at.to_u64()].id == 0 }) { return false }
+  if reads.is_empty() || variable.uses.any({ at => l.is_loose(l.names.uses[at.to_u64()].id) }) { return false }
   let others: Vec<u64> = []
   for i in 0..w.written.len() { if w.written[i].variable == target.variable { others.push(i) } }
   others.sort_by_key { i => l.span(w.written[i].name).start }

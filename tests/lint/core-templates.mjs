@@ -26,7 +26,11 @@ const writes = [
   '<script lang="ts">\n\tlet el: unknown;\n</script>\n<p bind:this={el as HTMLElement}></p>{el}',
   '<script>\n\texport let a = 1;\n\tlet b = 1, c = 2;\n\tlet el;\n</script>\n<input bind:value={b} bind:this={el}>{a}{c}',
 ];
+const parts = [
+  '{#each [1] as item}{@const Icon = item.icon}<Icon />{/each}',
+  '<script>\n\tlet Icon = 1, act = 2, qq = 3, unused = 4;\n\tlet text = 5;\n</script>\n<Icon /><p use:act style:qq>{text}</p>',
+];
 export const templates = {
   'no-undef': [...names, ...writes], 'no-unused-vars': [...names, ...writes], '@typescript-eslint/no-unused-vars': [...names, ...writes], 'prefer-const': [...names, ...writes], 'svelte/prefer-const': [...names, ...writes],
-  'no-useless-assignment': writes, 'no-unassigned-vars': writes, '@typescript-eslint/no-explicit-any': names,
+  'no-useless-assignment': [...names, ...writes, ...parts], 'no-unassigned-vars': writes, '@typescript-eslint/no-explicit-any': names,
 };

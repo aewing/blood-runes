@@ -115,6 +115,9 @@ fn Linter.add_loose_nodes(mut l: Linter) {
   }
 }
 
+/// Whether a node is a name such as in `<Foo>`, which stands outside of all expressions.
+fn Linter.is_loose(l: Linter, id: u32) -> bool { l.loose.lookup(l.a.js(id).span.start) == .Some(id) }
+
 /// `a` in `use:a.b`.
 priv fn first_part(l: Linter, name: runes.js.Span) -> runes.js.Span {
   let text = l.a.component.slice(name)
