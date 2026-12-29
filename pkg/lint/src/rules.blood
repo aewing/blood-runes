@@ -17,6 +17,7 @@ pub enum Rule {
   NoImmutableReactiveStatements
   NoInnerDeclarations
   NoInspect
+  NoNavigationWithoutResolve
   NoNotFunctionHandler
   NoObjectInTextMustaches
   NoRawSpecialElements
@@ -56,6 +57,7 @@ pub fn Rule.name(rule: Rule) -> str {
     .NoImmutableReactiveStatements => "svelte/no-immutable-reactive-statements"
     .NoInnerDeclarations => "svelte/no-inner-declarations"
     .NoInspect => "svelte/no-inspect"
+    .NoNavigationWithoutResolve => "svelte/no-navigation-without-resolve"
     .NoNotFunctionHandler => "svelte/no-not-function-handler"
     .NoObjectInTextMustaches => "svelte/no-object-in-text-mustaches"
     .NoRawSpecialElements => "svelte/no-raw-special-elements"
@@ -116,6 +118,7 @@ priv fn run_rule(mut l: Linter) {
     .NoImmutableReactiveStatements => no_immutable_reactive_statements(mut l)
     .NoInnerDeclarations => no_inner_declarations(mut l)
     .NoInspect => no_inspect(mut l)
+    .NoNavigationWithoutResolve => no_navigation_without_resolve(mut l)
     .NoNotFunctionHandler => no_not_function_handler(mut l)
     .NoObjectInTextMustaches => no_object_in_text_mustaches(mut l)
     .NoRawSpecialElements => no_raw_special_elements(mut l)
