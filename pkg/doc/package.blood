@@ -1,7 +1,7 @@
 /// Documents of text, groups and possible line breaks, and the printer that lays them out like Prettier's.
 Package {
     name: "runes.doc"
-    version: "0.11.0"
+    version: "0.12.0"
     src: "src"
     caps: []
 }
