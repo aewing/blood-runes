@@ -102,7 +102,7 @@ fn Server.lint_actions(s: Server, path: str, text: [u8], params: std.json.Cursor
 }
 
 /// Whether there are edits, and the compiler takes what comes of them.
-priv fn is_fine(setup: runes.lint.Setup, path: str, text: [u8], edits: [runes.lint.Edit]) -> bool needs { std.sys.Fs } {
+priv fn is_fine(setup: runes.lint.Setup, path: str, text: [u8], edits: [runes.lint.Edit]) -> bool {
   let edit = runes.lint.whole_edit(text, edits) ?? return false
   let next = text[..edit.span.start.to_u64()].to_vec()
   next.push_bytes(std.bytes.of_str(edit.text))
