@@ -15,8 +15,9 @@ struct RenameJob {
   /// Whether other projects aren't open, because the name seemed to belong to one component.
   is_local: bool = false
   doubts: Vec<Doubt> = []
-  /// How many definitions are still to come.
-  waiting: u64 = 0
+  /// The definitions that are still to come, the next one last. TypeScript gets them one after the other: for several
+  /// at once it uses several checkers, and those find `any` for some types, also in later answers.
+  waiting: Vec<(DoubtQuestion, u64)> = []
 }
 
 /// A place that has the name and stays as it is, or the one where the rename starts.
@@ -130,31 +131,31 @@ fn Server.take_edits(mut s: Server, number: u64, message: std.json.Cursor) needs
     _ => ?
   }
   for Suspect { path, reach: name, component, how, holders } in doubts {
-    let text = s.text_at(path)
     let index = job.doubts.len()
     job.doubts.push(Doubt { path: path.clone(), start: name.start, is_known: component is .None || how != "", how: how.clone(), holders: holders.clone() })
     if how == "" {
-      s.ask_definition(path, text, name.start, DoubtQuestion { job: number, doubt: index, is_component: false })
-      job.waiting += 1
+      job.waiting.push((DoubtQuestion { job: number, doubt: index, is_component: false }, name.start))
     }
     if component is .Some(reach) {
-      s.ask_definition(path, text, reach.start, DoubtQuestion { job: number, doubt: index, is_component: true })
-      job.waiting += 1
+      job.waiting.push((DoubtQuestion { job: number, doubt: index, is_component: true }, reach.start))
     }
   }
-  if job.waiting == 0 { return s.finish_job(job)? }
+  if !s.ask_definition(mut job) { return s.finish_job(job)? }
   s.jobs.insert(number, move job)
 }
 
-fn Server.ask_definition(mut s: Server, path: str, text: [u8], at: u64, question: DoubtQuestion) needs { std.os.Libc, Handles } {
-  let (line, column) = runes.check.position_of(text, at)
+/// Asks for the next definition, if there is one.
+fn Server.ask_definition(mut s: Server, mut job: RenameJob) -> bool needs { std.sys.Fs, std.os.Libc, Handles } {
+  let (question, at) = job.waiting.pop() ?? return false
+  let path = job.doubts[question.doubt].path.clone()
+  let (line, column) = runes.check.position_of(s.text_at(path), at)
   let _ = s.ask_typescript("textDocument/definition", "{\"textDocument\":{\"uri\":${std.json.encode(uri_of(path))}},\"position\":{\"line\":$line,\"character\":$column}}", .Doubt(question))
+  true
 }
 
 /// Takes the definition of a place that would stay as it is.
 fn Server.take_definition(mut s: Server, question: DoubtQuestion, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
   let job = s.jobs.remove(question.job) ?? return
-  job.waiting -= 1
   if message.opt_field("result")? is .Some(result) {
     let whole = if result.kind()? is .Array { text_of(result.raw()?) } else if result.kind()? is .Object { "[${text_of(result.raw()?)}]" } else { "[]" }
     let list = std.json.Cursor.new(std.bytes.of_str(whole))
@@ -168,7 +169,7 @@ fn Server.take_definition(mut s: Server, question: DoubtQuestion, message: std.j
       if question.is_component { job.doubts[question.doubt].components.push(path) } else if path != job.doubts[question.doubt].path || reach.start != job.doubts[question.doubt].start { job.doubts[question.doubt].leads.push("$path:${reach.start}") }
     }
   }
-  if job.waiting == 0 { return s.finish_job(job)? }
+  if !s.ask_definition(mut job) { return s.finish_job(job)? }
   s.jobs.insert(question.job, move job)
 }
 
