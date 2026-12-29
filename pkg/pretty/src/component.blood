@@ -29,9 +29,10 @@ struct MovedComment { node: u32, blank_line_after: bool }
 struct Printer {
   d: runes.doc.Docs
   c: runes.template.Component
-  opts: Options
+  options: Options
   contents: Vec<Vec<u8>>
   typescript: bool
+  is_blood: bool
   /// How long the source is, without what the parser added.
   length: u64
   /// The nodes at the top. Scripts, styles and some comments aren't among them.
@@ -132,9 +133,9 @@ fn Printer.trim_text(mut t: Printer, id: u32, at_end: bool) {
 // Elements
 
 fn Printer.is_block_element(t: Printer, id: u32) -> bool {
-  if id == NONE || t.opts.whitespace == .Strict { return false }
+  if id == NONE || t.options.whitespace == .Strict { return false }
   let .Some(element) = t.element(id) else { return false }
-  element.kind == .Regular && (t.opts.whitespace == .Ignore || is_block_name(t.c.slice(element.name)))
+  element.kind == .Regular && (t.options.whitespace == .Ignore || is_block_name(t.c.slice(element.name)))
 }
 
 priv fn is_block_name(name: [u8]) -> bool {
@@ -215,7 +216,10 @@ fn Printer.print(mut t: Printer, id: u32) -> u32 {
 fn Printer.print_tag(mut t: Printer, open: str, expression: u32, piece: JsPiece) -> u32 { t.cat([t.text(open), t.print_js(expression, piece), ch('}')]) }
 
 /// The name of an identifier.
-fn Printer.js_name(t: Printer, id: u32) -> [u8] { t.c.js.text(t.c.js.node(id).a) }
+fn Printer.js_name(t: Printer, id: u32) -> [u8] {
+  if t.is_blood { return t.c.js.slice(t.c.js.node(id).span) }
+  t.c.js.text(t.c.js.node(id).a)
+}
 
 fn Printer.print_comment(mut t: Printer, id: u32) -> u32 {
   if t.top.contains(id) && t.is_range_directive(id) { t.ignore_range = t.is_directive(id, "prettier-ignore-start") } else if t.is_directive(id, "prettier-ignore") { t.ignore_next = true }
@@ -251,7 +255,7 @@ fn Printer.print_text(mut t: Printer, id: u32) -> u32 {
     start = end
   }
   if starts_with_lines(raw, 1) { parts[0] = HARDLINE }
-  if starts_with_lines(raw, 2) { let _ = try parts.insert(0, HARDLINE) }
+  if starts_with_lines(raw, 2) { parts.insert(0, HARDLINE) ?? () }
   if ends_with_lines(raw, 1) { parts[parts.len() - 1] = HARDLINE }
   if ends_with_lines(raw, 2) { parts.push(HARDLINE) }
   t.d.fill(parts)
@@ -337,7 +341,7 @@ fn Printer.is_named(t: Printer, expression: u32, name: runes.js.Span) -> bool {
 fn Printer.print_attribute(mut t: Printer, _id: u32, attribute: runes.template.Attribute) -> u32 {
   let name = t.name(attribute.name)
   if t.is_shorthand(attribute.name, attribute.value) {
-    return if t.opts.allow_shorthand { t.cat([ch('{'), name, ch('}')]) } else { t.cat([name, t.text("={"), name, ch('}')]) }
+    return if t.options.allow_shorthand { t.cat([ch('{'), name, ch('}')]) } else { t.cat([name, t.text("={"), name, ch('}')]) }
   }
   if attribute.value is .True { return name }
   t.verbatim += 1
@@ -363,7 +367,7 @@ fn Printer.print_style_directive(mut t: Printer, _id: u32, directive: runes.temp
   let name = t.name(directive.name)
   let head = t.cat([t.text("style:"), name, t.print_modifiers(directive.modifiers)])
   if directive.value is .True || t.is_shorthand(directive.name, directive.value) {
-    return if t.opts.allow_shorthand { head } else { t.cat([head, t.text("={"), name, ch('}')]) }
+    return if t.options.allow_shorthand { head } else { t.cat([head, t.text("={"), name, ch('}')]) }
   }
   let was = t.in_attribute
   t.in_attribute = false
@@ -388,7 +392,7 @@ fn Printer.print_directive(mut t: Printer, directive: runes.template.Directive) 
   let head = t.cat([t.text(word), t.name(directive.name), if has_modifiers { t.print_modifiers(directive.modifiers) } else { NONE }])
   if directive.expression == NONE { return head }
   let is_short = t.is_named(directive.expression, directive.name)
-  if is_short && (directive.kind == .Let || (directive.kind is .Bind | .Class && t.opts.allow_shorthand)) { return head }
+  if is_short && (directive.kind == .Let || (directive.kind is .Bind | .Class && t.options.allow_shorthand)) { return head }
   let piece: JsPiece = if directive.kind == .Bind { .Binding } else { .Expression }
   t.cat([head, t.text("={"), t.print_js(directive.expression, piece), ch('}')])
 }
@@ -462,5 +466,5 @@ fn Printer.snipped_content(t: Printer, id: u32) -> Option<u64> {
 }
 
 fn Printer.attribute_line(t: Printer, count: u64, has_this: bool) -> u32 {
-  if t.opts.single_attribute_per_line && (count > 1 || (count == 1 && has_this)) { HARDLINE } else { LINE }
+  if t.options.single_attribute_per_line && (count > 1 || (count == 1 && has_this)) { HARDLINE } else { LINE }
 }

@@ -65,6 +65,19 @@ pub fn Ignored.of(folder: str) -> Ignored needs { std.sys.Fs } fails { std.sys.I
   Ignored { folder: folder.clone(), files }
 }
 
+/// The ignore files for a file in an editor: those of the closest folder with a `package.json`, where people
+/// run commands.
+pub fn Ignored.near(path: str) -> Ignored needs { std.sys.Fs } fails { std.sys.IoError } {
+  let folder = (std.path.parent_in(HOST, path) ?? ".").clone()
+  let at = folder.clone()
+  loop {
+    if std.sys.Fs.exists(std.path.join_in(HOST, at, "package.json"))? { return Ignored.of(at)? }
+    let parent = std.path.parent_in(HOST, at) ?? at
+    if parent == at || parent.is_empty() { return Ignored.of(folder)? }
+    at = parent.clone()
+  }
+}
+
 /// Whether the file with that full path shouldn't be formatted.
 pub fn Ignored.has(i: Ignored, path: str) -> bool {
   let place = with_slashes(std.path.relative_in(HOST, i.folder, path))

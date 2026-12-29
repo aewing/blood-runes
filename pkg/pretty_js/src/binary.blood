@@ -16,7 +16,6 @@ fn P.is_inline_logical(p: P, id: u32) -> bool {
 }
 
 fn P.print_binary(mut p: P, id: u32) -> u32 {
-  let node = p.n(id)
   let up = p.parent(id)
   let parent = if up == NONE { p.nothing() } else { p.n(up) }
   let in_parens = match parent.kind {
@@ -64,7 +63,7 @@ fn P.collect_binary(mut p: P, id: u32, is_nested: bool, in_parens: bool, mut par
       let leading = p.leading_doc(level, ALL, ALL)
       let trailing = p.trailing_doc(level)
       if leading != NONE {
-        let _ = try parts.insert(0, leading)
+        parts.insert(0, leading) ?? ()
         head += 1
       }
       if trailing != NONE { parts.push(trailing) }
@@ -80,7 +79,7 @@ fn P.add_operand(mut p: P, id: u32, in_parens: bool, mut parts: Vec<u32>) {
   let has_own_line = p.has_own_line_comment(inner)
   let is_cast = p.has_comment(inner) && p.notes_of(inner).any({ note => note.place == .Leading && p.is_type_cast(note) })
   let operator = p.text(node.op.text())
-  let is_start = p.opts.operators_at_start
+  let is_start = p.options.operators_at_start
   let comment_before = has_own_line && !is_cast
   let printed = p.print(node.b)
   let right = if inlines {
@@ -151,8 +150,8 @@ fn P.print_ternary(mut p: P, id: u32, _args: Args) -> u32 {
     LINE, p.text(": "), alternate_doc,
   ])
   if is_nested && !is_alternate && !is_test {
-    let width = p.opts.style.tab_width
-    part = if p.opts.style.use_tabs { p.d.dedent(p.d.indent(part)) } else { p.d.align(if width > 2 { width - 2 } else { 0 }, part) }
+    let width = p.options.style.tab_width
+    part = if p.options.style.use_tabs { p.d.dedent(p.d.indent(part)) } else { p.d.align(if width > 2 { width - 2 } else { 0 }, part) }
   }
   let head = if is_type { p.cat([p.print(node.a), p.text(" extends "), p.print(node.b)]) } else { p.print(node.a) }
   if is_alternate { head = p.d.align(2, head) }
@@ -165,5 +164,5 @@ fn P.print_ternary(mut p: P, id: u32, _args: Args) -> u32 {
 
 fn P.print_branch(mut p: P, id: u32) -> u32 {
   let doc = p.print(id)
-  if p.opts.style.use_tabs { p.d.indent(doc) } else { p.d.align(2, doc) }
+  if p.options.style.use_tabs { p.d.indent(doc) } else { p.d.align(2, doc) }
 }

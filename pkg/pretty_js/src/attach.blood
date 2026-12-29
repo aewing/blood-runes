@@ -362,13 +362,13 @@ fn P.member_comment(mut p: P, c: Spot) -> bool {
 fn P.is_conditional(p: P, id: u32) -> bool { p.kind_or_none(id) is .Conditional | .ConditionalType }
 
 fn P.nested_conditional_comment(mut p: P, c: Spot) -> bool {
-  p.opts.experimental_ternaries && p.is_conditional(c.enclosing) && p.is_conditional(c.following) && p.dangling(c.enclosing, c)
+  p.options.experimental_ternaries && p.is_conditional(c.enclosing) && p.is_conditional(c.following) && p.dangling(c.enclosing, c)
 }
 
 fn P.conditional_comment(mut p: P, c: Spot) -> bool {
   let same_line = c.preceding != NONE && !has_newline_in(p.t.source, p.end(c.preceding), c.start)
   if same_line || !p.is_conditional(c.enclosing) || c.following == NONE { return false }
-  if p.opts.experimental_ternaries && p.n(c.enclosing).c == c.following && !p.is_single_line_block(c) { return p.dangling(c.enclosing, c) }
+  if p.options.experimental_ternaries && p.n(c.enclosing).c == c.following && !p.is_single_line_block(c) { return p.dangling(c.enclosing, c) }
   p.leading(c.following, c)
 }
 

@@ -33,12 +33,17 @@ pub fn format(source: [u8], settings: Settings) -> Formatted fails { runes.diagn
 /// Fails if a component can't be read any more after formatting, so that nobody loses one to a mistake of ours.
 priv fn check(before: [u8], after: [u8]) fails { runes.diagnostics.Diagnostic } {
   if parses(after) || !parses(before) { return () }
-  let _ = runes.template.parse(after, runes.template.ParseOptions { keep_types: true })?
+  read(after)?
+}
+
+priv fn read(source: [u8]) fails { runes.diagnostics.Diagnostic } {
+  let text = if runes.blood.is_blood(source) { runes.blood.masked(source)? } else { source.to_vec() }
+  let _ = runes.template.parse(text, runes.template.ParseOptions { keep_types: true })?
 }
 
 priv fn parses(source: [u8]) -> bool {
   try {
-    let _ = runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
+    read(source)?
     true
   } catch { runes.diagnostics.Diagnostic { .. } => false }
 }

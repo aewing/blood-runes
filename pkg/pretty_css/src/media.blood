@@ -33,7 +33,7 @@ fn Printer.print_media(mut t: Printer, text: [u8]) -> u32 {
       let url = b"url(".to_vec()
       url.push_bytes(trim(text[open + 1..i - 1]))
       url.push(')')
-      parts.push(t.d.bytes(adjust_strings(url, t.opts.single_quote)))
+      parts.push(t.d.bytes(adjust_strings(url, t.options.single_quote)))
       start = i
     }
   }
@@ -112,7 +112,7 @@ priv fn media_nodes(text: [u8]) -> Vec<MediaNode> {
 }
 
 priv fn Printer.media_doc(mut t: Printer, node: MediaNode) -> u32 {
-  let single = t.opts.single_quote
+  let single = t.options.single_quote
   match node.kind {
     .Unknown => t.d.bytes(node.value)
     .Type => t.d.bytes(adjust_numbers(adjust_strings(node.value, single)))
@@ -127,10 +127,10 @@ priv fn Printer.media_doc(mut t: Printer, node: MediaNode) -> u32 {
         let c = inner[i]
         let mode = modes[modes.len() - 1]
         if c is '\'' | '"' {
-          if mode == '{' { modes.push(c) } else if mode == c && inner[i - 1] != '\\' { let _ = try modes.pop() }
+          if mode == '{' { modes.push(c) } else if mode == c && inner[i - 1] != '\\' { let _ = modes.try_pop() }
         }
         if c == '{' { modes.push('{') } else if c == '}' {
-          let _ = try modes.pop()
+          let _ = modes.try_pop()
           if modes.is_empty() { return NONE }
         }
         if c == ':' && modes[modes.len() - 1] == 'n' {

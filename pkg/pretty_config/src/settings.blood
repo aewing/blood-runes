@@ -96,7 +96,9 @@ fn Finder.config(mut f: Finder, folder: str) -> Option<u64> needs { std.sys.Fs }
 
 priv fn names_in(folder: str) -> std.Set<str> needs { std.sys.Fs } {
   let names = std.Set<str>.new()
-  try { for entry in std.sys.Fs.list(folder)? { names.insert(entry.name.clone()) } } catch { std.sys.IoError { .. } => {} }
+  // A folder that we may not look into has nothing for us.
+  let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+  for entry in entries ?? [] { names.insert(entry.name.clone()) }
   names
 }
 
@@ -164,7 +166,8 @@ fn Finder.editor_files(mut f: Finder, folder: str) -> Vec<EditorFile> needs { st
   let files: Vec<EditorFile> = []
   let own: Option<EditorFile> = .None
   if names.contains(".editorconfig") {
-    try { own = .Some(read_editorconfig(folder, std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join_in(HOST, folder, ".editorconfig"))?))) } catch { std.sys.IoError { .. } => {} }
+    let source: Option<Vec<u8>> = try std.sys.Fs.read(std.path.join_in(HOST, folder, ".editorconfig"))
+    if source is .Some(source) { own = .Some(read_editorconfig(folder, std.text.from_utf8_lossy(source))) }
   }
   let is_last = names.contains(".git") || names.contains(".hg") || (own is .Some(file) && file.is_root)
   let parent = std.path.parent_in(HOST, folder) ?? folder

@@ -75,6 +75,7 @@ priv struct ValueParser {
 }
 
 /// The text can't be read as a value.
+@derive(Copy)
 priv struct NotAValue {}
 
 fn Values.node(v: Values, id: u32) -> ValueNode { v.nodes[id.to_u64()] }
@@ -365,8 +366,8 @@ priv fn Values.group_nodes(mut v: Values, id: u32) -> u32 {
       let group = parens[depth]
       v.nodes[group.to_u64()].closing = nodes[i]
       v.nodes[group.to_u64()].end = node.end
-      let _ = try parens.pop()
-      let _ = try commas.pop()
+      let _ = parens.try_pop()
+      let _ = commas.try_pop()
       commas[depth - 1].push(group)
     } else if node.kind == .Comma {
       // A comma behind the last argument, with a comment behind it.

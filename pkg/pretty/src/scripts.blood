@@ -67,8 +67,9 @@ fn Printer.print_js(mut t: Printer, id: u32, piece: JsPiece) -> u32 {
 }
 
 priv fn Printer.js_doc(mut t: Printer, text: [u8], id: u32, piece: JsPiece) -> u32 {
-  let opts = t.opts.js
-  if piece == .QuotedExpression { opts.single_quote = true }
+  if t.is_blood { return NONE }
+  let options = t.options.js
+  if piece == .QuotedExpression { options.single_quote = true }
   let is_sequence = t.c.js.node(id).kind == .Sequence
   let kind: runes.pretty_js.Piece = match piece {
     .Statement => .Statement
@@ -84,13 +85,14 @@ priv fn Printer.js_doc(mut t: Printer, text: [u8], id: u32, piece: JsPiece) -> u
     source.push_bytes("\n)")
   }
   let parser: runes.pretty_js.Parser = if t.typescript { .BabelTs } else { .Babel }
-  try { runes.pretty_js.doc_of(mut t.d, source, kind, parser, opts)? } catch { runes.js.Error { .. } => NONE }
+  try { runes.pretty_js.doc_of(mut t.d, source, kind, parser, options)? } catch { runes.js.Error { .. } => NONE }
 }
 
 /// The name and the parameters of a snippet.
 fn Printer.print_signature(mut t: Printer, block: runes.template.SnippetBlock) -> u32 {
   let start = t.c.js.node(block.name).span.start
   let from = t.c.js.node(block.name).span.end
+  if t.is_blood { return t.d.bytes(t.slice(start, t.blood_parameters_end(from)).to_vec()) }
   let parameters = t.c.js.list(block.parameters)
   if !parameters.is_empty() {
     let last = parameters[parameters.len() - 1]
@@ -102,7 +104,20 @@ fn Printer.print_signature(mut t: Printer, block: runes.template.SnippetBlock) -
   let source = b"function ".to_vec()
   source.push_bytes(text)
   source.push_bytes(" {}")
-  try { runes.pretty_js.doc_of(mut t.d, source, .Signature, if t.typescript { .BabelTs } else { .Babel }, t.opts.js)? } catch { runes.js.Error { .. } => t.d.bytes(text) }
+  try { runes.pretty_js.doc_of(mut t.d, source, .Signature, if t.typescript { .BabelTs } else { .Babel }, t.options.js)? } catch { runes.js.Error { .. } => t.d.bytes(text) }
+}
+
+/// Where the parentheses behind a name end. The types in them can have some too.
+priv fn Printer.blood_parameters_end(t: Printer, from: u32) -> u32 {
+  let depth = 0i64
+  for i in from.to_u64()..t.length {
+    let byte = t.c.js.source[i]
+    if byte == '(' { depth += 1 }
+    if byte == ')' { depth -= 1 }
+    if byte == ')' && depth == 0 { return i.to_u32() + 1 }
+    if byte == '}' && depth == 0 { break }
+  }
+  from
 }
 
 /// A pattern such as the one behind `as`, with a space in front of it. The plugin writes these itself, on one line.
@@ -194,7 +209,7 @@ fn Printer.print_script_or_style(mut t: Printer, id: u32, is_top: bool) -> u32 {
   let comments = t.moved.lookup(id) ?? []
   let last = if is_top { if comments.is_empty() { NONE } else { comments[comments.len() - 1].node } } else { t.leading_comment(id) }
   let language = t.language(first)
-  let can_format = is_supported(language) && tag != "template" && t.opts.embedded && !t.is_directive(last, "prettier-ignore")
+  let can_format = is_supported(language) && tag != "template" && t.options.embedded && !t.is_directive(last, "prettier-ignore")
   let body = if content.is_empty() { NONE } else if !can_format { t.print_as_it_is(content) } else if is_all_space(content) { HARDLINE } else {
     let doc = t.print_content(content, tag, language)
     if doc == NONE { t.print_as_it_is(content) } else { doc }
@@ -203,7 +218,7 @@ fn Printer.print_script_or_style(mut t: Printer, id: u32, is_top: bool) -> u32 {
   let line = t.attribute_line(list.len(), false)
   let attributes = t.print_attributes(list, line)
   let name = t.d.text(tag)
-  let last_line = if t.opts.js.bracket_same_line { NONE } else { t.d.dedent(SOFTLINE) }
+  let last_line = if t.options.js.bracket_same_line { NONE } else { t.d.dedent(SOFTLINE) }
   let opening = t.group([ch('<'), name, t.indent([t.group([t.d.concat(attributes), last_line])]), ch('>')])
   let result = t.group([opening, body, t.text("</"), name, ch('>')])
   if !is_top { return result }
@@ -214,7 +229,7 @@ fn Printer.print_script_or_style(mut t: Printer, id: u32, is_top: bool) -> u32 {
     if comment.blank_line_after { parts.push(HARDLINE) }
   }
   parts.push(result)
-  if !t.opts.sort_order.none { parts.push(HARDLINE) }
+  if !t.options.sort_order.none { parts.push(HARDLINE) }
   t.d.concat(parts)
 }
 
@@ -237,6 +252,7 @@ fn Printer.leading_comment(t: Printer, id: u32) -> u32 {
 
 fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str) -> u32 {
   let doc = NONE
+  if tag == "script" && language == "blood" { return NONE }
   if tag == "script" {
     let parser: runes.pretty_js.Parser = if language == "ts" || language == "typescript" { .TypeScript } else { .BabelTs }
     let is_json = language.ends_with("json") || language.ends_with("importmap")
@@ -245,8 +261,8 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
         let source = b"(".to_vec()
         source.push_bytes(content)
         source.push_bytes("\n)")
-        runes.pretty_js.doc_of(mut t.d, source, .Json, .Babel, t.opts.js)?
-      } else { runes.pretty_js.doc_of(mut t.d, content, .Program, parser, t.opts.js)? }
+        runes.pretty_js.doc_of(mut t.d, source, .Json, .Babel, t.options.js)?
+      } else { runes.pretty_js.doc_of(mut t.d, content, .Program, parser, t.options.js)? }
     } catch {
       runes.js.Error { span, message } => {
         if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
@@ -254,7 +270,7 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
       }
     }
   } else if language == "scss" || language == "less" { return NONE } else {
-    doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.opts.js.single_quote, is_embedded: true })? } catch {
+    doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.options.js.single_quote, is_embedded: true })? } catch {
       runes.js.Error { span, message } => {
         if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
         return NONE
@@ -263,7 +279,7 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
   }
   let body = trim_right(mut t.d, t.d.strip_trailing_hardline(doc), .Lines)
   let inner = t.cat([HARDLINE, body])
-  t.cat([if t.opts.indent_script_and_style { t.d.indent(inner) } else { inner }, HARDLINE])
+  t.cat([if t.options.indent_script_and_style { t.d.indent(inner) } else { inner }, HARDLINE])
 }
 
 /// The content on the lines that it was on.

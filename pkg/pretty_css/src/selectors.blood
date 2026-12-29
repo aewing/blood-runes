@@ -45,6 +45,7 @@ priv struct SelectorPiece {
   end: u64
 }
 
+@derive(Copy)
 priv struct NotASelector {}
 
 priv struct SelectorParser {

@@ -9,21 +9,25 @@ pub struct Formatted {
   pub left_alone: Option<str>
 }
 
-pub fn format(source: [u8], opts: Options) -> Formatted fails { runes.diagnostics.Diagnostic } {
-  let Snipped { text, contents, typescript } = snip(source)
+pub fn format(source: [u8], options: Options) -> Formatted fails { runes.diagnostics.Diagnostic } {
+  let Snipped { text, contents, typescript, is_blood } = snip(source)
   let start = 0u64
   let end = text.len()
   while start < end && is_space(text[start]) { start += 1 }
   while end > start && is_space(text[end - 1]) { end -= 1 }
-  let c = runes.template.parse(text[start..end], runes.template.ParseOptions { keep_types: true })?
+  let body = text[start..end].to_vec()
+  // Blood in the markup is a name while the rest is read, which is as long, so that everything stays in its place.
+  let masked = if is_blood { runes.blood.masked(body)? } else { body.clone() }
+  let c = runes.template.parse(masked, runes.template.ParseOptions { keep_types: true })?
+  if is_blood { for i in 0..body.len() { c.js.source[i] = body[i] } }
   let length = c.length.to_u64()
   let top = c.siblings(c.first(c.fragment))
-  let t = Printer { d: runes.doc.Docs.new(), c, opts, contents, typescript, length, top, texts: Map.new(), notes: Map.new(), moved: Map.new() }
+  let t = Printer { d: runes.doc.Docs.new(), c, options, contents, typescript, is_blood, length, top, texts: Map.new(), notes: Map.new(), moved: Map.new() }
   t.move_comments()
   t.attach_comments()
   let doc = t.print_parts()
-  if opts.insert_pragma && !has_pragma(source) { doc = t.cat([t.text("<!-- @format -->"), HARDLINE, doc]) }
-  let text = t.d.print(doc, opts.js.style)
+  if options.insert_pragma && !has_pragma(source) { doc = t.cat([t.text("<!-- @format -->"), HARDLINE, doc]) }
+  let text = t.d.print(doc, options.js.style)
   let left_alone: Option<str> = if t.failed is .Some(error) { .Some(error.message.clone()) } else { .None }
   Formatted { text, left_alone }
 }
@@ -134,7 +138,7 @@ fn Printer.tag_end(t: Printer, from: u32, limit: u32, comments: [TagComment]) ->
 // The parts
 
 fn Printer.print_parts(mut t: Printer) -> u32 {
-  if t.opts.sort_order.none { return t.print_in_place() }
+  if t.options.sort_order.none { return t.print_in_place() }
   // What stands behind a part and closes a region stays there.
   let hoisted: Vec<u32> = []
   for id in [t.c.options.node, t.c.module, t.c.instance, t.c.style] { if id != NONE { hoisted.push(id) } }
@@ -158,7 +162,7 @@ fn Printer.print_parts(mut t: Printer) -> u32 {
   let html = t.print_markup()
   if html != NONE { markup.push(html) }
   let docs: Vec<u32> = []
-  for part in t.opts.sort_order.parts {
+  for part in t.options.sort_order.parts {
     match part {
       .Options => docs.append_copy(options)
       .Scripts => docs.append_copy(scripts)
@@ -240,7 +244,7 @@ fn Printer.print_options(mut t: Printer, comment: u32, with_line: bool) -> u32 {
   let list = t.c.siblings(element.attributes)
   let line = t.attribute_line(list.len(), false)
   let attributes = t.print_attributes(list, line)
-  let same_line = t.opts.js.bracket_same_line
+  let same_line = t.options.js.bracket_same_line
   let inner = t.group([t.d.concat(attributes), if same_line { NONE } else { t.d.dedent(LINE) }])
   let doc = t.cat([t.text("<svelte:options"), t.d.indent(inner), if same_line { SPACE } else { NONE }, t.text("/>")])
   if !with_line { return t.d.group(doc) }
@@ -288,7 +292,7 @@ fn Printer.print_in_place(mut t: Printer) -> u32 {
     if id == NONE { continue }
     let i = 0u64
     while i < t.top.len() && t.c.node(t.top[i]).start < t.c.node(id).start { i += 1 }
-    let _ = try t.top.insert(i, id)
+    t.top.insert(i, id) ?? ()
   }
   t.merge_texts()
   t.print_markup()

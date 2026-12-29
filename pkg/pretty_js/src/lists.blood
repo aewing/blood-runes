@@ -14,7 +14,7 @@ fn P.print_braces(mut p: P, id: u32, list: u32, is_broken: bool, can_have_comma:
     parts.push(LINE)
     if p.is_next_line_empty(items[i]) { parts.push(HARDLINE) }
   }
-  let spacing = if p.opts.bracket_spacing { LINE } else { SOFTLINE }
+  let spacing = if p.options.bracket_spacing { LINE } else { SOFTLINE }
   let comma = if can_have_comma { p.trailing_comma(false) } else { NONE }
   let content = p.cat([ch('{'), p.indent([spacing, p.cat(parts)]), comma, spacing, ch('}'), after])
   if is_broken { return p.d.broken_group(content) }
@@ -30,7 +30,7 @@ fn P.print_object(mut p: P, id: u32) -> u32 {
   let breaks = if is_pattern {
     !(parent is .FunctionDeclaration | .FunctionExpression | .Arrow | .AssignPattern | .CatchClause) && items.any({ item => p.has_pattern_value(item) })
   } else {
-    p.opts.preserve_objects && !items.is_empty() && has_newline_in(p.t.source, node.span.start, p.start(items[0]))
+    p.options.preserve_objects && !items.is_empty() && has_newline_in(p.t.source, node.span.start, p.start(items[0]))
   }
   let fact = p.fact(id)
   let after = p.cat([if fact.marks.has(.Optional) { ch('?') } else { NONE }, p.print_annotation(fact.annotation)])
@@ -79,7 +79,7 @@ fn P.print_array(mut p: P, id: u32) -> u32 {
   let breaks = (!p.in_jest_each && p.holds_only_big_lists(items)) || p.has_line_comment(id, .Dangling)
   let concise = p.is_concise_array(id)
   let group_id = p.d.new_id()
-  let wants_comma = p.opts.trailing_comma != .None
+  let wants_comma = p.options.trailing_comma != .None
   let comma = if last != NONE && p.kind(last) == .Rest { NONE } else if last == NONE { ch(',') } else if !wants_comma { NONE } else {
     p.d.if_group_breaks(ch(','), NONE, if concise { group_id } else { 0 })
   }
@@ -200,11 +200,11 @@ fn P.print_specifiers(mut p: P, id: u32, list: u32) -> u32 {
   if grouped.is_empty() { return p.cat(parts) }
   if !alone.is_empty() { parts.push(separator) }
   if grouped.len() > 1 || !alone.is_empty() || has_comment {
-    let spacing = if p.opts.bracket_spacing { LINE } else { SOFTLINE }
+    let spacing = if p.options.bracket_spacing { LINE } else { SOFTLINE }
     let all = p.d.join(p.cat([ch(','), LINE]), grouped)
     parts.push(p.group([ch('{'), p.indent([spacing, all]), p.trailing_comma(false), spacing, ch('}')]))
   } else {
-    let spacing = if p.opts.bracket_spacing { SPACE } else { NONE }
+    let spacing = if p.options.bracket_spacing { SPACE } else { NONE }
     parts.push(p.cat([ch('{'), spacing, grouped[0], spacing, ch('}')]))
   }
   p.cat(parts)
@@ -231,7 +231,7 @@ fn P.print_attributes(mut p: P, id: u32, source: u32, list: u32) -> u32 {
   let between = trim_start(p.bare[p.end(source).to_u64()..std.num.max(end, p.end(source)).to_u64()]).to_vec()
   let word = if std.bytes.starts_with(between, b"assert") { " assert " } else if std.bytes.starts_with(between, b"with") || !items.is_empty() { " with " } else { return NONE }
   let breaks = false
-  if !items.is_empty() && p.opts.preserve_objects {
+  if !items.is_empty() && p.options.preserve_objects {
     let brace = find_last(p.bare, "{", p.start(items[0]))
     breaks = has_newline_in(p.t.source, brace, p.start(items[0]))
   }

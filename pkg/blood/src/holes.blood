@@ -34,6 +34,13 @@ pub struct Holes {
   pub script: Option<runes.js.Span> = .None
 }
 
+/// A component with a name in place of every piece of Blood in its markup, and nothing in the script. It is as
+/// long as before.
+pub fn masked(source: [u8]) -> Vec<u8> fails { runes.diagnostics.Diagnostic } {
+  let code = Code { source: source.to_vec() }
+  find_holes(mut code)?.masked
+}
+
 /// Finds the code, and where the script is.
 pub fn find_holes(mut code: Code) -> Holes fails { runes.diagnostics.Diagnostic } {
   let source = code.source.clone()

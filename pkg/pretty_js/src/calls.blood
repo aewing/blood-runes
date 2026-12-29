@@ -404,7 +404,7 @@ fn P.should_not_wrap(p: P, id: u32, links: [Link], first_length: u64) -> bool {
     if up != NONE && p.kind(up) == .Chain { up = p.parent(up) }
     let is_statement = up != NONE && p.kind(up) == .ExpressionStatement
     let name = p.name(first)
-    return is_factory(name) || (is_statement && units(name) <= p.opts.style.tab_width.to_u64()) || is_computed
+    return is_factory(name) || (is_statement && units(name) <= p.options.style.tab_width.to_u64()) || is_computed
   }
   let last = p.n(links[first_length - 1].node)
   is_member(last.kind) && p.kind(last.b) == .Identifier && (is_factory(p.name(last.b)) || is_computed)

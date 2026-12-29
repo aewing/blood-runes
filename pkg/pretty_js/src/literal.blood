@@ -115,7 +115,7 @@ fn P.print_literal(mut p: P, id: u32) -> u32 {
       let parent = p.parent(id)
       if parent != NONE && p.kind(parent) == .ExpressionStatement && p.n(parent).has(runes.js.FLAG_DIRECTIVE) { return p.print_directive(raw) }
       if p.is_json { return p.d.bytes(if raw[0] == '"' { raw } else { with_quotes(raw[1..raw.len() - 1], '"') }) }
-      p.d.lines(quoted(raw, p.opts.single_quote), runes.doc.LITERALLINE)
+      p.d.lines(quoted(raw, p.options.single_quote), runes.doc.LITERALLINE)
     }
   }
 }
@@ -124,7 +124,7 @@ fn P.print_literal(mut p: P, id: u32) -> u32 {
 fn P.print_directive(mut p: P, raw: [u8]) -> u32 {
   let content = raw[1..raw.len() - 1]
   if contains_byte(content, '"') || contains_byte(content, '\'') { return p.d.bytes(raw) }
-  let quote: u8 = if p.opts.single_quote { '\'' } else { '"' }
+  let quote: u8 = if p.options.single_quote { '\'' } else { '"' }
   let out: Vec<u8> = [quote]
   out.push_bytes(content)
   out.push(quote)

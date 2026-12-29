@@ -10,6 +10,7 @@ struct Reader {
   is_json: bool
 }
 
+@derive(Copy)
 struct Line {
   indent: u64
   start: u64

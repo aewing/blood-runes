@@ -49,7 +49,7 @@ fn P.print_template_expressions(mut p: P, id: u32) -> Vec<u32> {
   let quasis = p.items(node.a)
   let items = p.items(node.b)
   let docs: Vec<u32> = []
-  let width = p.opts.style.tab_width
+  let width = p.options.style.tab_width
   let size = 0u32
   for i in 0..items.len() {
     let text = p.t.text(p.n(quasis[i]).b).to_vec()
@@ -58,7 +58,7 @@ fn P.print_template_expressions(mut p: P, id: u32) -> Vec<u32> {
     let has_lines = has_newline_in(p.t.source, p.n(quasis[i]).span.end, p.n(quasis[i + 1]).span.start)
     if !has_lines {
       // No line break where there was none, unless something in it has to break.
-      let flat = p.d.print(doc, runes.doc.Style { print_width: runes.doc.ENDLESS, ..p.opts.style })
+      let flat = p.d.print(doc, runes.doc.Style { print_width: runes.doc.ENDLESS, ..p.options.style })
       if contains_byte(flat, '\n') { has_lines = true } else { doc = p.d.bytes(flat) }
     }
     if has_lines {
@@ -108,7 +108,7 @@ fn P.print_jest_table(mut p: P, id: u32) -> u32 {
   let rows: Vec<Vec<Vec<u8>>> = [move names]
   let row: Vec<Vec<u8>> = []
   for i in 0..docs.len() {
-    row.push(p.d.print(docs[i], runes.doc.Style { print_width: runes.doc.ENDLESS, ..p.opts.style }))
+    row.push(p.d.print(docs[i], runes.doc.Style { print_width: runes.doc.ENDLESS, ..p.options.style }))
     if contains_byte(p.t.text(p.n(quasis[i + 1]).b), '\n') {
       rows.push(move row)
       row = []

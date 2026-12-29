@@ -9,7 +9,7 @@ pub const NONE: u32 = 0
 pub struct P {
   d: runes.doc.Docs
   t: runes.js.Tree
-  opts: Options
+  options: Options
   parser: Parser
   /// The source with spaces instead of comments. Empty as long as nobody needs it.
   bare: Vec<u8>
@@ -61,8 +61,8 @@ pub struct Note {
 }
 
 /// Makes a doc of a piece of source.
-pub fn doc_of(mut d: runes.doc.Docs, source: [u8], piece: Piece, parser: Parser, opts: Options) -> u32 fails { runes.js.Error } {
-  let p = prepare(source, piece, parser, opts)?
+pub fn doc_of(mut d: runes.doc.Docs, source: [u8], piece: Piece, parser: Parser, options: Options) -> u32 fails { runes.js.Error } {
+  let p = prepare(source, piece, parser, options)?
   std.mem.swap(mut d, mut p.d)
   p.attach_comments()
   let doc = if piece == .Signature { print_signature(mut p, p.root) } else { p.print_root() }
@@ -76,7 +76,7 @@ pub fn doc_of(mut d: runes.doc.Docs, source: [u8], piece: Piece, parser: Parser,
   doc
 }
 
-priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P fails { runes.js.Error } {
+priv fn prepare(source: [u8], piece: Piece, parser: Parser, options: Options) -> P fails { runes.js.Error } {
   let session = runes.js.Session.with_types(source, parser != .Babel, .Keep)
   session.for_type_checker()
   session.keep_parentheses()
@@ -89,7 +89,7 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P 
   }
   let count = t.nodes.len()
   let p = P {
-    d: runes.doc.Docs.empty(), t, opts, parser, bare: [], parents: Vec.filled(count, 0u32), parenthesized: std.BitSet.with_capacity(count), notes,
+    d: runes.doc.Docs.empty(), t, options, parser, bare: [], parents: Vec.filled(count, 0u32), parenthesized: std.BitSet.with_capacity(count), notes,
     names: Map.new(), owned: Map.new(), ignored: Set.new(), kids: Map.new(), kid_list: [], root, is_signature: piece == .Signature, known: Vec.filled(count, 0u32),
   }
   p.join_docblocks()
@@ -107,9 +107,9 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P 
   }
   p.parents[p.root.to_u64()] = NONE
   if piece == .Json {
-    p.opts.quote_props = .Preserve
-    p.opts.single_quote = false
-    p.opts.trailing_comma = .None
+    p.options.quote_props = .Preserve
+    p.options.single_quote = false
+    p.options.trailing_comma = .None
     p.is_json = true
     p.check_json(p.root)?
   }

@@ -1,0 +1,28 @@
+namespace runes.pretty
+
+priv fn formatted(source: str) -> str fails { runes.diagnostics.Diagnostic } { std.text.from_utf8_lossy(format(std.bytes.of_str(source), Options {})?.text) }
+
+test "scripts, markup and styles each have their order and their layout" {
+  assert formatted("<style>a{color:RED}</style><p   class = \"b\">{ a+b }</p><script>let a=1</script>")? == "<script>\n  let a = 1;\n</script>\n\n<p class=\"b\">{a + b}</p>\n\n<style>\n  a {\n    color: RED;\n  }\n</style>\n"
+}
+
+test "a script that isn't JavaScript stays as it is" {
+  let result = format(b"<script>\nlet  a = ;\n</script>", Options {})?
+  assert result.left_alone is .Some(_)
+  assert result.text.eq(b"<script>\nlet  a = ;\n</script>\n")
+}
+
+test "an each block keeps the parentheses in front of `as`" {
+  assert formatted("<script lang=\"ts\"></script>{#each b ? c : (d as E) as f}{f}{/each}")?.contains("{#each b ? c : (d as E) as f}")
+}
+
+test "Blood stays as it is" {
+  let source = "<script lang=\"blood\">\n\tlet a = $$state(1)\n</script>\n\n<rect x={1} on:click={() => a += 1} /><p>{a.filter({ b => b > 'a' })}</p>"
+  let text = formatted(source)?
+  for part in ["\tlet a = $$state(1)\n", "x={1}", "{() => a += 1}", "{a.filter({ b => b > 'a' })}"] { assert text.contains(part) }
+  assert formatted(text)? == text
+}
+
+test "JSON in scripts" {
+  assert formatted("<script type=\"application/json\">{a:1,'b':[]}</script>")? == "<script type=\"application/json\">\n  { \"a\": 1, \"b\": [] }\n</script>\n"
+}

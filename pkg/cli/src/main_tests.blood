@@ -83,3 +83,41 @@ test "two files can't have the same result" {
 test "a missing file is reported" {
   provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert outcome("Nothing.svelte")?.code == 2 }
 }
+
+/// Formats in the folder where the command runs.
+priv fn formatting(line: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { cli.Usage, std.Malformed } {
+  std.sys.Stdio.Capture.clear_stderr()
+  let code = format(cli.parse<FormatArguments>(line.split(" "))?)
+  Outcome { code, shown: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+test "formatting writes what changes, and checking only tells" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("src")?
+    std.sys.write_text("src/A.svelte", "<p >a</p>")?
+    std.sys.write_text("src/B.svelte", "<p>b</p>\n")?
+    std.sys.write_text("src/C.svelte", "{#if}")?
+    let result = formatting("src --check")?
+    assert result.code == 2
+    assert result.shown.contains("src/C.svelte: error: ")
+    assert std.sys.Fs.read_text("src/A.svelte")? == "<p >a</p>"
+    assert formatting("src/A.svelte src/B.svelte --check")?.code == 1
+    assert formatting("src/A.svelte src/B.svelte")?.shown.contains("2 files, 1 changed")
+    assert std.sys.Fs.read_text("src/A.svelte")? == "<p>a</p>\n"
+    assert formatting("src/A.svelte src/B.svelte --check")?.code == 0
+    assert std.sys.Fs.read_text("src/C.svelte")? == "{#if}"
+  }
+}
+
+test "a plugin that changes components is refused, unless it is named" {
+  provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    std.sys.Fs.make_dir_all("p")?
+    std.sys.write_text("p/A.svelte", "<p >a</p>")?
+    std.sys.write_text("p/.prettierrc", "{ \"plugins\": [\"prettier-plugin-svelte\", \"prettier-plugin-tailwindcss\"] }")?
+    let result = formatting("p/A.svelte")?
+    assert result.code == 2
+    assert result.shown.contains("prettier-plugin-tailwindcss")
+    assert std.sys.Fs.read_text("p/A.svelte")? == "<p >a</p>"
+    assert formatting("p/A.svelte --ignore-plugin prettier-plugin-tailwindcss")?.code == 0
+  }
+}

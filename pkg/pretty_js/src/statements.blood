@@ -26,7 +26,6 @@ fn P.print_statements(mut p: P, list: Vec<u32>) -> u32 {
   let last = NONE
   for id in list { if p.kind(id) != .Empty { last = id } }
   let parts: Vec<u32> = []
-  let directives = true
   for id in list {
     if p.kind(id) == .Empty { continue }
     // An empty statement between directives ends them, but not for the parsers.
@@ -44,7 +43,7 @@ fn P.print_statements(mut p: P, list: Vec<u32>) -> u32 {
 fn P.is_in_statements(p: P, id: u32) -> bool { p.parent(id) != NONE && p.kind(p.parent(id)) is .Program | .Block | .StaticBlock | .ModuleBlock | .SwitchCase }
 
 /// Whether a semicolon has to stand in front, because the line before would go on otherwise.
-fn P.needs_leading_semicolon(p: P, id: u32) -> bool { !p.opts.semi && p.is_in_statements(id) && !p.n(id).has(runes.js.FLAG_DIRECTIVE) && p.is_hazard(p.n(id).a) }
+fn P.needs_leading_semicolon(p: P, id: u32) -> bool { !p.options.semi && p.is_in_statements(id) && !p.n(id).has(runes.js.FLAG_DIRECTIVE) && p.is_hazard(p.n(id).a) }
 
 fn P.is_hazard(p: P, id: u32) -> bool {
   let node = p.n(id)
@@ -219,7 +218,7 @@ fn P.print_argument(mut p: P, id: u32) -> u32 {
   if p.argument_has_leading_comment(id) { return p.cat([p.text(" ("), p.indent([HARDLINE, doc]), HARDLINE, ch(')')]) }
   let node = p.n(id)
   let breaks = is_binary(node.kind)
-    || (p.opts.experimental_ternaries && node.kind == .Conditional && (p.kind(node.b) == .Conditional || p.kind(node.c) == .Conditional))
+    || (p.options.experimental_ternaries && node.kind == .Conditional && (p.kind(node.b) == .Conditional || p.kind(node.c) == .Conditional))
   if !breaks { return p.cat([SPACE, doc]) }
   p.cat([SPACE, p.group([p.d.if_break(ch('('), NONE), p.indent([SOFTLINE, doc]), SOFTLINE, p.d.if_break(ch(')'), NONE)])])
 }

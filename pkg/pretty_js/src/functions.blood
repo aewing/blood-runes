@@ -175,7 +175,7 @@ fn P.is_decorated_function(p: P, id: u32) -> bool {
 // Arrow functions
 
 fn P.prints_bare_parameter(p: P, id: u32) -> bool {
-  if p.opts.arrow_parens { return false }
+  if p.options.arrow_parens { return false }
   let node = p.n(id)
   let list = p.items(node.b)
   if list.len() != 1 || p.fact(id).type_parameters != NONE || p.fact(id).annotation != NONE || p.has_comment_at(id, .Dangling) { return false }

@@ -27,7 +27,7 @@ pub const SPACE: u32 = 10
 
 @repr(u8)
 @derive(Copy, Eq, Show)
-pub enum DocKind {
+pub enum Kind {
   Text
   Concat
   Fill
@@ -60,7 +60,7 @@ priv const ALIGN_MARK: u32 = 0xfffffffd
 
 @derive(Copy)
 pub struct Doc {
-  pub kind: DocKind
+  pub kind: Kind
   flags: u8 = 0
   /// Text: where it starts. Concat and Fill: a list. Others: what is inside.
   a: u32 = 0
@@ -106,7 +106,7 @@ priv fn Docs.push(mut d: Docs, doc: Doc) -> u32 {
   id
 }
 
-priv fn Docs.list_node(mut d: Docs, kind: DocKind, items: [u32]) -> u32 {
+priv fn Docs.list_node(mut d: Docs, kind: Kind, items: [u32]) -> u32 {
   let at = d.add_list(items)
   d.push(Doc { kind, a: at })
 }

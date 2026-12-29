@@ -286,7 +286,7 @@ fn P.is_lone_short_argument(p: P, id: u32) -> bool {
   let node = p.n(id)
   if p.has_comment(id) { return false }
   // A quarter of the width, compared without fractions.
-  let width = p.opts.style.print_width.to_u64()
+  let width = p.options.style.print_width.to_u64()
   match node.kind {
     .This => true
     .Identifier => units(p.name(id)) * 4 <= width
@@ -295,7 +295,7 @@ fn P.is_lone_short_argument(p: P, id: u32) -> bool {
       p.is_lone_short_argument(node.a)
     }
     .Regex => units(p.t.text(node.a)) * 4 <= width
-    .String => units(quoted(p.source_of(id), p.opts.single_quote)) * 4 <= width
+    .String => units(quoted(p.source_of(id), p.options.single_quote)) * 4 <= width
     .Template => {
       if p.count(node.b) > 0 { return false }
       let text = p.t.text(p.n(p.t.list(node.a)[0]).b)

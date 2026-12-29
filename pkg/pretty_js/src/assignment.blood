@@ -42,7 +42,7 @@ fn P.choose_layout(mut p: P, id: u32, left: u32, right: u32) -> Layout {
   let can_break_left = p.d.can_break(left)
   if p.is_complex_destructuring(id) || p.has_complex_annotation(id) || (node.kind == .Declarator && value.kind == .Arrow && can_break_left) { return .BreakLeft }
   let has_short_key = node.kind == .Property && !p.is_method(id) && p.d.is_plain_text(left)
-    && p.d.text_width(left) < p.opts.style.tab_width.to_u64() + 3
+    && p.d.text_width(left) < p.options.style.tab_width.to_u64() + 3
   if p.should_break_after_operator(right, has_short_key) { return .BreakAfterOperator }
   if node.kind == .TypeAlias && p.has_complex_type_parameters(id) { return .BreakLeft }
   if !can_break_left && (has_short_key || value.kind is .Template | .TaggedTemplate | .Boolean | .Number | .ClassExpression
@@ -55,9 +55,9 @@ fn P.should_break_after_operator(mut p: P, right: u32, has_short_key: bool) -> b
   if is_binary(node.kind) && !p.should_inline_logical(right) { return true }
   match node.kind {
     .Sequence => return true
-    .ConditionalType => if p.opts.experimental_ternaries || p.is_generic(node.a) || p.is_generic(node.b) { return true }
+    .ConditionalType => if p.options.experimental_ternaries || p.is_generic(node.a) || p.is_generic(node.b) { return true }
     .Conditional => {
-      if p.opts.experimental_ternaries { return p.kind(node.b) == .Conditional || p.kind(node.c) == .Conditional }
+      if p.options.experimental_ternaries { return p.kind(node.b) == .Conditional || p.kind(node.c) == .Conditional }
       return is_binary(p.kind(node.a)) && !p.should_inline_logical(node.a)
     }
     .ClassExpression => return p.count(p.fact(right).decorators) > 0

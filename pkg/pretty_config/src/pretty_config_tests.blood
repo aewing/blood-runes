@@ -1,0 +1,55 @@
+namespace runes.pretty_config
+
+test "YAML and JSON give the same" {
+  let yaml = read_yaml(b"# a\na: 1\nb:\n  - c d # e\n  - f: 'g''h'\n    i: true\nj: { k: [l, \"m\"] }\n")?
+  let json = read_json(b"{ a: 1, // a\n b: ['c d', { f: \"g'h\", i: true }], \"j\": { \"k\": [\"l\", \"m\",] } }")?
+  for value in [yaml, json] {
+    assert value.get("a") is .Some(.Number(one)) && one == 1.0
+    assert value.get("b") is .Some(.List(items)) && items.len() == 2 && items[0].texts()[0] == "c d" && items[1].get("f") is .Some(.Text("g'h"))
+    assert value.get("j") is .Some(inner) && inner.get("k") is .Some(list) && list.texts().len() == 2
+  }
+}
+
+test "YAML that we don't read is refused" {
+  for source in ["a: |\n  b", "a: &b c", "a: b\n c", "a: [b", "a: \"b", "a:\n  b: 1\n c: 2"] { assert (try read_yaml(std.bytes.of_str(source))) is .Err(_) }
+}
+
+test "patterns" {
+  assert matches_glob("**/*.svelte", "A.svelte")
+  assert matches_glob("src/**", "src/a/b.svelte")
+  assert !matches_glob("src/*", "src/a/b.svelte")
+  assert matches_glob("*.{js,svelte}", "A.svelte")
+  assert matches_glob("{1..3}", "2")
+  assert !matches_glob("!(A).svelte", "A.svelte")
+}
+
+test "ignore files" {
+  let rules = read_rules("/a\n*.b\n!c.b\nd/\n")
+  assert rules.ignores("a/x")
+  assert !rules.ignores("x/a")
+  assert rules.ignores("x/y.b")
+  assert !rules.ignores("x/c.b")
+  assert rules.ignores("x/d/y")
+  assert !rules.ignores("x/d")
+}
+
+test "the settings of a project" {
+  provide { std.sys.MemFs() } {
+    std.sys.Fs.make_dir_all("/p/src/lib")?
+    std.sys.Fs.make_dir_all("/p/.git")?
+    std.sys.write_text("/p/.editorconfig", "[*]\nindent_style = tab\nmax_line_length = 100\n")?
+    std.sys.write_text("/p/.prettierrc", "semi: false\noverrides:\n  - files: src/lib/**\n    options: { printWidth: 90 }\n")?
+    let finder = Finder.new([])
+    let one = finder.settings("/p/src/lib/A.svelte")?.options.js
+    assert one.style.use_tabs && one.style.print_width == 90 && !one.semi
+    assert finder.settings("/p/src/A.svelte")?.options.js.style.print_width == 100
+    std.sys.write_text("/p/src/prettier.config.js", "")?
+    let other = Finder.new([])
+    assert (try other.settings("/p/src/A.svelte")) is .Err(_)
+  }
+}
+
+test "ends of lines and marks stay" {
+  let result = format(b"\xef\xbb\xbf<p>a</p>\r\n", Settings { ending: .Auto })?
+  assert result.text.eq(b"\xef\xbb\xbf<p>a</p>\r\n")
+}

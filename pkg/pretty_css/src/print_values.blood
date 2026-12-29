@@ -41,7 +41,7 @@ fn Printer.print_value(mut t: Printer, v: Values, id: u32) -> u32 {
       let is_escaped = previous != NO && ends_with(v.value(previous), "\\")
       t.d.group(t.d.concat([ch(':'), if is_escaped || v.is_in_function(id, "url") { NONE } else { LINE }]))
     }
-    .String => t.d.bytes(runes.pretty_js.quoted(v.source(id), t.opts.single_quote))
+    .String => t.d.bytes(runes.pretty_js.quoted(v.source(id), t.options.single_quote))
     .Selector => t.print_selector_argument(v.source(id))
     .AtWord | .Operator | .Paren | .UnicodeRange | .Raw => t.d.bytes(v.source(id))
   }
@@ -281,8 +281,8 @@ priv fn Printer.print_words(mut t: Printer, v: Values, id: u32) -> u32 {
   }
   if has_inline_comment { t.append(mut parts, runes.doc.BREAK_PARENT) }
   if did_break {
-    let _ = try parts.list.insert(0, HARDLINE)
-    let _ = try parts.list.insert(0, NONE)
+    parts.list.insert(0, HARDLINE) ?? ()
+    parts.list.insert(0, NONE) ?? ()
   }
   let fill = t.fill(parts.list)
   if items.len() == 2 && v.value(items[0])[..].eq("url") && rule[..].eq("import") { return t.d.group(fill) }

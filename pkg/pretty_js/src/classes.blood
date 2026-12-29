@@ -107,7 +107,7 @@ fn P.print_class_body(mut p: P, id: u32) -> u32 {
   for i in 0..list.len() {
     let next = if i + 1 < list.len() { list[i + 1] } else { NONE }
     parts.push(p.print(list[i]))
-    if !is_type && !p.opts.semi && (p.field_needs_semicolon(list[i], next) || p.signature_needs_semicolon(list[i], next)) { parts.push(ch(';')) }
+    if !is_type && !p.options.semi && (p.field_needs_semicolon(list[i], next) || p.signature_needs_semicolon(list[i], next)) { parts.push(ch(';')) }
     if next != NONE {
       parts.push(if is_type { LINE } else { HARDLINE })
       if p.is_next_line_empty(list[i]) { parts.push(HARDLINE) }
@@ -120,9 +120,9 @@ fn P.print_class_body(mut p: P, id: u32) -> u32 {
     return p.cat([ch('{'), p.indent([HARDLINE, p.cat(parts)]), HARDLINE, ch('}')])
   }
   let breaks = p.has_line_comment(id, .Dangling)
-    || (p.opts.preserve_objects && !list.is_empty() && has_newline_in(p.t.source, p.start(id), p.start(list[0])))
+    || (p.options.preserve_objects && !list.is_empty() && has_newline_in(p.t.source, p.start(id), p.start(list[0])))
   let content = if parts.is_empty() { p.text("{}") } else {
-    let spacing = if !p.opts.bracket_spacing || (list.is_empty() && !breaks) { SOFTLINE } else { LINE }
+    let spacing = if !p.options.bracket_spacing || (list.is_empty() && !breaks) { SOFTLINE } else { LINE }
     p.cat([ch('{'), p.indent([spacing, p.cat(parts)]), spacing, ch('}')])
   }
   if p.is_type_of_hugged_parameter(id) { return content }
@@ -151,10 +151,10 @@ fn P.member_semicolon(mut p: P, id: u32) -> u32 {
   let up = p.parent(id)
   if p.kind(up) != .TypeLiteral { return NONE }
   let list = p.items(p.n(up).a)
-  if list[list.len() - 1] == id { return if p.opts.semi { p.d.if_break(ch(';'), NONE) } else { NONE } }
+  if list[list.len() - 1] == id { return if p.options.semi { p.d.if_break(ch(';'), NONE) } else { NONE } }
   let next = NONE
   for i in 0..list.len() { if list[i] == id { next = list[i + 1] } }
-  if p.opts.semi || p.signature_needs_semicolon(id, next) { ch(';') } else { p.d.if_break(NONE, ch(';')) }
+  if p.options.semi || p.signature_needs_semicolon(id, next) { ch(';') } else { p.d.if_break(NONE, ch(';')) }
 }
 
 /// Whether the property is only a word that could belong to the next one, such as `static`.
@@ -185,7 +185,7 @@ fn P.field_needs_semicolon(p: P, id: u32, next: u32) -> bool {
 }
 
 fn P.signature_needs_semicolon(p: P, id: u32, next: u32) -> bool {
-  if p.opts.semi || p.kind(id) != .PropertySignature { return false }
+  if p.options.semi || p.kind(id) != .PropertySignature { return false }
   p.is_word_property(id) || (next != NONE && p.kind(next) == .CallSignature && p.fact(id).annotation == NONE)
 }
 
@@ -272,7 +272,7 @@ fn P.can_unquote(p: P, id: u32) -> bool {
   let key = p.n(node.a)
   if key.kind != .String { return false }
   let value = p.t.text(key.a)
-  let raw = quoted(p.source_of(node.a), p.opts.single_quote)
+  let raw = quoted(p.source_of(node.a), p.options.single_quote)
   if !raw[1..raw.len() - 1].eq(value) || p.is_quoted_new(id) { return false }
   if !(p.parser != .Babel && node.kind == .Field && !p.fact(id).marks.has(.Accessor)) && is_es5_name(value) { return true }
   p.parser == .Babel && node.kind != .ImportAttribute && is_simple_number(value) && runes.js.number_text(runes.js.parse_decimal(value)).eq(value.to_vec())
@@ -308,14 +308,14 @@ fn P.is_among_quoted(p: P, id: u32) -> bool {
 fn P.print_key(mut p: P, id: u32) -> u32 {
   let node = p.n(id)
   if p.is_computed(id) { return p.cat([ch('['), p.print(node.a), ch(']')]) }
-  let consistent = p.opts.quote_props == .Consistent
+  let consistent = p.options.quote_props == .Consistent
   if (consistent && p.can_quote(id) && p.is_among_quoted(id)) || (p.is_json && p.kind(node.a) is .Identifier | .Number) {
     let text: Vec<u8> = ['"']
     if p.kind(node.a) == .Identifier { text.push_bytes(p.name(node.a)) } else { text.push_bytes(number(p.source_of(node.a))) }
     text.push('"')
-    return p.with_comments(node.a, p.d.bytes(quoted(text, p.opts.single_quote)))
+    return p.with_comments(node.a, p.d.bytes(quoted(text, p.options.single_quote)))
   }
-  if (p.opts.quote_props == .AsNeeded || (consistent && !p.is_among_quoted(id))) && p.can_unquote(id) {
+  if (p.options.quote_props == .AsNeeded || (consistent && !p.is_among_quoted(id))) && p.can_unquote(id) {
     let value = p.t.text(p.n(node.a).a).to_vec()
     return p.with_comments(node.a, p.d.bytes(if is_digit(value[0]) { number(value) } else { value }))
   }

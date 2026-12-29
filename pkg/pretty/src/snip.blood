@@ -10,6 +10,8 @@ priv struct Snipped {
   text: Vec<u8>
   contents: Vec<Vec<u8>>
   typescript: bool
+  /// The code is Blood, which stays as it is.
+  is_blood: bool
 }
 
 /// What the plugin finds with its regular expressions: a comment, or an element with content.
@@ -106,19 +108,20 @@ priv fn spans_of(text: [u8], name: str) -> Vec<(u64, u64)> {
   spans
 }
 
-priv fn says_typescript(attributes: [u8]) -> bool {
+/// Whether `lang` starts with that name.
+priv fn says_language(attributes: [u8], name: str) -> bool {
   let at = 0u64
   while index_of(attributes, "lang=", at) is .Some(i) {
     let value = i + 5
     if value < attributes.len() && (attributes[value] == '"' || attributes[value] == '\'') { value += 1 }
-    if i > 0 && is_space(attributes[i - 1]) && starts_at(attributes, value, "ts") { return true }
+    if i > 0 && is_space(attributes[i - 1]) && starts_at(attributes, value, name) { return true }
     at = i + 1
   }
   false
 }
 
 priv fn snip(source: [u8]) -> Snipped {
-  let out = Snipped { text: source.to_vec(), contents: [], typescript: false }
+  let out = Snipped { text: source.to_vec(), contents: [], typescript: false, is_blood: false }
   for name in ["script", "style"] {
     // A script in a style is only text, and the other way around.
     let others = spans_of(out.text, if name == "script" { "style" } else { "script" })
@@ -129,7 +132,8 @@ priv fn snip(source: [u8]) -> Snipped {
       at = tag.end
       if tag.is_comment || others.any({ span => tag.start > span.0 && tag.start < span.1 }) { continue }
       let attributes = out.text[tag.attributes..tag.content - 1]
-      if says_typescript(attributes) { out.typescript = true }
+      if says_language(attributes, "ts") { out.typescript = true }
+      if name == "script" && says_language(attributes, "blood") { out.is_blood = true }
       text.push_bytes(out.text[from..tag.content - 1])
       text.push_bytes(" $MARK=\"${out.contents.len()}\">")
       if name == "script" { text.push_bytes("{}") }

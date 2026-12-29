@@ -20,15 +20,15 @@ pub struct Options {
 struct Printer {
   d: runes.doc.Docs
   tree: Tree
-  opts: Options
+  options: Options
   /// The rule, declaration or at-rule that is printed.
   node: u32
 }
 
 /// The doc of a stylesheet.
-pub fn doc_of(mut d: runes.doc.Docs, source: [u8], opts: Options) -> u32 fails { runes.js.Error } {
+pub fn doc_of(mut d: runes.doc.Docs, source: [u8], options: Options) -> u32 fails { runes.js.Error } {
   let tree = parse(source, 0, source.len())?
-  let t = Printer { d: std.mem.replace(mut d, runes.doc.Docs.empty()), tree, opts, node: 0 }
+  let t = Printer { d: std.mem.replace(mut d, runes.doc.Docs.empty()), tree, options, node: 0 }
   let doc = t.print_root()
   d = std.mem.replace(mut t.d, runes.doc.Docs.empty())
   doc
@@ -53,7 +53,7 @@ priv fn Printer.source(t: Printer, id: u32) -> [u8] {
   t.tree.css[node.start..node.end]
 }
 
-fn Printer.fill(mut t: Printer, parts: [u32]) -> u32 { if t.opts.is_embedded && parts.len() == 1 { parts[0] } else { t.d.fill(parts) } }
+fn Printer.fill(mut t: Printer, parts: [u32]) -> u32 { if t.options.is_embedded && parts.len() == 1 { parts[0] } else { t.d.fill(parts) } }
 
 /// The nodes in a block with the empty lines between them.
 priv fn Printer.print_nodes(mut t: Printer, parent: u32) -> u32 {
@@ -300,7 +300,7 @@ priv fn tidy_arguments(header: [u8]) -> Vec<u8> {
 
 priv fn Printer.print_selector(mut t: Printer, s: Selectors, id: u32) -> u32 {
   let node = s.nodes[id.to_u64()]
-  let single = t.opts.single_quote
+  let single = t.options.single_quote
   match node.kind {
     .Root => t.print_selector_list(s, .None)
     .Selector => {

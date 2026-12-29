@@ -4,6 +4,7 @@ Package {
     src: "src"
     caps: [.Fs]
     deps: [
+        Dep { name: "runes.blood" }
         Dep { name: "runes.diagnostics" }
         Dep { name: "runes.doc" }
         Dep { name: "runes.pretty" }

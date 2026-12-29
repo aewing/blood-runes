@@ -39,14 +39,14 @@ fn Printer.is_embedded_element(t: Printer, id: u32) -> bool {
 
 /// Whether Svelte drops the white space at the edges of the element.
 fn Printer.can_ignore_edges(t: Printer, element: runes.template.Element) -> bool {
-  t.opts.whitespace != .Strict && !(t.c.options.preserve_whitespace ?? false) && element.kind != .Title && t.verbatim == 0
+  t.options.whitespace != .Strict && !(t.c.options.preserve_whitespace ?? false) && element.kind != .Title && t.verbatim == 0
 }
 
 fn Printer.should_hug(t: Printer, id: u32, element: runes.template.Element, is_supported: bool, children: [u32], at_end: bool) -> bool {
   if !is_supported { return true }
   if element.kind == .SvelteBoundary || t.is_block_element(id) { return false }
   if children.is_empty() { return true }
-  if t.opts.whitespace == .Ignore || t.can_ignore_edges(element) { return false }
+  if t.options.whitespace == .Ignore || t.can_ignore_edges(element) { return false }
   if at_end { !t.ends_with_space(children[children.len() - 1]) } else { !t.starts_with_space(children[0]) }
 }
 
@@ -85,7 +85,7 @@ fn Printer.print_any_element(mut t: Printer, id: u32, element: runes.template.El
   for child in children { if !t.is_empty_text(child) { is_empty = false } }
   let is_doctype = std.bytes.eq_ignore_ascii_case(name_text, 0, name_text.len(), "!doctype")
   let did_self_close = node.end >= 2 && t.c.js.source[node.end.to_u64() - 2] == '/'
-  let same_line = t.opts.js.bracket_same_line
+  let same_line = t.options.js.bracket_same_line
   let is_self_closing = is_empty && ((did_self_close && element.kind != .SvelteOptions) || element.kind == .SvelteWindow || is_self_closing_name(name_text) || is_doctype)
 
   let list = t.attributes(element.attributes)
@@ -164,7 +164,7 @@ fn Printer.print_any_element(mut t: Printer, id: u32, element: runes.template.El
 fn Printer.print_body(mut t: Printer, element: runes.template.Element, children: Vec<u32>, is_empty: bool, inline: bool) -> u32 {
   if is_empty {
     if inline && !children.is_empty() && t.starts_with_space(children[0]) { return LINE }
-    return if t.opts.js.bracket_same_line { SOFTLINE } else { NONE }
+    return if t.options.js.bracket_same_line { SOFTLINE } else { NONE }
   }
   if t.verbatim == 0 { return t.print_children(children) }
   let parts: Vec<u32> = []

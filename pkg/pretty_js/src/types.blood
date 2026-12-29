@@ -199,7 +199,7 @@ fn P.print_type_list(mut p: P, id: u32) -> u32 {
     if dangling != NONE && p.has_line_comment(id, .Dangling) { dangling = p.cat([p.indent([HARDLINE, dangling]), HARDLINE]) }
     return p.cat([ch('<'), p.d.join(p.text(", "), docs), dangling, ch('>')])
   }
-  let comma = if node.kind == .TypeArguments { NONE } else if list.len() == 1 && p.n(list[0]).b == NONE && p.kind(up) == .Arrow && !p.opts.is_ts_file { ch(',') } else { p.trailing_comma(false) }
+  let comma = if node.kind == .TypeArguments { NONE } else if list.len() == 1 && p.n(list[0]).b == NONE && p.kind(up) == .Arrow && !p.options.is_ts_file { ch(',') } else { p.trailing_comma(false) }
   let all = p.d.join(p.cat([ch(','), LINE]), docs)
   p.group([ch('<'), p.indent([SOFTLINE, all]), comma, SOFTLINE, ch('>')])
 }
@@ -278,7 +278,7 @@ fn P.print_intersection(mut p: P, id: u32) -> u32 {
     if is_object && was_object {
       parts.push(p.cat([p.text(" & "), if was_indented { p.d.indent(doc) } else { doc }]))
     } else if (!is_object && !was_object) || p.has_own_line_comment(list[i]) {
-      parts.push(if p.opts.operators_at_start { p.indent([LINE, p.text("& "), doc]) } else { p.indent([p.text(" &"), LINE, doc]) })
+      parts.push(if p.options.operators_at_start { p.indent([LINE, p.text("& "), doc]) } else { p.indent([p.text(" &"), LINE, doc]) })
     } else {
       if i > 1 { was_indented = true }
       parts.push(p.cat([p.text(" & "), if i > 1 { p.d.indent(doc) } else { doc }]))
@@ -298,16 +298,15 @@ priv fn mapped_modifier(change: u16, word: str) -> str {
 
 fn P.print_mapped(mut p: P, id: u32) -> u32 {
   let node = p.n(id)
-  let source: [u8] = p.t.source
   let start = node.span.start + 1
   let breaks = false
-  if p.opts.preserve_objects {
+  if p.options.preserve_objects {
     p.need_bare()
     let next = start.to_u64()
     while next < p.bare.len() && is_blank(p.bare[next]) { next += 1 }
     breaks = has_newline_in(p.t.source, start, next.to_u32())
   }
-  let spacing = if p.opts.bracket_spacing { LINE } else { SOFTLINE }
+  let spacing = if p.options.bracket_spacing { LINE } else { SOFTLINE }
   // The last comment can share its line with what follows.
   let comments = p.dangling_docs(id, .None, false)
   let dangling = NONE
@@ -324,6 +323,6 @@ fn P.print_mapped(mut p: P, id: u32) -> u32 {
   let key = p.group([ch('['), p.indent([SOFTLINE, p.print(node.a), name]), SOFTLINE, ch(']')])
   let value = if node.c == NONE { NONE } else { p.cat([p.text(": "), p.print(node.c)]) }
   let content = p.group([p.text(readonly), if readonly.is_empty() { NONE } else { SPACE }, key, p.text(optional), value])
-  let all = p.cat([ch('{'), p.indent([spacing, dangling, content, if p.opts.semi { p.d.if_break(ch(';'), NONE) } else { NONE }]), spacing, ch('}')])
+  let all = p.cat([ch('{'), p.indent([spacing, dangling, content, if p.options.semi { p.d.if_break(ch(';'), NONE) } else { NONE }]), spacing, ch('}')])
   p.d.group_with(all, 0, breaks)
 }

@@ -66,11 +66,11 @@ fn P.group(mut p: P, parts: [u32]) -> u32 { p.d.group(p.d.concat(parts)) }
 
 fn P.indent(mut p: P, parts: [u32]) -> u32 { p.d.indent(p.d.concat(parts)) }
 
-fn P.semicolon(p: P) -> u32 { if p.opts.semi { ch(';') } else { NONE } }
+fn P.semicolon(p: P) -> u32 { if p.options.semi { ch(';') } else { NONE } }
 
 /// The comma that is only there when the group breaks.
 fn P.trailing_comma(mut p: P, only_all: bool) -> u32 {
-  let wanted = p.opts.trailing_comma == .All || (p.opts.trailing_comma == .Es5 && !only_all)
+  let wanted = p.options.trailing_comma == .All || (p.options.trailing_comma == .Es5 && !only_all)
   if wanted { p.d.if_break(ch(','), NONE) } else { NONE }
 }
 
@@ -114,10 +114,10 @@ fn P.print_ignored(mut p: P, id: u32) -> u32 {
   let (start, end) = (p.start(id), p.end(id))
   p.skip_notes(start, end)
   let text = p.t.source[start.to_u64()..end.to_u64()].to_vec()
-  if p.opts.semi {
+  if p.options.semi {
     if p.ends_with_semicolon(id) && !p.is_for_x_start(id) { text.push(';') }
   } else if p.kind(id) == .ExpressionStatement && p.is_in_statements(id) && text[0] is '[' | '(' | '`' | '+' | '-' | '/' | '<' | ':' {
-    let _ = try text.insert(0, ';')
+    text.insert(0, ';') ?? ()
   }
   let doc = p.d.bytes(text)
   if p.kind(id) == .ClassExpression && p.count(p.fact(id).decorators) > 0 { return p.cat([p.indent([SOFTLINE, doc]), SOFTLINE]) }

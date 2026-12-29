@@ -142,4 +142,4 @@ priv fn format_input(a: FormatArguments, path: str) -> u8 needs { std.sys.Fs, st
   }
 }
 
-priv fn show(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { .. } => {} } }
+priv fn show(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }
