@@ -331,7 +331,7 @@ jobs:
         working-directory: tests/blood
       # SvelteKit, whose server and browser both run the components: this site, while it is edited
       - run: npm ci --prefix site
-      - run: node --test --test-force-exit dev.test.js
+      - run: node --no-concurrent-sparkplug --test --test-force-exit dev.test.js
         working-directory: site
 
   # The same on Windows, with the compiler from the job above, because `build-wasm.sh` needs Unix.
@@ -369,7 +369,7 @@ jobs:
         working-directory: tests/blood
       # SvelteKit, whose server and browser both run the components: this site, while it is edited
       - run: npm ci --prefix site
-      - run: node --test --test-force-exit dev.test.js
+      - run: node --no-concurrent-sparkplug --test --test-force-exit dev.test.js
         working-directory: site
       - run: npm run build
         working-directory: site
