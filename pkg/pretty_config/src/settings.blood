@@ -37,9 +37,11 @@ pub struct Finder {
   priv files: Vec<ConfigFile>
   /// The `.editorconfig` files that count in a folder, the closest last.
   priv editors: std.Map<str, Vec<EditorFile>>
+  /// What is wrong with the versions that a folder has installed, or "".
+  priv versions: std.Map<str, str>
 }
 
-pub fn Finder.new(ignored_plugins: [str]) -> Finder { Finder { ignored_plugins: ignored_plugins.to_vec(), folders: std.Map<str, Option<u64>>.new(), files: [], editors: std.Map<str, Vec<EditorFile>>.new() } }
+pub fn Finder.new(ignored_plugins: [str]) -> Finder { Finder { ignored_plugins: ignored_plugins.to_vec(), folders: std.Map<str, Option<u64>>.new(), files: [], editors: std.Map<str, Vec<EditorFile>>.new(), versions: std.Map<str, str>.new() } }
 
 /// The settings for a component with that full path.
 pub fn Finder.settings(mut f: Finder, path: str) -> Settings needs { std.sys.Fs } fails { Refused } {
@@ -167,7 +169,7 @@ fn Finder.editor_files(mut f: Finder, folder: str) -> Vec<EditorFile> needs { st
   let own: Option<EditorFile> = .None
   if names.contains(".editorconfig") {
     let source: Option<Vec<u8>> = try std.sys.Fs.read(std.path.join_in(HOST, folder, ".editorconfig"))
-    if source is .Some(source) { own = .Some(read_editorconfig(folder, std.text.from_utf8_lossy(source))) }
+    if source is .Some(source) { own = .Some(read_editorconfig(folder, std.text.from_utf8_lossy(without_mark(source)))) }
   }
   let is_last = names.contains(".git") || names.contains(".hg") || (own is .Some(file) && file.is_root)
   let parent = std.path.parent_in(HOST, folder) ?? folder
@@ -175,6 +177,25 @@ fn Finder.editor_files(mut f: Finder, folder: str) -> Vec<EditorFile> needs { st
   if own is .Some(file) { files.push(file) }
   f.editors.insert(folder.clone(), files.clone())
   files
+}
+
+/// What to say if a folder has a Prettier or a plugin that formats in another way than those we follow, or "".
+pub fn Finder.other_version(mut f: Finder, folder: str) -> str needs { std.sys.Fs } {
+  if f.versions.lookup(folder) is .Some(known) { return known.clone() }
+  let found = ""
+  let is_there = false
+  for entry in [("prettier-plugin-svelte", "4.", "4.2.0"), ("prettier", "3.", "3.10.3")] {
+    let (name, wanted, ours) = entry
+    let path = std.path.join_in(HOST, folder, "node_modules/$name/package.json")
+    if (try std.sys.Fs.exists(path)) is .Ok(true) && (try read_config(path)) is .Ok(package) && package.get("version") is .Some(.Text(version)) {
+      is_there = true
+      if !version.starts_with(wanted) && found.is_empty() { found = "$folder has $name $version, and `runes format` writes what $ours does, which lays out some things in another way" }
+    }
+  }
+  let parent = std.path.parent_in(HOST, folder) ?? folder
+  if !is_there && parent != folder && !parent.is_empty() { found = f.other_version(parent) }
+  f.versions.insert(folder.clone(), found.clone())
+  found
 }
 
 // Options

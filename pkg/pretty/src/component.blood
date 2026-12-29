@@ -50,8 +50,7 @@ struct Printer {
   in_attribute: bool = false
   /// Whether an attribute with quotes is around the expression.
   in_quotes: bool = false
-  /// The first script or style that couldn't be read. It stays as it is.
-  failed: Option<runes.js.Error> = Option.None
+  left_alone: Vec<LeftAlone> = []
 }
 
 priv fn ch(byte: u8) -> u32 { runes.doc.ch(byte) }
@@ -314,7 +313,15 @@ fn Printer.print_value(mut t: Printer, value: runes.template.Value) -> (u32, boo
   t.in_attribute = was.0
   t.in_quotes = was.1
   let all = t.d.concat(docs)
-  (if quotes { t.cat([ch('"'), all, ch('"')]) } else { all }, quotes)
+  // The plugin writes `"` even around text that has one.
+  let quote: u8 = if t.has_double_quote(value) { '\'' } else { '"' }
+  (if quotes { t.cat([ch(quote), all, ch(quote)]) } else { all }, quotes)
+}
+
+priv fn Printer.has_double_quote(t: Printer, value: runes.template.Value) -> bool {
+  let .Parts(first) = value else { return false }
+  for id in t.c.siblings(first) { if t.is_text(id) && std.bytes.find_byte(t.raw(id), 0, t.raw(id).len(), '"') < t.raw(id).len() { return true } }
+  false
 }
 
 fn Printer.print_plain(mut t: Printer, id: u32, quotes: bool) -> u32 {
@@ -335,7 +342,7 @@ fn Printer.is_shorthand(t: Printer, name: runes.js.Span, value: runes.template.V
 }
 
 fn Printer.is_named(t: Printer, expression: u32, name: runes.js.Span) -> bool {
-  expression != NONE && t.c.js.node(expression).kind == .Identifier && std.bytes.eq(t.js_name(expression), t.c.slice(name))
+  expression != NONE && t.c.js.node(expression).kind == .Identifier && std.bytes.eq(t.js_name(expression), t.c.slice(name)) && !t.has_js_comments(expression)
 }
 
 fn Printer.print_attribute(mut t: Printer, _id: u32, attribute: runes.template.Attribute) -> u32 {

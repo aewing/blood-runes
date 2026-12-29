@@ -14,7 +14,7 @@ enum Dialect {
 }
 
 /// Whether a path is what the pattern describes. `{a,b}` stands for each of its parts.
-priv fn matches_glob(pattern: str, path: str) -> bool {
+pub fn matches_glob(pattern: str, path: str) -> bool {
   let bare = pattern.strip_prefix("./") ?? pattern
   if bare.starts_with("!") && !bare.starts_with("!(") { return !matches_glob(bare[1..], path) }
   for simple in without_braces(bare) { if fits(std.bytes.of_str(simple), 0, std.bytes.of_str(path), 0, .Overrides) { return true } }

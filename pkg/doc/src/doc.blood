@@ -297,6 +297,16 @@ pub fn Docs.will_break(d: Docs, id: u32) -> bool {
   false
 }
 
+/// Whether there is text that has to wait for the end of the line, such as a line comment.
+pub fn Docs.has_line_suffix(d: Docs, id: u32) -> bool {
+  let stack: Vec<u32> = [id]
+  while (try stack.pop()) is .Ok(at) {
+    if d.node(at).kind == .LineSuffix { return true }
+    d.children(at, false, mut stack)
+  }
+  false
+}
+
 /// Whether there is a place where a line can break.
 pub fn Docs.can_break(d: Docs, id: u32) -> bool {
   let stack: Vec<u32> = [id]

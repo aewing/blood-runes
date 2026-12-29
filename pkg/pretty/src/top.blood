@@ -5,12 +5,21 @@ namespace runes.pretty
 /// What became of a component.
 pub struct Formatted {
   pub text: Vec<u8>
-  /// Why a script or style stays as it is.
-  pub left_alone: Option<str>
+  pub left_alone: Vec<LeftAlone>
+}
+
+/// A script or style that stays as it is.
+pub struct LeftAlone {
+  /// Where the reason is in the source.
+  pub at: u64
+  pub message: str
+  /// It couldn't be read. Otherwise it is in a language that isn't supported.
+  pub is_error: bool
 }
 
 pub fn format(source: [u8], options: Options) -> Formatted fails { runes.diagnostics.Diagnostic } {
   let Snipped { text, contents, typescript, is_blood } = snip(source)
+  if nesting_place(text) is .Some(at) { fail runes.diagnostics.Diagnostic { code: "nested_too_deeply", message: "This is nested too deeply", start: at.to_u32(), end: at.to_u32() } }
   let start = 0u64
   let end = text.len()
   while start < end && is_space(text[start]) { start += 1 }
@@ -22,13 +31,14 @@ pub fn format(source: [u8], options: Options) -> Formatted fails { runes.diagnos
   if is_blood { for i in 0..body.len() { c.js.source[i] = body[i] } }
   let length = c.length.to_u64()
   let top = c.siblings(c.first(c.fragment))
-  let t = Printer { d: runes.doc.Docs.new(), c, options, contents, typescript, is_blood, length, top, texts: Map.new(), notes: Map.new(), moved: Map.new() }
+  let t = Printer { d: runes.doc.Docs.new(), c, options, contents: contents.clone(), typescript, is_blood, length, top, texts: Map.new(), notes: Map.new(), moved: Map.new() }
   t.move_comments()
   t.attach_comments()
   let doc = t.print_parts()
   if options.insert_pragma && !has_pragma(source) { doc = t.cat([t.text("<!-- @format -->"), HARDLINE, doc]) }
   let text = t.d.print(doc, options.js.style)
-  let left_alone: Option<str> = if t.failed is .Some(error) { .Some(error.message.clone()) } else { .None }
+  let left_alone = t.left_alone.clone()
+  for item in 0..left_alone.len() { left_alone[item].at = place_of(source, contents, left_alone[item].at) }
   Formatted { text, left_alone }
 }
 

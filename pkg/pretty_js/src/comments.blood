@@ -50,11 +50,18 @@ fn P.is_docblock(p: P, note: Note) -> bool {
 pub fn P.notes_of(p: P, id: u32) -> Vec<Note> {
   if id == NONE || p.owned.len() == 0 { return [] }
   let out: Vec<Note> = []
-  if p.owned.get_view(id) is .Some(list) { for i in list { out.push(p.notes[i.to_u64()]) } }
+  if p.owned.get_view(p.owner(id)) is .Some(list) { for i in list { out.push(p.notes[i.to_u64()]) } }
   out
 }
 
-pub fn P.has_comment(p: P, id: u32) -> bool { id != NONE && p.owned.len() > 0 && p.owned.contains(id) }
+/// `a?.b` is in a node of its own, which Prettier doesn't have. Comments belong to what is in it.
+priv fn P.owner(p: P, id: u32) -> u32 {
+  let owner = id
+  while owner != NONE && p.kind(owner) == .Chain { owner = p.n(owner).a }
+  owner
+}
+
+pub fn P.has_comment(p: P, id: u32) -> bool { id != NONE && p.owned.len() > 0 && p.owned.contains(p.owner(id)) }
 
 fn P.has_comment_at(p: P, id: u32, place: Place) -> bool {
   if !p.has_comment(id) { return false }

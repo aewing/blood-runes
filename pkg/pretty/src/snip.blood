@@ -169,3 +169,28 @@ priv fn unsnip(text: [u8], contents: [Vec<u8>]) -> Vec<u8> {
   out.push_bytes(text[from..])
   out
 }
+
+/// More tags and blocks inside of each other than this could be more than the stack has room for.
+priv const MAX_DEPTH: u64 = 2000
+
+/// Where the markup is nested too deeply, if it is.
+fn nesting_place(text: [u8]) -> Option<u64> {
+  let depth = 0u64
+  let i = 0u64
+  while i + 1 < text.len() {
+    let next = text[i + 1]
+    if text[i] == '{' && next is '#' | '/' { depth = if next == '#' { depth + 1 } else { depth.saturating_sub(1) } }
+    if text[i] == '<' && next == '/' { depth = depth.saturating_sub(1) }
+    if text[i] == '<' && std.text.is_ascii_alpha(next) {
+      let end = i + 1
+      while end < text.len() && (std.text.is_ascii_alnum(text[end]) || text[end] is ':' | '-' | '.' | '_') { end += 1 }
+      if !is_self_closing_name(text[i + 1..end]) {
+        let close = after_attributes(text, end) ?? end
+        if text[close - 1] != '/' { depth += 1 }
+      }
+    }
+    if depth > MAX_DEPTH { return .Some(i) }
+    i += 1
+  }
+  .None
+}

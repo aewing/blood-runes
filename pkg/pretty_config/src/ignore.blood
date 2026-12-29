@@ -60,7 +60,7 @@ pub fn Ignored.of(folder: str) -> Ignored needs { std.sys.Fs } fails { std.sys.I
   let files: Vec<Rules> = []
   for name in [".gitignore", ".prettierignore"] {
     let path = std.path.join_in(HOST, folder, name)
-    if std.sys.Fs.exists(path)? { files.push(read_rules(std.text.from_utf8_lossy(std.sys.Fs.read(path)?))) }
+    if std.sys.Fs.exists(path)? { files.push(read_rules(std.text.from_utf8_lossy(without_mark(std.sys.Fs.read(path)?)))) }
   }
   Ignored { folder: folder.clone(), files }
 }

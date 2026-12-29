@@ -26,8 +26,16 @@ struct Printer {
   is_broken: bool = false
 }
 
+/// More than this in each other could be more than the stack has room for.
+priv const MAX_DEPTH: u64 = 1000
+
 /// The doc of a stylesheet.
 pub fn doc_of(mut d: runes.doc.Docs, source: [u8], options: Options) -> u32 fails { runes.js.Error } {
+  let depth = 0u64
+  for i in 0..source.len() {
+    if source[i] is '(' | '{' { depth += 1 } else if source[i] is ')' | '}' { depth = depth.saturating_sub(1) }
+    if depth > MAX_DEPTH { fail css_error(i, "This is nested too deeply") }
+  }
   let tree = parse(source, 0, source.len())?
   let t = Printer { d: std.mem.replace(mut d, runes.doc.Docs.empty()), tree, options, node: 0 }
   let doc = t.print_root()
@@ -37,6 +45,7 @@ pub fn doc_of(mut d: runes.doc.Docs, source: [u8], options: Options) -> u32 fail
 }
 
 priv fn Printer.value_of(mut t: Printer, text: [u8], base: u64) -> Option<Values> {
+  if has_space_after_escape(without_strings(text)) { return .None }
   let found = parse_value(text, base)
   if found is .Some(v) && v.is_unbalanced { t.is_broken = true }
   found
@@ -206,7 +215,8 @@ priv fn Printer.print_at_rule(mut t: Printer, id: u32) -> u32 {
   let header = t.tree.text(node.header).to_vec()
   let is_call = header.len() > 1 && header[0] == '(' && header[header.len() - 1] == ')' && trim(header[1..header.len() - 1]).is_empty()
   let parts: Vec<u32> = [ch('@')]
-  parts.push(t.d.bytes(if is_call || ends_with(name, ":") { name.clone() } else { maybe_lower(name) }))
+  // Svelte only gives names in `@keyframes` a scope when it is written like that.
+  parts.push(t.d.bytes(if is_call || ends_with(name, ":") || ends_with(lower(name), "keyframes") { name.clone() } else { maybe_lower(name) }))
   let breaks_before_block = false
   if !header.is_empty() {
     let lowered = lower(name)
@@ -370,7 +380,8 @@ priv fn Printer.print_selector(mut t: Printer, s: Selectors, id: u32) -> u32 {
       t.d.concat([if value[0] == '(' { LINE } else { NONE }, t.d.bytes(value)])
     }
     .Pseudo => {
-      let name = t.d.bytes(maybe_lower(node.value))
+      // Only `:global` is Svelte's.
+      let name = t.d.bytes(if is_word(node.value, ":global") { node.value.clone() } else { maybe_lower(node.value) })
       if node.children.is_empty() { return name }
       let docs: Vec<u32> = []
       for child in node.children { docs.push(t.print_selector(s, child)) }

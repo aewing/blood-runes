@@ -3,8 +3,8 @@ namespace runes.pretty_config
 /// A formatted component.
 pub struct Formatted {
   pub text: Vec<u8>
-  /// Why a script or style in it stayed as it was, if one did.
-  pub left_alone: Option<str>
+  /// The scripts and styles in it that stayed as they were.
+  pub left_alone: Vec<runes.pretty.LeftAlone>
 }
 
 /// Formats a component with everything that the settings say, lines and marks included.
@@ -15,9 +15,9 @@ pub fn format(source: [u8], settings: Settings) -> Formatted fails { runes.diagn
   let at = std.bytes.find_byte(text, 0, text.len(), '\r')
   if ending == .Auto { ending = if at == text.len() { .Lf } else if at + 1 < text.len() && text[at + 1] == '\n' { .CrLf } else { .Cr } }
   if at < text.len() { text = with_newlines(text) }
-  if settings.needs_pragma && !runes.pretty.has_pragma(text) { return Formatted { text: source.to_vec(), left_alone: .None } }
+  if settings.needs_pragma && !runes.pretty.has_pragma(text) { return Formatted { text: source.to_vec(), left_alone: [] } }
   let result = runes.pretty.format(text, settings.options)?
-  check(text, result.text)?
+  if !std.bytes.eq(text, result.text) { runes.pretty.verify(text, result.text, settings.options)? }
   let out: Vec<u8> = if has_mark { b"\xef\xbb\xbf".to_vec() } else { [] }
   if ending == .Lf { out.push_bytes(result.text) } else {
     for byte in result.text {
@@ -27,25 +27,7 @@ pub fn format(source: [u8], settings: Settings) -> Formatted fails { runes.diagn
       }
     }
   }
-  Formatted { text: out, left_alone: result.left_alone }
-}
-
-/// Fails if a component can't be read any more after formatting, so that nobody loses one to a mistake of ours.
-priv fn check(before: [u8], after: [u8]) fails { runes.diagnostics.Diagnostic } {
-  if parses(after) || !parses(before) { return () }
-  read(after)?
-}
-
-priv fn read(source: [u8]) fails { runes.diagnostics.Diagnostic } {
-  let text = if runes.blood.is_blood(source) { runes.blood.masked(source)? } else { source.to_vec() }
-  let _ = runes.template.parse(text, runes.template.ParseOptions { keep_types: true })?
-}
-
-priv fn parses(source: [u8]) -> bool {
-  try {
-    read(source)?
-    true
-  } catch { runes.diagnostics.Diagnostic { .. } => false }
+  Formatted { text: out, left_alone: result.left_alone.clone() }
 }
 
 /// Lines that end in `\n`, whatever they ended in.

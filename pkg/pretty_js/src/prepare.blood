@@ -101,6 +101,8 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, options: Options) ->
     if piece is .Expression | .Bare | .Json {
       if p.n(body[0]).kind != .ExpressionStatement { fail runes.js.Error { span: p.n(root).span, message: "This is no expression" } }
       p.root = p.n(body[0]).a
+      // Comments can't belong to what is only around `a?.b`.
+      while p.n(p.root).kind == .Chain { p.root = p.n(p.root).a }
       p.is_bare = piece == .Bare
       if p.has_type_outside() { fail runes.js.Error { span: p.n(root).span, message: "A type can't be here" } }
     }

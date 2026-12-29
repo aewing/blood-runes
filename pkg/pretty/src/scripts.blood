@@ -46,8 +46,32 @@ priv fn Printer.closing_parenthesis(t: Printer, from: u32) -> Option<u32> {
   if next.to_u64() < t.length && t.c.js.source[next.to_u64()] == ')' { .Some(next + 1) } else { .None }
 }
 
+fn Printer.has_js_comments(t: Printer, id: u32) -> bool { !t.is_blood && (!t.c.js.leading_comments(id).is_empty() || !t.comments_behind(id).is_empty()) }
+
+/// The comments behind an expression, up to the end of the tag. The plugin forgets them.
+priv fn Printer.comments_behind(t: Printer, id: u32) -> Vec<u8> {
+  let at = t.c.js.node(id).span.end
+  let out: Vec<u8> = []
+  loop {
+    let next = runes.pretty_js.next_code(t.source(), at)
+    let between = t.slice(at, next)
+    if !is_only_space(between) { out.push_bytes(between) }
+    if next.to_u64() >= t.length || t.c.js.source[next.to_u64()] != ')' { return out }
+    at = next + 1
+  }
+}
+
 fn Printer.print_js(mut t: Printer, id: u32, piece: JsPiece) -> u32 {
   let text = t.js_text(id)
+  if !t.is_blood {
+    let comments = t.comments_behind(id)
+    if !comments.is_empty() {
+      let all = text.clone()
+      all.push_bytes(comments)
+      let doc = t.js_doc(all, id, piece)
+      if doc != NONE { return t.within_tag(t.lay_out(doc, piece)) }
+    }
+  }
   let doc = t.js_doc(text, id, piece)
   // In front of `as` of an each block, the last parentheses aren't a part of the expression.
   let end = t.c.js.node(id).span.end
@@ -58,6 +82,13 @@ fn Printer.print_js(mut t: Printer, id: u32, piece: JsPiece) -> u32 {
     doc = t.js_doc(longer, id, piece)
   }
   if doc == NONE { return t.d.bytes(text) }
+  t.within_tag(t.lay_out(doc, piece))
+}
+
+/// Ends the line of a line comment in the tag. It would go behind the `}` otherwise, where it is text on the page.
+priv fn Printer.within_tag(mut t: Printer, doc: u32) -> u32 { if t.d.has_line_suffix(doc) { t.cat([doc, runes.doc.LINE_SUFFIX_BOUNDARY]) } else { doc } }
+
+priv fn Printer.lay_out(mut t: Printer, doc: u32, piece: JsPiece) -> u32 {
   match piece {
     .FlatExpression => t.d.remove_lines(doc)
     .Statement => trim_right(mut t.d, doc, .Semicolon)
@@ -104,7 +135,8 @@ fn Printer.print_signature(mut t: Printer, block: runes.template.SnippetBlock) -
   let source = b"function ".to_vec()
   source.push_bytes(text)
   source.push_bytes(" {}")
-  try { runes.pretty_js.doc_of(mut t.d, source, .Signature, if t.typescript { .BabelTs } else { .Babel }, t.options.js)? } catch { runes.js.Error { .. } => t.d.bytes(text) }
+  let doc = try { runes.pretty_js.doc_of(mut t.d, source, .Signature, if t.typescript { .BabelTs } else { .Babel }, t.options.js)? } catch { runes.js.Error { .. } => t.d.bytes(text) }
+  t.within_tag(doc)
 }
 
 /// Where the parentheses behind a name end. The types in them can have some too.
@@ -284,14 +316,17 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
       } else { runes.pretty_js.doc_of(mut t.d, content, .Program, parser, t.options.js)? }
     } catch {
       runes.js.Error { span, message } => {
-        if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
+        t.leave_alone(content, span.start.to_u64(), message, true)
         return NONE
       }
     }
-  } else if language == "scss" || language == "less" { return NONE } else {
+  } else if language == "scss" || language == "less" {
+    t.leave_alone(content, 0, "${if language == "scss" { "Sass" } else { "Less" }} isn't supported", false)
+    return NONE
+  } else {
     doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.options.js.single_quote, is_embedded: true })? } catch {
       runes.js.Error { span, message } => {
-        if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
+        t.leave_alone(content, span.start.to_u64(), message, true)
         return NONE
       }
     }
@@ -299,6 +334,26 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
   let body = trim_right(mut t.d, t.d.strip_trailing_hardline(doc), .Lines)
   let inner = t.cat([HARDLINE, body])
   t.cat([if t.options.indent_script_and_style { t.d.indent(inner) } else { inner }, HARDLINE])
+}
+
+/// Notes why a content stays as it is. Its number stands for where it is, until everything is printed.
+priv fn Printer.leave_alone(mut t: Printer, content: [u8], at: u64, message: str, is_error: bool) {
+  for i in 0..t.contents.len() {
+    if std.bytes.eq(t.contents[i], content) {
+      t.left_alone.push(LeftAlone { at: at + i * CONTENT, message: message.clone(), is_error })
+      return ()
+    }
+  }
+}
+
+/// More than any content has bytes.
+const CONTENT: u64 = 1 << 32
+
+/// The place in the source for one in a content.
+fn place_of(source: [u8], contents: [Vec<u8>], at: u64) -> u64 {
+  let i = at / CONTENT
+  if i >= contents.len() { return 0 }
+  std.num.min(std.bytes.find(source, 0, source.len(), contents[i]) + at % CONTENT, source.len())
 }
 
 /// The content on the lines that it was on.

@@ -41,7 +41,7 @@ fn P.print_with(mut p: P, id: u32, args: Args) -> u32 {
     if known != 0 { return known - 1 }
   }
   let doc = p.print_node(id, args)
-  if p.has_comment(id) && !p.prints_own_comments(id) { doc = p.with_comments(id, doc) }
+  if p.kind(id) != .Chain && p.has_comment(id) && !p.prints_own_comments(id) { doc = p.with_comments(id, doc) }
   if !is_told { p.known[id.to_u64()] = doc + 1 }
   doc
 }

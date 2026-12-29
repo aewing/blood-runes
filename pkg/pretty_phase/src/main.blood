@@ -40,7 +40,10 @@ priv fn run(language: str, all: runes.pretty.Options, needs_pragma: bool, source
         return ()
       }
     }
-    if result.left_alone is .Some(message) { std.sys.write_text("$out.left", message)? }
+    if !std.bytes.eq(text, result.text) {
+      try { runes.pretty.verify(text, result.text, all)? } catch { runes.diagnostics.Diagnostic { message, start, .. } => std.sys.write_text("$out.changed", "$start: $message")? }
+    }
+    if !result.left_alone.is_empty() { std.sys.write_text("$out.left", "${result.left_alone[0].at}: ${result.left_alone[0].message}")? }
     std.sys.Fs.write(out, result.text)?
     return ()
   }

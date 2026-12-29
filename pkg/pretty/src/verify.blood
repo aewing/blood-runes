@@ -1,0 +1,465 @@
+namespace runes.pretty
+
+// Compares what a component means before and after formatting. The printers are ports, and what they are ports of has
+// bugs too, so nothing is trusted here: both texts are read again, and written as a list of words in which layout,
+// quotes, optional parentheses and the like don't show.
+
+/// The words of one part, each with its place in the source.
+struct Words {
+  text: Vec<u8> = []
+  /// Where a word ends in `text`, and where it is from.
+  ends: Vec<(u64, u64)> = []
+}
+
+fn Words.push(mut w: Words, word: [u8], at: u64) {
+  w.text.push_bytes(word)
+  w.text.push(0)
+  w.ends.push((w.text.len(), at))
+}
+
+/// Adds the words of a content. Their places say which one it is, as in `place_of`.
+fn Words.append(mut w: Words, own: Words, index: u64) {
+  let start = 0u64
+  for entry in own.ends {
+    w.push(own.text[start..entry.0 - 1], (index + 1) * CONTENT + entry.1)
+    start = entry.0
+  }
+}
+
+/// Where the first word is that others don't have in that place, or nothing if they are the same.
+fn Words.difference(w: Words, other: Words) -> Option<u64> {
+  if std.bytes.eq(w.text, other.text) { return .None }
+  let start = 0u64
+  for entry in w.ends {
+    let (end, at) = entry
+    if end > other.text.len() || !std.bytes.eq(w.text[start..end], other.text[start..end]) { return .Some(at) }
+    start = end
+  }
+  let last = if w.ends.is_empty() { 0 } else { w.ends[w.ends.len() - 1].1 }
+  .Some(last)
+}
+
+/// What is compared.
+struct Meaning {
+  markup: Words = Words {}
+  /// The scripts and styles, whose order can change.
+  parts: Vec<Words> = []
+  comments: Vec<(Vec<u8>, u64)> = []
+  /// How to find the places in the source.
+  source: Vec<u8> = []
+  contents: Vec<Vec<u8>> = []
+  base: u64 = 0
+}
+
+/// Fails if a component doesn't mean the same any more.
+pub fn verify(before: [u8], after: [u8], options: Options) fails { runes.diagnostics.Diagnostic } {
+  let old = meaning(before)?
+  let new = try { meaning(after)? } catch { runes.diagnostics.Diagnostic { message, .. } => fail changed(0, "it couldn't be read any more: $message") }
+  if options.insert_pragma && !has_pragma(before) { new.comments.retain { comment => !comment.0[..].eq("@format") } }
+  if old.markup.difference(new.markup) is .Some(at) { fail changed(old.place(at), "the markup would mean something else") }
+  if old.parts.len() != new.parts.len() { fail changed(0, "a script or style would get lost") }
+  // Each has one that is the same, wherever it is.
+  let left: Vec<u64> = []
+  for i in 0..new.parts.len() { left.push(i) }
+  for part in old.parts {
+    let found: Option<u64> = .None
+    for k in 0..left.len() { if part.difference(new.parts[left[k]]) is .None { found = .Some(k); break } }
+    if found is .Some(k) { let _ = left.remove_copy(k) ?? 0 } else {
+      let at = 0u64
+      for k in left { if part.difference(new.parts[k]) is .Some(place) { at = std.num.max(at, place) } }
+      fail changed(old.place(at), "a script or style would mean something else")
+    }
+  }
+  // Each comment has to be there as many times as before.
+  let left = std.Map<Vec<u8>, i64>.new()
+  for comment in new.comments { left.insert(comment.0.clone(), (left.lookup(comment.0) ?? 0) + 1) }
+  for comment in old.comments {
+    let count = left.lookup(comment.0) ?? 0
+    if count == 0 { fail changed(old.place(comment.1), "a comment would get lost, or become text") }
+    left.insert(comment.0.clone(), count - 1)
+  }
+  if new.comments.len() != old.comments.len() { fail changed(0, "there would be a comment that wasn't there") }
+}
+
+priv fn changed(at: u64, what: str) -> runes.diagnostics.Diagnostic {
+  runes.diagnostics.Diagnostic { code: "format_changes_meaning", message: "This stays as it is, because $what. That is a bug in `runes format`", start: at.to_u32(), end: at.to_u32() }
+}
+
+/// Text without space, and without the stars that start the lines of a comment.
+priv fn dense(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for byte in text { if !is_space(byte) && byte != '*' { out.push(byte) } }
+  out
+}
+
+priv struct Reading {
+  c: runes.template.Component
+  contents: Vec<Vec<u8>>
+  is_blood: bool
+  typescript: bool
+  m: Meaning = Meaning {}
+  /// Where the text starts that was parsed, in what was given.
+  base: u64
+}
+
+priv fn meaning(source: [u8]) -> Meaning fails { runes.diagnostics.Diagnostic } {
+  let Snipped { text, contents, typescript, is_blood } = snip(source)
+  let base = 0u64
+  while base < text.len() && is_space(text[base]) { base += 1 }
+  let body = text[base..].to_vec()
+  let masked = if is_blood { runes.blood.masked(body)? } else { body.clone() }
+  let c = runes.template.parse(masked, runes.template.ParseOptions { keep_types: true })?
+  if is_blood { for i in 0..body.len() { if i < c.length.to_u64() { c.js.source[i] = body[i] } } }
+  let r = Reading { c, contents, is_blood, typescript, base }
+  // Contents were taken out, so places after them have moved. Each content knows its own.
+  if !is_blood { for comment in r.c.js.comments { r.m.comments.push((dense(strip_marks(r.c.js.slice(comment.span))), comment.span.start.to_u64())) } }
+  for id in [r.c.options.node, r.c.module, r.c.instance, r.c.style] {
+    if id == NONE { continue }
+    let words = Words {}
+    r.node(id, mut words)
+    r.m.parts.push(words)
+  }
+  let words = Words {}
+  r.children(r.c.first(r.c.fragment), mut words)
+  r.m.markup = words
+  r.m.source = source.to_vec()
+  r.m.contents = r.contents.clone()
+  r.m.base = base
+  r.m
+}
+
+/// Where a place is in the source. It is one in a content, or in the text without them, which is shorter.
+priv fn Meaning.place(m: Meaning, at: u64) -> u64 {
+  if at >= CONTENT { return place_of(m.source, m.contents, at - CONTENT) }
+  let place = at + m.base
+  for content in m.contents {
+    let found = std.bytes.find(m.source, 0, m.source.len(), content)
+    if !content.is_empty() && found < place { place += content.len() }
+  }
+  std.num.min(place, m.source.len())
+}
+
+priv fn strip_marks(text: [u8]) -> [u8] {
+  if text.len() < 2 { return text }
+  if starts_at(text, 0, "/*") { return text[2..std.num.max(text.len() - 2, 2)] }
+  if starts_at(text, 0, "//") { text[2..] } else { text }
+}
+
+priv fn ends_with(text: [u8], word: str) -> bool { text.len() >= word.len() && text[text.len() - word.len()..].eq(word) }
+
+// Markup
+
+priv fn Reading.children(mut r: Reading, first: u32, mut w: Words) { for id in r.c.siblings(first) { r.node(id, mut w) } }
+
+priv fn Reading.fragment(mut r: Reading, id: u32, name: str, mut w: Words) {
+  if id == NONE { return () }
+  w.push(b"(", r.c.node(id).start.to_u64())
+  w.push(std.bytes.of_str(name), r.c.node(id).start.to_u64())
+  r.children(r.c.first(id), mut w)
+  w.push(b")", r.c.node(id).start.to_u64())
+}
+
+priv fn Reading.words_of(r: Reading, text: [u8], at: u64, mut w: Words) {
+  let start = 0u64
+  while start < text.len() {
+    while start < text.len() && is_space(text[start]) { start += 1 }
+    let end = start
+    while end < text.len() && !is_space(text[end]) { end += 1 }
+    if end > start { w.push(text[start..end], at) }
+    start = end
+  }
+}
+
+priv fn Reading.value(mut r: Reading, value: runes.template.Value, is_list: bool, mut w: Words) {
+  match value {
+    .True => {}
+    .Expression(id) => r.node(id, mut w)
+    .Parts(first) => {
+      for id in r.c.siblings(first) {
+        if r.c.node(id).data is .Text(_) {
+          // White space between classes and in styles means nothing.
+          if is_list { r.words_of(r.c.data(id), r.c.node(id).start.to_u64(), mut w) } else { w.push(r.c.data(id), r.c.node(id).start.to_u64()) }
+        } else { r.node(id, mut w) }
+      }
+    }
+  }
+}
+
+priv fn Reading.attributes(mut r: Reading, first: u32, mut w: Words) {
+  for id in r.c.siblings(first) { r.node(id, mut w) }
+}
+
+priv fn Reading.content(mut r: Reading, first: u32, is_script: bool, mut w: Words) {
+  let language: Vec<u8> = []
+  let index: Option<u64> = .None
+  for id in r.c.siblings(first) {
+    let .Attribute(attribute) = r.c.node(id).data else { continue }
+    let name = r.c.slice(attribute.name)
+    let .Parts(part) = attribute.value else { continue }
+    if part == NONE { continue }
+    if name.eq("type") && (ends_with(r.c.data(part), "json") || ends_with(r.c.data(part), "importmap")) { language = b"json".to_vec() }
+    if name.eq("lang") { language = r.c.data(part).to_vec() }
+    if name.eq(MARK) { index = try std.num.parse_u64(std.text.from_utf8_lossy(r.c.data(part))) }
+  }
+  let .Some(i) = index else { return () }
+  let content = r.contents[i].clone()
+  if is_script && !language[..].eq("blood") && !language[..].eq("json") {
+    let session = runes.js.Session.with_types(content, true, .Keep)
+    session.for_type_checker()
+    let root: Option<u32> = try session.program(0, content.len().to_u32())
+    if root is .Some(root) {
+      let tree = finish(move session)
+      for comment in tree.comments { r.m.comments.push((dense(strip_marks(tree.slice(comment.span))), (i + 1) * CONTENT + comment.span.start.to_u64())) }
+      let own = Words {}
+      write_js(tree, root, mut own)
+      w.append(own, i)
+      return ()
+    }
+  }
+  let own = Words {}
+  loose_words(content, mut own)
+  w.append(own, i)
+}
+
+priv fn finish(move session: runes.js.Session) -> runes.js.Tree { session.finish() }
+
+priv fn Reading.js(r: Reading, id: u32, mut w: Words) {
+  if id == NONE { return () }
+  if r.is_blood {
+    w.push(dense(r.c.js.slice(r.c.js.node(id).span)), r.c.js.node(id).span.start.to_u64())
+    return ()
+  }
+  write_js(r.c.js, id, mut w)
+}
+
+priv fn Reading.node(mut r: Reading, id: u32, mut w: Words) {
+  let node = r.c.node(id)
+  let at = node.start.to_u64()
+  match node.data {
+    .None => {}
+    .Fragment(_) => r.fragment(id, "fragment", mut w)
+    .Text(_) => r.words_of(r.c.data(id), at, mut w)
+    .Comment(span) => r.m.comments.push((dense(r.c.slice(span)), at))
+    .ExpressionTag { expression } => {
+      w.push(b"{", at)
+      r.js(expression, mut w)
+    }
+    .HtmlTag { expression } => {
+      w.push(b"{@html", at)
+      r.js(expression, mut w)
+    }
+    .RenderTag { expression } => {
+      w.push(b"{@render", at)
+      r.js(expression, mut w)
+    }
+    .ConstTag { declaration } | .DeclarationTag { declaration } => {
+      w.push(b"{@const", at)
+      r.js(declaration, mut w)
+    }
+    .DebugTag { names } => {
+      w.push(b"{@debug", at)
+      for name in r.c.list(names).to_vec() { r.js(name, mut w) }
+    }
+    .IfBlock(block) => {
+      w.push(b"{#if", at)
+      r.js(block.condition, mut w)
+      r.fragment(block.consequent, "then", mut w)
+      r.fragment(block.alternate, "else", mut w)
+    }
+    .EachBlock(block) => {
+      w.push(b"{#each", at)
+      r.js(block.expression, mut w)
+      w.push(b"as", at)
+      r.js(block.pattern, mut w)
+      if block.index is .Some(span) { w.push(r.c.slice(span), at) }
+      w.push(b"key", at)
+      r.js(block.key, mut w)
+      r.fragment(block.body, "body", mut w)
+      r.fragment(block.fallback, "else", mut w)
+    }
+    .AwaitBlock(block) => {
+      w.push(b"{#await", at)
+      r.js(block.expression, mut w)
+      r.fragment(block.pending, "pending", mut w)
+      // A name for nothing means nothing.
+      if r.c.first(block.fulfilled) != NONE { r.js(block.value, mut w) }
+      r.fragment_if_any(block.fulfilled, "then", mut w)
+      if r.c.first(block.rejected) != NONE { r.js(block.error, mut w) }
+      r.fragment_if_any(block.rejected, "catch", mut w)
+    }
+    .KeyBlock { expression, fragment } => {
+      w.push(b"{#key", at)
+      r.js(expression, mut w)
+      r.fragment(fragment, "key", mut w)
+    }
+    .SnippetBlock(block) => {
+      w.push(b"{#snippet", at)
+      r.js(block.name, mut w)
+      if block.type_parameters is .Some(span) { w.push(dense(r.c.slice(span)), at) }
+      for parameter in r.c.js.list(block.parameters).to_vec() { r.js(parameter, mut w) }
+      r.fragment(block.body, "body", mut w)
+    }
+    .Element(element) => {
+      let name = r.c.slice(element.name).to_vec()
+      w.push(b"<", at)
+      w.push(name, at)
+      match element.this {
+        .None => {}
+        .Expression(expression) => r.js(expression, mut w)
+        .Text(text) => w.push(r.c.data(text), at)
+      }
+      r.attributes(element.attributes, mut w)
+      if name[..].eq("script") || name[..].eq("style") { r.content(element.attributes, name[..].eq("script"), mut w) }
+      r.fragment(element.fragment, "", mut w)
+    }
+    .Script(script) => {
+      w.push(b"<script", at)
+      r.attributes(script.attributes, mut w)
+      r.content(script.attributes, true, mut w)
+    }
+    .Style(style) => {
+      w.push(b"<style", at)
+      r.attributes(style.attributes, mut w)
+      r.content(style.attributes, false, mut w)
+    }
+    .Attribute(attribute) => {
+      let name = r.c.slice(attribute.name).to_vec()
+      if name[..].eq(MARK) { return () }
+      w.push(name, at)
+      r.value(attribute.value, name[..].eq("class") || name[..].eq("style"), mut w)
+    }
+    .SpreadAttribute { expression } => {
+      w.push(b"{...", at)
+      r.js(expression, mut w)
+    }
+    .AttachTag { expression } => {
+      w.push(b"{@attach", at)
+      r.js(expression, mut w)
+    }
+    .Directive(directive) => {
+      w.push(r.c.slice(directive.name), at)
+      w.push(std.bytes.of_str("${directive.kind}"), at)
+      r.modifiers(directive.modifiers, at, mut w)
+      if directive.kind == .Let && directive.expression == NONE { w.push(r.c.slice(directive.name), at) } else { r.js(directive.expression, mut w) }
+    }
+    .StyleDirective(directive) => {
+      w.push(b"style:", at)
+      w.push(r.c.slice(directive.name), at)
+      r.modifiers(directive.modifiers, at, mut w)
+      if directive.value is .True {
+        w.push(b"{", at)
+        w.push(r.c.slice(directive.name), at)
+      } else { r.value(directive.value, true, mut w) }
+    }
+  }
+}
+
+priv fn Reading.fragment_if_any(mut r: Reading, id: u32, name: str, mut w: Words) { if id != NONE && r.c.first(id) != NONE { r.fragment(id, name, mut w) } }
+
+priv fn Reading.modifiers(r: Reading, id: u32, at: u64, mut w: Words) {
+  let bounds = r.c.list(id)
+  for i in 0..bounds.len() / 2 { w.push(r.c.js.source[bounds[i * 2].to_u64()..bounds[i * 2 + 1].to_u64()], at) }
+}
+
+// JavaScript
+
+/// Flags that say how something is written, or that only the compiler needs.
+priv const HOW: u16 = 1 | 4 | 128 | 2048 | 4096 | 8192 | 32768
+
+priv fn write_js(t: runes.js.Tree, id: u32, mut w: Words) {
+  if id == NONE { return () }
+  let node = t.node(id)
+  let at = node.span.start.to_u64()
+  let fact = t.fact(id)
+  match node.kind {
+    .Empty | .None => return ()
+    .Parenthesized | .ParenthesizedType | .Chain => {
+      write_js(t, node.a, mut w)
+      return ()
+    }
+    .UnionType | .IntersectionType if t.list(node.a).len() == 1 => {
+      write_js(t, t.list(node.a)[0], mut w)
+      return ()
+    }
+    .Logical => {
+      w.push(b"[", at)
+      write_logical(t, id, node.op, mut w)
+      w.push(b"]", at)
+      return ()
+    }
+    .Identifier => w.push(t.text(node.a), at)
+    .String => w.push(t.text(node.a), at)
+    .Number => w.push(canonical_number(t.slice(node.span)), at)
+    .BigInt | .KeywordType | .TemplateElement | .PrivateName => w.push(lower_ascii(t.slice(node.span), node.kind == .BigInt), at)
+    .Regex => w.push(t.text(node.a), at)
+    .TypeParameter => w.push(t.text(node.a), at)
+    _ => {}
+  }
+  if !(node.kind is .Identifier | .String | .Number) {
+    let flags = node.flags & (0xffff ^ HOW)
+    w.push(std.bytes.of_str("${node.kind}.${node.op}.$flags"), at)
+  }
+  let marks: Vec<u8> = []
+  for i in 0..fact.marks.len() { marks.push_bytes(std.bytes.of_str("${fact.marks.at(i)},")) }
+  if !marks.is_empty() { w.push(marks, at) }
+  if fact.decorators != 0 { for decorator in t.list(fact.decorators) { write_js(t, decorator, mut w) } }
+  let children: Vec<u32> = []
+  t.children(id, mut children)
+  let has_children = !children.is_empty()
+  if has_children { w.push(b"(", at) }
+  for child in children { write_js(t, child, mut w) }
+  if has_children { w.push(b")", at) }
+}
+
+/// `a && (b && c)` is `a && b && c`.
+priv fn write_logical(t: runes.js.Tree, id: u32, op: runes.js.Op, mut w: Words) {
+  let bare = id
+  while t.node(bare).kind == .Parenthesized { bare = t.node(bare).a }
+  let node = t.node(bare)
+  if node.kind != .Logical || node.op != op {
+    write_js(t, bare, mut w)
+    return ()
+  }
+  write_logical(t, node.a, op, mut w)
+  w.push(std.bytes.of_str(op.text()), node.span.start.to_u64())
+  write_logical(t, node.b, op, mut w)
+}
+
+priv fn lower_ascii(text: [u8], really: bool) -> Vec<u8> {
+  let out: Vec<u8> = []
+  for byte in text { out.push(if really { std.text.ascii_lower(byte) } else { byte }) }
+  out
+}
+
+/// `1.0` and `1.` as `1`.
+priv fn canonical_number(raw: [u8]) -> Vec<u8> {
+  let text = runes.pretty_js.number(raw)
+  if text.len() > 2 && text[text.len() - 1] == '0' && text[text.len() - 2] == '.' { text[..text.len() - 2].to_vec() } else { text }
+}
+
+// Styles, and scripts that aren't JavaScript
+
+/// The letters, digits and marks of a text, without what a formatter may change about them. Space only counts where it
+/// could tell two names apart.
+priv fn loose_words(text: [u8], mut w: Words) {
+  let word: Vec<u8> = []
+  let has_space = false
+  for i in 0..text.len() {
+    let byte = text[i]
+    if is_space(byte) {
+      has_space = true
+      continue
+    }
+    if byte is ';' | '+' { has_space = true }
+    if byte is '"' | '\'' | ';' | '\\' | '0' | '.' | '+' { continue }
+    if has_space && is_name_byte(byte) && !word.is_empty() && is_name_byte(word[word.len() - 1]) {
+      w.push(word, i)
+      word.clear()
+    }
+    has_space = false
+    word.push(std.text.ascii_lower(byte))
+  }
+  w.push(word, text.len())
+}
+
+priv fn is_name_byte(byte: u8) -> bool { byte >= 0x80 || byte == '_' || std.text.is_ascii_alnum(byte) }

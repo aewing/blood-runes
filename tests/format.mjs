@@ -1,11 +1,12 @@
 // Compares our formatting with that of Prettier and prettier-plugin-svelte, byte for byte.
 // usage: npm ci --prefix tests/format --ignore-scripts
 //        blood build runes.pretty_phase.main --release -o out/pretty_phase
-//        node tests/format.mjs FOLDER [PART...] [--show N] [--only TEXT] [--list] [--safe] [--damage SEED]
+//        node tests/format.mjs FOLDER [PART...] [--show N] [--only TEXT] [--list] [--safe] [--damage SEED] [--comments SEED]
 // FOLDER gets the sources to compare. PART is one of those below, and without any all of them run. --show prints
 // that many differences, --only takes the files with TEXT in their path, and --list names every file that differs.
 // --damage changes each file at a random place first. Prettier's own crashes and losses show up then, so it is
 // only for reading.
+// --comments puts a comment at a random place of each file. We must not lose one, whatever Prettier does.
 // --safe formats our results again, and compiles components before and after.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -177,6 +178,7 @@ async function main() {
 	const show = Number(option('--show') ?? 0);
 	const only = option('--only');
 	const seed = option('--damage');
+	const comments = option('--comments');
 	const list = args.includes('--list');
 	const safe = args.includes('--safe');
 	const [folder, ...chosen] = args.filter((arg) => !arg.startsWith('--'));
@@ -194,6 +196,7 @@ async function main() {
 		let jobs = parts[part](folder);
 		if (only) jobs = jobs.filter((job) => job.file.includes(only));
 		if (seed) damage(jobs, Number(seed), path.join(out, 'damaged'));
+		if (comments) damage(jobs, Number(comments), path.join(out, 'damaged'), true);
 		for (const job of jobs) {
 			job.source = fs.readFileSync(job.file, 'utf8');
 			job.name = createHash('sha1').update(JSON.stringify([job.parser, job.options, job.source, path.extname(job.file)])).digest('hex');
@@ -201,7 +204,7 @@ async function main() {
 		}
 		await spread('format', jobs.filter((job) => !fs.existsSync(job.target)).map(({ source, parser, options, target, file }) => ({ source, parser, options, target, filepath: file })));
 		await format(jobs, path.join(out, 'actual'));
-		const counts = { same: 0, different: 0, refused: 0, unknown: 0, left: 0, unchanged: 0 };
+		const counts = { same: 0, different: 0, refused: 0, unknown: 0, left: 0, unchanged: 0, changed: 0 };
 		for (const job of jobs) {
 			const expected = fs.readFileSync(job.target, 'utf8');
 			if (expected[0] === '-') {
@@ -212,6 +215,10 @@ async function main() {
 				counts.refused++;
 				if (list) console.log(`refused ${path.relative(folder, job.path ?? job.file)}: ${fs.existsSync(`${job.actual}.error`) ? fs.readFileSync(`${job.actual}.error`, 'utf8') : 'crash'}`);
 				continue;
+			}
+			if (fs.existsSync(`${job.actual}.changed`)) {
+				counts.changed++;
+				if (list) console.log(`would change what it means ${path.relative(folder, job.file)}: ${fs.readFileSync(`${job.actual}.changed`, 'utf8')}`);
 			}
 			if (fs.existsSync(`${job.actual}.left`)) {
 				counts.left++;
@@ -231,8 +238,8 @@ async function main() {
 			}
 		}
 		const total = counts.same + counts.different;
-		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
-		if (seed) continue;
+		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.changed} that we would not write, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
+		if (seed || comments) continue;
 		const [different, refused] = known[part] ?? [0, 0];
 		if (!only && (counts.different > different || counts.refused > refused)) {
 			console.log(`  only ${different} should differ, and ${refused} not be read`);
@@ -243,7 +250,7 @@ async function main() {
 }
 
 /** Puts copies in the place of the files, with something missing, twice or elsewhere. */
-function damage(jobs, seed, folder) {
+function damage(jobs, seed, folder, comments = false) {
 	fs.mkdirSync(folder, { recursive: true });
 	const random = (limit) => {
 		seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
@@ -252,14 +259,21 @@ function damage(jobs, seed, folder) {
 	const marks = [...'{}()[]<>"\'`;:,.=/*!@#&|+-? \n', '/*', '*/', '//', '<!--', '-->', '{#if a}', '{/if}', '{:else}', '</p>', '<p>', 'é', '🙂', '\\'];
 	jobs.forEach((job, i) => {
 		const text = fs.readFileSync(job.file, 'utf8');
+		job.path = job.file;
+		job.file = path.join(folder, `${i}${path.extname(job.file)}`);
+		if (comments) {
+			// Between two words of a script or an expression.
+			const places = [...text.matchAll(/<script[^>]*>[^]*?<\/script>|\{[^{}]*\}/g)].flatMap((piece) => [...piece[0].matchAll(/(?<=[\w)\]}]) (?=[\w([{=?&|<>+])|(?<=[({[,;:?])(?=[\s\w])|(?=[)\]}])/g)].map((place) => piece.index + place.index));
+			const at = places[random(places.length)];
+			fs.writeFileSync(job.file, at === undefined ? text : `${text.slice(0, at)}${random(2) ? '/* zz */' : '// zz\n'}${text.slice(at)}`);
+			return;
+		}
 		const at = random(text.length);
 		const end = at + 1 + random(12);
 		const kind = random(4);
 		const part = text.slice(at, end);
 		const to = random(text.length);
 		const changed = kind === 0 ? text.slice(0, at) + text.slice(end) : kind === 1 ? text.slice(0, at) + marks[random(marks.length)] + text.slice(at) : kind === 2 ? text.slice(0, end) + part + text.slice(end) : text.slice(0, to) + part + text.slice(to);
-		job.path = job.file;
-		job.file = path.join(folder, `${i}${path.extname(job.file)}`);
 		fs.writeFileSync(job.file, changed);
 	});
 }
@@ -291,6 +305,7 @@ async function format(jobs, out) {
 		fs.rmSync(job.actual, { force: true });
 		fs.rmSync(`${job.actual}.error`, { force: true });
 		fs.rmSync(`${job.actual}.left`, { force: true });
+		fs.rmSync(`${job.actual}.changed`, { force: true });
 	}
 	await Promise.all(
 		Array.from({ length: count }, async (_, n) => {

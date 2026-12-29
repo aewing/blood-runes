@@ -60,6 +60,23 @@ fn maybe_lower(text: [u8]) -> Vec<u8> {
   if keeps { text.to_vec() } else { lower(text) }
 }
 
+/// Whether there is space behind the space that ends an escape such as `\31 `. Prettier only leaves one of them, which
+/// joins what comes next to the name.
+fn has_space_after_escape(text: [u8]) -> bool {
+  let i = 0u64
+  while i < text.len() {
+    if text[i] != '\\' {
+      i += 1
+      continue
+    }
+    let end = i + 1
+    while end < text.len() && end < i + 7 && is_hex_digit(text[end]) { end += 1 }
+    if end > i + 1 && is_blank(byte_at(text, end)) && is_blank(byte_at(text, end + 1)) { return true }
+    i = if end == i + 1 { i + 2 } else { end }
+  }
+  false
+}
+
 fn last_line_has_comment(text: [u8]) -> bool {
   let start = text.len()
   while start > 0 && text[start - 1] != '\n' && text[start - 1] != '\r' { start -= 1 }

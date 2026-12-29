@@ -8,7 +8,7 @@ test "scripts, markup and styles each have their order and their layout" {
 
 test "a script that isn't JavaScript stays as it is" {
   let result = format(b"<script>\nlet  a = ;\n</script>", Options {})?
-  assert result.left_alone is .Some(_)
+  assert result.left_alone.len() == 1 && result.left_alone[0].is_error && result.left_alone[0].at == 18
   assert result.text.eq(b"<script>\nlet  a = ;\n</script>\n")
 }
 

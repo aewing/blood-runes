@@ -59,7 +59,7 @@ priv struct SelectorParser {
 /// The parts of a selector, or nothing if it isn't one that Prettier would change.
 fn parse_selector(text: [u8]) -> Option<Selectors> {
   let bare = without_strings(text)
-  if contains(bare, "/*") || contains(bare, "//") { return .None }
+  if contains(bare, "/*") || contains(bare, "//") || has_space_after_escape(bare) { return .None }
   let p = SelectorParser { text: text.to_vec(), tokens: [], at: 0, s: Selectors { nodes: [SelectorNode { kind: .Root, value: [] }] }, current: 0 }
   p.current = p.push(SelectorNode { kind: .Selector, value: [], parent: 0 })
   try {

@@ -135,4 +135,4 @@ fn tokenize(css: [u8], from: u64, end: u64) -> Vec<Token> fails { runes.js.Error
   tokens
 }
 
-priv fn is_hex_digit(c: u8) -> bool { is_digit(c) || std.text.ascii_lower(c) is 'a' | 'b' | 'c' | 'd' | 'e' | 'f' }
+fn is_hex_digit(c: u8) -> bool { is_digit(c) || std.text.ascii_lower(c) is 'a' | 'b' | 'c' | 'd' | 'e' | 'f' }
