@@ -66,14 +66,50 @@ priv fn find_binary(modules: str, name: str) -> Option<str> needs { std.sys.Fs }
   }
   let folder = std.path.join(modules, scope)
   let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return .None }
+  let machine = this_machine()
+  let best: Option<str> = .None
+  let best_fit: u64 = 0
   for entry in entries {
     if !entry.name.starts_with(prefix) { continue }
+    let fit = fit_of(entry.name[prefix.len()..entry.name.len()], machine)
+    if fit <= best_fit { continue }
     for program in ["tsrs", "tsrs.exe", "lib/tsc", "lib/tsc.exe", "lib/tsgo", "lib/tsgo.exe"] {
       let binary = std.path.join(folder, "${entry.name}/$program")
-      if exists(binary) { return .Some(binary) }
+      if exists(binary) {
+        best = .Some(binary)
+        best_fit = fit
+        break
+      }
     }
   }
-  .None
+  best
+}
+
+/// What decides which programs run, in the words that Node has for it.
+priv struct Machine {
+  system: str
+  cpu: str
+  has_glibc: bool = false
+}
+
+priv fn this_machine() -> Machine needs { std.sys.Fs } {
+  let is_arm = std.os.host_cpu() == .Aarch64
+  let cpu = if is_arm { "arm64" } else { "x64" }
+  match std.os.target() {
+    .Windows => Machine { system: "win32", cpu }
+    .MacOs => Machine { system: "darwin", cpu }
+    _ => Machine { system: "linux", cpu, has_glibc: exists(if is_arm { "/lib/ld-linux-aarch64.so.1" } else { "/lib64/ld-linux-x86-64.so.2" }) }
+  }
+}
+
+/// How well a package such as `linux-x64-musl` fits, or 0 if its program can't start. Several can be there:
+/// not every package manager looks at the C library, and `node_modules` can come from another machine.
+priv fn fit_of(name: str, machine: Machine) -> u64 {
+  if !name.starts_with("${machine.system}-") || name.ends_with("-gnu") && !machine.has_glibc { return 0 }
+  // Systems can run programs for another CPU, as Windows on arm64 does.
+  if !name.starts_with("${machine.system}-${machine.cpu}") { return 1 }
+  // Those for musl run everywhere, but not as fast.
+  if name.ends_with("-musl") { 2 } else { 3 }
 }
 
 /// The text of a file, if it can be read.
