@@ -34,8 +34,8 @@ struct Ask { kind: AskKind, path: str, at: u64 }
 enum AskKind {
   /// All uses of the component of a file
   Uses(u64)
-  /// A name that could be a component whose prop changes, but isn't for TypeScript
-  Other
+  /// A name that could be this component, but isn't for TypeScript
+  Other(u64)
   /// A name in Blood code that stays, although it is that of something that changes
   Name
 }
@@ -169,8 +169,8 @@ fn Server.plan(mut s: Server, mut job: RenameJob) -> bool needs { std.sys.Fs, st
       [reach.start for reach in prop_names(text)]
     }
     if !runes.check.is_blood(text) { for reach in exported_names(text) { props.push(reach.start) } }
+    if is_in_exported(text, [item.1.start for item in e.places if item.0 == path]) { fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has this prop in `export let { … }`, where TypeScript can't change it everywhere. Give it an `export let` of its own first." } }
     if std.slice.any(props, { at => changed.contains(at) }) {
-      if is_in_exported(text, changed) { fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has this prop in `export let { … }`, where TypeScript can't change it everywhere. Give it an `export let` of its own first." } }
       job.components.push((path.clone(), true))
     }
     if std.slice.any(given_names(text, e.names), { item => changed.contains(item.0.start) }) { is_given = true }
@@ -179,7 +179,10 @@ fn Server.plan(mut s: Server, mut job: RenameJob) -> bool needs { std.sys.Fs, st
     let start = offset_of(source, params.field("position")?)?
     if std.slice.any(given_names(source, e.names), { item => item.0.start <= start && start <= item.0.end && !std.slice.any(inner, { other => other.0 == q.path && other.1 == item.0.start }) }) { is_given = true }
   }
-  if is_given && job.components.is_empty() { fail runes.check.Refusal { message: "The component that gets this doesn't name such a prop, so it isn't certain what else has to change. Change it by hand." } }
+  if is_given && job.components.is_empty() {
+    s.check_readable(changes_of(job.results)?.0, q)?
+    fail runes.check.Refusal { message: "The component that gets this doesn't name such a prop, so it isn't certain what else has to change. Change it by hand." }
+  }
   if !job.components.is_empty() && (e.new == "children" || std.slice.any(e.names, { name => name == "children" })) { fail runes.check.Refusal { message: CHILDREN } }
   // Something without a certain owner can get into every component that takes such a prop.
   if s.uncertain_place(e, inner) is .Some(_) {
@@ -277,11 +280,14 @@ fn Server.take_places(mut s: Server, number: u64, message: std.json.Cursor) need
       if places.is_empty() { return s.end_job(job, refusal(job.question.id, -32803, "TypeScript doesn't know who uses ${std.path.file_name(ask.path) ?? ask.path}, so not every use of this prop can be found.")) }
       job.uses[index] = places
     }
-    .Other | .Name => {
+    .Other(_) | .Name => {
       let text = s.text_at(ask.path)
       // For something that can't be found, TypeScript goes no further than the import.
       places.retain { place => place.0 != ask.path || ask.kind == .Name && !is_in_import(text, place.1.start) }
-      let is_changed = std.slice.any(places, { place => job.edited.has(place.0, place.1.start) || std.slice.any(job.components, { item => item.0 == place.0 }) })
+      let is_changed = std.slice.any(places, { place => match ask.kind {
+        .Other(index) => job.components[index].0 == place.0
+        _ => job.edited.has(place.0, place.1.start) || std.slice.any(job.components, { item => item.1 && item.0 == place.0 })
+      } })
       if places.is_empty() || is_changed { return s.end_job(job, refusal(job.question.id, -32803, "${spot(ask.path, text, ask.at)} has a name that can be the same one, but TypeScript doesn't know what it is. Change this name by hand.")) }
     }
   }
@@ -304,7 +310,7 @@ fn Server.check_components(s: Server, mut job: RenameJob) needs { std.sys.Fs } f
       is_prop = true
       for place in names { given.push(place.clone()) }
     }
-    for item in unclear { asks.push(Ask { kind: .Other, path: item.0.clone(), at: item.1 }) }
+    for item in unclear { asks.push(Ask { kind: .Other(i), path: item.0.clone(), at: item.1 }) }
   }
   for ask in asks { job.waiting.push(ask.clone()) }
   if !is_prop { return }

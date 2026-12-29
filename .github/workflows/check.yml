@@ -19,11 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: node tools/svelte-version.mjs
+      - run: node tools/version.mjs
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
@@ -69,8 +70,8 @@ jobs:
       RUNES_BUILT: 1
       SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -94,8 +95,8 @@ jobs:
       RUNES_BUILT: 1
       SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -116,8 +117,8 @@ jobs:
     env:
       SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -150,8 +151,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
@@ -170,8 +171,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
@@ -202,8 +203,8 @@ jobs:
     env:
       SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -260,8 +261,8 @@ jobs:
     env:
       SVELTE: ${{ github.workspace }}/../svelte/packages/svelte
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -297,8 +298,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -314,14 +315,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: tools/build-wasm.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: runes-wasm
           path: npm/dist/runes.wasm
@@ -348,15 +349,15 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$RUNNER_TEMP/svelte"
       - run: cygpath -w "$HOME/.blood/bin" >> "$GITHUB_PATH"
       # the runner has 20, and components need 21
       - run: winget install --exact --id LLVM.LLVM --version 22.1.8 --accept-source-agreements --accept-package-agreements --disable-interactivity
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: runes-wasm
           path: npm/dist
@@ -394,8 +395,8 @@ jobs:
     env:
       FRAGMENTS: ${{ matrix.fragments }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"

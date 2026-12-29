@@ -1,7 +1,7 @@
 namespace runes.lsp
 
-// TypeScript's language server, as a program next to ours. Its input is a socket that has the number of our
-// own standard input when it starts, and a thread reads its output. So neither side ever waits for the other,
+// TypeScript's language server, as a program next to ours. Its input is a socket that takes the
+// place of our own standard input when it starts, and a thread reads its output. So neither side ever waits for the other,
 // and nothing has to look for news in turns.
 
 /// What the server gets to do.
@@ -24,35 +24,26 @@ priv struct Wires {
   editor: i32
   /// Where we write to TypeScript.
   typescript: i32
-  /// Where we write to Blood, and what it reads.
+  /// Where we write to Blood.
   blood: i32
+  /// What the two read.
+  typescript_input: i32
   blood_input: i32
-  /// What TypeScript reads, on Windows.
-  typescript_input: i32 = 0
 }
 
 priv const F_DUPFD: i32 = 0
 priv const F_SETFD: i32 = 2
 
-/// Moves the editor's input away from number 0, and puts the socket there. This has to happen before there
-/// are threads, as any file that opens takes the lowest free number.
+/// Moves the editor's input away from number 0, which each program finds its own input at.
 priv fn lay_wires() -> Wires needs { std.os.Libc, Handles } fails { std.os.Errno } {
   if std.os.target() is .Windows { return lay_pipes()? }
   let editor = std.os.Libc.fcntl(0, F_DUPFD, 3)?
   let _ = std.os.Libc.fcntl(editor, F_SETFD, std.os.FD_CLOEXEC)?
-  let (ours, theirs) = std.os.unix_pair()?
-  let typescript = std.os.into_raw(move ours)
-  let raw = std.os.into_raw(move theirs)
-  std.os.close(std.os.from_raw(0))?
-  let _ = std.os.Libc.fcntl(raw, F_DUPFD, 0)?
-  std.os.close(std.os.from_raw(raw))?
-  // The other one keeps a number of its own, which a shell puts in place.
-  let (blood_ours, blood_theirs) = std.os.unix_pair()?
-  let blood = std.os.into_raw(move blood_ours)
-  let blood_raw = std.os.into_raw(move blood_theirs)
-  let blood_input = std.os.Libc.fcntl(blood_raw, F_DUPFD, 3)?
-  std.os.close(std.os.from_raw(blood_raw))?
-  Wires { editor, typescript, blood, blood_input }
+  // Neither program inherits any of these, as Blood closes them in what it starts.
+  let (typescript, typescript_input) = std.os.unix_pair()?
+  let (typescript, typescript_input) = (std.os.into_raw(move typescript), std.os.into_raw(move typescript_input))
+  let (blood, blood_input) = std.os.unix_pair()?
+  Wires { editor, typescript, typescript_input, blood: std.os.into_raw(move blood), blood_input: std.os.into_raw(move blood_input) }
 }
 
 /// What starts TypeScript or Blood.
@@ -143,22 +134,21 @@ priv fn listen_to_editor(input: i32, events: std.sync.Channel<Event>) needs { st
 
 /// Starts TypeScript, or Blood with a number for its input, once there is something for it to do, and reads what
 /// it sends.
-priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>, blood_input: Option<i32>, output: i32, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Process, std.os.Libc, Handles } {
+priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>, is_blood: bool, output: i32, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Process, std.os.Libc, Handles, Places } {
   let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
   defer give_up_input(output)
-  let words = if std.os.target() is .Windows { [launch.program.clone(), if blood_input is .Some(_) { "lsp" } else { "--lsp" }].to_vec() } else if blood_input is .Some(number) { ["/bin/sh", "-c", "exec \"$$0\" lsp <&$number", launch.program.clone()].to_vec() } else { [launch.program.clone(), "--lsp", "--stdio"].to_vec() }
-  if std.os.target() is .Windows && blood_input is .None { words.push("--stdio") }
+  let words = if is_blood { [launch.program.clone(), "lsp"].to_vec() } else { [launch.program.clone(), "--lsp", "--stdio"].to_vec() }
   let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
   let command = std.sys.RawCommand { argv: argv_of(words), cwd: launch.folder.clone() }
-  let child = try { inputs.with { mut i => i.start(command, options, blood_input is .Some(_))? } } catch {
+  let child = try { inputs.with { mut i => i.start(command, options, is_blood)? } } catch {
     std.sys.IoError { kind, .. } => {
-      let _ = events.send(left(blood_input is .Some(_), "${launch.program} can't be started: ${kind.message()}"))
+      let _ = events.send(left(is_blood, "${launch.program} can't be started: ${kind.message()}"))
       return
     }
   }
   let frames = runes.check.Frames.new()
   loop {
-    while frames.next() is .Some(message) { let _ = events.send(if blood_input is .Some(_) { Event.FromBlood(move message) } else { Event.FromTypeScript(move message) }) }
+    while frames.next() is .Some(message) { let _ = events.send(if is_blood { Event.FromBlood(move message) } else { Event.FromTypeScript(move message) }) }
     let count = try { child.read_within(mut frames.input, 500000000)? } catch {
       std.sys.IoError { kind: .TimedOut, .. } => {
         // It was asked to end before this channel closed.
@@ -173,7 +163,7 @@ priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.C
     if count == 0 { break }
   }
   let end = try { "${child.close()?}" } catch { std.sys.IoError { kind, .. } => kind.message() }
-  let _ = events.send(left(blood_input is .Some(_), "${if blood_input is .Some(_) { "Blood" } else { "TypeScript" }}'s language server ended ($end)."))
+  let _ = events.send(left(is_blood, "${if is_blood { "Blood" } else { "TypeScript" }}'s language server ended ($end)."))
 }
 
 priv fn left(is_blood: bool, reason: str) -> Event { if is_blood { .BloodLeft(reason.clone()) } else { .TypeScriptLeft(reason.clone()) } }

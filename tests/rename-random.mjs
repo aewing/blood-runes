@@ -712,7 +712,7 @@ async function try_project(seed, blood) {
 
 	const client = new Client(runes, ['lsp'], { cwd: folder });
 	await client.start({ workspaceFolders: [{ uri: uri(folder), name: 'random' }], rootUri: uri(folder) });
-	const open = (file) => client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(folder, file)), languageId: file.endsWith('.ts') ? 'typescript' : 'svelte', version: 1, text: texts.get(file) } });
+	const open = (file) => client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(folder, file)), languageId: file.endsWith('.ts') ? 'typescript' : file.endsWith('.js') ? 'javascript' : 'svelte', version: 1, text: texts.get(file) } });
 	const close = (file) => client.notify('textDocument/didClose', { textDocument: { uri: uri(path.join(folder, file)) } });
 	// With all files open there is less to find.
 	const all = maybe(0.4);
