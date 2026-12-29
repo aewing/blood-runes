@@ -52,9 +52,12 @@ pub fn field_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
 
 pub fn field_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
     let n = (191944.0 * arrive(along(t, 0.1, 2.1)) + 0.5).to_u64()
+    // a shade between the type and the stones, so that a phone shows it too
+    stage.light(ui.engine.glow_quad(190.0, 150.0, 470.0, 210.0, ui.Rect.zero(), 0u32, INK, 0.42, 0.9))
+    stage.light(ui.engine.glow_quad(230.0, 172.0, 420.0, 110.0, ui.Rect.zero(), 0u32, INK, 0.5, 0.92))
     r.cond.write(mut view, mut stage, thousands(n), Big { x: 54.0, y: 122.0, size: 108.0 })
-    small(mut view, mut stage, "what", "components compiled,", 60.0, 148.0, 24.0, BONE)
-    small(mut view, mut stage, "from", "from 3,225 npm packages.", 60.0, 180.0, 24.0, BONE)
+    small(mut view, mut stage, "what", "components compiled,", 60.0, 147.0, 26.0, BONE)
+    small(mut view, mut stage, "from", "from 3,225 npm packages.", 60.0, 181.0, 26.0, BONE)
     let hit = 5.0 * BEAT
     r.cond.write(mut view, mut stage, "ZERO", Big { x: 54.0, y: 424.0, size: 156.0, ink: RED, pivot: .Some(110.0) }.slam(t, hit, 0.5))
     if t > hit + BEAT { r.cond.write(mut view, mut stage, "DIFFERENCES", Big { x: 58.0, y: 480.0, size: 57.0 }) }

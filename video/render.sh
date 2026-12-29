@@ -22,8 +22,10 @@ for i in ${*:-0 1 2 3 4 5 6 7}; do
 done
 [ $# -eq 0 ] || exit 0
 
+# The scenes may be from an earlier run, the sound is always from this one.
+./target/runes --no-verify --audio-out "$dir/scenes/sound.wav"
 for i in 0 1 2 3 4 5 6 7; do echo "file '$dir/scenes/$i.mp4'"; done > "$dir/scenes/list.txt"
-ffmpeg -v error -y -f concat -safe 0 -i "$dir/scenes/list.txt" -i target/runes_data/runes.wav -map 0:v -map 1:a \
+ffmpeg -v error -y -f concat -safe 0 -i "$dir/scenes/list.txt" -i "$dir/scenes/sound.wav" -map 0:v -map 1:a \
 	-c:v libx264 -preset slow -crf 17 -maxrate 24M -bufsize 48M -profile:v high -pix_fmt yuv420p -g 120 \
-	-colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 256k -movflags +faststart -shortest "$dir/blood-runes.mp4"
+	-colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 256k -movflags +faststart "$dir/blood-runes.mp4"
 ffprobe -v error -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate,nb_frames:format=duration,size -of default=nw=1 "$dir/blood-runes.mp4"
