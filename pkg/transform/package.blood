@@ -1,7 +1,7 @@
 /// Svelte's transform phase: turns an analysed component into the JavaScript of its output.
 Package {
     name: "runes.transform"
-    version: "0.11.0"
+    version: "0.12.0"
     src: "src"
     caps: []
     deps: [

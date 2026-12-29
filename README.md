@@ -14,7 +14,7 @@ Blood Runes replaces `svelte/compiler` in a Vite or SvelteKit app. It is a port 
 
 These are medians on a virtual machine with 4 threads of an Intel Xeon at 2.1 GHz, from [benchmarks you can run](docs/benchmarks.md). The components come from published libraries. A real app also contains other code, so it gains less, and in a small app you won't notice the difference.
 
-It also has a type checker and a language server, in one native command:
+It also has a type checker, a language server and an [experimental formatter](docs/formatting.md), in one native command:
 
 | | Svelte's tools | `runes` |
 |---|---:|---:|
@@ -59,6 +59,7 @@ You can also try it in the playground on [runes.vibes.dev](https://runes.vibes.d
 - [Blood components](docs/blood-components.md), with `<script lang="blood">` (experimental)
 - [Type checking](docs/type-checking.md), in the place of `svelte-check`
 - [Editors](docs/editors.md): VS Code, Neovim and others
+- [Formatting](docs/formatting.md), like Prettier with its plugin for Svelte (experimental)
 - [The `runes` command](docs/command.md) and the [API](docs/api.md)
 - [Questions](docs/questions.md), such as whether your build gets faster and how it compares with the Rust ports
 - [Benchmarks](docs/benchmarks.md)

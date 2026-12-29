@@ -1,7 +1,7 @@
 /// Svelte 4 syntax to Svelte 5: the source of a component in, the source with runes out.
 Package {
     name: "runes.migrate"
-    version: "0.11.0"
+    version: "0.12.0"
     src: "src"
     caps: []
     deps: [
