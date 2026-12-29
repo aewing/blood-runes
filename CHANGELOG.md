@@ -2,7 +2,7 @@
 
 What changed for people who use Blood Runes. Each [release](https://github.com/aewing/blood-runes/releases) lists its pull requests.
 
-## Unreleased
+## 0.12.0
 
 - The `runes` command runs on Alpine and other systems with musl.
 - `runes lsp` starts Blood without a shell.

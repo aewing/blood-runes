@@ -1,7 +1,7 @@
 /// Svelte's template syntax: a component's source to one flat tree, with its scripts and expressions.
 Package {
     name: "runes.template"
-    version: "0.11.0"
+    version: "0.12.0"
     src: "src"
     caps: []
     deps: [

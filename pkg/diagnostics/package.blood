@@ -1,7 +1,7 @@
 /// Every error and warning of the Svelte compiler, with its code and message.
 Package {
     name: "runes.diagnostics"
-    version: "0.11.0"
+    version: "0.12.0"
     src: "src"
     caps: []
 }
