@@ -70,6 +70,15 @@ pub fn Analysis.has_runes(a: Analysis) -> bool {
   }
 }
 
+/// The same for a component whose stores weren't looked for. `$state` can be a store called `state`.
+pub fn Analysis.shows_runes(a: Analysis) -> bool {
+  asked_mode(a) ?? {
+    a.scopes.scopes[a.scopes.module.to_u64()].references.keys().any({ atom =>
+      is_rune_name(a.name(atom)) && !hides_rune(a, a.name(atom), find_binding(a, a.scopes.instance, a.text(atom)[1..]))
+    }) || has_top_level_await(a)
+  }
+}
+
 /// Decides whether the component has runes. If it hasn't, finds out which variables are props or state.
 priv fn find_mode(mut a: Analysis) {
   let runes = a.has_runes()

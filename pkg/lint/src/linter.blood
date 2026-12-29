@@ -105,7 +105,7 @@ pub struct Linter {
 fn Linter.new(move a: runes.analyze.Analysis, path: str) -> Linter {
   let l = Linter {
     lines: runes.js.Positions.new(a.component.js.source),
-    has_runes: a.component.instance == 0 && a.component.module == 0 && !path.ends_with(".svelte") || a.has_runes(),
+    has_runes: a.component.instance == 0 && a.component.module == 0 && !path.ends_with(".svelte") || a.shows_runes(),
     a: move a,
     path: path.clone(),
     js: Vec.filled(runes.js.NodeKind.TypePredicate.index() + 1, []),

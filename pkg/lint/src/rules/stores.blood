@@ -103,7 +103,6 @@ priv fn require_store_reactive_access(mut l: Linter) {
         .Let => {}
       }
       .StyleDirective(directive) => if directive.value is .True { check_store_name(mut l, stores, id, directive.name, false) }
-      .Element(element) => if element.this is .Expression(expression) { check_store(mut l, stores, expression, plain) }
       .IfBlock(block) => check_store(mut l, stores, block.condition, always)
       .AwaitBlock(block) => check_store(mut l, stores, block.expression, always)
       .EachBlock(block) => check_store(mut l, stores, block.expression, plain)

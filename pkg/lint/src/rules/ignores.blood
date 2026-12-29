@@ -25,18 +25,32 @@ priv fn no_unused_svelte_ignore(mut l: Linter) {
     if !add_codes(list, start, mut codes) { l.report(whole, "svelte-ignore comment must include the code") }
   }
   if codes.is_empty() || !l.path.ends_with(".svelte") { return }
-  let .Some(before) = warnings_of(l, source) else { return }
-  for code in codes {
-    let current = runes.diagnostics.current_code(code.name)
-    let is_runtime = if l.has_runes { code.is_read && is_runtime_code(code.name) } else { is_runtime_code(current) || is_runtime_code(code.name.replace("-", "_")) }
+  let without: std.Map<str, u64> = std.Map.new()
+  for i in 0..codes.len() {
+    let current = runes.diagnostics.current_code(codes[i].name)
+    let is_runtime = if l.has_runes { codes[i].is_read && is_runtime_code(codes[i].name) } else { is_runtime_code(current) || is_runtime_code(codes[i].name.replace("-", "_")) }
     if is_runtime { continue }
     // Without Sass and the like there is no telling which selectors are unused.
-    if current.starts_with("css_") && has_foreign_style(l) { continue }
-    let changed = source.clone()
-    for i in code.span.start.to_u64()..code.span.end.to_u64() { changed[i] = ' ' }
-    let .Some(after) = warnings_of(l, changed) else { continue }
-    if after <= before { l.report(code.span, "svelte-ignore comment is used, but not warned") }
+    if (current.starts_with("css_") || codes[i].name.starts_with("css-")) && has_foreign_style(l) { continue }
+    // Two comments around each other can both be about the same warning, so each has to hide something alone.
+    let none = without.lookup(current) ?? {
+      let .Some(count) = warnings_of(l, without_codes(source, codes, current, .None)) else { return }
+      without.insert(current.clone(), count)
+      count
+    }
+    let .Some(alone) = warnings_of(l, without_codes(source, codes, current, .Some(i))) else { return }
+    if alone >= none { l.report(codes[i].span, "svelte-ignore comment is used, but not warned") }
   }
+}
+
+/// The source with spaces for each use of a code, but one.
+priv fn without_codes(source: [u8], codes: [Code], name: str, kept: Option<u64>) -> Vec<u8> {
+  let out = source.to_vec()
+  for i in 0..codes.len {
+    if kept == .Some(i) || runes.diagnostics.current_code(codes[i].name) != name { continue }
+    for at in codes[i].span.start.to_u64()..codes[i].span.end.to_u64() { out[at] = ' ' }
+  }
+  out
 }
 
 fn Linter.white_space_end(l: Linter, from: u32) -> u32 {
@@ -116,13 +130,7 @@ fn Linter.language_of(l: Linter, id: u32) -> str {
 
 /// How many warnings the compiler has, except for those about the comments themselves. Nothing if it fails.
 priv fn warnings_of(l: Linter, source: [u8]) -> Option<u64> {
-  let text = source.to_vec()
-  for id in l.every(.Style) {
-    if l.language_of(id) is "" | "css" | "postcss" { continue }
-    let span = l.a.component.span(id)
-    let open = l.start_tag_end(id).to_u64()
-    for i in open..span.end.to_u64().saturating_sub(8) { if text[i] != '\n' { text[i] = ' ' } }
-  }
+  let text = without_foreign_styles(source)
   let result = runes.compiler.compile(text, runes.compiler.Request { filename: .Some(l.path.clone()), generate: "none", is_async: l.project.is_async, runes: l.project.runes })
   let done = match result {
     .Done(compiled) => compiled
@@ -132,11 +140,4 @@ priv fn warnings_of(l: Linter, source: [u8]) -> Option<u64> {
   let count: u64 = 0
   for warning in done.warnings { if !(warning.code is "unknown_code" | "legacy_code") { count += 1 } }
   .Some(count)
-}
-
-/// The place after the `>` of a start tag.
-fn Linter.start_tag_end(l: Linter, id: u32) -> u32 {
-  let at = l.a.component.node(id).start + 1
-  for attribute in l.attributes(id) { at = std.num.max(at, l.a.component.node(attribute).end) }
-  std.bytes.find_byte(l.source(), at.to_u64(), l.source().len, '>').to_u32() + 1
 }

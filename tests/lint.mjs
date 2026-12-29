@@ -66,6 +66,11 @@ await Promise.all([...groups].map(async ([settings, group], i) => {
 }));
 
 const sorted = (list) => list.map((m) => JSON.stringify(m)).sort();
+// What is in one list and not in the other, where the same line can be there twice.
+const without = (some, others) => {
+  const rest = [...others];
+  return some.filter((line) => { const at = rest.indexOf(line); if (at < 0) return true; rest.splice(at, 1); return false; });
+};
 const table = new Map();
 for (const c of all) {
   if (unknown.has(`svelte/${c.rule}`)) continue;
@@ -76,8 +81,8 @@ for (const c of all) {
   row.different++;
   if (!wanted && !process.argv.includes('--all')) continue;
   console.log(`\n${c.name} ${JSON.stringify(c.config.options ?? [])}`);
-  for (const line of expected.filter((l) => !actual.includes(l)).slice(0, 5)) console.log(`  - ${line}`);
-  for (const line of actual.filter((l) => !expected.includes(l)).slice(0, 5)) console.log(`  + ${line}`);
+  for (const line of without(expected, actual).slice(0, 5)) console.log(`  - ${line}`);
+  for (const line of without(actual, expected).slice(0, 5)) console.log(`  + ${line}`);
 }
 let same = 0, different = 0;
 for (const [rule, row] of table) {

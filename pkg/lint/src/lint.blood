@@ -51,7 +51,14 @@ pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Fi
 /// The tree with its scopes. Types stay in it.
 priv fn read(source: [u8], path: str, project: Project) -> runes.analyze.Analysis fails { runes.diagnostics.Diagnostic } {
   let component = if path.ends_with(".svelte") {
-    runes.template.parse(source, runes.template.ParseOptions { keep_types: true })?
+    let options = runes.template.ParseOptions { keep_types: true }
+    try { runes.template.parse(without_foreign_styles(source), options)? } catch {
+      runes.diagnostics.Diagnostic { code, message, start, end } => {
+        // The rest can still be looked at when the style has a mistake, or syntax of a plugin.
+        if !code.starts_with("css_") { fail runes.diagnostics.Diagnostic { code, message, start, end } }
+        runes.template.parse(without_styles(source, true), options)?
+      }
+    }
   } else {
     let session = runes.js.Session.with_types(source, path.ends_with(".ts"), .Keep)
     let program = try { session.program(0, source.len().to_u32())? } catch {
@@ -82,4 +89,16 @@ pub fn lint_and_fix(source: [u8], path: str, config: Config, project: Project) -
     findings = after
   }
   Report { path: path.clone(), source: text, findings, is_changed }
+}
+
+/// Styles in Sass and the like as spaces. They are not CSS.
+priv fn without_foreign_styles(source: [u8]) -> Vec<u8> { without_styles(source, false) }
+
+priv fn without_styles(source: [u8], also_css: bool) -> Vec<u8> {
+  let out = source.to_vec()
+  for tag in runes.tsx.find_tags(source) {
+    if tag.name != "style" || !also_css && tag.language is "" | "css" | "postcss" { continue }
+    for i in tag.start..tag.end { if out[i] != '\n' { out[i] = ' ' } }
+  }
+  out
 }
