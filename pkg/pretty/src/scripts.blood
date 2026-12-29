@@ -204,7 +204,14 @@ fn Printer.print_script_or_style(mut t: Printer, id: u32, is_top: bool) -> u32 {
     _ => return NONE
   }
   let content: Vec<u8> = []
-  for attribute in t.c.siblings(first) { if t.snipped_content(attribute) is .Some(i) { content = t.contents[i].clone() } }
+  let is_snipped = false
+  for attribute in t.c.siblings(first) {
+    if t.snipped_content(attribute) is .Some(i) {
+      content = t.contents[i].clone()
+      is_snipped = true
+    }
+  }
+  if !is_snipped { content = t.content_in_place(id, first, tag) }
   if tag == "template" && t.element(id) is .Some(element) { content = t.raw_children(t.children(element.fragment), false) }
   let comments = t.moved.lookup(id) ?? []
   let last = if is_top { if comments.is_empty() { NONE } else { comments[comments.len() - 1].node } } else { t.leading_comment(id) }
@@ -231,6 +238,18 @@ fn Printer.print_script_or_style(mut t: Printer, id: u32, is_top: bool) -> u32 {
   parts.push(result)
   if !t.options.sort_order.none { parts.push(HARDLINE) }
   t.d.concat(parts)
+}
+
+/// The content of a tag that is written so oddly that nothing was taken out of it, like `<script a="b"c="d">`.
+priv fn Printer.content_in_place(t: Printer, id: u32, first: u32, tag: str) -> Vec<u8> {
+  let node = t.c.node(id)
+  let from = node.start + 1 + tag.len().to_u32()
+  for attribute in t.c.siblings(first) { from = std.num.max(from, t.c.node(attribute).end) }
+  let start = std.bytes.find_byte(t.c.js.source, from.to_u64(), node.end.to_u64(), '>') + 1
+  let end = node.end.to_u64() - 1
+  while end > start && !starts_at(t.c.js.source, end, "</") { end -= 1 }
+  if start >= end { return [] }
+  unsnip(t.slice(start.to_u32(), end.to_u32()), t.contents)
 }
 
 priv fn is_all_space(text: [u8]) -> bool {

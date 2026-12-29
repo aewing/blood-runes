@@ -102,6 +102,6 @@ priv fn options(text: str) -> runes.pretty.Options {
 /// Lines end in `\n` for the formatter.
 priv fn without_returns(source: [u8]) -> Vec<u8> {
   let out: Vec<u8> = Vec.with_capacity(source.len())
-  for i in 0..source.len() { if !(source[i] == '\r' && i + 1 < source.len() && source[i + 1] == '\n') { out.push(source[i]) } }
+  for i in 0..source.len() { if source[i] != '\r' { out.push(source[i]) } else if !(i + 1 < source.len() && source[i + 1] == '\n') { out.push('\n') } }
   out
 }

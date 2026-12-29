@@ -56,6 +56,7 @@ We compare the bytes with those of Prettier 3.10.3 and `prettier-plugin-svelte` 
 | [Windmill](https://github.com/windmill-labs/windmill), with its options | 2,240 of 2,240 |
 | Windmill, with a narrower page | 2,240 of 2,240 |
 | 59 published libraries, with Prettier's defaults | 4,913 of 4,913 |
+| The libraries, with two sets of 10 and 11 other options | 4,913 of 4,913 each |
 
 Immich sorts its imports with a plugin, which is left out here. Both projects are formatted already, so the rows with other options say more.
 
@@ -72,6 +73,7 @@ These are times on a machine with 4 threads.
 - **Sass and Less** stay as they are.
 - **`<script lang="blood">`** and all other Blood in a component stay as they are.
 - **`{#each a ? b : (c as D) as e}`** keeps its parentheses. Prettier loses one, and the component is broken.
+- **`svelteSortOrder: "none"`** keeps every part of a component. The plugin deletes the script of one that has no markup, and a style behind a comment at the end. It also empties a style whose attributes touch, as in `<style a="b"c>`, and we don't.
 - **`embeddedLanguageFormatting: "off"`** leaves scripts and styles alone. The plugin fails with it.
 - **`insertPragma`** leaves empty lines between the parts of a component. With Prettier they appear when it runs a second time.
 - **Selectors such as `a > > b`** stay as they are. Prettier drops one of the two.

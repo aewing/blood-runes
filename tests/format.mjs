@@ -1,9 +1,11 @@
 // Compares our formatting with that of Prettier and prettier-plugin-svelte, byte for byte.
 // usage: npm ci --prefix tests/format --ignore-scripts
 //        blood build runes.pretty_phase.main --release -o out/pretty_phase
-//        node tests/format.mjs FOLDER [PART...] [--show N] [--only TEXT] [--list] [--safe]
+//        node tests/format.mjs FOLDER [PART...] [--show N] [--only TEXT] [--list] [--safe] [--damage SEED]
 // FOLDER gets the sources to compare. PART is one of those below, and without any all of them run. --show prints
 // that many differences, --only takes the files with TEXT in their path, and --list names every file that differs.
+// --damage changes each file at a random place first. Prettier's own crashes and losses show up then, so it is
+// only for reading.
 // --safe formats our results again, and compiles components before and after.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -143,6 +145,9 @@ const parts = {
 	'immich-other': (folder) => components(path.join(folder, 'immich/web'), { printWidth: 70, semi: false, singleQuote: false, trailingComma: 'none', tabWidth: 4, arrowParens: 'avoid', bracketSameLine: true }),
 	'windmill-other': (folder) => components(path.join(folder, 'windmill/frontend'), { printWidth: 80 }),
 	libraries: (folder) => components(path.join(folder, 'libraries'), {}),
+	// Half of the choices that nobody above makes, and then the other half.
+	'libraries-other': (folder) => components(path.join(folder, 'libraries'), { printWidth: 60, useTabs: true, singleQuote: true, quoteProps: 'consistent', trailingComma: 'es5', arrowParens: 'avoid', objectWrap: 'collapse', experimentalOperatorPosition: 'start', htmlWhitespaceSensitivity: 'ignore', singleAttributePerLine: true, svelteSortOrder: 'styles-options-markup-scripts' }),
+	'libraries-wide': (folder) => components(path.join(folder, 'libraries'), { printWidth: 140, tabWidth: 3, semi: false, quoteProps: 'preserve', bracketSpacing: false, bracketSameLine: true, htmlWhitespaceSensitivity: 'strict', svelteAllowShorthand: false, svelteIndentScriptAndStyle: false, svelteSortOrder: 'markup-scripts-styles-options' }),
 	css: (folder) => fixtures(path.join(folder, 'prettier/tests/format/css'), { css: { parsers: ['css'] } }),
 	ts: (folder) => fixtures(path.join(folder, 'prettier/tests/format/typescript'), { ts: { parsers: ['typescript'], name: 'ts' } }),
 };
@@ -171,6 +176,7 @@ async function main() {
 	};
 	const show = Number(option('--show') ?? 0);
 	const only = option('--only');
+	const seed = option('--damage');
 	const list = args.includes('--list');
 	const safe = args.includes('--safe');
 	const [folder, ...chosen] = args.filter((arg) => !arg.startsWith('--'));
@@ -187,6 +193,7 @@ async function main() {
 	for (const part of chosen.length ? chosen : Object.keys(parts)) {
 		let jobs = parts[part](folder);
 		if (only) jobs = jobs.filter((job) => job.file.includes(only));
+		if (seed) damage(jobs, Number(seed), path.join(out, 'damaged'));
 		for (const job of jobs) {
 			job.source = fs.readFileSync(job.file, 'utf8');
 			job.name = createHash('sha1').update(JSON.stringify([job.parser, job.options, job.source, path.extname(job.file)])).digest('hex');
@@ -203,12 +210,12 @@ async function main() {
 			}
 			if (!fs.existsSync(job.actual)) {
 				counts.refused++;
-				if (list) console.log(`refused ${path.relative(folder, job.file)}: ${fs.existsSync(`${job.actual}.error`) ? fs.readFileSync(`${job.actual}.error`, 'utf8') : 'crash'}`);
+				if (list) console.log(`refused ${path.relative(folder, job.path ?? job.file)}: ${fs.existsSync(`${job.actual}.error`) ? fs.readFileSync(`${job.actual}.error`, 'utf8') : 'crash'}`);
 				continue;
 			}
 			if (fs.existsSync(`${job.actual}.left`)) {
 				counts.left++;
-				if (list) console.log(`left ${path.relative(folder, job.file)}: ${fs.readFileSync(`${job.actual}.left`, 'utf8')}`);
+				if (list) console.log(`left ${path.relative(folder, job.path ?? job.file)}: ${fs.readFileSync(`${job.actual}.left`, 'utf8')}`);
 			}
 			if (fs.readFileSync(job.actual, 'utf8') === expected.slice(1)) {
 				counts.same++;
@@ -216,7 +223,7 @@ async function main() {
 				continue;
 			}
 			counts.different++;
-			if (list) console.log(`different ${path.relative(folder, job.file)} ${JSON.stringify(job.options)}`);
+			if (list) console.log(`different ${path.relative(folder, job.path ?? job.file)} ${JSON.stringify(job.options)}`);
 			if (left-- > 0) {
 				fs.writeFileSync(path.join(out, 'expected.txt'), expected.slice(1));
 				const { stdout } = spawnSync('diff', ['-u', path.join(out, 'expected.txt'), job.actual], { encoding: 'utf8' });
@@ -225,6 +232,7 @@ async function main() {
 		}
 		const total = counts.same + counts.different;
 		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
+		if (seed) continue;
 		const [different, refused] = known[part] ?? [0, 0];
 		if (!only && (counts.different > different || counts.refused > refused)) {
 			console.log(`  only ${different} should differ, and ${refused} not be read`);
@@ -232,6 +240,28 @@ async function main() {
 		}
 		if (safe) await check(jobs.filter((job) => fs.existsSync(job.actual)), list);
 	}
+}
+
+/** Puts copies in the place of the files, with something missing, twice or elsewhere. */
+function damage(jobs, seed, folder) {
+	fs.mkdirSync(folder, { recursive: true });
+	const random = (limit) => {
+		seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+		return Math.floor((seed / 0x80000000) * limit);
+	};
+	const marks = [...'{}()[]<>"\'`;:,.=/*!@#&|+-? \n', '/*', '*/', '//', '<!--', '-->', '{#if a}', '{/if}', '{:else}', '</p>', '<p>', 'é', '🙂', '\\'];
+	jobs.forEach((job, i) => {
+		const text = fs.readFileSync(job.file, 'utf8');
+		const at = random(text.length);
+		const end = at + 1 + random(12);
+		const kind = random(4);
+		const part = text.slice(at, end);
+		const to = random(text.length);
+		const changed = kind === 0 ? text.slice(0, at) + text.slice(end) : kind === 1 ? text.slice(0, at) + marks[random(marks.length)] + text.slice(at) : kind === 2 ? text.slice(0, end) + part + text.slice(end) : text.slice(0, to) + part + text.slice(to);
+		job.path = job.file;
+		job.file = path.join(folder, `${i}${path.extname(job.file)}`);
+		fs.writeFileSync(job.file, changed);
+	});
 }
 
 /** Formats results again, and compiles components before and after. */

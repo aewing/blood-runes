@@ -53,6 +53,8 @@ struct Values {
   nodes: Vec<ValueNode>
   children: Vec<Vec<u32>>
   root: u32
+  /// There is a `)` without a `(`. Prettier gives up on the whole stylesheet then.
+  is_unbalanced: bool = false
 }
 
 @derive(Copy, Eq)
@@ -362,7 +364,10 @@ priv fn Values.group_nodes(mut v: Values, id: u32) -> u32 {
       commas.push([])
     } else if node.kind == .Paren {
       if !commas[depth].is_empty() { v.add_group(parens[depth], commas[depth]) }
-      if depth == 0 { continue }
+      if depth == 0 {
+        v.is_unbalanced = true
+        continue
+      }
       let group = parens[depth]
       v.nodes[group.to_u64()].closing = nodes[i]
       v.nodes[group.to_u64()].end = node.end

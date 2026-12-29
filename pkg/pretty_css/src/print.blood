@@ -23,6 +23,7 @@ struct Printer {
   options: Options
   /// The rule, declaration or at-rule that is printed.
   node: u32
+  is_broken: bool = false
 }
 
 /// The doc of a stylesheet.
@@ -31,7 +32,14 @@ pub fn doc_of(mut d: runes.doc.Docs, source: [u8], options: Options) -> u32 fail
   let t = Printer { d: std.mem.replace(mut d, runes.doc.Docs.empty()), tree, options, node: 0 }
   let doc = t.print_root()
   d = std.mem.replace(mut t.d, runes.doc.Docs.empty())
+  if t.is_broken { fail css_error(0, "A parenthesis is closed that isn't open") }
   doc
+}
+
+priv fn Printer.value_of(mut t: Printer, text: [u8], base: u64) -> Option<Values> {
+  let found = parse_value(text, base)
+  if found is .Some(v) && v.is_unbalanced { t.is_broken = true }
+  found
 }
 
 priv fn Printer.print_root(mut t: Printer) -> u32 {
@@ -152,7 +160,7 @@ priv fn Printer.print_declaration(mut t: Printer, id: u32) -> u32 {
   if !is_empty { parts.push(SPACE) }
   let is_custom = starts_at(raw_name, 0, "--")
   let breaks_list = false
-  let doc = if value.is_empty() { t.d.bytes(raw) } else if is_custom && value[0] == '{' { t.print_rule_set(node, value) } else if starts_at(value, 0, "progid:") { t.d.bytes(value) } else if parse_value(raw, node.value.start) is .Some(v) {
+  let doc = if value.is_empty() { t.d.bytes(raw) } else if is_custom && value[0] == '{' { t.print_rule_set(node, value) } else if starts_at(value, 0, "progid:") { t.d.bytes(value) } else if t.value_of(raw, node.value.start) is .Some(v) {
     breaks_list = !is_custom && is_list_of_lists(v)
     t.print_value(v, v.root)
   } else { t.d.bytes(value) }
@@ -221,10 +229,10 @@ priv fn Printer.print_at_rule(mut t: Printer, id: u32) -> u32 {
       }
     } else if lowered[..].eq("import") || lowered[..].eq("use") || lowered[..].eq("forward") || name[..].eq("at-root") {
       parts.push(SPACE)
-      parts.push(if parse_value(header, node.header.start) is .Some(v) { t.print_value(v, v.root) } else { t.d.bytes(header) })
+      parts.push(if t.value_of(header, node.header.start) is .Some(v) { t.print_value(v, v.root) } else { t.d.bytes(header) })
     } else if has_value(name) {
       let text = tidy_arguments(header)
-      let value = if parse_value(text, node.header.start) is .Some(v) { t.print_value(v, v.root) } else { t.d.bytes(text) }
+      let value = if t.value_of(text, node.header.start) is .Some(v) { t.print_value(v, v.root) } else { t.d.bytes(text) }
       parts.push(t.d.group(t.d.concat([SPACE, value])))
     } else if (lowered[..].eq("media") || lowered[..].eq("custom-media")) && !contains(header, "#{") {
       let media = t.print_media(header)
