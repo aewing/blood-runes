@@ -21,7 +21,7 @@ npx runes lint --init src
 
 This asks the ESLint in your project which rules apply to each file, and writes a `runes-lint.json` that does the same. It names each rule of yours that doesn't exist here, by plugin. In Immich that takes two seconds and takes over 127 rules.
 
-If you need the rules that are missing, keep ESLint for them and turn off there what `runes lint` does. Without ESLint in the project, `--init` writes a config with the recommended rules. It never overwrites one.
+[What is missing](#what-is-missing) says what to do about those. Without ESLint in the project, `--init` writes a config with the recommended rules. It never overwrites one.
 
 ## Configure it
 
@@ -87,6 +87,19 @@ Seconds for these four rules on all components, on a virtual machine with 4 thre
 | Windmill | 2,403 | 1.9 | 5.8 |
 
 With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
+
+## What is missing
+
+| Not here | Use |
+|---|---|
+| `svelte/indent` | A formatter, such as Prettier with `prettier-plugin-svelte` |
+| Rules of ESLint and typescript-eslint that their recommended sets don't have, such as `no-console` and `eqeqeq` | ESLint, for these rules alone |
+| Rules of typescript-eslint that need types, except the four above | ESLint, for these rules alone |
+| Rules of other plugins, such as `unicorn` and `import`, and your own | ESLint, for these rules alone |
+| `.js` and `.ts` files that aren't Svelte modules | ESLint or [oxlint](https://oxc.rs) |
+| Rules with types in the editor | `runes lint` on the command line |
+
+ESLint can run next to `runes lint`. Turn off there what `runes lint` checks, so that you don't see it twice. Your `eslint-disable` comments work for both.
 
 ## How fast it is
 
