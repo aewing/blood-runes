@@ -1,0 +1,235 @@
+namespace runes.cli
+
+/// EXPERIMENTAL. Formats Svelte components like Prettier 3.10 with prettier-plugin-svelte 4.2, with the settings of the project. Without options it writes the files.
+@derive(cli.Command)
+@cli.Command(name: "runes format")
+pub struct FormatArguments {
+  @cli.Command(positional: true, value_name: "PATH", help: "Components, folders, or patterns such as \"src/**/*.svelte\" and \"!src/old\". It leaves out node_modules, and what .prettierignore and .gitignore name")
+  paths: Vec<str>,
+  @cli.Command(help: "Write nothing, name the files that aren't formatted, and fail if there are any")
+  check: bool,
+  @cli.Command(value_name: "PATH", help: "Format what comes in on standard input, as if it were this file, and print it")
+  stdin_filepath: Option<str>,
+  @cli.Command(value_name: "NAME", help: "Format without this plugin, though the project uses it. Can be given more than once")
+  ignore_plugin: Vec<str>,
+  @cli.Command(short: "q", help: "Only show errors")
+  quiet: bool,
+}
+
+/// A component, as the user named it and with its full path.
+priv struct Component {
+  shown: str
+  path: str
+  settings: runes.pretty_config.Settings
+}
+
+/// What came of formatting one.
+priv struct Formatting {
+  is_changed: bool = false
+  has_error: bool = false
+  /// Errors, and what stays as it is.
+  errors: Vec<str> = []
+  notes: Vec<str> = []
+}
+
+/// The components to format, and what is wrong with the paths.
+priv struct Search {
+  components: Vec<Component> = []
+  problems: Vec<str> = []
+  /// Prettier or a plugin of another version is installed.
+  versions: Vec<str> = []
+}
+
+/// `runes format`. Gives 1 if `--check` finds files that aren't formatted, and 2 if something is wrong, like Prettier.
+priv fn format(a: FormatArguments) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+  if a.stdin_filepath is .Some(path) { return format_input(a, path) }
+  if a.paths.is_empty() { return refuse("name the files or folders to format. `runes format --help` shows the options") }
+  let search = try { find_components(a)? } catch {
+    std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}")
+    runes.pretty_config.Refused { message } => return refuse(message)
+  }
+  if !a.quiet { for text in search.versions { std.sys.Stdio.eprintln("warning: $text") } }
+  for problem in search.problems { std.sys.Stdio.eprintln("error: $problem") }
+  let components = search.components
+  let results = std.tasks.par_map_dynamic(components, 1) { component => format_file(component, a.check) }
+  let has_error = !search.problems.is_empty()
+  let changed = 0u64
+  let broken = 0u64
+  for i in 0..results.len() {
+    let result = results[i]
+    if result.is_changed {
+      changed += 1
+      if !a.quiet || a.check { show(components[i].shown) }
+    }
+    if result.has_error { broken += 1 }
+    for text in result.errors { std.sys.Stdio.eprintln(text) }
+    if !a.quiet { for text in result.notes { std.sys.Stdio.eprintln(text) } }
+  }
+  if !a.quiet && !components.is_empty() {
+    let errors = if broken > 0 { ", $broken with errors" } else { "" }
+    let done = if !a.check { ", $changed changed" } else if changed > 0 { ", $changed not formatted" } else if broken > 0 { "" } else { ", all formatted" }
+    std.sys.Stdio.eprintln("${counted(components.len(), "file")}$done$errors")
+  }
+  if has_error || broken > 0 { 2 } else if a.check && changed > 0 { 1 } else { 0 }
+}
+
+priv fn full_path(home: str, path: str) -> str { std.path.normalize_in(HOST, if std.path.is_abs_in(HOST, path) { path } else { std.path.join_in(HOST, home, path) }) }
+
+/// Patterns have `/` between folders, on Windows too.
+priv fn with_slashes(move path: str) -> str { path.replace("\\", "/").clone() }
+
+priv fn find_components(a: FormatArguments) -> Search needs { std.sys.Fs } fails { std.sys.IoError, runes.pretty_config.Refused } {
+  let home = std.path.resolve(".")?
+  let ignored = runes.pretty_config.Ignored.of(home)?
+  let finder = runes.pretty_config.Finder.new(a.ignore_plugin)
+  let search = Search {}
+  let seen = std.Set<str>.new()
+  let excluded: Vec<str> = []
+  for path in a.paths { if path.starts_with("!") && !std.sys.Fs.exists(path)? { excluded.push(with_slashes(path[1..].clone())) } }
+  for path in a.paths {
+    if path.starts_with("!") && !std.sys.Fs.exists(path)? { continue }
+    let shown: Vec<str> = []
+    if !std.sys.Fs.exists(path)? {
+      // A shell that didn't replace a pattern leaves that to us.
+      let all: Vec<str> = []
+      search_components(".", mut all)?
+      let pattern = with_slashes(path.clone())
+      for name in all { if runes.pretty_config.matches_glob(pattern, name) { shown.push(name.clone()) } }
+      if shown.is_empty() { search.problems.push("no component matches $path") }
+    } else if std.sys.Fs.stat(path)?.kind == .Dir {
+      search_components(path, mut shown)?
+      if shown.is_empty() { search.problems.push("there are no components in $path") }
+    } else if is_component(path) { shown.push(path.clone()) } else if !ignored.has(full_path(home, path)) { search.problems.push("$path is not a component") }
+    for name in shown {
+      let full = full_path(home, name)
+      if seen.contains(full) || is_excluded(excluded, name) || ignored.has(full) { continue }
+      seen.insert(full.clone())
+      let text = finder.other_version(std.path.parent_in(HOST, full) ?? home)
+      if !text.is_empty() && !search.versions.contains(text) { search.versions.push(text) }
+      search.components.push(Component { shown: name.clone(), path: full, settings: finder.settings(full)? })
+    }
+  }
+  search
+}
+
+/// Whether `!pattern` names a file or a folder that it is in.
+priv fn is_excluded(patterns: [str], name: str) -> bool {
+  let text = std.bytes.of_str(name)
+  for pattern in patterns {
+    let end = 0u64
+    while end < text.len() {
+      end = std.bytes.find_byte(text, end + 1, text.len(), '/')
+      if runes.pretty_config.matches_glob(pattern, name[..end]) { return true }
+    }
+  }
+  false
+}
+
+/// The components in a folder, in a fixed order. Prettier also looks into hidden folders, and shows paths with
+/// `/` on every system.
+priv fn search_components(folder: str, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let entries = std.sys.Fs.list(folder)?
+  entries.sort_by_key { entry => entry.name.clone() }
+  for entry in entries {
+    if entry.name is "node_modules" | ".git" | ".sl" | ".svn" | ".hg" | ".jj" { continue }
+    let path = if folder == "." { entry.name.clone() } else if folder.ends_with("/") { "$folder${entry.name}" } else { "$folder/${entry.name}" }
+    if entry.kind == .Dir { search_components(path, mut found)? } else if entry.kind == .File && is_component(entry.name) { found.push(path) }
+  }
+}
+
+priv fn format_file(component: Component, only_checks: bool) -> Formatting needs { std.sys.Fs } {
+  let shown = component.shown
+  try {
+    let source = std.sys.Fs.read(component.path)?
+    std.bytes.validate_utf8(source)?
+    let (text, found) = formatted(shown, source, component.settings)
+    if found.is_changed && !only_checks { replace(component.path, text)? }
+    found
+  } catch {
+    std.sys.IoError { kind, .. } => Formatting { has_error: true, errors: ["$shown: error: ${kind.message()}"] }
+    std.Malformed { .. } => Formatting { has_error: true, errors: ["$shown: error: the file is not UTF-8"] }
+  }
+}
+
+/// Formats a text, and says what it left alone.
+priv fn formatted(shown: str, source: [u8], settings: runes.pretty_config.Settings) -> (Vec<u8>, Formatting) {
+  let result = try { runes.pretty_config.format(source, settings)? } catch {
+    runes.diagnostics.Diagnostic { message, start, .. } => return (source.to_vec(), Formatting { has_error: true, errors: ["$shown:${line_of(source, start.to_u64())}: error: $message"] })
+  }
+  let found = Formatting { is_changed: !std.bytes.eq(result.text, source) }
+  for item in result.left_alone {
+    let place = "$shown:${line_of(source, item.at)}"
+    if item.is_error {
+      found.has_error = true
+      found.errors.push("$place: error: ${item.message}. The script or style around it stays as it is")
+    } else { found.notes.push("$place: note: ${item.message}, so the style stays as it is") }
+  }
+  (result.text.clone(), found)
+}
+
+priv fn line_of(source: [u8], at: u64) -> u64 {
+  let line = 1u64
+  for byte in source[..std.num.min(at, source.len())] { if byte == '\n' { line += 1 } }
+  line
+}
+
+/// Puts a text in the place of a file. Whatever happens, there is always the old one or the new one.
+priv fn replace(path: str, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let old = std.sys.Fs.lstat(path)?
+  // Another name for the file has to stay one.
+  if old.kind != .File || old.nlink > 1 {
+    save(path, text)?
+    return ()
+  }
+  let folder = std.path.parent_in(HOST, path) ?? "."
+  let name = std.path.file_name_in(HOST, path) ?? path
+  let copy = std.path.join_in(HOST, folder, ".$name.runes-format")
+  let created: Option<std.os.Fd> = try std.sys.Fs.open(copy, .CreateNew)
+  let .Some(file) = move created else {
+    // The folder takes no new files.
+    save(path, text)?
+    return ()
+  }
+  // A file system in memory has no permissions.
+  std.sys.set_file_mode(file, old.mode.to_u32()) ?? ()
+  try {
+    {
+      defer std.sys.Fs.close(move file)?
+      std.sys.Fs.write_all(file, text)?
+    }
+    std.sys.Fs.rename(copy, path)?
+  } catch {
+    std.sys.IoError { kind, .. } => {
+      std.sys.Fs.remove(copy) ?? ()
+      fail std.sys.IoError { kind, path: path.clone() }
+    }
+  }
+}
+
+/// Formats standard input for an editor.
+priv fn format_input(a: FormatArguments, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+  try {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let source = std.bytes.Bytes.into_vec(move input)
+    let full = full_path(std.path.resolve(".")?, path)
+    if runes.pretty_config.Ignored.of(std.path.resolve(".")?)?.has(full) {
+      if !a.check { std.sys.Stdio.write_out(source)? }
+      return 0
+    }
+    if !is_component(path) { return refuse("$path is not a component") }
+    std.bytes.validate_utf8(source)?
+    let finder = runes.pretty_config.Finder.new(a.ignore_plugin)
+    let (text, found) = formatted(path, source, finder.settings(full)?)
+    for message in found.errors { std.sys.Stdio.eprintln(message) }
+    if !a.quiet { for message in found.notes { std.sys.Stdio.eprintln(message) } }
+    if a.check { if found.is_changed { show(path) } } else { std.sys.Stdio.write_out(text)? }
+    if found.has_error { 2 } else if a.check && found.is_changed { 1 } else { 0 }
+  } catch {
+    std.sys.IoError { kind, path } => refuse("$path: ${kind.message()}")
+    std.Malformed { .. } => refuse("$path: this is not UTF-8")
+    runes.pretty_config.Refused { message } => refuse(message)
+  }
+}
+
+priv fn show(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }

@@ -65,6 +65,23 @@ The compiler is a port of [Svelte](https://github.com/sveltejs/svelte)'s, releas
 >
 > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Prettier, prettier-plugin-svelte and PostCSS
+
+`pkg/doc`, `pkg/pretty_js`, `pkg/pretty_css` and `pkg/pretty_config` are ports of parts of [Prettier](https://github.com/prettier/prettier), and `pkg/pretty` is one of [prettier-plugin-svelte](https://github.com/sveltejs/prettier-plugin-svelte). `pkg/pretty_css` also has ports of the parsers in [PostCSS](https://github.com/postcss/postcss), [postcss-selector-parser](https://github.com/postcss/postcss-selector-parser), [postcss-values-parser](https://github.com/shellscape/postcss-values-parser) and [postcss-media-query-parser](https://github.com/dryoma/postcss-media-query-parser). All of them are released under the MIT licence:
+
+> Copyright © James Long and contributors (Prettier)
+> Copyright (c) 2019 [Contributors](https://github.com/sveltejs/prettier-plugin-svelte/graphs/contributors) (prettier-plugin-svelte)
+> Copyright 2013 Andrey Sitnik (PostCSS)
+> Copyright (c) Ben Briggs (postcss-selector-parser)
+> Copyright (c) Andrew Powell (postcss-values-parser)
+> dryoma (postcss-media-query-parser)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## acorn
 
 `pkg/js` reports errors with the messages and positions of [acorn](https://github.com/acornjs/acorn), released under the MIT licence:

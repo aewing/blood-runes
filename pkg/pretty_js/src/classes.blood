@@ -1,0 +1,330 @@
+namespace runes.pretty_js
+
+// Classes and interfaces, after `print/class.js`, `print/class-body.js` and `print/key.js`.
+
+/// How many classes and interfaces the head names.
+fn P.heritage_count(p: P, id: u32) -> u64 {
+  let superclass: u64 = if is_class(p.kind(id)) && p.n(id).b != NONE { 1 } else { 0 }
+  superclass + p.count(p.fact(id).heritage)
+}
+
+fn P.groups_class_head(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  let fact = p.fact(id)
+  let superclass = if is_class(node.kind) { node.b } else { NONE }
+  if p.has_comment_at(node.a, .Trailing) || p.has_comment_at(fact.type_parameters, .Trailing) || p.has_comment(superclass) || p.heritage_count(id) > 1 { return true }
+  if superclass != NONE {
+    if p.parent(id) != NONE && p.kind(p.parent(id)) == .Assign { return false }
+    return fact.type_arguments == NONE && is_member(p.kind(p.strip_chain(superclass)))
+  }
+  let list = p.items(fact.heritage)
+  if list.is_empty() { return false }
+  let first = p.n(list[0])
+  (is_member(p.kind(first.a)) || p.kind(first.a) == .QualifiedName) && first.b == NONE
+}
+
+fn P.print_class(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let fact = p.fact(id)
+  let is_interface = node.kind == .InterfaceDeclaration
+  let body = if is_interface { node.b } else { node.c }
+  let parts: Vec<u32> = []
+  if fact.marks.has(.Declare) { parts.push(p.text("declare ")) }
+  if fact.marks.has(.Abstract) { parts.push(p.text("abstract ")) }
+  parts.push(p.text(if is_interface { "interface" } else { "class" }))
+  let groups = p.groups_class_head(id)
+  let head: Vec<u32> = []
+  if node.a != NONE { head.push(SPACE) }
+  for part in [node.a, fact.type_parameters] {
+    if part == NONE { continue }
+    let leading = p.leading_doc(part, ALL, ALL)
+    let trailing = p.trailing_doc(part)
+    head.push(leading)
+    head.push(p.print(part))
+    head.push(p.d.indent(trailing))
+  }
+  let heritage: Vec<u32> = []
+  if !is_interface && node.b != NONE {
+    let superclass = p.print(node.b)
+    if p.parent(id) != NONE && p.kind(p.parent(id)) == .Assign {
+      let broken = p.cat([ch('('), p.indent([SOFTLINE, superclass]), SOFTLINE, ch(')')])
+      superclass = p.d.group(p.d.if_break(broken, superclass))
+    }
+    let all = p.with_comments(node.b, p.cat([superclass, p.print(fact.type_arguments)]))
+    let printed = p.cat([p.text("extends "), all])
+    if groups {
+      heritage.push(LINE)
+      heritage.push(p.d.group(printed))
+    } else {
+      heritage.push(SPACE)
+      heritage.push(printed)
+    }
+  }
+  heritage.push(p.print_heritage(id, groups))
+  let group_id = 0u32
+  if groups {
+    group_id = p.d.new_id()
+    head.push(p.indent(heritage))
+    parts.push(p.d.group_with(p.cat(head), group_id, false))
+  } else {
+    parts.push(p.cat(head))
+    parts.push(p.cat(heritage))
+  }
+  let puts_brace_below = !is_interface && groups && p.count(p.n(body).a) > 0
+  parts.push(if puts_brace_below { p.d.if_group_breaks(HARDLINE, SPACE, group_id) } else { SPACE })
+  parts.push(p.print(body))
+  let doc = p.cat(parts)
+  if node.kind != .ClassExpression || p.count(fact.decorators) == 0 { return doc }
+  let decorators = p.print_decorators(id)
+  if p.needs_parens(id) { return p.cat([p.indent([SOFTLINE, decorators, doc]), SOFTLINE]) }
+  p.cat([decorators, doc])
+}
+
+/// `implements A, B`, or `extends A, B` of an interface.
+fn P.print_heritage(mut p: P, id: u32, groups: bool) -> u32 {
+  let list = p.fact(id).heritage
+  if p.count(list) == 0 { return NONE }
+  let is_interface = p.kind(id) == .InterfaceDeclaration
+  let word = p.text(if is_interface { "extends" } else { "implements" })
+  let comments = p.dangling_with(id, if is_interface { .Extends } else { .Implements }, false)
+  let all = p.print_joined(list, p.cat([ch(','), LINE]))
+  if p.heritage_count(id) == 1 {
+    let printed = p.cat([word, SPACE, comments, all])
+    return if groups { p.cat([LINE, p.d.group(printed)]) } else { p.cat([SPACE, printed]) }
+  }
+  p.cat([LINE, comments, if comments != NONE { HARDLINE } else { NONE }, word, p.group([p.indent([LINE, all])])])
+}
+
+// Bodies
+
+fn P.is_in_class_body(p: P, id: u32) -> bool { p.kind(p.parent(id)) is .ClassBody | .InterfaceBody }
+
+fn P.print_class_body(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let is_type = node.kind == .TypeLiteral
+  let list = p.items(node.a)
+  let parts: Vec<u32> = []
+  for i in 0..list.len() {
+    let next = if i + 1 < list.len() { list[i + 1] } else { NONE }
+    parts.push(p.print(list[i]))
+    if !is_type && !p.options.semi && (p.field_needs_semicolon(list[i], next) || p.signature_needs_semicolon(list[i], next)) { parts.push(ch(';')) }
+    if next != NONE {
+      parts.push(if is_type { LINE } else { HARDLINE })
+      if p.is_next_line_empty(list[i]) { parts.push(HARDLINE) }
+    }
+  }
+  let dangling = p.dangling_doc(id)
+  if dangling != NONE { parts.push(dangling) }
+  if !is_type {
+    if parts.is_empty() { return p.text("{}") }
+    return p.cat([ch('{'), p.indent([HARDLINE, p.cat(parts)]), HARDLINE, ch('}')])
+  }
+  let breaks = p.has_line_comment(id, .Dangling)
+    || (p.options.preserve_objects && !list.is_empty() && has_newline_in(p.t.source, p.start(id), p.start(list[0])))
+  let content = if parts.is_empty() { p.text("{}") } else {
+    let spacing = if !p.options.bracket_spacing || (list.is_empty() && !breaks) { SOFTLINE } else { LINE }
+    p.cat([ch('{'), p.indent([spacing, p.cat(parts)]), spacing, ch('}')])
+  }
+  if p.is_type_of_hugged_parameter(id) { return content }
+  p.d.group_with(content, 0, breaks)
+}
+
+/// Whether it is the type of the only parameter of a function, which has its lines.
+fn P.is_type_of_hugged_parameter(p: P, id: u32) -> bool {
+  let annotation = p.parent(id)
+  if annotation == NONE || p.kind(annotation) != .TypeAnnotation { return false }
+  let name = p.parent(annotation)
+  if name == NONE || p.fact(name).annotation != annotation { return false }
+  p.is_only_parameter(name)
+}
+
+fn P.is_only_parameter(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  if up == NONE || !(p.is_function_like(up) || p.kind(up) == .DeclareMethod) { return false }
+  let list = p.items(p.n(up).b)
+  list.len() == 1 && list[0] == id && p.should_hug_parameter(up)
+}
+
+/// What separates the members of an object type or interface.
+fn P.member_semicolon(mut p: P, id: u32) -> u32 {
+  if p.is_in_class_body(id) { return p.semicolon() }
+  let up = p.parent(id)
+  if p.kind(up) != .TypeLiteral { return NONE }
+  let list = p.items(p.n(up).a)
+  if list[list.len() - 1] == id { return if p.options.semi { p.d.if_break(ch(';'), NONE) } else { NONE } }
+  let next = NONE
+  for i in 0..list.len() { if list[i] == id { next = list[i + 1] } }
+  if p.options.semi || p.signature_needs_semicolon(id, next) { ch(';') } else { p.d.if_break(NONE, ch(';')) }
+}
+
+/// Whether the property is only a word that could belong to the next one, such as `static`.
+fn P.is_word_property(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  !node.has(runes.js.FLAG_COMPUTED) && p.fact(id).annotation == NONE && (p.is_name(node.a, "static") || p.is_name(node.a, "get") || p.is_name(node.a, "set"))
+}
+
+fn P.field_needs_semicolon(p: P, id: u32, next: u32) -> bool {
+  let node = p.n(id)
+  if node.kind != .Field { return false }
+  if node.b == NONE && p.is_word_property(id) { return true }
+  if next == NONE { return false }
+  let after = p.n(next)
+  let marks = p.fact(next).marks
+  if after.has(runes.js.FLAG_STATIC) || marks.has(.Static) || marks.has(.Public) || marks.has(.Private) || marks.has(.Protected) || marks.has(.Readonly) { return false }
+  if after.kind is .Field | .Method && !after.has(runes.js.FLAG_COMPUTED) && (p.is_name(after.a, "in") || p.is_name(after.a, "instanceof")) { return true }
+  match after.kind {
+    .Field => after.has(runes.js.FLAG_COMPUTED) && !marks.has(.Accessor)
+    .Method => {
+      let value = p.n(after.b)
+      if value.has(runes.js.FLAG_ASYNC) || after.op is .Get | .Set { return false }
+      after.has(runes.js.FLAG_COMPUTED) || value.has(runes.js.FLAG_GENERATOR)
+    }
+    .IndexSignature => true
+    _ => false
+  }
+}
+
+fn P.signature_needs_semicolon(p: P, id: u32, next: u32) -> bool {
+  if p.options.semi || p.kind(id) != .PropertySignature { return false }
+  p.is_word_property(id) || (next != NONE && p.kind(next) == .CallSignature && p.fact(id).annotation == NONE)
+}
+
+// Members
+
+fn P.add_marks(mut p: P, id: u32, list: [runes.js.Mark], mut parts: Vec<u32>) {
+  let marks = p.fact(id).marks
+  for mark in list {
+    if marks.has(mark) {
+      parts.push(p.text(mark.text()))
+      parts.push(SPACE)
+    }
+  }
+}
+
+fn P.print_class_method(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let parts: Vec<u32> = [p.print_member_decorators(id)]
+  p.add_marks(id, [.Declare, .Public, .Private, .Protected], mut parts)
+  if node.has(runes.js.FLAG_STATIC) { parts.push(p.text("static ")) }
+  p.add_marks(id, [.Abstract, .Override], mut parts)
+  parts.push(p.print_method(id))
+  p.cat(parts)
+}
+
+fn P.print_class_property(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let fact = p.fact(id)
+  let parts: Vec<u32> = [p.print_member_decorators(id)]
+  p.add_marks(id, [.Declare, .Public, .Private, .Protected], mut parts)
+  if node.has(runes.js.FLAG_STATIC) { parts.push(p.text("static ")) }
+  p.add_marks(id, [.Abstract, .Override, .Readonly, .Accessor], mut parts)
+  parts.push(p.print_key(id))
+  if fact.marks.has(.Optional) { parts.push(ch('?')) }
+  if fact.marks.has(.Definite) { parts.push(ch('!')) }
+  parts.push(p.print_annotation(fact.annotation))
+  let left = p.cat(parts)
+  let value = if fact.marks.has(.Abstract) { NONE } else { node.b }
+  p.cat([p.print_assignment(id, left, p.text(" ="), value), p.semicolon()])
+}
+
+// Keys
+
+priv fn is_simple_number(text: [u8]) -> bool {
+  let dots = 0u64
+  for i in 0..text.len() {
+    if text[i] == '.' {
+      dots += 1
+      if i == 0 || i + 1 == text.len() { return false }
+    } else if !is_digit(text[i]) { return false }
+  }
+  !text.is_empty() && dots < 2
+}
+
+/// Whether the text is a name in ECMAScript 5, which every tool can read without quotes.
+priv fn is_es5_name(text: [u8]) -> bool {
+  if text.is_empty() || is_digit(text[0]) { return false }
+  for byte in text {
+    if byte >= 0x80 { return is_unicode_name(text) }
+    if !(std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$') { return false }
+  }
+  true
+}
+
+priv fn is_unicode_name(text: [u8]) -> bool {
+  let is_first = true
+  for c in std.text.from_utf8_lossy(text).chars() {
+    if c >= 0x10000 || !(if is_first { runes.js.is_identifier_start(c) } else { runes.js.is_identifier_part(c) }) { return false }
+    is_first = false
+  }
+  true
+}
+
+fn P.is_computed(p: P, id: u32) -> bool { p.kind(id) != .EnumMember && p.n(id).has(runes.js.FLAG_COMPUTED) }
+
+/// `"new"() {}` in an interface isn't the constructor.
+fn P.is_quoted_new(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .MethodSignature && !node.has(runes.js.FLAG_COMPUTED) && p.kind(node.a) == .String && p.t.text(p.n(node.a).a).eq("new")
+}
+
+fn P.can_unquote(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  let key = p.n(node.a)
+  if key.kind != .String { return false }
+  let value = p.t.text(key.a)
+  let raw = quoted(p.source_of(node.a), p.options.single_quote)
+  if !raw[1..raw.len() - 1].eq(value) || p.is_quoted_new(id) { return false }
+  if !(p.parser != .Babel && node.kind == .Field && !p.fact(id).marks.has(.Accessor)) && is_es5_name(value) { return true }
+  p.parser == .Babel && node.kind != .ImportAttribute && is_simple_number(value) && runes.js.number_text(runes.js.parse_decimal(value)).eq(value.to_vec())
+}
+
+fn P.can_quote(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  let key = p.n(node.a)
+  if key.kind == .Identifier { return true }
+  if key.kind != .Number || p.parser != .Babel { return false }
+  let printed = number(p.source_of(node.a))
+  is_simple_number(printed) && runes.js.number_text(p.t.numbers[key.a.to_u64()]) == printed
+}
+
+/// Whether any key next to this one can't go without quotes.
+fn P.is_among_quoted(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  if up == NONE { return false }
+  let node = p.n(up)
+  let list = match node.kind {
+    .EnumDeclaration => node.b
+    .Import | .ExportNamed | .ExportAll => return false
+    _ => node.a
+  }
+  for item in p.items(list) {
+    if !(p.kind(item) is .Property | .Method | .Field | .PropertySignature | .MethodSignature | .EnumMember) || p.is_computed(item) { continue }
+    if p.kind(p.n(item).a) == .String && !p.can_unquote(item) { return true }
+  }
+  false
+}
+
+/// The name of a property or member.
+fn P.print_key(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if p.is_computed(id) { return p.cat([ch('['), p.print(node.a), ch(']')]) }
+  let consistent = p.options.quote_props == .Consistent
+  if (consistent && p.can_quote(id) && p.is_among_quoted(id)) || (p.is_json && p.kind(node.a) is .Identifier | .Number) {
+    let text: Vec<u8> = ['"']
+    if p.kind(node.a) == .Identifier { text.push_bytes(p.name(node.a)) } else { text.push_bytes(number(p.source_of(node.a))) }
+    text.push('"')
+    return p.with_comments(node.a, p.d.bytes(quoted(text, p.options.single_quote)))
+  }
+  if (p.options.quote_props == .AsNeeded || (consistent && !p.is_among_quoted(id))) && p.can_unquote(id) {
+    let value = p.t.text(p.n(node.a).a).to_vec()
+    return p.with_comments(node.a, p.d.bytes(if is_digit(value[0]) { number(value) } else { value }))
+  }
+  p.print(node.a)
+}
+
+fn P.print_property(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if node.kind == .Property && node.has(runes.js.FLAG_SHORTHAND) { return p.print(node.b) }
+  let key = p.print_key(id)
+  p.print_assignment(id, key, ch(':'), node.b)
+}

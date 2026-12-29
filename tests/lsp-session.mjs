@@ -209,6 +209,36 @@ async function explanations() {
 	await other.stop();
 }
 
+/** Formatting follows the project, whatever the editor would like. */
+async function formatting() {
+	const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'runes-lsp-format-'));
+	const write = (name, text) => fs.writeFileSync(path.join(folder, name), text);
+	write('package.json', '{}');
+	write('.prettierrc', '{ "semi": false }');
+	write('.prettierignore', 'Ignored.svelte\n');
+	const source = '<p>🙂</p>\n<script>\n  let a = 1;\n  let   b = "🙂" ;\n</script>\n\n<p>a</p>\n';
+	for (const name of ['A.svelte', 'Ignored.svelte']) write(name, source);
+	write('Broken.svelte', '{#if}');
+	write('Right.svelte', '<p>a</p>\n');
+	const client = await open(folder, ['A.svelte', 'Ignored.svelte', 'Broken.svelte', 'Right.svelte']);
+	const ask = (name) => client.request('textDocument/formatting', { textDocument: { uri: uri(path.join(folder, name)) }, options: { tabSize: 8, insertSpaces: false } });
+	/** The text after edits, whose positions count UTF-16 units as JavaScript does. */
+	const after = (text, edits) => {
+		const at = ({ line, character }) => text.split('\n').slice(0, line).join('\n').length + (line ? 1 : 0) + character;
+		for (const { range, newText } of edits) text = text.slice(0, at(range.start)) + newText + text.slice(at(range.end));
+		return text;
+	};
+	check('formatting follows the config', after(source, await ask('A.svelte')), '<script>\n  let a = 1\n  let b = "🙂"\n</script>\n\n<p>🙂</p>\n\n<p>a</p>\n');
+	const small = '<script>\n  let a = 1\n  let   b = 2\n</script>\n';
+	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(folder, 'A.svelte')), version: 2 }, contentChanges: [{ text: small }] });
+	check('and touches only the lines that change', await ask('A.svelte'), [{ range: { start: { line: 2, character: 0 }, end: { line: 3, character: 0 } }, newText: '  let b = 2\n' }]);
+	check('nothing changes in files that are ignored, broken or right', [await ask('Ignored.svelte'), await ask('Broken.svelte'), await ask('Right.svelte')], [[], [], []]);
+	write('.prettierrc', '{ "plugins": ["prettier-plugin-tailwindcss"] }');
+	check('a plugin that we lack is a message', (await ask('A.svelte').catch((error) => error.message)).includes('prettier-plugin-tailwindcss'), true);
+	await client.stop();
+	fs.rmSync(folder, { recursive: true });
+}
+
 /** What can be done about a warning, and tags that change together. */
 async function tools() {
 	const client = await open(app, []);
@@ -462,6 +492,6 @@ async function blood() {
 // Two halves, because each server has a TypeScript of its own.
 await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
-await Promise.all([renames(), loose(), explanations()]);
+await Promise.all([renames(), loose(), explanations(), formatting()]);
 await overflow();
 process.exit(failed ? 1 : 0);

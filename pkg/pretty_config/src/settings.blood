@@ -1,0 +1,278 @@
+namespace runes.pretty_config
+
+priv const HOST: std.path.PathFlavor = std.path.host_flavor()
+
+priv fn with_slashes(path: str) -> str { if HOST is .Windows { path.replace("\\", "/") } else { path.clone() } }
+
+/// How lines end.
+@derive(Copy, Eq)
+pub enum Ending { Lf, CrLf, Cr, Auto }
+
+/// How to format a file.
+@derive(Copy)
+pub struct Settings {
+  pub options: runes.pretty.Options = runes.pretty.Options {}
+  pub ending: Ending = Ending.Lf
+  /// Only files that ask for it with `<!-- @format -->` are formatted.
+  pub needs_pragma: bool = false
+}
+
+/// The project has settings that we can't follow.
+pub struct Refused {
+  pub message: str
+}
+
+struct ConfigFile {
+  path: str
+  folder: str
+  options: Value
+}
+
+/// Finds the settings of files, and remembers what it read.
+pub struct Finder {
+  /// Plugins that the user can do without.
+  priv ignored_plugins: Vec<str>
+  /// The config file that counts in a folder, as an index.
+  priv folders: std.Map<str, Option<u64>>
+  priv files: Vec<ConfigFile>
+  /// The `.editorconfig` files that count in a folder, the closest last.
+  priv editors: std.Map<str, Vec<EditorFile>>
+  /// What is wrong with the versions that a folder has installed, or "".
+  priv versions: std.Map<str, str>
+}
+
+pub fn Finder.new(ignored_plugins: [str]) -> Finder { Finder { ignored_plugins: ignored_plugins.to_vec(), folders: std.Map<str, Option<u64>>.new(), files: [], editors: std.Map<str, Vec<EditorFile>>.new(), versions: std.Map<str, str>.new() } }
+
+/// The settings for a component with that full path.
+pub fn Finder.settings(mut f: Finder, path: str) -> Settings needs { std.sys.Fs } fails { Refused } {
+  let folder = std.path.parent_in(HOST, path) ?? "."
+  let settings = Settings {}
+  settings.apply_editorconfig(editor_settings(f.editor_files(folder), path))
+  let .Some(index) = f.config(folder)? else { return settings }
+  let file = f.files[index]
+  let place = with_slashes(std.path.relative_in(HOST, file.folder, path))
+  let fields: Vec<Field> = []
+  if file.options is .Fields(all) { for field in all { if field.key != "overrides" { fields.push(field.clone()) } } }
+  if file.options.get("overrides") is .Some(.List(overrides)) {
+    for item in overrides {
+      if !applies(item, place) { continue }
+      if item.get("options") is .Some(.Fields(more)) { for field in more { fields.push(field.clone()) } }
+    }
+  }
+  let options: Value = .Fields(fields)
+  f.check_plugins(file.path, options)?
+  settings.apply(file.path, options)?
+  settings
+}
+
+priv fn applies(item: Value, place: str) -> bool {
+  let start = place.len()
+  let text = std.bytes.of_str(place)
+  while start > 0 && text[start - 1] != '/' { start -= 1 }
+  let name = place[start..]
+  let files = if item.get("files") is .Some(files) { files.texts() } else { [] }
+  let excluded = if item.get("excludeFiles") is .Some(files) { files.texts() } else { [] }
+  for pattern in files {
+    // A pattern without a slash is for the name of the file, and then so are the exclusions.
+    let subject = if pattern.contains("/") { place } else { name }
+    let is_excluded = false
+    for other in excluded { if matches_glob(other, subject) { is_excluded = true } }
+    if !is_excluded && matches_glob(pattern, subject) { return true }
+  }
+  false
+}
+
+// Finding
+
+/// The config file for a folder. The closest one counts, and only that.
+fn Finder.config(mut f: Finder, folder: str) -> Option<u64> needs { std.sys.Fs } fails { Refused } {
+  if f.folders.lookup(folder) is .Some(known) { return known }
+  let found = f.config_in(folder)?
+  if found is .None {
+    let parent = std.path.parent_in(HOST, folder) ?? folder
+    if parent != folder && !parent.is_empty() { found = f.config(parent)? }
+  }
+  f.folders.insert(folder.clone(), found)
+  found
+}
+
+priv fn names_in(folder: str) -> std.Set<str> needs { std.sys.Fs } {
+  let names = std.Set<str>.new()
+  // A folder that we may not look into has nothing for us.
+  let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+  for entry in entries ?? [] { names.insert(entry.name.clone()) }
+  names
+}
+
+fn Finder.config_in(mut f: Finder, folder: str) -> Option<u64> needs { std.sys.Fs } fails { Refused } {
+  let names = names_in(folder)
+  for name in ["package.json", "package.yaml"] {
+    if !names.contains(name) { continue }
+    // Prettier passes over one that it can't read.
+    let options = try { read_config(std.path.join_in(HOST, folder, name))?.get("prettier") } catch { Refused { .. } => .None }
+    if options is .Some(options) { if !(options is .Nothing) { return .Some(f.add(folder, name, options)?) } }
+  }
+  for name in [".prettierrc", ".prettierrc.json", ".prettierrc.yml", ".prettierrc.yaml", ".prettierrc.json5"] {
+    if names.contains(name) { return .Some(f.add(folder, name, read_config(std.path.join_in(HOST, folder, name))?)?) }
+  }
+  for ending in ["js", "ts", "mjs", "mts", "cjs", "cts"] {
+    for start in [".prettierrc", "prettier.config"] {
+      let name = "$start.$ending"
+      if names.contains(name) { fail Refused { message: "${std.path.join_in(HOST, folder, name)} is a program, which `runes format` doesn't run. Put the options into a .prettierrc" } }
+    }
+  }
+  if names.contains(".prettierrc.toml") { fail Refused { message: "${std.path.join_in(HOST, folder, ".prettierrc.toml")} is TOML, which `runes format` doesn't read. Write it as JSON or YAML" } }
+  .None
+}
+
+fn Finder.add(mut f: Finder, folder: str, name: str, options: Value) -> u64 needs { std.sys.Fs } fails { Refused } {
+  let path = std.path.join_in(HOST, folder, name)
+  let options = if options is .Text(package) { shared_config(path, folder, package)? } else { options.clone() }
+  f.files.push(ConfigFile { path, folder: folder.clone(), options })
+  f.files.len() - 1
+}
+
+/// A config can be the name of a package. We can only read one that is JSON.
+priv fn shared_config(path: str, folder: str, package: str) -> Value needs { std.sys.Fs } fails { Refused } {
+  let at = folder.clone()
+  loop {
+    let home = std.path.join_in(HOST, at, "node_modules/$package")
+    if names_in(home).contains("package.json") {
+      let main = (read_config(std.path.join_in(HOST, home, "package.json"))?.get("main") ?? Value.Nothing).texts()
+      if main.len() == 1 && main[0].ends_with(".json") { return read_config(std.path.join_in(HOST, home, main[0]))? }
+      fail Refused { message: "$path uses $package, which is a program, and `runes format` doesn't run those. Put its options into a .prettierrc" }
+    }
+    if home.ends_with(".json") && package.contains("/") && (try std.sys.Fs.exists(home)) is .Ok(true) { return read_config(home)? }
+    let parent = std.path.parent_in(HOST, at) ?? at
+    if parent == at || parent.is_empty() { break }
+    at = parent
+  }
+  fail Refused { message: "$path uses $package, which isn't installed" }
+}
+
+priv fn read_config(path: str) -> Value needs { std.sys.Fs } fails { Refused } {
+  let is_json = path.ends_with(".json") || path.ends_with(".json5")
+  try {
+    let source = std.sys.Fs.read(path)?
+    if is_json { read_json(source)? } else { read_yaml(source)? }
+  } catch {
+    std.sys.IoError { kind, .. } => fail Refused { message: "$path: ${kind.message()}" }
+    Unreadable { line, message } => fail Refused { message: "$path:$line: $message" }
+  }
+}
+
+/// The `.editorconfig` files for a folder. They end at the repository.
+fn Finder.editor_files(mut f: Finder, folder: str) -> Vec<EditorFile> needs { std.sys.Fs } {
+  if f.editors.lookup(folder) is .Some(known) { return known.clone() }
+  let names = names_in(folder)
+  let files: Vec<EditorFile> = []
+  let own: Option<EditorFile> = .None
+  if names.contains(".editorconfig") {
+    let source: Option<Vec<u8>> = try std.sys.Fs.read(std.path.join_in(HOST, folder, ".editorconfig"))
+    if source is .Some(source) { own = .Some(read_editorconfig(folder, std.text.from_utf8_lossy(without_mark(source)))) }
+  }
+  let is_last = names.contains(".git") || names.contains(".hg") || (own is .Some(file) && file.is_root)
+  let parent = std.path.parent_in(HOST, folder) ?? folder
+  if !is_last && parent != folder && !parent.is_empty() { files = f.editor_files(parent) }
+  if own is .Some(file) { files.push(file) }
+  f.editors.insert(folder.clone(), files.clone())
+  files
+}
+
+/// What to say if a folder has a Prettier or a plugin that formats in another way than those we follow, or "".
+pub fn Finder.other_version(mut f: Finder, folder: str) -> str needs { std.sys.Fs } {
+  if f.versions.lookup(folder) is .Some(known) { return known.clone() }
+  let found = ""
+  let is_there = false
+  for entry in [("prettier-plugin-svelte", "4.", "4.2.0"), ("prettier", "3.", "3.10.3")] {
+    let (name, wanted, ours) = entry
+    let path = std.path.join_in(HOST, folder, "node_modules/$name/package.json")
+    if (try std.sys.Fs.exists(path)) is .Ok(true) && (try read_config(path)) is .Ok(package) && package.get("version") is .Some(.Text(version)) {
+      is_there = true
+      if !version.starts_with(wanted) && found.is_empty() { found = "$folder has $name $version, and `runes format` writes what $ours does, which lays out some things in another way" }
+    }
+  }
+  let parent = std.path.parent_in(HOST, folder) ?? folder
+  if !is_there && parent != folder && !parent.is_empty() { found = f.other_version(parent) }
+  f.versions.insert(folder.clone(), found.clone())
+  found
+}
+
+// Options
+
+/// Plugins that don't touch components. All others could change them.
+priv fn is_harmless(plugin: str) -> bool {
+  plugin is "prettier-plugin-svelte" | "prettier-plugin-packagejson" | "prettier-plugin-sort-json" | "prettier-plugin-sh" | "prettier-plugin-toml" | "prettier-plugin-astro" | "prettier-plugin-prisma" | "prettier-plugin-java" | "prettier-plugin-kotlin" | "prettier-plugin-solidity" | "prettier-plugin-rust" | "prettier-plugin-nginx" | "prettier-plugin-ini" | "prettier-plugin-properties" | "prettier-plugin-glsl" | "prettier-plugin-go-template" | "prettier-plugin-hugo-post" | "prettier-plugin-sql" | "prettier-plugin-sql-cst" | "prettier-plugin-gherkin" | "prettier-plugin-jinja-template" | "@prettier/plugin-php" | "@prettier/plugin-ruby" | "@prettier/plugin-xml" | "@prettier/plugin-lua"
+}
+
+fn Finder.check_plugins(f: Finder, path: str, options: Value) fails { Refused } {
+  let .Some(.List(plugins)) = options.get("plugins") else { return () }
+  for plugin in plugins {
+    let name = if plugin is .Text(name) { name.clone() } else { "that isn't a name" }
+    let is_ignored = is_harmless(name)
+    for ignored in f.ignored_plugins { if ignored == name { is_ignored = true } }
+    if !is_ignored { fail Refused { message: "$path uses the plugin $name, which can change components, and `runes format` doesn't have it. With `--ignore-plugin $name` it formats without" } }
+  }
+}
+
+fn Settings.apply(mut s: Settings, path: str, options: Value) fails { Refused } {
+  let .Fields(fields) = options else { return () }
+  let o = s.options
+  let js = o.js
+  for field in fields {
+    let value = field.value
+    let place = "$path: ${field.key}"
+    match field.key {
+      "printWidth" => js.style.print_width = whole(place, value)?
+      "tabWidth" => js.style.tab_width = whole(place, value)?
+      "useTabs" => js.style.use_tabs = truth(place, value)?
+      "semi" => js.semi = truth(place, value)?
+      "singleQuote" => js.single_quote = truth(place, value)?
+      "bracketSpacing" => js.bracket_spacing = truth(place, value)?
+      "bracketSameLine" => js.bracket_same_line = truth(place, value)?
+      "singleAttributePerLine" => o.single_attribute_per_line = truth(place, value)?
+      "quoteProps" => js.quote_props = match choice(place, value, ["as-needed", "consistent", "preserve"])? { 0 => .AsNeeded, 1 => .Consistent, _ => .Preserve }
+      "trailingComma" => js.trailing_comma = match choice(place, value, ["none", "es5", "all"])? { 0 => .None, 1 => .Es5, _ => .All }
+      "arrowParens" => js.arrow_parens = choice(place, value, ["avoid", "always"])? == 1
+      "objectWrap" => js.preserve_objects = choice(place, value, ["collapse", "preserve"])? == 1
+      "experimentalOperatorPosition" => js.operators_at_start = choice(place, value, ["end", "start"])? == 1
+      "experimentalTernaries" => if truth(place, value)? { fail Refused { message: "$place isn't supported by `runes format`" } }
+      "htmlWhitespaceSensitivity" => o.whitespace = match choice(place, value, ["css", "strict", "ignore"])? { 0 => .Css, 1 => .Strict, _ => .Ignore }
+      "embeddedLanguageFormatting" => o.embedded = choice(place, value, ["off", "auto"])? == 1
+      "insertPragma" => o.insert_pragma = truth(place, value)?
+      "requirePragma" => s.needs_pragma = truth(place, value)?
+      "endOfLine" => s.ending = match choice(place, value, ["lf", "crlf", "cr", "auto"])? { 0 => .Lf, 1 => .CrLf, 2 => .Cr, _ => .Auto }
+      "svelteAllowShorthand" => o.allow_shorthand = truth(place, value)?
+      "svelteIndentScriptAndStyle" => o.indent_script_and_style = truth(place, value)?
+      "svelteSortOrder" => {
+        let name = if value is .Text(name) { name.clone() } else { "" }
+        let .Some(order) = runes.pretty.SortOrder.parse(name) else { fail Refused { message: "$place can't be \"$name\"" } }
+        o.sort_order = order
+      }
+      "parser" => if !(value is .Text("svelte") | .Nothing) { fail Refused { message: "$place should be \"svelte\" for components" } }
+      // Prettier passes over options that it doesn't know, and most of the others are for other languages.
+      _ => {}
+    }
+  }
+  if o.insert_pragma && s.needs_pragma { o.insert_pragma = false }
+  o.js = js
+  s.options = o
+}
+
+priv fn whole(place: str, value: Value) -> u32 fails { Refused } {
+  if value is .Number(number) {
+    if number >= 1e9 { return runes.doc.ENDLESS }
+    if number >= 0.0 && std.f64.floor(number) == number { return number.to_u32() }
+  }
+  fail Refused { message: "$place should be a whole number" }
+}
+
+priv fn truth(place: str, value: Value) -> bool fails { Refused } {
+  if value is .Truth(yes) { return yes }
+  fail Refused { message: "$place should be true or false" }
+}
+
+priv fn choice(place: str, value: Value, names: [str]) -> u64 fails { Refused } {
+  if value is .Text(name) { for i in 0..names.len() { if names[i] == name { return i } } }
+  fail Refused { message: "$place should be one of ${std.text.join(names.to_vec(), ", ")}" }
+}

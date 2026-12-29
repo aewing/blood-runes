@@ -1,0 +1,432 @@
+namespace runes.pretty_css
+
+// Prints stylesheets like Prettier, after `language-css/printer-postcss.js`.
+
+const NONE: u32 = runes.doc.NONE
+const LINE: u32 = runes.doc.LINE
+const SOFTLINE: u32 = runes.doc.SOFTLINE
+const HARDLINE: u32 = runes.doc.HARDLINE
+const SPACE: u32 = runes.doc.SPACE
+
+fn ch(byte: u8) -> u32 { runes.doc.ch(byte) }
+
+@derive(Copy)
+pub struct Options {
+  pub single_quote: bool = false
+  /// Whether the styles are in another file. Prettier lays out a value without spaces a bit differently there.
+  pub is_embedded: bool = false
+}
+
+struct Printer {
+  d: runes.doc.Docs
+  tree: Tree
+  options: Options
+  /// The rule, declaration or at-rule that is printed.
+  node: u32
+  is_broken: bool = false
+}
+
+/// More than this in each other could be more than the stack has room for.
+priv const MAX_DEPTH: u64 = 1000
+
+/// The doc of a stylesheet.
+pub fn doc_of(mut d: runes.doc.Docs, source: [u8], options: Options) -> u32 fails { runes.js.Error } {
+  let depth = 0u64
+  for i in 0..source.len() {
+    if source[i] is '(' | '{' { depth += 1 } else if source[i] is ')' | '}' { depth = depth.saturating_sub(1) }
+    if depth > MAX_DEPTH { fail css_error(i, "This is nested too deeply") }
+  }
+  let tree = parse(source, 0, source.len())?
+  let t = Printer { d: std.mem.replace(mut d, runes.doc.Docs.empty()), tree, options, node: 0 }
+  let doc = t.print_root()
+  d = std.mem.replace(mut t.d, runes.doc.Docs.empty())
+  if t.is_broken { fail css_error(0, "A parenthesis is closed that isn't open") }
+  doc
+}
+
+priv fn Printer.value_of(mut t: Printer, text: [u8], base: u64) -> Option<Values> {
+  if has_space_after_escape(without_strings(text)) { return .None }
+  let found = parse_value(text, base)
+  if found is .Some(v) && v.is_unbalanced { t.is_broken = true }
+  found
+}
+
+priv fn Printer.print_root(mut t: Printer) -> u32 {
+  let nodes = t.print_nodes(0)
+  let after = trim(t.tree.text(t.tree.after))
+  if starts_at(after, 0, ";") { after = trim(after[1..]) }
+  let after = after.to_vec()
+  let parts: Vec<u32> = [nodes]
+  if !after.is_empty() {
+    parts.push(SPACE)
+    parts.push(t.d.bytes(after))
+  }
+  if t.tree.node(0).first != NO { parts.push(HARDLINE) }
+  t.d.concat(parts)
+}
+
+priv fn Printer.source(t: Printer, id: u32) -> [u8] {
+  let node = t.tree.node(id)
+  t.tree.css[node.start..node.end]
+}
+
+fn Printer.fill(mut t: Printer, parts: [u32]) -> u32 { if t.options.is_embedded && parts.len() == 1 { parts[0] } else { t.d.fill(parts) } }
+
+/// The nodes in a block with the empty lines between them.
+priv fn Printer.print_nodes(mut t: Printer, parent: u32) -> u32 {
+  let parts: Vec<u32> = []
+  let id = t.tree.node(parent).first
+  while id != NO {
+    let node = t.tree.node(id)
+    let is_ignored = node.previous != NO && t.tree.node(node.previous).kind == .Comment && is_ignore(t.source(node.previous))
+    if is_ignored { parts.push(t.d.bytes(t.source(id).to_vec())) } else { parts.push(t.print_node(id)) }
+    if node.next == NO { break }
+    let next = t.tree.node(node.next)
+    let is_beside = next.kind == .Comment && !runes.pretty_js.has_newline_before(t.tree.css, next.start.to_u32())
+    if is_beside || (next.kind == .AtRule && t.tree.text(next.name).eq("else") && node.kind != .Comment) { parts.push(SPACE) } else {
+      parts.push(HARDLINE)
+      if runes.pretty_js.is_next_line_empty(t.tree.css, node.end.to_u32()) { parts.push(HARDLINE) }
+    }
+    id = node.next
+  }
+  t.d.concat(parts)
+}
+
+priv fn is_ignore(comment: [u8]) -> bool { trim(comment[2..comment.len() - 2]).eq("prettier-ignore") }
+
+priv fn Printer.print_node(mut t: Printer, id: u32) -> u32 {
+  let outer = t.node
+  t.node = id
+  let doc = match t.tree.node(id).kind {
+    .Root => NONE
+    .Comment => t.d.bytes(t.source(id).to_vec())
+    .Rule => t.print_rule(id)
+    .Declaration => t.print_declaration(id)
+    .AtRule => t.print_at_rule(id)
+  }
+  t.node = outer
+  doc
+}
+
+priv fn Printer.print_rule(mut t: Printer, id: u32) -> u32 {
+  let header = t.tree.text(t.tree.node(id).header).to_vec()
+  let parts: Vec<u32> = []
+  if !header.is_empty() {
+    if parse_selector(header) is .Some(s) {
+      parts.push(t.print_selector(s, 0))
+      parts.push(SPACE)
+    } else {
+      parts.push(t.d.bytes(header))
+      parts.push(if last_line_has_comment(header) { LINE } else { SPACE })
+    }
+  }
+  parts.push(t.print_block(id))
+  t.d.concat(parts)
+}
+
+priv fn Printer.print_block(mut t: Printer, id: u32) -> u32 {
+  if t.tree.node(id).first == NO { return t.d.concat([ch('{'), HARDLINE, ch('}')]) }
+  let nodes = t.print_nodes(id)
+  t.d.concat([ch('{'), t.d.indent(t.d.concat([HARDLINE, nodes])), HARDLINE, ch('}')])
+}
+
+/// The closest at-rule around the node that is printed, which can be that node.
+fn Printer.at_rule_name(t: Printer) -> Vec<u8> {
+  let id = t.node
+  while id != NO {
+    let node = t.tree.node(id)
+    if node.kind == .AtRule { return lower(t.tree.text(node.name)) }
+    id = node.parent
+  }
+  []
+}
+
+/// Rules with `:import` and `:export` name things for JavaScript.
+priv fn Printer.is_in_icss(t: Printer) -> bool {
+  let id = t.tree.node(t.node).parent
+  while id != NO {
+    let node = t.tree.node(id)
+    if node.kind == .Rule && (starts_at(t.tree.css, node.header.start, ":import") || starts_at(t.tree.css, node.header.start, ":export")) { return true }
+    id = node.parent
+  }
+  false
+}
+
+priv fn Printer.print_declaration(mut t: Printer, id: u32) -> u32 {
+  let node = t.tree.node(id)
+  let parts: Vec<u32> = []
+  let before: Vec<u8> = []
+  for byte in t.tree.text(node.before) { if !is_blank(byte) && byte != ';' { before.push(byte) } }
+  parts.push(t.d.bytes(before))
+  let raw_name = t.tree.text(node.name).to_vec()
+  parts.push(t.d.bytes(if t.is_in_icss() { raw_name.clone() } else { maybe_lower(raw_name) }))
+  let between = trim(t.tree.text(node.between)).to_vec()
+  if starts_at(between, 0, "//") { parts.push(SPACE) }
+  parts.push(t.d.bytes(between))
+  let raw = t.tree.text(node.value).to_vec()
+  let value = trim(raw).to_vec()
+  let is_empty = value.is_empty() && !contains(raw, "\n") && !contains(raw, "\t")
+  if !is_empty { parts.push(SPACE) }
+  let is_custom = starts_at(raw_name, 0, "--")
+  let breaks_list = false
+  let doc = if value.is_empty() { t.d.bytes(raw) } else if is_custom && value[0] == '{' { t.print_rule_set(node, value) } else if starts_at(value, 0, "progid:") { t.d.bytes(value) } else if t.value_of(raw, node.value.start) is .Some(v) {
+    breaks_list = !is_custom && is_list_of_lists(v)
+    t.print_value(v, v.root)
+  } else { t.d.bytes(value) }
+  if is_word(raw_name, "composes") { doc = t.d.remove_lines(doc) }
+  if !between[..].eq(":") && last_line_has_comment(between) && !breaks_list { doc = t.d.indent(t.d.concat([HARDLINE, t.d.dedent(doc)])) }
+  parts.push(doc)
+  if node.has_important {
+    if !is_empty { parts.push(SPACE) }
+    // Comments can be around it.
+    let text = t.tree.text(node.important).to_vec()
+    let mark = std.bytes.find_byte(text, 0, text.len(), '!')
+    let word = mark + 1
+    while word < text.len() && is_blank(text[word]) { word += 1 }
+    if is_word(text[word..std.num.min(word + 9, text.len())], "important") {
+      let out = trim_end(text[..mark]).to_vec()
+      out.push_bytes("!important")
+      out.push_bytes(text[word + 9..])
+      parts.push(t.d.bytes(out))
+    } else { parts.push(t.d.bytes(trim(text).to_vec())) }
+  }
+  parts.push(ch(';'))
+  t.d.concat(parts)
+}
+
+/// `--name: { … }`, which has declarations of its own.
+priv fn Printer.print_rule_set(mut t: Printer, node: Node, value: [u8]) -> u32 {
+  let as_it_is = value.to_vec()
+  if value[value.len() - 1] != '}' { return t.d.bytes(as_it_is) }
+  let tree = try { parse(t.tree.css, node.value.start, node.value.end)? } catch { runes.js.Error { .. } => return t.d.bytes(as_it_is) }
+  let first = tree.node(0).first
+  if first == NO || tree.node(first).next != NO || tree.node(first).kind != .Rule { return t.d.bytes(as_it_is) }
+  let outer = std.mem.replace(mut t.tree, tree)
+  let doc = t.print_block(first)
+  let _ = std.mem.replace(mut t.tree, outer)
+  doc
+}
+
+// At-rules
+
+priv fn Printer.print_at_rule(mut t: Printer, id: u32) -> u32 {
+  let node = t.tree.node(id)
+  let name = t.tree.text(node.name).to_vec()
+  let header = t.tree.text(node.header).to_vec()
+  let is_call = header.len() > 1 && header[0] == '(' && header[header.len() - 1] == ')' && trim(header[1..header.len() - 1]).is_empty()
+  let parts: Vec<u32> = [ch('@')]
+  // Svelte only gives names in `@keyframes` a scope when it is written like that.
+  parts.push(t.d.bytes(if is_call || ends_with(name, ":") || ends_with(lower(name), "keyframes") { name.clone() } else { maybe_lower(name) }))
+  let breaks_before_block = false
+  if !header.is_empty() {
+    let lowered = lower(name)
+    if name[..].eq("custom-selector") && custom_selector(header) is .Some(end) {
+      if parse_selector(trim(header[end..])) is .Some(s) {
+        let selector = t.print_selector_list(s, .Some(header[..end].to_vec()))
+        parts.push(t.d.indent(t.d.concat([SPACE, selector])))
+      } else {
+        parts.push(SPACE)
+        parts.push(t.d.bytes(header))
+      }
+    } else if name[..].eq("extend") || name[..].eq("nest") || (name[..].eq("at-root") && !is_at_root_query(header)) {
+      if parse_selector(header) is .Some(s) {
+        let selector = t.print_selector(s, 0)
+        parts.push(t.d.indent(t.d.concat([SPACE, selector])))
+      } else {
+        breaks_before_block = last_line_has_comment(header)
+        parts.push(SPACE)
+        parts.push(t.d.bytes(header))
+      }
+    } else if lowered[..].eq("import") || lowered[..].eq("use") || lowered[..].eq("forward") || name[..].eq("at-root") {
+      parts.push(SPACE)
+      parts.push(if t.value_of(header, node.header.start) is .Some(v) { t.print_value(v, v.root) } else { t.d.bytes(header) })
+    } else if has_value(name) {
+      let text = tidy_arguments(header)
+      let value = if t.value_of(text, node.header.start) is .Some(v) { t.print_value(v, v.root) } else { t.d.bytes(text) }
+      parts.push(t.d.group(t.d.concat([SPACE, value])))
+    } else if (lowered[..].eq("media") || lowered[..].eq("custom-media")) && !contains(header, "#{") {
+      let media = t.print_media(header)
+      parts.push(SPACE)
+      parts.push(if media == NONE { t.d.bytes(header) } else { media })
+    } else {
+      if !name[..].eq("warn") && !name[..].eq("error") { breaks_before_block = last_line_has_comment(header) }
+      if !is_call { parts.push(SPACE) }
+      parts.push(t.d.bytes(header))
+    }
+  } else if name[..].eq("else") { parts.push(SPACE) }
+  if node.has_block {
+    parts.push(if breaks_before_block { LINE } else { SPACE })
+    let block = t.print_block(id)
+    parts.push(block)
+  } else { parts.push(ch(';')) }
+  t.d.concat(parts)
+}
+
+priv fn has_value(name: [u8]) -> bool {
+  for known in ["namespace", "supports", "if", "else", "for", "each", "while", "debug", "mixin", "include", "function", "return", "define-mixin", "add-mixin"] { if name.eq(known) { return true } }
+  false
+}
+
+/// Where the name of a custom selector ends.
+priv fn custom_selector(header: [u8]) -> Option<u64> {
+  if !starts_at(header, 0, ":--") { return .None }
+  let end = 3u64
+  while end < header.len() && !is_blank(header[end]) { end += 1 }
+  if end > 3 && end < header.len() { .Some(end) } else { .None }
+}
+
+/// Whether it is `(with: …)` or `(without: …)`.
+priv fn is_at_root_query(header: [u8]) -> bool {
+  if header[0] != '(' || header[header.len() - 1] != ')' { return false }
+  let inner = trim_start(header[1..header.len() - 1])
+  let rest = if starts_at(inner, 0, "without") { inner[7..] } else if starts_at(inner, 0, "with") { inner[4..] } else { return false }
+  starts_at(trim_start(rest), 0, ":")
+}
+
+/// Moves space so that `$list ...` and `name (` are read as one thing. The length stays as it is.
+priv fn tidy_arguments(header: [u8]) -> Vec<u8> {
+  let out = header.to_vec()
+  for i in 0..out.len() {
+    if out[i] != '$' { continue }
+    let end = i + 1
+    let dots = out.len()
+    while end < out.len() && !is_blank(out[end]) {
+      if end > i + 1 && starts_at(out, end, "...") { break }
+      end += 1
+    }
+    let after = end
+    while after < out.len() && is_blank(out[after]) { after += 1 }
+    if end > i + 1 && starts_at(out, after, "...") { dots = after }
+    if dots < out.len() {
+      for k in 0..dots - end + 3 { out[end + k] = if k < 3 { '.' } else { ' ' } }
+      break
+    }
+  }
+  if starts_at(out, 0, "if") { return out }
+  let end = 0u64
+  while end < out.len() && !(out[end] is '"' | '\'' | '(') && !is_blank(out[end]) { end += 1 }
+  let open = end
+  while open < out.len() && is_blank(out[open]) { open += 1 }
+  if end > 0 && open > end && byte_at(out, open) == '(' {
+    out[end] = '('
+    out[open] = ' '
+  }
+  out
+}
+
+// Selectors
+
+priv fn Printer.print_selector(mut t: Printer, s: Selectors, id: u32) -> u32 {
+  let node = s.nodes[id.to_u64()]
+  let single = t.options.single_quote
+  match node.kind {
+    .Root => t.print_selector_list(s, .None)
+    .Selector => {
+      let docs: Vec<u32> = []
+      for child in node.children { docs.push(t.print_selector(s, child)) }
+      let doc = t.d.concat(docs)
+      t.d.group(if docs.len() > 2 { t.d.indent(doc) } else { doc })
+    }
+    .String => t.d.bytes(adjust_strings(node.value, single))
+    .Tag => {
+      let siblings = s.nodes[node.parent.to_u64()].children
+      let index = position(siblings, id)
+      let out = namespace_of(node)
+      if index > 0 && s.nodes[siblings[index - 1].to_u64()].kind == .Nesting { out.push_bytes(node.value) } else {
+        let is_frame = (is_word(node.value, "from") || is_word(node.value, "to")) && ends_with(t.at_rule_name(), "keyframes")
+        out.push_bytes(adjust_numbers(if is_frame { lower(node.value) } else { node.value.clone() }))
+      }
+      t.d.bytes(out)
+    }
+    .Id => {
+      let out: Vec<u8> = ['#']
+      out.push_bytes(node.value)
+      t.d.bytes(out)
+    }
+    .Class => {
+      let out: Vec<u8> = ['.']
+      out.push_bytes(adjust_numbers(adjust_strings(node.value, single)))
+      t.d.bytes(out)
+    }
+    .Attribute => {
+      let out: Vec<u8> = ['[']
+      out.push_bytes(namespace_of(node))
+      out.push_bytes(node.name)
+      out.push_bytes(node.operator)
+      if !node.value.is_empty() { out.push_bytes(quote_attribute(adjust_strings(node.value, single), single)) }
+      if node.is_insensitive { out.push_bytes(" i") }
+      out.push(']')
+      t.d.lines(out, runes.doc.LITERALLINE_ALONE)
+    }
+    .Universal => {
+      let out = namespace_of(node)
+      out.push('*')
+      t.d.bytes(out)
+    }
+    .Nesting => ch('&')
+    .Combinator => {
+      let siblings = s.nodes[node.parent.to_u64()].children
+      let index = position(siblings, id)
+      if node.value[..].eq("+") || node.value[..].eq(">") || node.value[..].eq("~") || node.value[..].eq(">>>") {
+        let is_nth_sign = index == 0 && node.value[..].eq("+") && is_nth(s, s.nodes[node.parent.to_u64()].parent)
+        let parts: Vec<u32> = []
+        if index > 0 { parts.push(LINE) }
+        parts.push(t.d.bytes(node.value))
+        if index + 1 < siblings.len() && !is_nth_sign { parts.push(SPACE) }
+        return t.d.concat(parts)
+      }
+      let value = adjust_numbers(adjust_strings(trim(node.value), single))
+      if value.is_empty() { return LINE }
+      t.d.concat([if value[0] == '(' { LINE } else { NONE }, t.d.bytes(value)])
+    }
+    .Pseudo => {
+      // Only `:global` is Svelte's.
+      let name = t.d.bytes(if is_word(node.value, ":global") { node.value.clone() } else { maybe_lower(node.value) })
+      if node.children.is_empty() { return name }
+      let docs: Vec<u32> = []
+      for child in node.children { docs.push(t.print_selector(s, child)) }
+      let separator = t.d.concat([ch(','), LINE])
+      let list = t.d.join(separator, docs)
+      t.d.concat([name, t.d.group(t.d.concat([ch('('), t.d.indent(t.d.concat([SOFTLINE, list])), SOFTLINE, ch(')')]))])
+    }
+  }
+}
+
+/// All of a selector, behind the name of a custom one.
+priv fn Printer.print_selector_list(mut t: Printer, s: Selectors, name: Option<Vec<u8>>) -> u32 {
+  let docs: Vec<u32> = []
+  for child in s.nodes[0].children { docs.push(t.print_selector(s, child)) }
+  let rule = t.at_rule_name()
+  let is_flat = rule[..].eq("extend") || rule[..].eq("custom-selector") || rule[..].eq("nest")
+  let separator = t.d.concat([ch(','), if is_flat { LINE } else { HARDLINE }])
+  let list = t.d.join(separator, docs)
+  if name is .Some(name) { list = t.d.concat([t.d.bytes(name), LINE, list]) }
+  t.d.group(list)
+}
+
+priv fn position(items: [u32], id: u32) -> u64 {
+  for i in 0..items.len() { if items[i] == id { return i } }
+  items.len()
+}
+
+priv fn namespace_of(node: SelectorNode) -> Vec<u8> {
+  let out: Vec<u8> = []
+  if node.has_namespace {
+    out.push_bytes(node.prefix)
+    out.push('|')
+  }
+  out
+}
+
+priv fn is_nth(s: Selectors, id: u32) -> bool {
+  let node = s.nodes[id.to_u64()]
+  node.kind == .Pseudo && (is_word(node.value, ":nth-child") || is_word(node.value, ":nth-last-child") || is_word(node.value, ":nth-of-type") || is_word(node.value, ":nth-last-of-type"))
+}
+
+/// The argument of `selector(…)` in a value.
+fn Printer.print_selector_argument(mut t: Printer, text: [u8]) -> u32 {
+  if parse_selector(text) is .Some(s) { return t.print_selector(s, 0) }
+  let bare = trim(text).to_vec()
+  let doc = t.d.bytes(bare)
+  if last_line_has_comment(bare) { t.d.concat([runes.doc.BREAK_PARENT, doc]) } else { doc }
+}

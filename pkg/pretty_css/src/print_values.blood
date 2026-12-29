@@ -1,0 +1,370 @@
+namespace runes.pretty_css
+
+// Prints values, after `print/comma-separated-value-group.js` and `print/parenthesized-value-group.js`.
+// What only happens in SCSS and Less is not here.
+
+/// Whether a value is a list with more than one thing in one of its items, which goes on lines of its own.
+fn is_list_of_lists(v: Values) -> bool {
+  let root = v.node(v.root)
+  if root.kind != .ParenGroup || root.opening != NO { return false }
+  for item in v.items(v.root) { if v.node(item).kind == .CommaGroup { return true } }
+  false
+}
+
+fn Printer.print_value(mut t: Printer, v: Values, id: u32) -> u32 {
+  let node = v.node(id)
+  match node.kind {
+    .Value | .Comma => NONE
+    .Comment => {
+      let text = v.source(id)
+      if node.is_inline { t.d.line_suffix(t.d.bytes(trim_end(text).to_vec())) } else { t.d.bytes(text) }
+    }
+    .CommaGroup => t.print_words(v, id)
+    .ParenGroup => t.print_list(v, id)
+    .Function => {
+      let name = t.d.bytes(v.source(id))
+      let is_keyword = is_word(v.source(id), "not") || is_word(v.source(id), "and") || is_word(v.source(id), "or")
+      let arguments = t.print_value(v, node.group)
+      t.d.concat([name, if is_keyword && t.at_rule_name()[..].eq("supports") { SPACE } else { NONE }, arguments])
+    }
+    .Number => {
+      let out = css_number(v.text[node.start..node.unit])
+      out.push_bytes(unit_name(v.text[node.unit..node.end]))
+      t.d.bytes(out)
+    }
+    .Word => {
+      let text = v.source(id)
+      if is_color(text) || is_word(text, "initial") || is_word(text, "inherit") || is_word(text, "unset") || is_word(text, "revert") { t.d.bytes(lower(text)) } else { t.d.bytes(text) }
+    }
+    .Colon => {
+      let previous = v.sibling(id, -1)
+      let is_escaped = previous != NO && ends_with(v.value(previous), "\\")
+      t.d.group(t.d.concat([ch(':'), if is_escaped || v.is_in_function(id, "url") { NONE } else { LINE }]))
+    }
+    .String => t.d.bytes(runes.pretty_js.quoted(v.source(id), t.options.single_quote))
+    .Selector => t.print_selector_argument(v.source(id))
+    .AtWord | .Operator | .Paren | .UnicodeRange | .Raw => t.d.bytes(v.source(id))
+  }
+}
+
+priv fn is_color(text: [u8]) -> bool {
+  if text.len() < 4 || text[0] != '#' || !(text.len() is 4 | 5 | 7 | 9) { return false }
+  for byte in text[1..] { if !is_digit(byte) && !(std.text.ascii_lower(byte) is 'a' | 'b' | 'c' | 'd' | 'e' | 'f') { return false } }
+  true
+}
+
+priv fn Values.kind(v: Values, id: u32) -> ValueKind { if id == NO { .Value } else { v.node(id).kind } }
+
+priv fn Values.is(v: Values, id: u32, kind: ValueKind, text: str) -> bool { id != NO && v.node(id).kind == kind && v.source(id).eq(text) }
+
+/// Where a node ends with everything in it.
+priv fn Values.end(v: Values, id: u32) -> u64 {
+  let node = v.node(id)
+  if node.kind == .Function { return v.end(node.group) }
+  if node.kind != .CommaGroup || v.items(id).is_empty() { return node.end }
+  let items = v.items(id)
+  v.end(items[items.len() - 1])
+}
+
+/// The node that many places away in the same group.
+priv fn Values.sibling(v: Values, id: u32, offset: i64) -> u32 {
+  let parent = v.node(id).parent
+  if parent == NO { return NO }
+  let items = v.items(parent)
+  for i in 0..items.len() {
+    if items[i] != id { continue }
+    let at = i.to_i64() + offset
+    return if at >= 0 && at < items.len().to_i64() { items[at.to_u64()] } else { NO }
+  }
+  NO
+}
+
+/// Whether the closest function around a node has that name.
+priv fn Values.is_in_function(v: Values, id: u32, name: str) -> bool {
+  let at = v.node(id).parent
+  while at != NO {
+    if v.node(at).kind == .Function { return is_word(v.source(at), name) }
+    at = v.node(at).parent
+  }
+  false
+}
+
+/// Whether nothing is between a node and the one before it. Groups don't say.
+priv fn Values.is_tight(v: Values, id: u32) -> bool { id != NO && !(v.node(id).kind is .ParenGroup | .CommaGroup) && !v.node(id).is_spaced }
+
+priv fn Values.is_math(v: Values, id: u32) -> bool { v.kind(id) == .Operator }
+
+priv fn Values.is_parens(v: Values, id: u32) -> bool { v.kind(id) == .ParenGroup && v.node(id).opening != NO }
+
+priv fn Values.is_name(v: Values, id: u32) -> bool { v.kind(id) is .Word | .AtWord }
+
+priv fn Values.is_name_or_call(v: Values, id: u32) -> bool { v.kind(id) is .Word | .AtWord | .Function }
+
+priv fn Values.is_inline_comment(v: Values, id: u32) -> bool { v.kind(id) == .Comment && v.node(id).is_inline }
+
+/// The items of a group without the comments at its start.
+priv fn Values.without_comments(v: Values, id: u32) -> [u32] {
+  let items = v.items(id)
+  let start = 0u64
+  while start < items.len() && v.node(items[start]).kind == .Comment { start += 1 }
+  items[start..]
+}
+
+/// `key: value`.
+priv fn Values.is_pair(v: Values, id: u32) -> bool {
+  if v.kind(id) != .CommaGroup { return false }
+  let items = v.without_comments(id)
+  items.len() > 1 && v.node(items[1]).kind == .Colon
+}
+
+/// `key: (…)` in parentheses.
+priv fn Values.is_dedented_entry(v: Values, id: u32, parent: u32) -> bool {
+  if !v.is_parens(parent) || !v.is_pair(id) { return false }
+  let items = v.without_comments(id)
+  v.node(items[0]).kind != .ParenGroup && items.len() > 2 && v.node(items[2]).kind == .ParenGroup
+}
+
+priv fn Values.is_font_size(v: Values, id: u32) -> bool {
+  if v.kind(id) == .Number { return true }
+  if v.kind(id) != .Function { return false }
+  let name = v.source(id)
+  is_word(name, "var") || is_word(name, "calc") || is_word(name, "min") || is_word(name, "max") || is_word(name, "clamp") || starts_at(name, 0, "--")
+}
+
+priv fn Values.line_of(v: Values, id: u32) -> u64 {
+  let line = 0u64
+  for byte in v.text[..v.node(id).start] { if byte == '\n' { line += 1 } }
+  line
+}
+
+priv fn is_adjuster(name: [u8]) -> bool {
+  for known in ["red", "green", "blue", "alpha", "a", "rgb", "hue", "h", "saturation", "s", "lightness", "l", "whiteness", "w", "blackness", "b", "tint", "shade", "blend", "blenda", "contrast", "hsl", "hsla", "hwb", "hwba"] { if is_word(name, known) { return true } }
+  false
+}
+
+/// The parts of a `fill`: text goes on the last one, and every line starts a new one.
+priv struct Parts {
+  list: Vec<u32>
+}
+
+priv fn Printer.append(mut t: Printer, mut parts: Parts, doc: u32) {
+  let last = parts.list.len() - 1
+  parts.list[last] = t.d.concat([parts.list[last], doc])
+}
+
+priv fn Parts.line(mut parts: Parts, line: u32) {
+  parts.list.push(line)
+  parts.list.push(NONE)
+}
+
+/// What a value has between two commas.
+priv fn Printer.print_words(mut t: Printer, v: Values, id: u32) -> u32 {
+  let items = v.items(id)
+  let parent = v.node(id).parent
+  let declaration = t.tree.node(t.node)
+  let is_declaration = declaration.kind == .Declaration
+  let property = if is_declaration { lower(t.tree.text(declaration.name)) } else { [] }
+  let is_top = parent == 0
+  let is_grid = is_declaration && is_top && (property[..].eq("grid") || starts_at(property, 0, "grid-template"))
+  let is_font = is_declaration && (property[..].eq("font") || starts_at(property, 0, "--"))
+  let rule = t.at_rule_name()
+  let is_in_rule = !rule.is_empty()
+  let is_dedented = v.is_dedented_entry(id, parent)
+  let is_in_url = v.is_in_function(id, "url")
+  let is_in_calc = v.is_in_function(id, "calc")
+  let has_inline_comment = false
+  let docs: Vec<u32> = []
+  for item in items {
+    docs.push(t.print_value(v, item))
+    if v.is_inline_comment(item) { has_inline_comment = true }
+  }
+  let parts = Parts { list: [NONE] }
+  let is_in_interpolation = false
+  let did_break = false
+  let only_comments = true
+  for i in 0..items.len() {
+    let node = items[i]
+    let previous = if i > 0 { items[i - 1] } else { NO }
+    let next = if i + 1 < items.len() { items[i + 1] } else { NO }
+    let after = if i + 2 < items.len() { items[i + 2] } else { NO }
+    let had_only_comments = only_comments
+    if v.kind(node) != .Comment { only_comments = false }
+    if v.is_inline_comment(node) && next == NO {
+      t.append(mut parts, t.d.line_suffix(t.d.concat([SPACE, docs[i]])))
+      continue
+    }
+    t.append(mut parts, docs[i])
+    if is_in_url {
+      if v.is(next, .Operator, "+") || v.is(node, .Operator, "+") { t.append(mut parts, SPACE) }
+      continue
+    }
+    if next == NO { continue }
+    if rule[..].eq("forward") && v.kind(node) == .Word && v.is(previous, .Word, "as") && v.is(next, .Operator, "*") { continue }
+    if rule[..].eq("utility") && v.kind(node) == .Word && v.is(next, .Operator, "*") { continue }
+    let value = v.value(node)
+    if v.kind(node) == .String {
+      let opening = last_index(value, "#{")
+      let closing = last_index(value, "}")
+      if opening > 0 && closing > 0 { is_in_interpolation = opening > closing } else if opening > 0 { is_in_interpolation = true } else if closing > 0 { is_in_interpolation = false }
+    }
+    if is_in_interpolation || v.kind(node) == .Colon || v.kind(next) == .Colon { continue }
+    if v.kind(node) == .AtWord && (value.is_empty() || ends_with(value, "[")) { continue }
+    if v.kind(next) == .Word && starts_at(v.source(next), 0, "]") { continue }
+    if value[..].eq("~") { continue }
+    if v.kind(node) != .String && contains(value, "\\") && v.kind(next) != .Comment { continue }
+    if previous != NO && v.is(node, .Operator, "/") {
+      let before = v.value(previous)
+      if !before.is_empty() && find(before, "\\", 0) + 1 == before.len() { continue }
+    }
+    if v.is(node, .Function, "$$$$") && v.kind(next) == .Word && v.is_tight(next) { continue }
+    // Interpolation.
+    if v.is(node, .Word, "#") || v.is(node, .Word, "{") || v.is(next, .Word, "}") || (v.is(next, .Word, "{") && v.is_tight(next)) || (v.is(node, .Word, "}") && v.is_tight(next)) { continue }
+    if value[..].eq("--") && v.is(next, .Word, "#") { continue }
+    let is_math = v.is_math(node)
+    let is_next_math = v.is_math(next)
+    if ((is_math && v.is(next, .Word, "#")) || (is_next_math && v.is(node, .Word, "}"))) && v.is_tight(next) { continue }
+    let is_plus = v.is(node, .Operator, "+")
+    let is_minus = v.is(node, .Operator, "-")
+    let is_next_plus = v.is(next, .Operator, "+")
+    let is_next_minus = v.is(next, .Operator, "-")
+    let is_slash = v.is(node, .Operator, "/")
+    let is_next_slash = v.is(next, .Operator, "/")
+    if is_next_plus && v.is_in_function(id, "type") && v.is_tight(next) { continue }
+    if previous == NO && is_slash { continue }
+    // Spaces around `+` and `-` mean something there.
+    if is_in_calc && (is_plus || is_next_plus || is_minus || is_next_minus) && v.is_tight(next) { continue }
+    let grandparent = if parent == NO { NO } else { v.node(parent).parent }
+    let is_adjusted = (is_plus || is_minus) && i == 0 && (v.kind(next) == .Number || (v.kind(next) == .Word && v.source(next).len() > 1 && v.source(next)[0] == '#')) && v.kind(grandparent) == .Function && is_adjuster(v.source(grandparent)) && !v.is_tight(next)
+    let needs_space_before = v.is_name_or_call(after) || v.is_name_or_call(node)
+    let needs_space_after = v.is_name_or_call(next) || v.is_name_or_call(previous)
+    if !(v.is(node, .Operator, "*") || v.is(next, .Operator, "*")) && !is_in_calc && !is_adjusted {
+      let is_sign = (is_next_slash && !needs_space_before) || (is_slash && !needs_space_after) || (is_next_plus && !needs_space_before) || (is_plus && !needs_space_after) || is_next_minus || is_minus
+      if is_sign && (v.is_tight(next) || (is_math && (previous == NO || v.is_math(previous)))) { continue }
+    }
+    if v.is_inline_comment(node) {
+      parts.line(if v.kind(parent) == .ParenGroup && !is_dedented { t.d.dedent(HARDLINE) } else { HARDLINE })
+      continue
+    }
+    if rule[..].eq("namespace") {
+      t.append(mut parts, SPACE)
+      continue
+    }
+    if is_grid {
+      if v.line_of(node) != v.line_of(next) {
+        parts.line(HARDLINE)
+        did_break = true
+      } else { t.append(mut parts, SPACE) }
+      continue
+    }
+    if is_font {
+      if is_next_slash && v.is_tight(next) && v.is_font_size(node) { continue }
+      if is_slash && v.is_tight(node) && v.is_font_size(previous) { continue }
+    }
+    if is_next_math {
+      t.append(mut parts, SPACE)
+      continue
+    }
+    let next_value = v.value(next)
+    if next_value[..].eq("...") { continue }
+    if value[..].eq("with") && v.is_parens(next) {
+      let all = t.fill(parts.list)
+      parts.list = [t.d.concat([all, SPACE])]
+      continue
+    }
+    if v.is_inline_comment(next) && after == NO { continue }
+    // What is behind a comment is where it would be without it.
+    if !is_in_rule && v.kind(node) == .Comment && had_only_comments {
+      parts.line(if is_dedented { LINE } else { t.d.dedent(LINE) })
+      continue
+    }
+    parts.line(LINE)
+  }
+  if has_inline_comment { t.append(mut parts, runes.doc.BREAK_PARENT) }
+  if did_break {
+    parts.list.insert(0, HARDLINE) ?? ()
+    parts.list.insert(0, NONE) ?? ()
+  }
+  let fill = t.fill(parts.list)
+  if items.len() == 2 && v.value(items[0])[..].eq("url") && rule[..].eq("import") { return t.d.group(fill) }
+  t.d.group(t.d.indent(fill))
+}
+
+/// Where a word is for the last time, counted from 1, or 0.
+priv fn last_index(text: [u8], word: str) -> u64 {
+  let i = text.len()
+  while i > 0 {
+    if starts_at(text, i - 1, word) { return i }
+    i -= 1
+  }
+  0
+}
+
+/// A list with commas, which can be in parentheses.
+priv fn Printer.print_list(mut t: Printer, v: Values, id: u32) -> u32 {
+  let node = v.node(id)
+  let items = v.items(id)
+  let docs: Vec<u32> = []
+  for item in items { docs.push(t.print_value(v, item)) }
+  let is_argument = v.kind(node.parent) == .Function
+  if is_argument && is_word(v.source(node.parent), "url") && !items.is_empty() {
+    let words = v.items(items[0])
+    let is_data = v.kind(items[0]) == .CommaGroup && !words.is_empty() && v.kind(words[0]) == .Word && starts_at(v.source(words[0]), 0, "data:")
+    if items.len() == 1 || is_data {
+      let list = t.d.join(ch(','), docs)
+      return t.d.concat([ch('('), list, ch(')')])
+    }
+  }
+  if node.opening == NO {
+    let declaration = t.tree.node(t.node)
+    let is_value = declaration.kind == .Declaration
+    let breaks = is_value && is_list_of_lists(v) && !starts_at(t.tree.text(declaration.name), 0, "--")
+    let parts: Vec<u32> = []
+    for i in 0..docs.len() {
+      if i > 0 { parts.push(if breaks { HARDLINE } else { LINE }) }
+      parts.push(if i + 1 < docs.len() { t.d.concat([docs[i], ch(',')]) } else { docs[i] })
+    }
+    if breaks {
+      let list = t.d.concat(parts)
+      return t.d.indent(t.d.concat([HARDLINE, list]))
+    }
+    let list = t.fill(parts)
+    return t.d.indent(t.d.group(t.d.concat([if is_value { SOFTLINE } else { NONE }, list])))
+  }
+  let parts: Vec<u32> = []
+  for i in 0..items.len() {
+    let doc = docs[i]
+    let is_last = i + 1 == items.len()
+    if v.is_dedented_entry(items[i], id) && t.is_indented_fill(doc) { doc = t.d.group(t.d.dedent(doc)) }
+    // An empty fallback isn't the same as none.
+    let comma = if !is_last { ch(',') } else if is_argument && is_word(v.source(node.parent), "var") && t.has_comma_behind(v, items[i]) { ch(',') } else { NONE }
+    let blank = NONE
+    if !is_last && v.kind(items[i]) == .CommaGroup && !v.items(items[i]).is_empty() {
+      if runes.pretty_js.is_next_line_empty(t.tree.css, (v.base + v.end(items[i])).to_u32()) { blank = HARDLINE }
+    }
+    parts.push(t.d.concat([doc, comma, blank]))
+  }
+  let is_key = v.is_pair(node.parent) && v.kind(v.sibling(id, 1)) == .Colon
+  let is_configuration = v.kind(node.parent) == .CommaGroup && v.is(v.sibling(id, -1), .Word, "with")
+  for item in items { if v.kind(item) != .CommaGroup { is_configuration = false } }
+  let list = t.d.join(LINE, parts)
+  let doc = t.d.group_with(t.d.concat([ch('('), t.d.indent(t.d.concat([SOFTLINE, list])), SOFTLINE, runes.doc.LINE_SUFFIX_BOUNDARY, ch(')')]), 0, is_configuration)
+  if is_configuration || is_key { t.d.dedent(doc) } else { doc }
+}
+
+priv fn Printer.is_indented_fill(t: Printer, doc: u32) -> bool {
+  if t.d.node(doc).kind != .Group { return false }
+  let inner = t.d.contents(doc)
+  t.d.node(inner).kind == .Indent && t.d.node(t.d.contents(inner)).kind == .Fill
+}
+
+/// Whether a comma follows the last thing of an item that isn't a comment.
+priv fn Printer.has_comma_behind(t: Printer, v: Values, id: u32) -> bool {
+  let last = id
+  if v.kind(id) == .CommaGroup {
+    last = NO
+    for item in v.items(id) { if v.kind(item) != .Comment { last = item } }
+  }
+  if last == NO || v.kind(last) == .Comment { return false }
+  let next = runes.pretty_js.next_code(t.tree.css, (v.base + v.end(last)).to_u32())
+  byte_at(t.tree.css, next.to_u64()) == ','
+}

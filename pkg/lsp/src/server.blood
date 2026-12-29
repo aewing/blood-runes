@@ -282,6 +282,10 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
       s.tell_editor(answer(id, folds(text)))
       return true
     }
+    "textDocument/formatting" => {
+      s.format(id, document)
+      return true
+    }
     "textDocument/documentColor" => {
       s.tell_editor(answer(id, write_colors(text)))
       return true
@@ -365,7 +369,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     "completionItem/resolve" => .Details
     "textDocument/codeAction" => .Actions
     "textDocument/hover" | "textDocument/signatureHelp" | "textDocument/documentSymbol" | "textDocument/foldingRange" => .Other
-    "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/documentColor" | "textDocument/colorPresentation" => .Name
+    "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/formatting" | "textDocument/documentColor" | "textDocument/colorPresentation" => .Name
     _ => return s.tell_editor(refusal(id, -32601, "$method is not supported"))
   }
   if method == "completionItem/resolve" && params.opt_field("data")? is .Some(data) && data.opt_str("about")? is .Some(key) { return s.tell_editor(answer(id, with_explanation(params, key)?)) }
@@ -374,7 +378,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { known_path(data.str_or("fileName", "")?) } else { "" } } else { s.path_in(params)? ?? "" }
   let is_script = kind != .Details && path != "" && !is_component(path)
   if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
-  if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/documentColor" | "textDocument/colorPresentation" { return s.tell_editor(answer(id, "null")) }
+  if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/formatting" | "textDocument/documentColor" | "textDocument/colorPresentation" { return s.tell_editor(answer(id, "null")) }
   // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
   if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
   let wanted = text_of(params.raw()?)

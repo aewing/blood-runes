@@ -1,0 +1,411 @@
+namespace runes.pretty_js
+
+// Calls, after `print/call-expression.js`, `print/call-arguments.js` and `print/member.js`.
+
+fn P.optional_token(p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if !node.has(runes.js.FLAG_OPTIONAL) { NONE } else { ch('?') }
+}
+
+fn P.print_call(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let list = p.arguments(id)
+  let is_import = node.kind is .ImportCall | .ImportType | .ExternalModule
+  let types = if is_import { NONE } else { p.fact(id).type_arguments }
+  let is_template = list.len() == 1 && p.is_template_on_its_own_line(list[0])
+  if is_template || p.is_simple_import(id) || p.is_module_definition(id) || p.is_test_call(id, p.parent(id)) {
+    let printed: Vec<u32> = []
+    for item in list { printed.push(p.print(item)) }
+    return p.cat([p.print_callee(id), p.print_types(types), ch('('), p.d.join(p.text(", "), printed), ch(')'), p.print_qualifier(id)])
+  }
+  if node.kind == .Call {
+    let member = p.strip_one_chain(node.a)
+    if is_member(p.kind(member)) && !p.needs_parens(node.a) && !p.needs_parens(member) { return p.print_member_chain(id) }
+  }
+  let parts = p.cat([p.print_callee(id), p.print_types(types), p.print_arguments(id), p.print_qualifier(id)])
+  if is_import || p.kind(node.a) == .Call { return p.d.group(parts) }
+  parts
+}
+
+fn P.strip_one_chain(p: P, id: u32) -> u32 { if p.kind(id) == .Chain { p.n(id).a } else { id } }
+
+fn P.print_types(mut p: P, types: u32) -> u32 { if types == NONE { NONE } else { p.cat([p.print(types), BOUNDARY]) } }
+
+/// What follows the parentheses of an import type.
+fn P.print_qualifier(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if node.kind != .ImportType { return NONE }
+  p.cat([if node.b != NONE { ch('.') } else { NONE }, p.print(node.b), p.print(node.c)])
+}
+
+/// The function with `?.` or the word that stands in its place.
+fn P.print_callee(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  match node.kind {
+    .ImportCall | .ImportType => p.text("import")
+    .ExternalModule => p.text("require")
+    .New => p.cat([p.text("new "), p.print(node.a), BOUNDARY])
+    _ => p.cat([p.print(node.a), BOUNDARY, if node.has(runes.js.FLAG_OPTIONAL) { p.text("?.") } else { NONE }])
+  }
+}
+
+/// `import("a")` and `require("a")` never break.
+fn P.is_simple_import(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  let fits = match node.kind {
+    .ImportCall | .ImportType | .ExternalModule => true
+    .Call => !node.has(runes.js.FLAG_OPTIONAL)
+      && (p.is_path(node.a, "require") || p.is_path(node.a, "require.resolve") || p.is_path(node.a, "require.resolve.paths") || p.is_path(node.a, "import.meta.resolve"))
+    _ => false
+  }
+  if !fits { return false }
+  let list = p.arguments(id)
+  list.len() == 1 && p.is_string(list[0]) && !p.has_comment(list[0])
+}
+
+/// Whether it is a string, also as a type.
+fn P.is_string(p: P, id: u32) -> bool { p.kind(id) == .String || (p.kind(id) == .LiteralType && p.kind(p.n(id).a) == .String) }
+
+/// `require` and `define` of CommonJS and AMD.
+fn P.is_module_definition(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if node.kind != .Call || node.has(runes.js.FLAG_OPTIONAL) { return false }
+  let list = p.items(node.b)
+  if p.is_name(node.a, "require") { return ((list.len() == 1 && p.kind(list[0]) == .String) || list.len() > 1) && !p.has_comment(list[0]) }
+  if p.is_name(node.a, "define") && p.parent(id) != NONE && p.kind(p.parent(id)) == .ExpressionStatement {
+    return list.len() == 1 || (list.len() == 2 && p.kind(list[0]) == .Array) || (list.len() == 3 && p.kind(list[0]) == .String && p.kind(list[1]) == .Array)
+  }
+  false
+}
+
+/// Whether it is the first call of something like `connect(a, b, c)(d)`.
+fn P.is_long_curried_call(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  if up == NONE { return false }
+  let node = p.n(id)
+  let parent = p.n(up)
+  node.kind == .Call && parent.kind == .Call && parent.a == id && p.count(parent.b) > 0 && p.count(node.b) > p.count(parent.b)
+}
+
+/// The parentheses of a call with everything in them.
+fn P.print_arguments(mut p: P, id: u32) -> u32 {
+  let list = p.arguments(id)
+  if list.is_empty() { return p.group([ch('('), p.dangling_in_list(id), ch(')')]) }
+  if p.is_hook_with_list(list) {
+    let printed: Vec<u32> = []
+    for item in list { printed.push(p.print(item)) }
+    return p.cat([ch('('), p.d.join(p.text(", "), printed), ch(')')])
+  }
+  let last = list.len() - 1
+  let has_empty_line = false
+  let printed: Vec<u32> = []
+  for i in 0..list.len() {
+    let doc = p.print(list[i])
+    if i < last {
+      if p.is_next_line_empty(list[i]) {
+        has_empty_line = true
+        doc = p.cat([doc, ch(','), runes.doc.BLANK_LINE])
+      } else {
+        doc = p.cat([doc, ch(','), LINE])
+      }
+    }
+    printed.push(doc)
+  }
+  let comma = if p.kind(id) is .ImportCall | .ImportType | .ExternalModule { NONE } else { p.trailing_comma(true) }
+  let is_decorator = p.parent(id) != NONE && p.kind(p.parent(id)) == .Decorator
+  if has_empty_line || (!is_decorator && p.is_composition(list)) { return p.all_broken_out(printed, comma) }
+  if p.should_expand_first(list) {
+    let rest = p.cat(printed[1..])
+    if p.d.will_break(rest) { return p.all_broken_out(printed, comma) }
+    let first = p.print_with(list[0], Args { expand_first: true })
+    if p.take_bail() { return p.all_broken_out(printed, comma) }
+    let separator = p.text(", ")
+    let broken = p.cat([ch('('), p.d.broken_group(first), separator, rest, ch(')')])
+    let all = p.all_broken_out(printed, comma)
+    if p.d.will_break(first) { return p.cat([BREAK_PARENT, p.d.conditional_group([broken, all])]) }
+    return p.d.conditional_group([p.cat([ch('('), first, separator, rest, ch(')')]), broken, all])
+  }
+  if p.should_expand_last(list) {
+    let head = p.cat(printed[..last])
+    if p.d.will_break(head) { return p.all_broken_out(printed, comma) }
+    let final_ = p.print_with(list[last], Args { expand_last: true })
+    if p.take_bail() { return p.all_broken_out(printed, comma) }
+    let broken = p.cat([ch('('), head, p.d.broken_group(final_), ch(')')])
+    let all = p.all_broken_out(printed, comma)
+    if p.d.will_break(final_) { return p.cat([BREAK_PARENT, p.d.conditional_group([broken, all])]) }
+    return p.d.conditional_group([p.cat([ch('('), head, final_, ch(')')]), broken, all])
+  }
+  let all = p.cat(printed)
+  let contents = p.cat([ch('('), p.indent([SOFTLINE, all]), comma, SOFTLINE, ch(')')])
+  if p.is_long_curried_call(id) { return contents }
+  p.d.group_with(contents, 0, p.d.will_break(all))
+}
+
+fn P.take_bail(mut p: P) -> bool {
+  let bailed = p.bailed
+  p.bailed = false
+  bailed
+}
+
+fn P.all_broken_out(mut p: P, printed: [u32], comma: u32) -> u32 {
+  let all = p.cat(printed)
+  p.d.broken_group(p.cat([ch('('), p.indent([LINE, all]), comma, LINE, ch(')')]))
+}
+
+fn P.could_expand(p: P, id: u32, in_chain: bool) -> bool {
+  let node = p.n(id)
+  match node.kind {
+    .Object | .Array => p.count(node.a) > 0 || p.has_comment(id)
+    .AsExpression | .SatisfiesExpression | .TypeAssertion => p.could_expand(node.a, false)
+    .FunctionExpression => true
+    .Arrow => {
+      match p.kind(node.c) {
+        .Block | .Object | .Array => true
+        .Arrow => p.could_expand(node.c, true)
+        .Conditional => !in_chain
+        _ => !in_chain && p.kind(p.strip_chain(node.c)) == .Call
+      }
+    }
+    _ => false
+  }
+}
+
+fn P.should_expand_last(p: P, list: [u32]) -> bool {
+  let last = list[list.len() - 1]
+  if p.has_comment_at(last, .Leading) || p.has_comment_at(last, .Trailing) || !p.could_expand(last, false) { return false }
+  if list.len() == 1 { return true }
+  let before = list[list.len() - 2]
+  // Two different kinds of literals are the same type in Prettier's tree, but none of them can expand.
+  if p.kind(before) == p.kind(last) { return false }
+  if list.len() == 2 && p.kind(before) == .Arrow && p.kind(last) == .Array { return false }
+  !p.is_concise_array(last)
+}
+
+fn P.should_expand_first(p: P, list: [u32]) -> bool {
+  if list.len() != 2 { return false }
+  let first = p.n(list[0])
+  if p.has_comment(list[0]) || !(first.kind == .FunctionExpression || (first.kind == .Arrow && p.kind(first.c) == .Block)) { return false }
+  !(p.kind(list[1]) is .FunctionExpression | .Arrow | .Conditional) && p.is_hopefully_short(list[1]) && !p.could_expand(list[1], false)
+}
+
+fn P.is_hopefully_short(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if node.kind == .Parenthesized { return p.is_hopefully_short(node.a) }
+  if is_cast(node.kind) {
+    let i = node.b
+    for _ in 0..2 { if p.kind(i) == .ArrayType { i = p.n(i).a } }
+    if p.kind(i) == .TypeReference && p.n(i).b != NONE {
+      let list = p.items(p.n(p.n(i).b).a)
+      if list.len() == 1 { i = list[0] }
+    }
+    return p.is_simple_type(i) && p.is_simple_argument(node.a, 1)
+  }
+  if is_call_like(node.kind) && p.arguments(id).len() > 1 { return false }
+  if is_binary(node.kind) { return p.is_simple_argument(node.a, 1) && p.is_simple_argument(node.b, 1) }
+  node.kind == .Regex || p.is_simple_argument(id, 2)
+}
+
+/// Whether the arguments are like those of React's `useEffect(() => {}, [a])`.
+fn P.is_hook_with_list(p: P, list: [u32]) -> bool {
+  if list.len() != 2 && !(list.len() == 3 && p.kind(list[0]) == .Identifier) { return false }
+  let function = p.n(list[list.len() - 2])
+  let dependencies = list[list.len() - 1]
+  if function.kind != .Arrow || p.count(function.b) > 0 || p.kind(function.c) != .Block || p.kind(dependencies) != .Array { return false }
+  for item in list { if p.has_comment(item) { return false } }
+  true
+}
+
+// Members
+
+fn P.print_member(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let object = p.print(node.a)
+  let lookup = p.print_lookup(id)
+  // The first node around it that isn't part of the chain.
+  let outside = p.ancestor(id, { kind => !is_member(kind) && kind != .NonNull })
+  let unwrapped = p.ancestor(id, { kind => !is_chain_wrapper(kind) })
+  let outer = if outside == NONE { runes.js.NodeKind.None } else { p.kind(outside) }
+  let next = if unwrapped == NONE { runes.js.NodeKind.None } else { p.kind(unwrapped) }
+  let is_chain = p.d.label_of(object) == MEMBER_CHAIN
+  let inlines = (outer == .Assign && p.kind(p.n(outside).a) != .Identifier) || p.is_callee_of_new(id) || node.kind == .Index
+    || (p.kind(node.a) == .Identifier && p.kind(node.b) == .Identifier && !is_member(next))
+    || (next is .Assign | .Declarator && (is_chain || p.is_call_with_arguments(p.strip_chain(node.a))))
+  let doc = p.cat([object, BOUNDARY, if inlines { lookup } else { p.group([p.indent([SOFTLINE, lookup])]) }])
+  if is_chain { p.d.label(MEMBER_CHAIN, doc) } else { doc }
+}
+
+fn P.is_call_with_arguments(p: P, id: u32) -> bool { p.kind(id) == .Call && p.count(p.n(id).b) > 0 }
+
+fn P.is_callee_of_new(p: P, id: u32) -> bool {
+  let i = id
+  while p.parent(i) != NONE {
+    let parent = p.n(p.parent(i))
+    if parent.a != i || !(is_member(parent.kind) || parent.kind == .NonNull) { return parent.kind == .New && parent.a == i }
+    i = p.parent(i)
+  }
+  false
+}
+
+/// `.name` or `[expression]`.
+fn P.print_lookup(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let property = p.print(node.b)
+  let optional = p.optional_token(id)
+  if node.kind == .Member { return p.cat([optional, ch('.'), property]) }
+  if optional != NONE { optional = p.text("?.") }
+  if p.kind(node.b) == .Number { return p.cat([optional, ch('['), property, ch(']')]) }
+  p.group([optional, ch('['), p.indent([SOFTLINE, property]), SOFTLINE, ch(']')])
+}
+
+// Chains of calls, after `print/member-chain.js`
+
+/// One step of a chain, such as `.map` or `(x => x)`.
+@derive(Copy)
+priv struct Link {
+  node: u32
+  doc: u32
+  has_empty_line: bool = false
+}
+
+/// Whether an empty line follows, also behind a parenthesis.
+fn P.keeps_empty_line(p: P, id: u32) -> bool {
+  let next = next_character_index(p.t.source, p.end(id))
+  if at(p.t.source, next) == ')' { return is_next_line_empty(p.t.source, next.to_u32() + 1) }
+  p.is_next_line_empty(id)
+}
+
+fn P.print_call_link(mut p: P, id: u32) -> u32 {
+  let optional = if p.n(id).has(runes.js.FLAG_OPTIONAL) { p.text("?.") } else { NONE }
+  p.cat([optional, p.print(p.fact(id).type_arguments), p.print_arguments(id)])
+}
+
+fn P.is_number_index(p: P, id: u32) -> bool { p.kind(id) == .Index && p.kind(p.n(id).b) == .Number }
+
+priv fn is_factory(name: [u8]) -> bool {
+  if name.is_empty() { return false }
+  if name[0] >= 'A' && name[0] <= 'Z' { return true }
+  for byte in name { if byte != '$' && byte != '_' { return false } }
+  true
+}
+
+fn P.print_member_chain(mut p: P, id: u32) -> u32 {
+  // From the last call to the first name.
+  let links: Vec<Link> = [Link { node: id, doc: p.print_call_link(id) }]
+  let i = p.n(id).a
+  while true {
+    let node = p.n(i)
+    let has_parens = p.needs_parens(i)
+    if node.kind == .Call && !has_parens && is_member_or_call(p.kind(p.strip_one_chain(node.a))) {
+      let has_empty_line = p.keeps_empty_line(i)
+      let doc = p.with_comments(i, p.print_call_link(i))
+      links.push(Link { node: i, doc: p.cat([doc, if has_empty_line { HARDLINE } else { NONE }]), has_empty_line })
+    } else if is_member(node.kind) && !has_parens {
+      links.push(Link { node: i, doc: p.with_comments(i, p.print_lookup(i)) })
+    } else if node.kind == .NonNull && !has_parens {
+      links.push(Link { node: i, doc: p.with_comments(i, ch('!')) })
+    } else if !(node.kind == .Chain && !has_parens) {
+      links.push(Link { node: i, doc: p.print(i) })
+      break
+    }
+    i = node.a
+  }
+  links.reverse()
+
+  // The first group is what the chain is about, and then each has some names and the calls after them.
+  let ends: Vec<u64> = []
+  let at = 1u64
+  while at < links.len() && (p.kind(links[at].node) is .NonNull | .Call || p.is_number_index(links[at].node)) { at += 1 }
+  if p.kind(links[0].node) != .Call {
+    while at + 1 < links.len() && is_member(p.kind(links[at].node)) && is_member(p.kind(links[at + 1].node)) { at += 1 }
+  }
+  ends.push(at)
+  let start = at
+  let has_call = false
+  while at < links.len() {
+    let link = links[at]
+    if has_call && is_member(p.kind(link.node)) {
+      if p.is_number_index(link.node) {
+        at += 1
+        continue
+      }
+      ends.push(at)
+      start = at
+      has_call = false
+    }
+    if p.kind(link.node) is .Call | .ImportCall { has_call = true }
+    at += 1
+    let is_asserted = at < links.len() && p.kind(links[at].node) == .NonNull
+    if p.has_comment_at(link.node, .Trailing) && !is_asserted {
+      ends.push(at)
+      start = at
+      has_call = false
+    }
+  }
+  if start < links.len() { ends.push(links.len()) }
+  let count = ends.len()
+  let docs: Vec<u32> = []
+  for g in 0..count {
+    let from = if g == 0 { 0u64 } else { ends[g - 1] }
+    let parts: Vec<u32> = []
+    for k in from..ends[g] { parts.push(links[k].doc) }
+    docs.push(p.cat(parts))
+  }
+
+  let merges = count >= 2 && !p.has_comment(links[ends[0]].node) && p.should_not_wrap(id, links, ends[0])
+  let cutoff: u64 = if merges { 3 } else { 2 }
+  let has_comments = false
+  for k in 0..links.len() - 1 {
+    if (k > 0 && p.has_comment_at(links[k].node, .Leading)) || p.has_comment_at(links[k].node, .Trailing) { has_comments = true }
+  }
+  if count > cutoff && p.has_comment_at(links[ends[cutoff - 1]].node, .Leading) { has_comments = true }
+  let one_line = p.cat(docs)
+  let has_empty_line = false
+  for end in ends { if links[end - 1].has_empty_line { has_empty_line = true } }
+  if count <= cutoff && !has_comments && !has_empty_line { return if p.is_long_curried_call(id) { one_line } else { p.d.group(one_line) } }
+
+  let last_before = links[ends[if merges { 1 } else { 0 }] - 1].node
+  let empty_line_before = p.kind(last_before) != .Call && p.keeps_empty_line(last_before)
+  let first_indented: u64 = if merges { 2 } else { 1 }
+  let rest: Vec<u32> = []
+  for g in first_indented..count {
+    rest.push(HARDLINE)
+    rest.push(docs[g])
+  }
+  let expanded = p.cat([docs[0], if merges { docs[1] } else { NONE }, if empty_line_before { HARDLINE } else { NONE }, p.indent(rest)])
+
+  let calls: Vec<u32> = []
+  for link in links { if p.kind(link.node) == .Call { calls.push(link.node) } }
+  let breaks = has_comments
+  if !breaks && calls.len() > 2 {
+    for call in calls { for item in p.items(p.n(call).b) { if !p.is_simple_argument(item, 2) { breaks = true } } }
+  }
+  if !breaks { for g in 0..count - 1 { if p.d.will_break(docs[g]) { breaks = true } } }
+  if !breaks && p.kind(links[links.len() - 1].node) == .Call && p.d.will_break(docs[count - 1]) {
+    for k in 0..calls.len() - 1 { for item in p.items(p.n(calls[k]).b) { if is_function(p.kind(item)) { breaks = true } } }
+  }
+  let result = if breaks { p.d.group(expanded) } else {
+    let must_break = empty_line_before || p.d.will_break(one_line)
+    p.cat([if must_break { BREAK_PARENT } else { NONE }, p.d.conditional_group([one_line, expanded])])
+  }
+  p.d.label(MEMBER_CHAIN, result)
+}
+
+priv fn is_member_or_call(kind: runes.js.NodeKind) -> bool { is_member(kind) || kind == .Call }
+
+/// Whether the first call stays with a short name or one like that of a class in front of it.
+fn P.should_not_wrap(p: P, id: u32, links: [Link], first_length: u64) -> bool {
+  let is_computed = p.kind(links[first_length].node) == .Index
+  if first_length == 1 {
+    let first = links[0].node
+    if p.has_comment_at(first, .Trailing) { return false }
+    if p.kind(first) == .This { return true }
+    if p.kind(first) != .Identifier { return false }
+    let up = p.parent(id)
+    if up != NONE && p.kind(up) == .Chain { up = p.parent(up) }
+    let is_statement = up != NONE && p.kind(up) == .ExpressionStatement
+    let name = p.name(first)
+    return is_factory(name) || (is_statement && units(name) <= p.options.style.tab_width.to_u64()) || is_computed
+  }
+  let last = p.n(links[first_length - 1].node)
+  is_member(last.kind) && p.kind(last.b) == .Identifier && (is_factory(p.name(last.b)) || is_computed)
+}

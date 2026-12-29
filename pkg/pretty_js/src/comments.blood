@@ -1,0 +1,253 @@
+namespace runes.pretty_js
+
+// Prints comments, after `src/main/comments/print.js` and `print/comment.js`.
+
+/// Whether the text of a comment is only this word.
+fn P.note_text(p: P, note: Note) -> [u8] {
+  if note.block { p.t.source[note.start.to_u64() + 2..note.end.to_u64() - 2] } else { p.t.source[std.num.min(note.start + 2, note.end).to_u64()..note.end.to_u64()] }
+}
+
+fn P.is_ignore(p: P, note: Note) -> bool { !note.spent && trimmed(p.note_text(note)).eq("prettier-ignore") }
+
+/// Whether it is a comment like `/** @type {A} */`.
+fn P.is_type_cast(p: P, note: Note) -> bool {
+  if !note.block { return false }
+  let text = p.note_text(note)
+  if text.is_empty() || text[0] != '*' { return false }
+  for word in ["@type", "@satisfies"] {
+    let i = 0u32
+    while true {
+      i = find(text, word, i)
+      if i.to_u64() == text.len() { break }
+      let after = at(text, i.to_i64() + word.len().to_i64())
+      if !(std.text.is_ascii_alnum(after) || after == '_') { return true }
+      i += 1
+    }
+  }
+  false
+}
+
+/// Whether every line of the comment starts with a star.
+fn P.is_docblock(p: P, note: Note) -> bool {
+  if !note.block { return false }
+  let text = p.note_text(note)
+  if !contains_byte(text, '\n') { return false }
+  let i = 0u64
+  while i < text.len() {
+    if text[i] == '\n' {
+      let rest = trim_start(text[i + 1..])
+      // The last line can have nothing but the star of `*/`.
+      if !rest.is_empty() && rest[0] != '*' { return false }
+      if contains_byte(text[i + 1..text.len() - rest.len()], '\n') { return false }
+    }
+    i += 1
+  }
+  true
+}
+
+// Which comments a node has
+
+pub fn P.notes_of(p: P, id: u32) -> Vec<Note> {
+  if id == NONE || p.owned.len() == 0 { return [] }
+  let out: Vec<Note> = []
+  if p.owned.get_view(p.owner(id)) is .Some(list) { for i in list { out.push(p.notes[i.to_u64()]) } }
+  out
+}
+
+/// `a?.b` is in a node of its own, which Prettier doesn't have. Comments belong to what is in it.
+priv fn P.owner(p: P, id: u32) -> u32 {
+  let owner = id
+  while owner != NONE && p.kind(owner) == .Chain { owner = p.n(owner).a }
+  owner
+}
+
+pub fn P.has_comment(p: P, id: u32) -> bool { id != NONE && p.owned.len() > 0 && p.owned.contains(p.owner(id)) }
+
+fn P.has_comment_at(p: P, id: u32, place: Place) -> bool {
+  if !p.has_comment(id) { return false }
+  p.notes_of(id).any({ note => note.place == place })
+}
+
+/// Whether a line comment at this place belongs to the node.
+fn P.has_line_comment(p: P, id: u32, place: Place) -> bool {
+  if !p.has_comment(id) { return false }
+  p.notes_of(id).any({ note => note.place == place && !note.block })
+}
+
+/// Whether a comment in front of the node ends its line.
+fn P.has_own_line_comment(p: P, id: u32) -> bool {
+  if !p.has_comment(id) { return false }
+  p.notes_of(id).any({ note => note.place == .Leading && has_newline(p.t.source, note.end) })
+}
+
+pub fn P.is_ignored(p: P, id: u32) -> bool {
+  if p.ignored.contains(id) { return true }
+  if !p.has_comment(id) { return false }
+  p.notes_of(id).any({ note => p.is_ignore(note) })
+}
+
+/// Whether a line comment is the last one inside the node, so that a line break has to follow.
+fn P.needs_hardline(p: P, id: u32) -> bool {
+  let last = false
+  for note in p.notes_of(id) { if note.place == .Dangling { last = !note.block } }
+  last
+}
+
+// Printing them
+
+fn P.print_note(mut p: P, index: u64) -> u32 {
+  p.notes[index].printed = true
+  let note = p.notes[index]
+  let whole = p.t.source[note.start.to_u64()..note.end.to_u64()].to_vec()
+  if !note.block { return p.d.bytes(trim_end(whole)) }
+  if !p.is_docblock(note) { return p.d.lines(whole, runes.doc.LITERALLINE) }
+  // Its lines move with the code. The `/` at both ends isn't part of them.
+  let inner = whole[1..whole.len() - 1]
+  let is_jsdoc = inner[0] == '*' && inner.len() > 1 && inner[1] == '*' && inner[2] != '*'
+  let parts: Vec<u32> = [runes.doc.ch('/')]
+  let start = 0u64
+  let index = 0u64
+  while true {
+    let end = std.bytes.find_byte(inner, start, inner.len(), '\n')
+    let line = trim_start(inner[start..end])
+    let text = trim_end(line)
+    if end == inner.len() {
+      parts.push(runes.doc.SPACE)
+      parts.push(p.d.bytes(line))
+      break
+    }
+    if index > 0 { parts.push(runes.doc.SPACE) }
+    parts.push(p.d.bytes(text))
+    if index > 0 && is_jsdoc && !text.eq("*") && ends_with(line, "  ") {
+      parts.push(p.d.text("  "))
+      parts.push(p.d.mark_as_root(runes.doc.LITERALLINE))
+    } else {
+      parts.push(runes.doc.HARDLINE)
+    }
+    start = end + 1
+    index += 1
+  }
+  parts.push(runes.doc.ch('/'))
+  p.d.concat(parts)
+}
+
+fn P.owned_by(p: P, id: u32) -> Vec<u32> { p.owned.lookup(id) ?? [] }
+
+/// The comments in front of a node. `skip` is one to leave out, and `only` the one to print, or `ALL`.
+fn P.leading_doc(mut p: P, id: u32, skip: u32, only: u32) -> u32 {
+  let parts: Vec<u32> = []
+  for i in p.owned_by(id) {
+    let note = p.notes[i.to_u64()]
+    if note.place != .Leading || note.hidden || i == skip || (only != ALL && i != only) { continue }
+    parts.push(p.print_note(i.to_u64()))
+    if note.block {
+      let break_after = has_newline(p.t.source, note.end)
+      parts.push(if !break_after { runes.doc.SPACE } else if has_newline_before(p.t.source, note.start) { runes.doc.HARDLINE } else { runes.doc.LINE })
+    } else {
+      parts.push(runes.doc.HARDLINE)
+    }
+    if is_line_after_empty(p.t.source, note.end) { parts.push(runes.doc.HARDLINE) }
+  }
+  p.d.concat(parts)
+}
+
+priv const ALL: u32 = 0xffffffff
+
+/// The comments behind a node.
+fn P.trailing_doc(mut p: P, id: u32) -> u32 {
+  let parts: Vec<u32> = []
+  let suffix_before = false
+  let block_before = false
+  for i in p.owned_by(id) {
+    let note = p.notes[i.to_u64()]
+    if note.place != .Trailing { continue }
+    let printed = if note.hidden { NONE } else { p.print_note(i.to_u64()) }
+    if (suffix_before && !block_before) || has_newline_before(p.t.source, note.start) {
+      let blank = if is_previous_line_empty(p.t.source, note.start) { runes.doc.HARDLINE } else { NONE }
+      if !note.hidden { parts.push(p.d.line_suffix(p.d.concat([runes.doc.HARDLINE, blank, printed]))) }
+      suffix_before = true
+    } else if !note.block || suffix_before {
+      if !note.hidden {
+        parts.push(p.d.line_suffix(p.d.concat([runes.doc.SPACE, printed])))
+        parts.push(runes.doc.BREAK_PARENT)
+      }
+      suffix_before = true
+    } else {
+      if !note.hidden {
+        parts.push(runes.doc.SPACE)
+        parts.push(printed)
+      }
+      suffix_before = false
+    }
+    block_before = note.block
+  }
+  p.d.concat(parts)
+}
+
+/// The doc with the comments of the node around it.
+fn P.with_comments(mut p: P, id: u32, doc: u32) -> u32 {
+  if !p.has_comment(id) { return doc }
+  p.with_comments_but(id, doc, ALL)
+}
+
+fn P.with_comments_but(mut p: P, id: u32, doc: u32, skip: u32) -> u32 {
+  let leading = p.leading_doc(id, skip, ALL)
+  let trailing = p.trailing_doc(id)
+  if leading == NONE && trailing == NONE { return doc }
+  p.inside_label(doc, leading, trailing)
+}
+
+/// Puts docs around another one that may have a label, which stays outside.
+fn P.inside_label(mut p: P, doc: u32, before: u32, after: u32) -> u32 {
+  let label = p.d.label_of(doc)
+  if label == 0 { return p.d.concat([before, doc, after]) }
+  p.d.label(label, p.d.concat([before, p.d.contents(doc), after]))
+}
+
+/// The comments inside a node that has no children there.
+pub fn P.dangling_doc(mut p: P, id: u32) -> u32 { p.dangling_with(id, .None, false) }
+
+fn P.dangling_with(mut p: P, id: u32, marker: Marker, close: bool) -> u32 {
+  if !p.has_comment(id) { return NONE }
+  p.d.concat(p.dangling_docs(id, marker, close))
+}
+
+/// The comments and what is between them. `close` ones stay on one line.
+fn P.dangling_docs(mut p: P, id: u32, marker: Marker, close: bool) -> Vec<u32> {
+  let parts: Vec<u32> = []
+  let last_end = 0u32
+  for i in p.owned_by(id) {
+    let note = p.notes[i.to_u64()]
+    if note.place != .Dangling || note.marker != marker { continue }
+    if !parts.is_empty() {
+      if close { if last_end != note.start { parts.push(runes.doc.SPACE) } } else {
+        parts.push(if is_previous_line_empty(p.t.source, note.start) { runes.doc.BLANK_LINE } else { runes.doc.HARDLINE })
+      }
+    }
+    parts.push(p.print_note(i.to_u64()))
+    last_end = note.end
+  }
+  parts
+}
+
+fn P.indented_dangling_doc(mut p: P, id: u32) -> u32 {
+  let doc = p.dangling_doc(id)
+  if doc == NONE { return NONE }
+  p.d.indent(p.d.concat([runes.doc.HARDLINE, doc]))
+}
+
+/// The comments in an empty list, such as `(/* nothing */)`.
+fn P.dangling_in_list(mut p: P, id: u32) -> u32 {
+  let doc = p.dangling_doc(id)
+  if doc == NONE { return NONE }
+  let has_line = p.notes_of(id).any({ note => note.place == .Dangling && !note.block && note.marker == .None })
+  p.d.concat([p.d.indent(p.d.concat([runes.doc.SOFTLINE, doc])), if has_line { runes.doc.HARDLINE } else { runes.doc.SOFTLINE }])
+}
+
+/// Marks every comment in a node as printed, because the node is printed as it is.
+fn P.skip_notes(mut p: P, start: u32, end: u32) {
+  for i in 0..p.notes.len() { if p.notes[i].start >= start && p.notes[i].end <= end {
+    p.notes[i].printed = true
+    p.notes[i].hidden = true
+  } }
+}

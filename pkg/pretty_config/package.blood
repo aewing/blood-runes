@@ -1,0 +1,15 @@
+/// The settings of Prettier for a file: its config files, `.editorconfig` and `.prettierignore`.
+Package {
+    name: "runes.pretty_config"
+    version: "0.11.0"
+    src: "src"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "runes.blood" }
+        Dep { name: "runes.diagnostics" }
+        Dep { name: "runes.doc" }
+        Dep { name: "runes.pretty" }
+        Dep { name: "runes.pretty_js" }
+        Dep { name: "runes.template" }
+    ]
+}

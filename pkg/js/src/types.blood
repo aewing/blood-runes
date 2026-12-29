@@ -73,7 +73,7 @@ priv fn parse_modifiers(mut p: Parser, set: ModifierSet, mut marks: Marks) fails
     let token = p.state.token
     let mark = if token.kind == .Regex || p.state.escaped { Mark.None } else { modifier_of(token.atom) }
     if mark == .None || (allowed | refused) & bit(mark) == 0 || set == .Member && at_static_block(p) { return }
-    if !next_can_be_modified(mut p)? { return }
+    if !next_can_be_modified(mut p, mark)? { return }
     check_modifier(mut p, mark, marks, token.start)?
     marks.add(mark)
     if refused & bit(mark) != 0 { fail raise(mut p, p.state.token.start, refusal(set)) }
@@ -82,11 +82,13 @@ priv fn parse_modifiers(mut p: Parser, set: ModifierSet, mut marks: Marks) fails
 
 priv fn at_static_block(p: Parser) -> bool { at_name(p, ATOM_STATIC) && next_byte(p) == '{' }
 
-/// Goes on to the next token if the current one can modify it.
-priv fn next_can_be_modified(mut p: Parser) -> bool fails { Bail } {
+/// Goes on to the next token if the current one can modify it. What it modifies is in the same line, except behind
+/// `static` and in front of an accessor. acorn-typescript doesn't know that, and so makes two members of them. The
+/// compiler has to do the same, but it would change code that is printed again.
+priv fn next_can_be_modified(mut p: Parser, mark: Mark) -> bool fails { Bail } {
   let saved = checkpoint(mut p)
   next_after_keyword(mut p)?
-  if can_be_modified(p) {
+  if (mark == .Static && p.is_checked || !newline_before(p)) && can_be_modified(p) {
     commit(mut p)
     return true
   }
@@ -96,7 +98,7 @@ priv fn next_can_be_modified(mut p: Parser) -> bool fails { Bail } {
 
 priv fn can_be_modified(p: Parser) -> bool {
   let kind = p.state.token.kind
-  !newline_before(p) && (kind is .LeftBracket | .LeftBrace | .Star | .Ellipsis | .PrivateId || kind.is_property_name())
+  kind is .LeftBracket | .LeftBrace | .Star | .Ellipsis | .PrivateId || kind.is_property_name()
 }
 
 /// The messages that acorn-typescript would fill in with the word are functions, and it passes these on
@@ -856,7 +858,7 @@ priv fn parse_type_member(mut p: Parser) -> u32 fails { Bail } {
   let name = parse_property_name(mut p)?
   let op = Op.Method
   let accessor = is_named(p, name, ATOM_GET) || is_named(p, name, ATOM_SET)
-  if accessor && can_be_modified(p) {
+  if accessor && (p.is_checked || !newline_before(p)) && can_be_modified(p) {
     op = if is_named(p, name, ATOM_GET) { .Get } else { .Set }
     name = parse_property_name(mut p)?
   }

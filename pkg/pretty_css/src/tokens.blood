@@ -1,0 +1,138 @@
+namespace runes.pretty_css
+
+// The tokens of a stylesheet, after `lib/tokenize.js` of PostCSS.
+
+@derive(Copy, Eq)
+enum TokenKind {
+  Space
+  Word
+  /// `(…)` without anything in it that would need a look, and the inside of `url(…)`.
+  Brackets
+  String
+  AtWord
+  Comment
+  Open
+  Close
+  OpenSquare
+  CloseSquare
+  OpenCurly
+  CloseCurly
+  Colon
+  Semicolon
+}
+
+@derive(Copy)
+struct Token {
+  kind: TokenKind
+  start: u64
+  end: u64
+}
+
+priv fn ends_at_word(c: u8) -> bool { c is '\t' | '\n' | 0x0c | '\r' | ' ' | '"' | '#' | '\'' | '(' | ')' | '/' | ';' | '[' | '\\' | ']' | '{' | '}' }
+
+priv fn ends_word(c: u8) -> bool { c is '\t' | '\n' | 0x0c | '\r' | ' ' | '!' | '"' | '#' | '\'' | '(' | ')' | ':' | ';' | '@' | '[' | '\\' | ']' | '{' | '}' }
+
+priv fn is_space(c: u8) -> bool { c is ' ' | '\n' | '\t' | '\r' | 0x0c }
+
+fn css_error(at: u64, move message: str) -> runes.js.Error { runes.js.Error { span: runes.js.Span { start: at.to_u32(), end: at.to_u32() }, message } }
+
+/// The next character that isn't escaped, or the end.
+fn find_unescaped(css: [u8], from: u64, end: u64, byte: u8) -> u64 {
+  let next = from
+  loop {
+    next = std.bytes.find_byte(css, next + 1, end, byte)
+    if next == end { return end }
+    let at = next
+    while at > from && css[at - 1] == '\\' { at -= 1 }
+    if (next - at) % 2 == 0 { return next }
+  }
+}
+
+fn tokenize(css: [u8], from: u64, end: u64) -> Vec<Token> fails { runes.js.Error } {
+  let tokens: Vec<Token> = Vec.with_capacity((end - from) / 4)
+  // Which words were before, which `(` takes one of each.
+  let words: Vec<bool> = []
+  let bad_until = 0u64
+  let has_bad = false
+  let pos = from
+  while pos < end {
+    let c = css[pos]
+    let next = pos + 1
+    let kind: TokenKind = .Word
+    match c {
+      '\n' | ' ' | '\t' | '\r' | 0x0c => {
+        kind = .Space
+        while next < end && is_space(css[next]) { next += 1 }
+      }
+      '[' => kind = .OpenSquare
+      ']' => kind = .CloseSquare
+      '{' => kind = .OpenCurly
+      '}' => kind = .CloseCurly
+      ':' => kind = .Colon
+      ';' => kind = .Semicolon
+      ')' => kind = .Close
+      '(' => {
+        kind = .Open
+        let is_url = (try words.pop()) is .Ok(true)
+        let after = if next < end { css[next] } else { 0 }
+        if is_url && !(after is '\'' | '"') && !is_space(after) {
+          let close = find_unescaped(css, pos, end, ')')
+          if close == end { fail css_error(pos, "Unclosed bracket") }
+          kind = .Brackets
+          next = close + 1
+        } else if !(has_bad && pos <= bad_until) {
+          let close = std.bytes.find_byte(css, pos + 1, end, ')')
+          let is_bad = close == end
+          if !is_bad {
+            for i in pos + 1..close { if css[i] is '\r' | '\n' | '"' | '\'' | '(' | '/' | '\\' && !(css[i - 1] is '\r' | '\n') { is_bad = true; break } }
+          }
+          if is_bad {
+            has_bad = true
+            bad_until = close
+          } else {
+            kind = .Brackets
+            next = close + 1
+          }
+        }
+      }
+      '\'' | '"' => {
+        kind = .String
+        let close = find_unescaped(css, pos, end, c)
+        if close == end { fail css_error(pos, "Unclosed string") }
+        next = close + 1
+      }
+      '@' => {
+        kind = .AtWord
+        while next < end && !ends_at_word(css[next]) { next += 1 }
+      }
+      '\\' => {
+        while next < end && css[next] == '\\' { next += 1 }
+        let escapes = (next - pos) % 2 == 1
+        if escapes && next < end && css[next] != '/' && !is_space(css[next]) {
+          let is_hex = is_hex_digit(css[next])
+          next += 1
+          if is_hex {
+            while next < end && is_hex_digit(css[next]) { next += 1 }
+            if next < end && css[next] == ' ' { next += 1 }
+          }
+        }
+      }
+      _ => {
+        if c == '/' && next < end && css[next] == '*' {
+          kind = .Comment
+          let close = find(css[..end], "*/", pos + 2)
+          if close == end { fail css_error(pos, "Unclosed comment") }
+          next = close + 2
+        } else {
+          while next < end && !ends_word(css[next]) && !(css[next] == '/' && next + 1 < end && css[next + 1] == '*') { next += 1 }
+          words.push(css[pos..next].eq("url"))
+        }
+      }
+    }
+    tokens.push(Token { kind, start: pos, end: next })
+    pos = next
+  }
+  tokens
+}
+
+fn is_hex_digit(c: u8) -> bool { is_digit(c) || std.text.ascii_lower(c) is 'a' | 'b' | 'c' | 'd' | 'e' | 'f' }

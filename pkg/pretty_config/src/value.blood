@@ -1,0 +1,47 @@
+namespace runes.pretty_config
+
+/// What a config file can hold.
+enum Value {
+  Nothing
+  Truth(bool)
+  Number(f64)
+  Text(str)
+  List(Vec<Value>)
+  Fields(Vec<Field>)
+}
+
+struct Field {
+  key: str
+  value: Value
+}
+
+/// The text doesn't say what we need, or says it in a way that we don't read.
+struct Unreadable {
+  line: u64
+  message: str
+}
+
+/// The last field with that name, which is the one that counts.
+fn Value.get(v: Value, key: str) -> Option<Value> {
+  if v is .Fields(fields) {
+    let i = fields.len()
+    while i > 0 {
+      i -= 1
+      if fields[i].key == key { return .Some(fields[i].value.clone()) }
+    }
+  }
+  .None
+}
+
+/// A text, or a list of texts.
+fn Value.texts(v: Value) -> Vec<str> {
+  match v {
+    .Text(text) => [text.clone()]
+    .List(items) => {
+      let out: Vec<str> = []
+      for item in items { if item is .Text(text) { out.push(text.clone()) } }
+      out
+    }
+    _ => []
+  }
+}
