@@ -1,0 +1,10 @@
+const { chromium } = require('playwright'); const http = require('http'), fs = require('fs'), path = require('path'); const [, , kind, mode, ...rest] = process.argv;
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+(async () => { const dir = path.join(__dirname, 'f'); const srv = http.createServer((q, r) => { const f = path.join(dir, path.basename(q.url.split('?')[0]) || 'index.html'); if (!fs.existsSync(f)) return r.writeHead(404).end(); r.writeHead(200, { 'content-type': types[path.extname(f)] ?? 'text/plain' }).end(fs.readFileSync(f)); }).listen(0); await new Promise((d) => srv.on('listening', d));
+const size = kind === 'race' ? { width: 1080, height: 1080 } : { width: 1920, height: 1080 };
+const b = await chromium.launch(); const p = await b.newPage({ viewport: size }); p.on('pageerror', (e) => console.log('ERR', e.message)); p.on('console', (m) => m.type() === 'error' && console.log(m.text()));
+await p.goto(`http://localhost:${srv.address().port}/index.html?v=${kind}`); await p.waitForFunction('window.READY', null, { timeout: 15000 });
+if (mode === 'info') console.log(JSON.stringify(await p.evaluate('({l:LENGTH,m:window.MARKS})')));
+else if (mode === 'at') for (const t of rest) { await p.evaluate(`frame(${t})`); await p.screenshot({ path: path.join(__dirname, `s/${kind}-${t}.png`) }); }
+else { const [from, to, fps, out] = rest.map((v, i) => i < 3 ? Number(v) : v); const ff = require('child_process').spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-r', String(fps), '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '14', '-pix_fmt', 'yuv420p', out], { stdio: ['pipe', 'inherit', 'inherit'] }); for (let i = from; i < to; i++) { await p.evaluate(`frame(${i / fps})`); const s = await p.screenshot({ type: 'jpeg', quality: 95 }); if (!ff.stdin.write(s)) await new Promise((d) => ff.stdin.once('drain', d)); } ff.stdin.end(); await new Promise((d) => ff.on('close', d)); }
+await b.close(); srv.close(); })();
