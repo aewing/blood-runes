@@ -57,8 +57,8 @@ priv struct Finder {
   children: Vec<Child> = []
   /// The types of names, by where they are defined, as far as they are written.
   types: Map<u32, str> = Map.new<u32, str>()
-  /// The names that `{#each}` gives, by where they are defined, with the list.
-  items: Map<u32, Range> = Map.new<u32, Range>()
+  /// The types of what JavaScript gives to the template: parameters of handlers, callbacks and snippets.
+  open_types: Vec<str> = []
   /// Events and other names of JavaScript, by where they are defined. What is behind their dots isn't ours.
   foreign: Vec<u32> = []
 }
@@ -238,7 +238,7 @@ priv fn find_in_function(mut f: Finder, at: u32, end: u32) {
     let next = find(f.code, i, close, [","])
     let colon = find(f.code, i, next, [":"])
     if colon < next {
-      add_parameter(mut f, mut locals, colon - 1)
+      add_parameter(mut f, mut locals, colon - 1, false)
       let equals = find(f.code, colon, next, ["="])
       if equals < next { find_in_value(mut f, Range { from: equals + 1, to: next }, []) }
     }
@@ -247,13 +247,16 @@ priv fn find_in_function(mut f: Finder, at: u32, end: u32) {
   find_in_block(mut f, Range { from: brace + 1, to: f.code.token(brace).pair }, locals)
 }
 
-priv fn add_parameter(mut f: Finder, mut locals: Vec<Local>, token: u32) {
+/// `is_open` is for those that JavaScript gives.
+priv fn add_parameter(mut f: Finder, mut locals: Vec<Local>, token: u32, is_open: bool) {
   let found = f.code.token(token)
   f.places.push(Bound { start: found.start, end: found.end, definition: found.start, form: .Plain })
   let end = f.code.tokens.len().to_u32()
   if f.code.is(token + 1, end, ":") {
     let last = find(f.code, token + 2, end, [",", ")", "=", "=>"])
-    f.types.insert(found.start, text_of(f.code, f.code.trim(Range { from: token + 2, to: last })))
+    let ty = text_of(f.code, f.code.trim(Range { from: token + 2, to: last }))
+    f.types.insert(found.start, ty.clone())
+    if is_open { f.open_types.push(ty) }
   }
   locals.push(Local { name: f.code.text(token), target: .Own, at: found.start })
 }
@@ -280,7 +283,7 @@ priv fn find_in_value(mut f: Finder, range: Range, locals: Vec<Local>) {
   while from < to {
     let next = find(f.code, from, to, [","])
     if f.code.token(from).kind == .Word {
-      add_parameter(mut f, mut inner, from)
+      add_parameter(mut f, mut inner, from, true)
       // `event => …`
       if !f.code.is(from + 1, next, ":") { f.foreign.push(f.code.token(from).start) }
     }
@@ -360,7 +363,6 @@ priv fn find_in_node(mut f: Finder, id: u32, locals: Vec<Local>) {
       let hole = hole_from(f, block.expression) ?? return
       find_in_value(mut f, hole.code, locals)
       let inner = with_pattern(mut f, hole.pattern, locals)
-      if hole.pattern.to == hole.pattern.from + 1 { f.items.insert(f.code.token(hole.pattern.from).start, hole.code) }
       inner = with_pattern(mut f, hole.index, inner)
       find_in_value(mut f, hole.key, inner)
       find_in_fragment(mut f, block.body, inner, false)
@@ -373,7 +375,7 @@ priv fn find_in_node(mut f: Finder, id: u32, locals: Vec<Local>) {
         while i < hole.code.to {
           let next = find(f.code, i, hole.code.to, [","])
           let parameter = f.code.trim(Range { from: i, to: next })
-          if !parameter.is_empty() { add_parameter(mut f, mut inner, parameter.from) }
+          if !parameter.is_empty() { add_parameter(mut f, mut inner, parameter.from, true) }
           i = next + 1
         }
       }

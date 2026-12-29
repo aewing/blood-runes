@@ -114,6 +114,11 @@ test "the props of a component with Blood lead to its script" {
     names.push(text)
   }
   assert names == ["x", "", "points", "size", "onpick"].to_vec()
+  // Another prop has the name of this one inside.
+  let swapped = b"<script lang=\"blood\">\n\t// end\n\tlet { key: end, end: key }: { key: str, end: str } = $props()\n</script>\n"
+  let starts: Vec<u32> = []
+  for m in map_typings(swapped, std.bytes.of_str(runes.blood.typings(swapped, "A")?)) { starts.push(m.from) }
+  assert starts == [0u32, 37, 47].to_vec()
   assert map_typings(b"<script lang=\"blood\">\n</script>\n", std.bytes.of_str(runes.blood.typings(b"<script lang=\"blood\">\n</script>\n", "A")?)).len() == 1
 }
 

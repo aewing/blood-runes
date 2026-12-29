@@ -238,6 +238,9 @@ priv fn declare(mut w: Walker, from: u32, to: u32) {
     let token = w.code.token(at)
     if token.kind != .Word { continue }
     let owner = owner_of(w.code, from, token.start) ?? continue
+    let last = at
+    while last > from && w.code.text(last - 1) is "mut" | "move" { last -= 1 }
+    if last > from && w.code.is(last - 1, to, ":") { continue }
     // `Item { id }` and `Item { id: a }`
     let place = first
     while place < count && w.walk.places[place].start != token.start { place += 1 }

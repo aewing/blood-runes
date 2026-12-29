@@ -1,0 +1,374 @@
+namespace runes.lsp
+
+// A rename that can reach other files. TypeScript finds the uses, but it can only find what it has: a project that
+// nobody opened isn't there, and a component without types leads nowhere. A use that keeps its old name is no error
+// for anybody, so nothing is left to luck. First, the projects that have the name are opened. Then each place with
+// the name that would stay as it is gets asked for its definition. If that is one that changes, or if nobody knows
+// it, there is no rename.
+
+struct RenameJob {
+  question: Question
+  /// What TypeScript wants to change, as JSON.
+  results: Vec<str> = []
+  /// Files that are only open for this, and how they are written.
+  helpers: Vec<str> = []
+  /// Whether other projects aren't open, because the name seemed to belong to one component.
+  is_local: bool = false
+  doubts: Vec<Doubt> = []
+  /// How many definitions are still to come.
+  waiting: u64 = 0
+}
+
+/// A place that has the name and stays as it is, or the one where the rename starts.
+struct Doubt {
+  path: str
+  start: u64
+  /// Where the name leads, as `path:start`.
+  leads: Vec<str> = []
+  /// The files of the component that has the prop.
+  components: Vec<str> = []
+  /// For a prop: whether the component that has it is known.
+  is_known: bool = false
+  /// The file gives a component its props like this, and has the name somewhere else.
+  how: str = ""
+  /// What the component is imported from, if it isn't found there.
+  from: str = ""
+}
+
+/// A place that needs a doubt, with the name of the component if it is a prop.
+struct Suspect { path: str, reach: Reach, component: Option<Reach>, how: str = "" }
+
+/// What a question about a doubt is about.
+@derive(Copy)
+struct DoubtQuestion { job: u64, doubt: u64, is_component: bool }
+
+/// Asks TypeScript for the edits of a rename, with every project that has the name.
+fn Server.begin_job(mut s: Server, move q: Question, params: str) needs { std.sys.Fs, std.os.Libc, Handles } fails { std.json.Bad } {
+  let source = s.text_at(q.path)
+  let name = name_in(source, params)?
+  // Most names in a component are only its own, and need no other project. The edits show whether that is so.
+  let is_local = is_component(q.path) && !runes.check.is_blood(source) && !is_known_outside(source, name)
+  let helpers: Vec<str> = []
+  if !is_local { helpers = s.open_projects(q.path, name) }
+  let results = std.mem.take(mut q.earlier)
+  s.last_id += 1
+  let number = s.last_id
+  let method = q.method.clone()
+  s.jobs.insert(number, RenameJob { question: move q, results, helpers, is_local })
+  let _ = s.ask_typescript(method, params, .Job(number))
+}
+
+/// Shows TypeScript a file of each project that has a name and that it doesn't have yet, and gives the files.
+fn Server.open_projects(mut s: Server, start: str, name: str) -> Vec<str> needs { std.sys.Fs, std.os.Libc, Handles } {
+  let helpers: Vec<str> = []
+  let known: Vec<str> = []
+  // By folder, because looking for a tsconfig means reading files.
+  let found = std.Map<str, str>.new()
+  for path in s.documents.keys_view() { known.push(s.tsconfig_of(path)) }
+  for path in s.files_around([start.clone()], true) {
+    if s.documents.contains(path) || !has_word(s.text_at(path), name) { continue }
+    let folder = runes.check.folder_of(path) ?? "/"
+    let tsconfig = found.lookup(folder) ?? s.tsconfig_of(path)
+    found.insert(folder, tsconfig.clone())
+    if known.contains(tsconfig) { continue }
+    known.push(tsconfig.clone())
+    if tsconfig != "" { for overlay in runes.check.overlays_of(tsconfig, s.mapper) { s.place(overlay) } }
+    let language = if is_component(path) { "svelte" } else if path.ends_with("js") { "javascript" } else { "typescript" }
+    s.tell_typescript(call("", "textDocument/didOpen", "{\"textDocument\":{\"uri\":${std.json.encode(uri_of(path))},\"languageId\":\"$language\",\"version\":1,\"text\":${std.json.encode(text_of(s.text_at(path)))}}}"))
+    helpers.push(path.clone())
+  }
+  helpers
+}
+
+priv fn name_in(source: [u8], params: str) -> str fails { std.json.Bad } {
+  let word = word_at(source, offset_of(source, std.json.Cursor.new(std.bytes.of_str(params)).field("position")?)?)
+  without_dollar(text_of(source[word.start..word.end]))
+}
+
+fn Server.tsconfig_of(s: Server, path: str) -> str needs { std.sys.Fs } {
+  let folder = runes.check.folder_of(path) ?? "/"
+  if s.sites.get_view(folder) is .Some(site) { return site.tsconfig.clone() }
+  runes.check.site_of(folder, s.preferences).tsconfig.clone()
+}
+
+/// Takes the edits for a job, and asks about everything else that has the name.
+fn Server.take_edits(mut s: Server, number: u64, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+  let job = s.jobs.remove(number) ?? return
+  if message.opt_field("error")? is .Some(error) {
+    s.close_helpers(job)
+    return s.tell_editor("{\"jsonrpc\":\"2.0\",\"id\":${job.question.id},\"error\":${text_of(error.raw()?)}}")
+  }
+  if message.opt_field("result")? is .Some(result) {
+    let is_first = job.results.is_empty()
+    if job.is_local && is_first {
+      job.is_local = false
+      let edits = text_of(result.raw()?)
+      if std.slice.any(changes_of([edits])?.0, { change => (path_of(change.uri) ?? "") != job.question.path }) {
+        job.helpers = s.open_projects(job.question.path, name_in(s.text_at(job.question.path), job.question.params)?)
+        if !job.helpers.is_empty() {
+          let params = job.question.params.clone()
+          s.jobs.insert(number, move job)
+          let _ = s.ask_typescript("textDocument/rename", params, .Job(number))
+          return
+        }
+      }
+    }
+    job.results.push(text_of(result.raw()?))
+    if is_first && s.next_question(job.question, result)? is .Some(params) {
+      s.jobs.insert(number, move job)
+      let _ = s.ask_typescript("textDocument/rename", params, .Job(number))
+      return
+    }
+  }
+  let doubts = try { s.doubts_of(job)? } catch {
+    runes.check.Refusal { message: reason } => {
+      s.close_helpers(job)
+      return s.tell_editor(refusal(job.question.id, -32803, reason))
+    }
+    _ => ?
+  }
+  for Suspect { path, reach: name, component, how } in doubts {
+    let text = s.text_at(path)
+    let index = job.doubts.len()
+    job.doubts.push(Doubt { path: path.clone(), start: name.start, is_known: component is .None || how != "", how: how.clone() })
+    if how == "" {
+      s.ask_definition(path, text, name.start, DoubtQuestion { job: number, doubt: index, is_component: false })
+      job.waiting += 1
+    }
+    if component is .Some(reach) {
+      s.ask_definition(path, text, reach.start, DoubtQuestion { job: number, doubt: index, is_component: true })
+      job.waiting += 1
+    }
+  }
+  if job.waiting == 0 { return s.finish_job(job)? }
+  s.jobs.insert(number, move job)
+}
+
+fn Server.ask_definition(mut s: Server, path: str, text: [u8], at: u64, question: DoubtQuestion) needs { std.os.Libc, Handles } {
+  let (line, column) = runes.check.position_of(text, at)
+  let _ = s.ask_typescript("textDocument/definition", "{\"textDocument\":{\"uri\":${std.json.encode(uri_of(path))}},\"position\":{\"line\":$line,\"character\":$column}}", .Doubt(question))
+}
+
+/// Takes the definition of a place that would stay as it is.
+fn Server.take_definition(mut s: Server, question: DoubtQuestion, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+  let job = s.jobs.remove(question.job) ?? return
+  job.waiting -= 1
+  if message.opt_field("result")? is .Some(result) {
+    let whole = if result.kind()? is .Array { text_of(result.raw()?) } else if result.kind()? is .Object { "[${text_of(result.raw()?)}]" } else { "[]" }
+    let list = std.json.Cursor.new(std.bytes.of_str(whole))
+    while list.next_elem()? is .Some(item) {
+      let path = path_of(item.str_or("uri", item.str_or("targetUri", "")?)?) ?? continue
+      let range = item.get_field("targetSelectionRange")? ?? item.get_field("range")? ?? continue
+      let reach = reach_of(s.text_at(path), range)?
+      // For something that can't be found, TypeScript goes no further than the import.
+      if question.is_component && !(path == job.doubts[question.doubt].path && import_at(s.text_at(path), reach.start) is .Some(_)) { job.doubts[question.doubt].is_known = true }
+      if question.is_component && path == job.doubts[question.doubt].path { if import_at(s.text_at(path), reach.start) is .Some(from) { job.doubts[question.doubt].from = from } }
+      if question.is_component { job.doubts[question.doubt].components.push(path) } else if path != job.doubts[question.doubt].path || reach.start != job.doubts[question.doubt].start { job.doubts[question.doubt].leads.push("$path:${reach.start}") }
+    }
+  }
+  if job.waiting == 0 { return s.finish_job(job)? }
+  s.jobs.insert(question.job, move job)
+}
+
+/// Answers the editor, once everything is known.
+fn Server.finish_job(mut s: Server, job: RenameJob) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+  s.close_helpers(job)
+  let q = job.question.clone()
+  let changed: Vec<str> = []
+  for change in changes_of(job.results)?.0 {
+    let path = path_of(change.uri) ?? continue
+    changed.push(path.clone())
+    for reach in places_of(s.text_at(path), change)? { changed.push("$path:${reach.start}") }
+  }
+  for doubt in job.doubts {
+    let is_start = doubt.how == "" && changed.contains("${doubt.path}:${doubt.start}")
+    if !doubt.is_known && !is_start && doubt.from != "" && !can_be(doubt.from, changed) { continue }
+    if doubt.is_known && (is_start || !std.slice.any(if doubt.leads.is_empty() { doubt.components } else { doubt.leads }, { place => changed.contains(place) })) { continue }
+    let file = std.path.file_name(doubt.path) ?? doubt.path
+    return s.tell_editor(refusal(q.id, -32803, if doubt.how != "" { "$file gives this component its props ${doubt.how}, and also has the name. TypeScript doesn't say whether they belong together." } else if doubt.is_known { "$file also uses this name, in a way that TypeScript can't change. It would keep the old one." } else { "$file has this name for something whose types can't be found, so it isn't clear whether it is the same one." }))
+  }
+  s.tell_editor(try { answer(q.id, s.fix_rename(job.results, q)?) } catch {
+    runes.check.Refusal { message: reason } => refusal(q.id, -32803, reason)
+    std.json.Bad { .. } => answer(q.id, "null")
+  })
+}
+
+fn Server.close_helpers(mut s: Server, job: RenameJob) needs { std.os.Libc, Handles } {
+  for path in job.helpers {
+    // The editor can have opened it in the meantime.
+    if !s.documents.contains(path) { s.tell_typescript(call("", "textDocument/didClose", "{\"textDocument\":{\"uri\":${std.json.encode(uri_of(path))}}}")) }
+  }
+}
+
+/// What an import around a place is from.
+priv fn import_at(text: [u8], at: u64) -> Option<str> {
+  let start = at
+  while start > 0 && text[start - 1] != '\n' && text[start - 1] != ';' { start -= 1 }
+  let lead = text_of(text[start..at]).trim()
+  if !lead.starts_with("import") { return .None }
+  let open = at
+  while open < text.len() && !(text[open] is '\'' | '"') { open += 1 }
+  let close = open + 1
+  while close < text.len() && text[close] != text[open] { close += 1 }
+  if close >= text.len() { .Some("") } else { .Some(text_of(text[open + 1..close])) }
+}
+
+/// Whether a component that wasn't found can be one of those that change. That isn't so if its file has another name.
+priv fn can_be(source: str, changed: [str]) -> bool {
+  let name = std.path.file_name(source) ?? ""
+  !name.ends_with(".svelte") || std.slice.any(changed, { place => (std.path.file_name(place) ?? "") == name })
+}
+
+priv fn places_of(text: [u8], change: Change) -> Vec<Reach> fails { std.json.Bad } {
+  let result: Vec<Reach> = []
+  for edits in change.edits {
+    let items = std.json.Cursor.new(std.bytes.of_str(edits))
+    while items.next_elem()? is .Some(edit) { result.push(reach_of(text, edit.field("range")?)?) }
+  }
+  result
+}
+
+/// Each place in a component that has the name and that no edit is about: a prop that it passes, with the name of the
+/// component, or in Blood also an import.
+fn Server.doubts_of(s: Server, job: RenameJob) -> Vec<Suspect> needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+  let q = job.question
+  let list = changes_of(job.results)?.0
+  let source = s.text_at(q.path)
+  let names = [name_in(source, q.params)?].to_vec()
+  let start = offset_of(source, std.json.Cursor.new(std.bytes.of_str(q.params)).field("position")?)?
+  let changed: Vec<(str, u64)> = []
+  for change in list {
+    let path = path_of(change.uri) ?? continue
+    let text = s.text_at(path)
+    for reach in places_of(text, change)? {
+      changed.push((path.clone(), reach.start))
+      add_once(mut names, without_dollar(text_of(text[reach.start..reach.end])))
+    }
+  }
+  names.retain { name => name != "" && name != "default" }
+  let result: Vec<Suspect> = []
+  let is_local = is_component(q.path) && !runes.check.is_blood(source) && !is_known_outside(source, names[0]) && std.slice.all(list, { change => (path_of(change.uri) ?? "") == q.path })
+  if is_local || list.is_empty() && !q.known { return result }
+  for (path, start) in changed { if is_component(path) && is_in_exported_pattern(s.text_at(path), start) { fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has this prop in `export let { … }`, where TypeScript can't change it everywhere. Give it an `export let` of its own first." } } }
+  s.add_objects(mut result, q.path, changed, names)
+  for path in s.files_around([q.path.clone()], false) {
+    let text = s.text_at(path)
+    if !std.slice.any(names, { name => has_word(text, name) }) { continue }
+    let places: Vec<(Reach, Option<Reach>)> = []
+    if runes.check.is_blood(text) {
+      let given = given_names(text, names)
+      for (start, end) in runes.blood.outer_names(text, names) ?? [] {
+        let reach = Reach { start: start.to_u64(), end: end.to_u64() }
+        let component: Option<Reach> = .None
+        for item in given { if item.0 == reach { component = .Some(item.1) } }
+        places.push((reach, component))
+      }
+    } else { for item in given_names(text, names) { places.push((item.0, .Some(item.1))) } }
+    for (reach, component) in places {
+      let is_changed = std.slice.any(changed, { item => item.1 == reach.start && item.0 == path })
+      // Where the rename starts, the component has to be known as well. Without it, TypeScript changes only this place.
+      if !is_changed || component is .Some(_) && path == q.path && reach.start <= start && start <= reach.end { result.push(Suspect { path: path.clone(), reach, component }) }
+    }
+  }
+  result
+}
+
+/// Whether a place is in the braces of `export let { a, b } = …`.
+priv fn is_in_exported_pattern(text: [u8], at: u64) -> bool {
+  if runes.check.is_blood(text) { return false }
+  let js = (shape_of(text).component ?? return false).js
+  for node in js.nodes {
+    if node.kind != .ExportNamed || node.a == runes.js.NONE || js.node(node.a).kind != .VariableDeclaration { continue }
+    for id in js.list(js.node(node.a).a) {
+      let target = js.node(js.node(id).a)
+      if target.kind == .ObjectPattern && target.span.start.to_u64() <= at && at < target.span.end.to_u64() { return true }
+    }
+  }
+  false
+}
+
+/// Adds what gives a component with Blood its props in an object, in files that have the name somewhere else.
+/// TypeScript doesn't connect the two, and a prop that isn't there any more is no error if it was optional.
+fn Server.add_objects(s: Server, mut result: Vec<Suspect>, start: str, changed: [(str, u64)], names: [str]) needs { std.sys.Fs } {
+  let is_prop = std.slice.any(changed, { item =>
+    let text = s.text_at(item.0)
+    is_component(item.0) && runes.check.is_blood(text) && std.slice.any(runes.blood.declared_names(text) ?? [], { place => place.0 == "" && place.2.to_u64() == item.1 })
+  })
+  if !is_prop { return }
+  for path in s.files_around([start.clone()], true) {
+    let text = s.text_at(path)
+    if is_component(path) && runes.check.is_blood(text) || !std.slice.any(names, { name => stays(path, text, name, changed) }) { continue }
+    if is_component(path) { for reach in spreads_of(text) { result.push(Suspect { path: path.clone(), reach, component: .Some(reach), how: "with `{...}`" }) } }
+    for reach in mounts_of(text, is_component(path)) { result.push(Suspect { path: path.clone(), reach, component: .Some(reach), how: "in an object" }) }
+  }
+}
+
+/// Whether a file still has a name somewhere, after the changes.
+priv fn stays(path: str, text: [u8], name: str, changed: [(str, u64)]) -> bool {
+  let at: u64 = 0
+  loop {
+    let found = std.bytes.find(text, at, text.len(), std.bytes.of_str(name))
+    at = found + name.len()
+    if found >= text.len() { return false }
+    if !(found > 0 && is_word(text[found - 1])) && !(at < text.len() && is_word(text[at])) && !std.slice.any(changed, { item => item.1 == found && item.0 == path }) { return true }
+  }
+}
+
+/// The tags of components that get `{...props}`.
+priv fn spreads_of(text: [u8]) -> Vec<Reach> {
+  let result: Vec<Reach> = []
+  let c = shape_of(text).component ?? return result
+  for node in c.nodes {
+    let .Element(element) = node.data else { continue }
+    if !(element.kind is .Component | .SvelteComponent | .SvelteSelf) || !std.slice.any(c.siblings(element.attributes), { id => c.node(id).data is .SpreadAttribute(_) }) { continue }
+    if known_reach(text, element.name.start, element.name.end) is .Some(tag) { result.push(tag) }
+  }
+  result
+}
+
+/// The components in `mount(App, { props })`, `hydrate(…)` and, outside of components, `render(…)`, which tests and
+/// servers have.
+priv fn mounts_of(text: [u8], is_component: bool) -> Vec<Reach> {
+  let result: Vec<Reach> = []
+  for word in ["mount(", "hydrate(", "render("] {
+    if is_component && word == "render(" { continue }
+    let at: u64 = 0
+    loop {
+      let found = std.bytes.find(text, at, text.len(), std.bytes.of_str(word))
+      if found >= text.len() { break }
+      at = found + word.len()
+      while at < text.len() && text[at] is ' ' | '\n' | '\t' | '\r' { at += 1 }
+      let start = at
+      while at < text.len() && is_word(text[at]) { at += 1 }
+      if at > start && !(found > 0 && is_word(text[found - 1])) { result.push(Reach { start, end: at }) }
+    }
+  }
+  result
+}
+
+/// The attributes, bindings and snippets with one of these names that a component gives to others, each with the
+/// place of the tag's name.
+priv fn given_names(text: [u8], names: [str]) -> Vec<(Reach, Reach)> {
+  let result: Vec<(Reach, Reach)> = []
+  let c = shape_of(text).component ?? return result
+  for node in c.nodes {
+    let .Element(element) = node.data else { continue }
+    if !(element.kind is .Component | .SvelteComponent | .SvelteSelf) { continue }
+    let tag = known_reach(text, element.name.start, element.name.end) ?? continue
+    let spans: Vec<runes.js.Span> = []
+    for id in c.siblings(element.attributes) {
+      match c.node(id).data {
+        .Attribute(item) => spans.push(item.name)
+        .Directive(item) => if item.kind == .Bind { spans.push(item.name) }
+        _ => {}
+      }
+    }
+    if element.fragment != runes.template.NONE { for id in c.siblings(c.first(element.fragment)) { if c.node(id).data is .SnippetBlock(block) { spans.push(c.js.node(block.name).span) } } }
+    for span in spans {
+      let reach = known_reach(text, span.start, span.end) ?? continue
+      let name = text_of(text[reach.start..reach.end])
+      if std.slice.any(names, { wanted => wanted == name }) { result.push((reach, tag)) }
+    }
+  }
+  result
+}

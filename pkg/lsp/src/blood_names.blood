@@ -4,6 +4,8 @@ namespace runes.lsp
 // finds what other files use of it, and Blood itself says to which type a field belongs.
 
 /// A rename or search for a field, while Blood checks which uses it has.
+/// `last` has the edits once they are known: then the component gets checked with them, because Blood has more
+/// rules for names than we know.
 priv struct FieldTrial {
   id: str
   method: str
@@ -11,14 +13,16 @@ priv struct FieldTrial {
   path: str
   uri: str
   version: u64 = 0
-  trial: runes.blood.Trial
+  source: Vec<u8>
+  trial: Option<runes.blood.Trial> = .None
+  last: Option<Vec<runes.blood.NameEdit>> = .None
   text: Vec<u8> = []
   program: Option<BloodProgram> = .None
 }
 
 /// Answers a question about a name in a component with Blood, or asks others about it. Gives `false` if there is
 /// no such name.
-fn Server.answer_name(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+fn Server.answer_name(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let text = document.text.view_of()
   let offset = offset_of(text, params.field("position")?)?
   let reason = ""
@@ -80,7 +84,11 @@ fn Server.answer_name(mut s: Server, id: str, method: str, params: std.json.Curs
         runes.diagnostics.Diagnostic { .. } => .None
       }
       match renaming {
-        .Some(.Edits(edits)) => s.tell_editor(answer(id, "{\"changes\":{${std.json.encode(document.uri)}:[${std.text.join(edits_of(text, edits), ",")}]}}"))
+        .Some(.Edits(edits)) => {
+          let one = FieldTrial { id: id.clone(), method: method.clone(), name, path: document.path.clone(), uri: s.blood_uri(program_name(document.path)), source: document.text.clone(), last: .Some(edits) }
+          // Without Blood, the compiler has to be enough. With errors that are there already, Blood can't say more.
+          if s.blood.phase is .Starting | .Ready && document.blood_findings.is_empty() && !document.is_unreadable && document.program is .Some(_) { s.begin_trial(one) } else { s.tell_edits(one) }
+        }
         .Some(.Known { at, is_own }) => if is_own && is_route(document.path) { s.refuse(id, method, ROUTE_PROPS) } else if s.phase is .Starting | .Ready { s.ask_at(id, method, params, document.path, text, at.to_u64(), [])? } else { s.refuse(id, method, "Other components can use this name, and without TypeScript they can't be found.") }
         .Some(.Trial(trial)) => s.start_trial(id, method, name, document, trial)
         .None => s.tell_editor(answer(id, "null"))
@@ -108,7 +116,7 @@ priv fn edits_of(text: [u8], edits: [runes.blood.NameEdit]) -> Vec<str> { [edit_
 
 /// Asks TypeScript the same about the place where a component has the name for others. `earlier` are lists of
 /// answers that are known already.
-fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.os.Libc, Handles } fails { std.json.Bad } {
+fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.sys.Fs, std.os.Libc, Handles } fails { std.json.Bad } {
   let (line, column) = runes.check.position_of(text, at)
   let w = std.json.Writer.new()
   w.begin_object()
@@ -119,7 +127,9 @@ fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, p
   w.end_object()
   let wanted = w.finish()
   let kind: Kind = if method == "textDocument/rename" { .Rename } else { .Places }
-  let _ = s.ask_typescript(method, wanted, .Editor(Question { id: id.clone(), kind, path: path.clone(), store: .None, only_components: false, method: method.clone(), params: wanted.clone(), earlier: earlier.clone(), known: true }))
+  let question = Question { id: id.clone(), kind, path: path.clone(), store: .None, only_components: false, method: method.clone(), params: wanted.clone(), earlier: earlier.clone(), known: true }
+  if kind == .Rename { return s.begin_job(move question, wanted)? }
+  let _ = s.ask_typescript(method, wanted, .Editor(move question))
 }
 
 /// The edits for a component with Blood, out of those that TypeScript has for it.
@@ -144,20 +154,34 @@ priv fn blood_edits(path: str, text: [u8], change: Change, name: str) -> Vec<str
 
 priv const NO_BLOOD: str = "Only Blood can tell which uses of this name are meant, and it isn't there."
 
-fn Server.start_trial(mut s: Server, id: str, method: str, name: str, document: Document, trial: runes.blood.Trial) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
+fn Server.start_trial(mut s: Server, id: str, method: str, name: str, document: Document, trial: runes.blood.Trial) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } {
   if !(s.blood.phase is .Starting | .Ready) { return s.refuse(id, method, NO_BLOOD) }
   if !document.blood_findings.is_empty() || document.is_unreadable { return s.refuse(id, method, "The Blood code has an error, so it isn't clear which uses of this name are meant. Correct that first.") }
+  s.begin_trial(FieldTrial { id: id.clone(), method: method.clone(), name: name.clone(), path: document.path.clone(), uri: s.blood_uri(program_name(document.path)), source: document.text.clone(), trial: .Some(trial.clone()) })
+}
+
+/// How long all trials for one question can take. At the start, Blood reads its library first.
+priv const TRIAL_TIME: u64 = 10 * 1000000000
+
+fn Server.begin_trial(mut s: Server, one: FieldTrial) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } {
   s.drop_trial("There was another question about a name.")
-  s.next_trial(FieldTrial { id: id.clone(), method: method.clone(), name: name.clone(), path: document.path.clone(), uri: s.blood_uri(program_name(document.path)), trial: trial.clone() })
+  s.blood.trial_until = std.sys.Clock.now() + TRIAL_TIME
+  s.next_trial(one)
+}
+
+fn Server.tell_edits(s: Server, one: FieldTrial) needs { std.sys.Stdio } {
+  let .Some(edits) = one.last else { return }
+  let uri = if s.documents.get_view(one.path) is .Some(document) { document.uri.clone() } else { uri_of(one.path) }
+  s.tell_editor(answer(one.id, "{\"changes\":{${std.json.encode(uri)}:[${std.text.join(edits_of(one.source, edits), ",")}]}}"))
 }
 
 fn Server.next_trial(mut s: Server, one: FieldTrial) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
   let name = program_name(one.path)
-  let text = one.trial.text()
+  let text = if one.last is .Some(edits) { runes.blood.apply_edits(one.source, edits) } else if one.trial is .Some(trial) { trial.text() } else { return }
   let program = program_of(text, name) ?? return s.refuse(one.id, one.method, "The component has an error, so it isn't clear which uses of this name are meant. Correct that first.")
   s.blood.last_id += 1
   let version = s.blood.last_id
-  let code = text_of(one.trial.program(program.code))
+  let code = text_of(if one.last is .None && one.trial is .Some(trial) { trial.program(program.code) } else { program.code.clone() })
   s.blood.trial = .Some(FieldTrial { version, text, program: .Some(program), ..one.clone() })
   s.place_program(name, version, code)
 }
@@ -173,35 +197,56 @@ fn Server.take_trial(mut s: Server, items: std.json.Cursor) needs { std.sys.Fs, 
     let reach = program.reach_in(one.text, reach_of(program.code, item.field("range")?)?) ?? Reach { start: 0, end: 0 }
     errors.push(runes.blood.TrialError { start: reach.start, end: reach.end, message: item.str_or("message", "")? })
   }
-  match one.trial.judge(errors) {
-    .Again => return s.next_trial(one)
-    .Refused(reason) => s.refuse(one.id, one.method, reason)
-    .Right => s.finish_trial(one)
+  if !s.text_at(one.path).view_of().eq(one.source) { s.tell_editor(refusal(one.id, -32801, "The component has changed in the meantime.")) } else if one.last is .Some(_) {
+    if errors.is_empty() { s.tell_edits(one) } else { s.refuse(one.id, one.method, "With the name `${one.name}`, Blood refuses the code: ${plain_blood(errors[0].message)}") }
+  } else {
+    let trial = if one.trial is .Some(found) { found.clone() } else { return }
+    let verdict = trial.judge(errors)
+    match verdict {
+      .Again => return s.next_trial(FieldTrial { trial: .Some(trial), ..one })
+      .Refused(reason) => s.refuse(one.id, one.method, reason)
+      .Right => if s.finish_trial(one, trial) is .Some(edits) { return s.next_trial(FieldTrial { last: .Some(edits), ..one }) }
+    }
   }
   s.place_again(one.path)
 }
 
-fn Server.finish_trial(s: Server, one: FieldTrial) needs { std.sys.Fs, std.sys.Stdio } {
-  let text = s.text_at(one.path)
-  if !text.view_of().eq(one.trial.source) { return s.tell_editor(refusal(one.id, -32801, "The component has changed in the meantime.")) }
-  let uri = if s.documents.get_view(one.path) is .Some(document) { document.uri.clone() } else { uri_of(one.path) }
+/// Answers a search. For a rename, this gives the edits, which are still to be checked.
+fn Server.finish_trial(s: Server, one: FieldTrial, trial: runes.blood.Trial) -> Option<Vec<runes.blood.NameEdit>> needs { std.sys.Stdio } {
   if one.method != "textDocument/rename" {
     let list: Vec<str> = []
-    for place in one.trial.places() {
-      let w = std.json.Writer.new()
-      w.begin_object()
-      w.field_str("uri", uri)
-      write_reach(mut w, text, Reach { start: place.0.to_u64(), end: place.1.to_u64() })
-      w.end_object()
-      list.push(w.finish())
+    let uri = if s.documents.get_view(one.path) is .Some(document) { document.uri.clone() } else { uri_of(one.path) }
+    for place in trial.places() { list.push(place_in(uri, one.source, Reach { start: place.0.to_u64(), end: place.1.to_u64() })) }
+    s.tell_editor(answer(one.id, "[${std.text.join(list, ",")}]"))
+    return .None
+  }
+  try { .Some(trial.edits(one.name)?) } catch {
+    runes.blood.Unclear { message } => {
+      s.refuse(one.id, one.method, message)
+      .None
     }
-    return s.tell_editor(answer(one.id, "[${std.text.join(list, ",")}]"))
+    runes.diagnostics.Diagnostic { .. } => {
+      s.refuse(one.id, one.method, broken_message(one.path))
+      .None
+    }
   }
-  let edits = try { one.trial.edits(one.name)? } catch {
-    runes.blood.Unclear { message } => return s.refuse(one.id, one.method, message)
-    runes.diagnostics.Diagnostic { .. } => return s.refuse(one.id, one.method, broken_message(one.path))
-  }
-  s.tell_editor(answer(one.id, "{\"changes\":{${std.json.encode(uri)}:[${std.text.join(edits_of(text, edits), ",")}]}}"))
+}
+
+priv fn place_in(uri: str, text: [u8], reach: Reach) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  w.field_str("uri", uri)
+  write_reach(mut w, text, reach)
+  w.end_object()
+  w.finish()
+}
+
+/// A Blood that doesn't answer must not leave the editor waiting.
+fn Server.end_late_trial(mut s: Server) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } {
+  if s.blood.trial is .None || std.sys.Clock.now() < s.blood.trial_until { return }
+  let path = if s.blood.trial is .Some(one) { one.path.clone() } else { "" }
+  s.drop_trial("Blood takes too long to say which uses of this name are meant.")
+  s.place_again(path)
 }
 
 fn Server.drop_trial(mut s: Server, reason: str) needs { std.sys.Stdio } {

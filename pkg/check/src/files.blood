@@ -155,8 +155,8 @@ priv fn add_folder(mut print: u64, folder: str) needs { std.sys.Fs } {
   }
 }
 
-/// The components in a folder and those in it, without installed ones.
-pub fn components_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+/// The components in a folder and those in it, without installed ones, and with `has_scripts` also the scripts.
+pub fn components_in(folder: str, has_scripts: bool) -> Vec<str> needs { std.sys.Fs } {
   let found: Vec<str> = []
   let folders = [folder.clone()].to_vec()
   while !folders.is_empty() {
@@ -164,7 +164,7 @@ pub fn components_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(next)? } catch { std.sys.IoError { .. } => continue }
     for entry in entries {
       let path = std.path.join(next, entry.name)
-      if entry.kind == .Dir { if entry.name != "node_modules" && !entry.name.starts_with(".") { folders.push(path) } } else if entry.name.ends_with(".svelte") { found.push(path) }
+      if entry.kind == .Dir { if entry.name != "node_modules" && !entry.name.starts_with(".") { folders.push(path) } } else if entry.name.ends_with(".svelte") || has_scripts && can_matter(entry.name) && !entry.name.ends_with(".json") { found.push(path) }
     }
   }
   found

@@ -217,7 +217,7 @@ pub fn convert_script(source: [u8], options: Options) -> Output {
   output
 }
 
-priv fn references(options: Options) -> Vec<u8> {
+pub fn references(options: Options) -> Vec<u8> {
   let head: Vec<u8> = []
   head.push_bytes(b"///<reference types=\"svelte\" />\n")
   for path in options.shims { head.push_bytes(std.bytes.of_str("///<reference path=\"$path\" />\n")) }

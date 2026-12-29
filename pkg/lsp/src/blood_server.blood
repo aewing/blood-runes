@@ -18,6 +18,7 @@ struct BloodSide {
   opened: Vec<str> = []
   probe: Option<Probe> = .None
   trial: Option<FieldTrial> = .None
+  trial_until: u64 = 0
   /// The last problems that Blood reported: about which program, which version of it, and the list as JSON.
   said: Vec<(str, u64, str)> = []
   /// Programs that Blood gets next, with their versions. It checks one at a time.
@@ -59,7 +60,7 @@ priv fn find_blood(wanted: str) -> str needs { std.sys.Env, std.sys.Fs } {
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
 
 /// Starts Blood for the first component that needs it.
-fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, Handles } {
+fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, Handles } {
   if s.blood.phase != .Waiting { return }
   if s.blood.program == "" {
     s.blood.phase = .Gone
@@ -73,6 +74,7 @@ fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sy
   s.blood.folder = try { runes.check.place_files(folder, "blood", files)? } catch {
     runes.check.Refusal { message } => return s.show_once("Types in Blood code are not checked. $message")
   }
+  forget_old_programs(std.path.join(s.blood.folder, "component/src"))
   s.blood.phase = .Starting
   let _ = starts.blood.send(Launch { program: s.blood.program.clone(), folder: s.blood.folder.clone() })
   let _ = starts.library.send(Launch { program: s.blood.program.clone(), folder: s.blood.folder.clone() })
@@ -80,6 +82,18 @@ fn Server.enter_blood(mut s: Server, folder: str, starts: Starts) needs { std.sy
   s.blood.purposes.insert(s.blood.last_id, .Start)
   let uri = std.json.encode(uri_of(s.blood.folder))
   s.write_blood(call("${s.blood.last_id}", "initialize", "{\"processId\":${std.sys.Process.pid()},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"runes\"}],\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"versionSupport\":true},\"hover\":{\"contentFormat\":[\"markdown\"]}}}}"))
+}
+
+/// Each program has a file while its component is open, and other servers can have the same ones. After a day, nobody
+/// needs it any more, and if one still does, Blood has read it.
+priv fn forget_old_programs(folder: str) needs { std.sys.Fs, std.sys.Clock } {
+  let limit = std.sys.Clock.wall().ns - 86400 * 1000000000
+  for entry in try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return } {
+    let path = std.path.join(folder, entry.name)
+    if !is_program_name(entry.name) { continue }
+    let modified = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => continue }
+    if modified < limit { std.sys.Fs.remove(path) ?? () }
+  }
 }
 
 fn Server.write_blood(mut s: Server, message: str) { s.outbox.push((true, message.clone())) }

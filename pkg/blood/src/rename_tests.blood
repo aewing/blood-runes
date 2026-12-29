@@ -86,6 +86,8 @@ test "types and their fields" {
 }
 
 test "fields in short forms and between braces" {
+  assert renamed(with("struct P { ^x: i64 }\nfn P.x(p: P) -> i64 { p.x }", ""))? == "`P` has both a field and a function with the name `x`, so it isn't clear which one this is."
+  assert renamed(with("struct P { x: i64, y: i64 }\nfn f(a: P) -> P { let P { x: b, y: c } = a; P { x: ^b, y: c } }", ""))? == with("struct P { x: i64, y: i64 }\nfn f(a: P) -> P { let P { x: other, y: c } = a; P { x: other, y: c } }", "")
   assert renamed(with("struct P { ^x: i64 }\nlet p: P = $$state(P { x: 1 })\nfn f(a: P) -> P { let P { x } = a; P { x } }", "{p.x}{(1, 2).0}"))? == "trial: ${with("struct P { other: i64 }\nlet p: P = $$state(P { other: 1 })\nfn f(a: P) -> P { let P { other: x } = a; P { other: x } }", "{p.other}{(1, 2).0}")}"
 }
 
@@ -144,11 +146,25 @@ test "what Blood says decides about fields" {
 }
 
 test "what others have to know is code for TypeScript" {
-  let source = with("import Row, { log } from './Row.svelte'\nimport * as ui from '$$lib/ui'\nstruct P { x: i64, more: Vec<P> }\nlet list: Vec<P> = $$state([])\nlet n = $$state(1)\nfn send() { log(list[0], n); ui.show(1) }", "{#each list as p}<Row {n} bind:list one={p} two={n + 1}>{#snippet row()}a{/snippet}</Row>{/each}<ui.Card use={1} /><p use:ui.act>a</p>")
+  let source = with("import Row, { log } from './Row.svelte'\nimport * as ui from '$$lib/ui'\nstruct P { x: i64, more: Vec<P> }\nlet list: Vec<P> = $$state([])\nlet n = $$state(1)\nfn send() { log(list[0], n); ui.show(1) }", "{#each list as p}<Row {n} bind:list one={p}>{#snippet row()}a{/snippet}</Row>{/each}<ui.Card use={1} /><p use:ui.act>a</p>")
   let outer = outer_code(std.bytes.of_str(source), "Own")?
   let any = "__sveltets_2_any(0)"
-  let row = "n: $any, list: [{ x: $any, more: [$any], }], one: { x: $any, more: [$any], }, two: $any, row: $any, "
-  let expected = "import Row, { log } from './Row.svelte'\nimport * as ui from '$$lib/ui'\n() => { const $$$$_C0 = __sveltets_2_ensureComponent(Row); new $$$$_C0({ target: __sveltets_2_any(), props: { $row} }); Row };\n() => { const $$$$_C1 = __sveltets_2_ensureComponent(ui.Card); new $$$$_C1({ target: __sveltets_2_any(), props: { use: $any, } });  };\n() => { log({ x: $any, more: [$any], }, $any, ) };\n() => { ui.show($any, ) };\n() => { ui.act };\n"
+  let expected = "import Row, { log } from './Row.svelte'\nimport * as ui from '$$lib/ui'\n() => { const $$$$_C0 = __sveltets_2_ensureComponent(Row); new $$$$_C0({ target: __sveltets_2_any(), props: { n: $any, list: $any, one: $any, row: $any, } }); Row };\n() => { const $$$$_C1 = __sveltets_2_ensureComponent(ui.Card); new $$$$_C1({ target: __sveltets_2_any(), props: { use: $any, } });  };\n() => { log };\n() => { ui.show };\n() => { ui.act };\n"
   assert outer.text == expected
   for part in outer.copies { assert outer.text[part.at.to_u64()..(part.at + part.length).to_u64()] == source[part.from.to_u64()..(part.from + part.length).to_u64()] }
+}
+
+priv fn shared(script: str, template: str) -> str fails { runes.diagnostics.Diagnostic } { shared_member(std.bytes.of_str(with(script, template)), "name")? ?? "no" }
+
+test "a field that JavaScript can see is shared" {
+  let script = "import Row from './Row.svelte'\nimport { save } from './x.js'\nstruct Item { id: i64, name: str }\nlet items: Vec<Item> = $$state([])\nlet cur: Option<Item> = $$state(.None)\nlet n = $$state(1)"
+  for template in [
+    "<Row item={items[0]} />", "<Row {items} />", "<Row bind:items />", "{#each items as item}<Row {item} />{/each}", "{#each items.filter({ x => x.id > 1 }) as item}<Row {item} />{/each}", "{#if cur is .Some(item)}<Row {item} />{/if}",
+    "{#each items as x}{@const item = x.clone()}<Row {item} />{/each}", "<Row item={cur ?? items[0]} />", "<Row item={(items[0])} />", "<Row onpick={(item: Item) => n = item.id} />", "<Row>{#snippet row(item: Item)}{item.name}{/snippet}</Row>",
+    "<p use:save={items[0]}>a</p>", "<button onclick={() => save(items[0])}>a</button>",
+  ] { assert shared(script, template)? == "Item" }
+  assert shared("$script\nfn f() { for x in items { save(x) } }", "a")? == "Item"
+  assert shared("$script\nfn pick(item: Item) { n = item.id }", "<Row onpick={pick} />")? == "Item"
+  assert shared("$script\nstruct Box { item: Item }\nlet { box }: { box: Box } = $$props()", "a")? == "Item"
+  for template in ["{#each items as item}{item.name}{/each}", "<Row {n} a=\"b\" onpick={(id: i64) => n = id} />", "<button onclick={() => save(n)}>{items[0].name}</button>"] { assert shared(script, template)? == "no" }
 }

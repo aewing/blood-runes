@@ -60,6 +60,7 @@ priv fn trial_at(f: Finder, source: [u8], offset: u32) -> Option<Trial> fails { 
   }
   // JavaScript never sees a method.
   let is_data = std.slice.any(f.script.types, { item => item.name == owner && (std.slice.any(item.fields, { field => field.name == old }) || std.slice.any(item.variant_tokens, { token => f.code.text(token) == old })) })
+  if is_data && std.slice.any(f.script.functions, { function => function.name == "$owner.$old" }) { fail Unclear { message: "`$owner` has both a field and a function with the name `$old`, so it isn't clear which one this is." } }
   for item in f.script.types { if item.name == owner && item.is_generic { fail Unclear { message: "`$owner` is generic, and what JavaScript gets of it can't be checked." } } }
   let list: Vec<Candidate> = []
   for other in f.members {

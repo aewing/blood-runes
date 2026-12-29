@@ -285,7 +285,8 @@ priv fn blood_component(source: [u8], options: runes.tsx.Options) -> runes.tsx.O
   let identifier = ""
   for byte in std.bytes.of_str(name) { if byte < 128 && is_word(byte) && byte != '$' { identifier.push_byte(byte) } }
   if identifier == "" || std.text.is_ascii_digit(std.bytes.of_str(identifier)[0]) { identifier = "Component" }
-  let code: Vec<u8> = []
+  // What it uses of others needs the same types as a converted component. A project can have nothing else.
+  let code = if options.is_editor { runes.tsx.references(options) } else { [] }
   let typings = try { runes.blood.typings(source, identifier)? } catch {
     // A mistake in the template changes nothing about the props.
     runes.diagnostics.Diagnostic { .. } => runes.blood.typings(without_template(source), identifier)?

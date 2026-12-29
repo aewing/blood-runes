@@ -39,29 +39,15 @@ pub fn outer_code(source: [u8], own: str) -> Outer fails { runes.diagnostics.Dia
       o.text.push(quote)
       o.take(source, item.start, item.end)
       o.text.push("$quote: ")
-      let ty = if item.form is .Attribute { .. } | .Directive(_) { type_of_name(f, item.start) } else { type_of(f, item.value) }
-      write_shape(f, mut o, ty, [])
-      o.text.push(", ")
+      o.text.push("__sveltets_2_any(0), ")
     }
     o.text.push("} }); ")
     if child.names.len() > 1 { o.take(source, child.names[1].start, child.names[1].end) }
     o.text.push(" };\n")
   }
-  for (chain, bracket) in outside_chains(f) {
+  for (chain, _) in outside_chains(f, false) {
     o.text.push("() => { ")
     o.take(source, f.code.token(chain.from).start, f.code.token(chain.to - 1).end)
-    if bracket > 0 {
-      o.text.push("(")
-      let at = bracket + 1
-      let close = f.code.token(bracket).pair
-      while at < close {
-        let next = find(f.code, at, close, [","])
-        write_shape(f, mut o, type_of(f, f.code.trim(Range { from: at, to: next })), [])
-        o.text.push(", ")
-        at = next + 1
-      }
-      o.text.push(")")
-    }
     o.text.push(" };\n")
   }
   // `use:tools.focus`
@@ -75,15 +61,16 @@ pub fn outer_code(source: [u8], own: str) -> Outer fails { runes.diagnostics.Dia
   o
 }
 
-/// Names of JavaScript with what is behind their dots, and the bracket if they are called.
-priv fn outside_chains(f: Finder) -> Vec<(Range, u32)> {
+/// Imported names with what is behind their dots, and the bracket if they are called. With `is_all` also the
+/// callbacks that are props.
+priv fn outside_chains(f: Finder, is_all: bool) -> Vec<(Range, u32)> {
   let result: Vec<(Range, u32)> = []
   let end = f.code.tokens.len().to_u32()
   for at in 0..end {
     let token = f.code.token(at)
     if token.kind != .Word || at > 0 && f.code.is(at - 1, end, ".") { continue }
     let place = bound_at(f, token.start) ?? continue
-    if place.start == place.definition || !is_imported(f, place.definition) { continue }
+    if place.start == place.definition || !(is_imported(f, place.definition) || is_all && f.foreign.contains(place.definition)) { continue }
     let last = at + 1
     while f.code.is(last, end, ".") && f.code.kind(last + 1, end) == .Word && is_adjacent(f.code, last) { last += 2 }
     result.push((Range { from: at, to: last }, if f.code.is(last, end, "(") && f.code.token(last).start == f.code.token(last - 1).end { last } else { 0 }))
@@ -107,98 +94,117 @@ priv fn bound_at(f: Finder, start: u32) -> Option<Bound> {
   .None
 }
 
-/// A value of a type as an object with the same fields, so that TypeScript sees which names belong together.
-priv fn write_shape(f: Finder, mut o: Outer, written: str, around: Vec<str>) {
-  let ty = without_option(written.trim())
-  if ty.starts_with("Vec<") && ty.ends_with(">") {
-    o.text.push("[")
-    write_shape(f, mut o, ty[4..ty.len() - 1].clone(), around)
-    return o.text.push("]")
-  }
-  if ty.starts_with("(") && ty.ends_with(")") {
-    o.text.push("[")
-    for part in callback_types("$ty ->") {
-      write_shape(f, mut o, part, around)
-      o.text.push(", ")
-    }
-    return o.text.push("]")
-  }
-  if !around.contains(ty) {
-    for item in f.script.types {
-      if item.name != ty || !item.is_struct || item.is_generic { continue }
-      let inner = around.clone()
-      inner.push(ty.clone())
-      o.text.push("{ ")
-      for field in item.fields {
-        o.take(f.code.source, f.code.token(field.token).start, f.code.token(field.token).end)
-        o.text.push(": ")
-        write_shape(f, mut o, field.ty, inner)
-        o.text.push(", ")
+/// Where a component has its props, and the fields of its structs. The first is the struct, or "" for a prop.
+pub fn declared_names(source: [u8]) -> Vec<(str, str, u32)> fails { runes.diagnostics.Diagnostic } {
+  let f = read_bindings(source)?
+  let result: Vec<(str, str, u32)> = []
+  for key in f.keys { result.push(("", key.name.clone(), key.places[0].start)) }
+  for item in f.script.types { for field in item.fields { result.push((item.name.clone(), field.name.clone(), f.code.token(field.token).start)) } }
+  result
+}
+
+/// The names in the code for TypeScript that are one of these. The server asks where they lead.
+pub fn outer_names(source: [u8], names: [str]) -> Vec<(u32, u32)> fails { runes.diagnostics.Diagnostic } {
+  let f = read_bindings(source)?
+  let result: Vec<(u32, u32)> = []
+  for part in outer_code(source, "")?.copies {
+    // An import is copied as a whole.
+    let at = part.from.to_u64()
+    let end = at + part.length.to_u64()
+    while at < end {
+      let start = at
+      while at < end && is_word(source[at]) { at += 1 }
+      if at == start {
+        at += 1
+        continue
       }
-      return o.text.push("}")
+      let name = std.text.from_utf8_lossy(source[start..at])
+      if std.slice.any(names, { wanted => wanted == name }) && !std.slice.any(result, { known => known.0.to_u64() == start }) && !is_local_name(f, start.to_u32()) { result.push((start.to_u32(), at.to_u32())) }
     }
   }
-  o.text.push("__sveltets_2_any(0)")
+  result
 }
 
-priv fn type_of_name(f: Finder, start: u32) -> str {
-  let place = bound_at(f, start) ?? return ""
-  if f.types.lookup(place.definition) is .Some(ty) { return ty }
-  if f.items.lookup(place.definition) is .Some(list) { return element_of(type_of(f, list)) }
-  ""
+/// `b` in `import { a as b }`, or a use of it: that is a name of the component itself.
+priv fn is_local_name(f: Finder, start: u32) -> bool {
+  let place = bound_at(f, start) ?? return false
+  place.form == .Plain && given_at(f, start) is .None
 }
 
-priv fn element_of(ty: str) -> str { if ty.starts_with("Vec<") && ty.ends_with(">") { ty[4..ty.len() - 1].trim() } else { "" } }
-
-/// The type of a piece of code, if it is written somewhere, or "".
-priv fn type_of(f: Finder, range: Range) -> str {
-  if range.is_empty() { return "" }
-  let code = f.code
-  let at = range.from + 1
-  let ty = ""
-  if code.is(range.from, range.to, "[") {
-    let close = code.token(range.from).pair
-    let first = type_of(f, code.trim(Range { from: range.from + 1, to: find(code, range.from + 1, close, [","]) }))
-    if first == "" { return "" }
-    ty = "Vec<$first>"
-    at = close + 1
-  } else if code.kind(range.from, range.to) == .Word {
-    let name = code.text(range.from)
-    if code.is(at, range.to, "{") && starts_upper(code.slice(range.from)) {
-      ty = name
-      at = code.token(at).pair + 1
-    } else if code.is(at, range.to, "(") && f.script.names.targets.lookup(name) is .Some(target) && target is .Function(id) {
-      ty = result_of(f, f.script.functions[id.to_u64()])
-      at = code.token(at).pair + 1
-    } else { ty = type_of_name(f, code.token(range.from).start) }
+/// A type of the component with a field or variant of this name, whose values can come from JavaScript or go there.
+/// Then it can be the same name as one in a type of TypeScript, and nothing shows that.
+pub fn shared_member(source: [u8], name: str) -> Option<str> fails { runes.diagnostics.Diagnostic } {
+  let f = read_bindings(source)?
+  for item in f.script.types {
+    if !std.slice.any(item.fields, { field => field.name == name }) && !std.slice.any(item.variant_tokens, { token => f.code.text(token) == name }) { continue }
+    if can_cross(f, holders_of(f, item.name)) { return .Some(item.name.clone()) }
   }
-  while at < range.to && ty != "" {
-    if code.is(at, range.to, "[") {
-      ty = element_of(ty)
-      at = code.token(at).pair + 1
-      continue
-    }
-    if !code.is(at, range.to, ".") || at + 1 >= range.to { return "" }
-    let name = code.text(at + 1)
-    if code.is(at + 2, range.to, "(") {
-      if name != "clone" { return "" }
-      at = code.token(at + 2).pair + 1
-      continue
-    }
-    let owner = ty
-    ty = ""
-    for item in f.script.types { if item.name == owner { for field in item.fields { if field.name == name { ty = field.ty.clone() } } } }
-    at += 2
-  }
-  ty
+  .None
 }
 
-/// What a function gives.
-priv fn result_of(f: Finder, function: Function) -> str {
-  let from = f.code.token(function.open).pair + 1
-  if !f.code.is(from, function.body.from, "->") { return "" }
-  let to = find(f.code, from + 1, function.body.from, ["{", "fails", "needs"])
-  text_of(f.code, f.code.trim(Range { from: from + 1, to }))
+/// Whether a value of one of these types can be in a prop, an argument, or anything else that JavaScript sees. Every
+/// value counts whose type isn't written.
+priv fn can_cross(f: Finder, types: [str]) -> bool {
+  for root in f.script.roots { if root.kind == .Prop && names_type(root.ty, types) { return true } }
+  for item in f.script.outsides { if item.types is .Some(list) && std.slice.any(list, { ty => names_type(ty, types) }) { return true } }
+  for item in f.script.foreigns { if names_type(item.ty, types) { return true } }
+  for ty in f.open_types { if names_type(ty, types) { return true } }
+  for child in f.children { for item in child.given {
+    if item.form is .Attribute { .. } | .Directive(_) { if !is_apart_name(f, item.start, types) { return true } } else if !is_apart(f, item.value, types) { return true }
+  } }
+  for (_, bracket) in outside_chains(f, true) {
+    if bracket == 0 { continue }
+    let at = bracket + 1
+    let close = f.code.token(bracket).pair
+    while at < close {
+      let next = find(f.code, at, close, [","])
+      if !is_apart(f, f.code.trim(Range { from: at, to: next }), types) { return true }
+      at = next + 1
+    }
+  }
+  for hole in f.holes.list { if hole.kind == .Argument && !is_apart(f, hole.code, types) { return true } }
+  for node in f.template.nodes {
+    let .Directive(directive) = node.data else { continue }
+    if !(directive.kind is .Use | .In | .Out | .Transition | .Animate) || directive.expression == runes.template.NONE { continue }
+    if hole_from(f, directive.expression) is .Some(hole) && !is_apart(f, hole.code, types) { return true }
+  }
+  false
+}
+
+priv fn names_type(ty: str, types: [str]) -> bool { std.slice.any(types, { name => has_word(std.bytes.of_str(ty), name) }) }
+
+priv fn has_word(text: [u8], word: str) -> bool {
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(text, at, text.len(), word)
+    if at >= text.len() { return false }
+    let end = at + word.len()
+    if (at == 0 || !is_word(text[at - 1])) && (end == text.len() || !is_word(text[end])) { return true }
+    at = end
+  }
+}
+
+/// Whether a value certainly has another type: nothing, a literal, a function with its own parameters, or a name
+/// with a written type.
+priv fn is_apart(f: Finder, range: Range, types: [str]) -> bool {
+  // The parameters of an arrow are in `open_types`.
+  if range.is_empty() || arrow_of(f.code, range) is .Some(_) { return true }
+  if range.to != range.from + 1 { return false }
+  match f.code.kind(range.from, range.to) {
+    .Text | .Number => true
+    .Word => f.code.text(range.from) is "true" | "false" || is_apart_name(f, f.code.token(range.from).start, types)
+    _ => false
+  }
+}
+
+priv fn is_apart_name(f: Finder, start: u32, types: [str]) -> bool {
+  let place = bound_at(f, start) ?? return false
+  for item in f.script.functions {
+    if item.span.start != place.definition { continue }
+    return !std.slice.any(item.parameters, { parameter => names_type(parameter.ty, types) })
+  }
+  let ty = f.types.lookup(place.definition) ?? return is_imported(f, place.definition)
+  !names_type(ty, types)
 }
 
 /// A statement of a `<script module>`. `is_from` is for `export … from`, which imports as well.
