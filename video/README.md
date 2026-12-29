@@ -2,6 +2,8 @@
 
 38 seconds, 1920×1080 at 60 frames a second, with sound. It's a Blood program: [Bloodshot](https://github.com/anomalyco/bloodshot) traces the light, simulates the splash, sets the type and computes every sound. There are no recordings, stock files or pictures in it, only the fonts of the site.
 
+![Eight frames of the film](frames.jpg)
+
 ## Render it
 
 On Ubuntu 24.04 (x86-64). It needs no GPU and no screen, about 5 GB of disk and some hours: 2,307 frames, about 3 to 8 seconds each on four cores.
