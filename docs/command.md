@@ -20,7 +20,7 @@ curl -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-l
 tar -xzf runes-linux-x64.tar.gz runes
 ```
 
-The others are called `runes-linux-arm64.tar.gz`, `runes-macos-arm64.tar.gz` for Apple silicon and `runes-macos-x64.tar.gz` for Intel. Those for Alpine are `runes-linux-x64-musl.tar.gz` and `runes-linux-arm64-musl.tar.gz`. They need no C library, so they also run on a Linux that is too old for the others, but take 1.3 times as long to compile a folder. On Windows 10 or 11, run this in PowerShell:
+The others are called `runes-linux-arm64.tar.gz`, `runes-macos-arm64.tar.gz` for Apple silicon and `runes-macos-x64.tar.gz` for Intel. Those for Alpine are `runes-linux-x64-musl.tar.gz` and `runes-linux-arm64-musl.tar.gz`. They need no C library, so they also run on a Linux that is too old for the others, but take 1.2 to 1.3 times as long to compile a folder. On Windows 10 or 11, run this in PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-windows-x64.zip
