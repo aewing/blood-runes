@@ -27,24 +27,9 @@ priv fn no_raw_special_elements(mut l: Linter) {
     if !(name is "head" | "body" | "window" | "document" | "element" | "options") { continue }
     let span = l.a.component.span(id)
     let fix: Vec<Edit> = [Edit { span: runes.js.Span { start: span.start + 1, end: span.start + 1 }, text: "svelte:" }]
-    if l.closing_tag(id) is .Some(tag) { fix.push(Edit { span: runes.js.Span { start: tag.start + 2, end: tag.start + 2 }, text: "svelte:" }) }
+    if l.closing_tag(id, l.opening_tag(id)) is .Some(tag) { fix.push(Edit { span: runes.js.Span { start: tag.span.start + 2, end: tag.span.start + 2 }, text: "svelte:" }) }
     l.report_with(span, "Special $name element is deprecated in v5, use svelte:$name instead.", move fix, [])
   }
-}
-
-/// Where `</name>` is, if the element has one.
-fn Linter.closing_tag(l: Linter, element: u32) -> Option<runes.js.Span> {
-  let span = l.a.component.span(element)
-  let source = l.source()
-  let at = span.end.to_u64()
-  while at > span.start.to_u64() + 1 {
-    at -= 1
-    if source[at] == '<' {
-      let rest = source[at..span.end.to_u64()]
-      return if rest.starts_with(b"</") { .Some(runes.js.Span { start: at.to_u32(), end: span.end }) } else { .None }
-    }
-  }
-  .None
 }
 
 priv fn no_useless_children_snippet(mut l: Linter) {
@@ -92,7 +77,7 @@ priv fn no_restricted_html_elements(mut l: Linter) {
     let .Element(element) = l.a.data(id) else { continue }
     if !is_html(element.kind) || element.kind == .SvelteElement { continue }
     let name = l.text(element.name)
-    for (names, message) in limits { if names.contains(name) { l.report(l.start_tag(id), if message == "" { "Unexpected use of forbidden HTML element $name." } else { message.clone() }) } }
+    for (names, message) in limits { if names.contains(name) { l.report(l.opening_tag(id).span, if message == "" { "Unexpected use of forbidden HTML element $name." } else { message.clone() }) } }
   }
 }
 
@@ -125,4 +110,58 @@ priv fn experimental_require_slot_types(mut l: Linter) {
   if !l.every(.Script).to_vec().any({ id => l.language_of(id).lower() is "ts" | "typescript" }) { return }
   for kind in [runes.js.NodeKind.InterfaceDeclaration, .TypeAlias] { for id in l.all(kind) { if l.is_name(l.a.js(id).a, "$$$$Slots") { return } } }
   l.findings.push(Finding { rule: l.rule.name(), message: "The component must define the $$$$Slots interface.", is_error: l.is_error, span: runes.js.Span { start: 1, end: 1 }, is_point: true })
+}
+
+/// The languages in an option. An empty text is one that isn't written.
+priv fn languages(l: Linter, name: str) -> Vec<Option<str>> {
+  let text = l.option(name) ?? return [.None]
+  let items = json_items(text)
+  if items.is_empty() { items.push(text) }
+  let out: Vec<Option<str>> = []
+  for item in items { out.push(json_text(item)) }
+  out
+}
+
+priv fn listed(all: [Option<str>]) -> str {
+  let named: Vec<str> = []
+  let can_be_omitted = false
+  for language in all { if language is .Some(name) { named.push("\"$name\"") } else { can_be_omitted = true } }
+  if named.is_empty() { return "omitted" }
+  "${if can_be_omitted { "either omitted or " } else { "" }}${if named.len() == 1 { named[0].clone() } else { "one of ${std.text.join(named, ", ")}" }}"
+}
+
+priv fn block_lang(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  for (kind, tag, option) in [(Kind.Script, "script", "enforceScriptPresent"), (Kind.Style, "style", "enforceStylePresent")] {
+    let allowed = languages(l, tag)
+    let names: Vec<str> = []
+    for language in allowed { if language is .Some(name) && name != "" { names.push(name.clone()) } }
+    let blocks = l.every(kind).to_vec()
+    if blocks.is_empty() && l.flag(option, false) {
+      let at = if tag == "script" { 0 } else { l.a.component.length }
+      let suggestions: Vec<Suggestion> = []
+      for name in names { suggestions.push(Suggestion { description: "Add a lang attribute to a <$tag> block with the value \"$name\".", edits: [Edit { span: runes.js.Span { start: at, end: at }, text: "<$tag lang=\"$name\">\n</$tag>\n\n" }] }) }
+      // ESLint points at the second character.
+      let place = std.num.min(l.a.component.length, 1)
+      l.report_with(runes.js.Span { start: place, end: place }, "The <$tag> block should be present and its lang attribute should be ${listed(allowed)}.", [], suggestions)
+      l.findings[l.findings.len() - 1].is_point = true
+    }
+    for block in blocks {
+      let written = l.attribute(block, "lang")
+      let language: Option<str> = .None
+      if written is .Some((_, attribute)) && l.plain_value(attribute.value) is .Some(text) { language = .Some(text.lower()) }
+      if allowed.contains(language) { continue }
+      let suggestions: Vec<Suggestion> = []
+      if names.is_empty() && allowed.contains(.None) && written is .Some((id, _)) {
+        let span = l.a.component.span(id)
+        suggestions.push(Suggestion { description: "Replace a <$tag> block with the lang attribute omitted.", edits: [removal(runes.js.Span { start: span.start - 1, end: span.end })] })
+      }
+      for name in names {
+        let end = l.tag_name(block).end
+        suggestions.push(if written is .Some((id, _)) { Suggestion { description: "Replace a <$tag> block with the lang attribute set to \"$name\".", edits: [Edit { span: l.a.component.span(id), text: "lang=\"$name\"" }] } }
+          else { Suggestion { description: "Add lang attribute to a <$tag> block with the value \"$name\".", edits: [Edit { span: runes.js.Span { start: end, end }, text: " lang=\"$name\"" }] } })
+      }
+      l.report_with(l.a.component.span(block), "The lang attribute of the <$tag> block should be ${listed(allowed)}.", [], suggestions)
+    }
+  }
 }

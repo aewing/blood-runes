@@ -59,6 +59,22 @@ pub enum Rule {
   ShorthandAttribute
   ShorthandDirective
   SpacedHtmlComment
+  MaxAttributesPerLine
+  FirstAttributeLinebreak
+  HtmlClosingBracketSpacing
+  HtmlClosingBracketNewLine
+  HtmlSelfClosing
+  HtmlQuotes
+  NoTrailingSpaces
+  MustacheSpacing
+  SortAttributes
+  PreferAttributeInterpolation
+  PreferClassDirective
+  RequireOptimizedStyleAttribute
+  PreferStyleDirective
+  NoGotoWithoutBase
+  NoNavigationWithoutBase
+  BlockLang
   // These need types.
   AwaitThenable
   NoFloatingPromises
@@ -123,6 +139,22 @@ pub fn Rule.name(rule: Rule) -> str {
     .ShorthandAttribute => "svelte/shorthand-attribute"
     .ShorthandDirective => "svelte/shorthand-directive"
     .SpacedHtmlComment => "svelte/spaced-html-comment"
+    .MaxAttributesPerLine => "svelte/max-attributes-per-line"
+    .FirstAttributeLinebreak => "svelte/first-attribute-linebreak"
+    .HtmlClosingBracketSpacing => "svelte/html-closing-bracket-spacing"
+    .HtmlClosingBracketNewLine => "svelte/html-closing-bracket-new-line"
+    .HtmlSelfClosing => "svelte/html-self-closing"
+    .HtmlQuotes => "svelte/html-quotes"
+    .NoTrailingSpaces => "svelte/no-trailing-spaces"
+    .MustacheSpacing => "svelte/mustache-spacing"
+    .SortAttributes => "svelte/sort-attributes"
+    .PreferAttributeInterpolation => "svelte/prefer-attribute-interpolation"
+    .PreferClassDirective => "svelte/prefer-class-directive"
+    .RequireOptimizedStyleAttribute => "svelte/require-optimized-style-attribute"
+    .PreferStyleDirective => "svelte/prefer-style-directive"
+    .NoGotoWithoutBase => "svelte/no-goto-without-base"
+    .NoNavigationWithoutBase => "svelte/no-navigation-without-base"
+    .BlockLang => "svelte/block-lang"
     .AwaitThenable => "@typescript-eslint/await-thenable"
     .NoFloatingPromises => "@typescript-eslint/no-floating-promises"
     .NoMisusedPromises => "@typescript-eslint/no-misused-promises"
@@ -146,7 +178,7 @@ pub fn Rule.recommended(rule: Rule) -> Level {
   match rule {
     .NoAtDebugTags | .NoInspect => .Warn
     // Not recommended.
-    .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
+    .PreferAttributeInterpolation | .PreferClassDirective | .RequireOptimizedStyleAttribute | .PreferStyleDirective | .NoGotoWithoutBase | .NoNavigationWithoutBase | .BlockLang | .MaxAttributesPerLine | .FirstAttributeLinebreak | .HtmlClosingBracketSpacing | .HtmlClosingBracketNewLine | .HtmlSelfClosing | .HtmlQuotes | .NoTrailingSpaces | .MustacheSpacing | .SortAttributes | .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
     // They need another program, so they have to be asked for.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => .Off
     _ => .Error
@@ -213,6 +245,22 @@ priv fn run_rule(mut l: Linter) {
     .ShorthandAttribute => shorthand_attribute(mut l)
     .ShorthandDirective => shorthand_directive(mut l)
     .SpacedHtmlComment => spaced_html_comment(mut l)
+    .MaxAttributesPerLine => max_attributes_per_line(mut l)
+    .FirstAttributeLinebreak => first_attribute_linebreak(mut l)
+    .HtmlClosingBracketSpacing => html_closing_bracket_spacing(mut l)
+    .HtmlClosingBracketNewLine => html_closing_bracket_new_line(mut l)
+    .HtmlSelfClosing => html_self_closing(mut l)
+    .HtmlQuotes => html_quotes(mut l)
+    .NoTrailingSpaces => no_trailing_spaces(mut l)
+    .MustacheSpacing => mustache_spacing(mut l)
+    .SortAttributes => sort_attributes(mut l)
+    .PreferAttributeInterpolation => prefer_attribute_interpolation(mut l)
+    .PreferClassDirective => prefer_class_directive(mut l)
+    .RequireOptimizedStyleAttribute => require_optimized_style_attribute(mut l)
+    .PreferStyleDirective => prefer_style_directive(mut l)
+    .NoGotoWithoutBase => no_goto_without_base(mut l)
+    .NoNavigationWithoutBase => no_navigation_without_base(mut l)
+    .BlockLang => block_lang(mut l)
     // `typed.blood` has run them already.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => {}
   }

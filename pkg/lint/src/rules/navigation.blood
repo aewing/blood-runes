@@ -312,3 +312,98 @@ priv fn no_navigation_without_resolve(mut l: Linter) {
     if !is_fine { l.report_at(id, "Unexpected href link without resolve().") }
   }
 }
+
+// The rules for `base`, which came before `resolve()`.
+
+/// Whether an expression starts with `base`.
+priv fn starts_with_base(l: Linter, bases: std.IdSet, id: u32, depth: u64) -> bool {
+  let first = first_name(l, id, depth)
+  first != 0 && bases.contains(first)
+}
+
+/// The name that the text of an expression starts with, or `NONE`.
+priv fn first_name(l: Linter, id: u32, depth: u64) -> u32 {
+  if id == 0 || depth > DEEPEST { return 0 }
+  let node = l.a.js(id)
+  match node.kind {
+    .Binary => first_name(l, node.a, depth + 1)
+    .Identifier => {
+      let found = first_name(l, initial_of(l, id), depth + 1)
+      if found == 0 { id } else { found }
+    }
+    .Member => id
+    .Index => if l.a.js(node.b).kind == .Identifier { node.b } else { 0 }
+    .Template => {
+      let parts = l.a.component.js.list(node.b)
+      if parts.is_empty() || raw_texts(l, id)[0] != "" { 0 } else { first_name(l, parts[0], depth + 1) }
+    }
+    _ => 0
+  }
+}
+
+/// Whether the text of an expression starts with `#`, without what names stand for.
+priv fn is_fragment(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .String => l.name(id).starts_with("#")
+    .Binary => is_fragment(l, node.a)
+    .Template => {
+      let parts = l.a.component.js.list(node.b)
+      parts.len > 0 && is_fragment(l, parts[0]) || raw_texts(l, id)[0].starts_with("#")
+    }
+    _ => false
+  }
+}
+
+/// The versions of SvelteKit that have `base`.
+priv fn has_base(l: Linter) -> bool { l.kit_version() is .Some(version) && version < 3 }
+
+priv fn no_goto_without_base(mut l: Linter) {
+  if !has_base(l) { return }
+  let bases = l.uses_of_exports("$$app/paths", ["base"])
+  for use_ in l.calls_of("$$app/navigation", ["goto"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if arguments.is_empty() || l.a.js(use_.call).kind != .Call { continue }
+    let target = arguments[0]
+    let node = l.a.js(target)
+    let is_fine = match node.kind {
+      .Binary => bases.contains(node.a)
+      .String => has_protocol(l.name(target))
+      .Template => {
+        let parts = l.a.component.js.list(node.b)
+        !parts.is_empty() && raw_texts(l, target)[0] == "" && bases.contains(parts[0])
+      }
+      _ => false
+    }
+    if !is_fine { l.report(node.span, "Found a goto() call with a url that isn't prefixed with the base path.") }
+  }
+}
+
+priv fn no_navigation_without_base(mut l: Linter) {
+  if !has_base(l) { return }
+  let bases = l.uses_of_exports("$$app/paths", ["base"])
+  let names: [str; 3] = ["goto", "pushState", "replaceState"]
+  let skipped = [l.flag("ignoreGoto", false), l.flag("ignorePushState", false), l.flag("ignoreReplaceState", false)]
+  for use_ in l.calls_of("$$app/navigation", names) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if skipped[use_.name] || arguments.is_empty() || l.a.js(use_.call).kind != .Call { continue }
+    let target = arguments[0]
+    let node = l.a.js(target)
+    let is_empty = node.kind == .String && l.name(target) == "" || node.kind == .Template && node.span.end - node.span.start == 2
+    if use_.name > 0 && is_empty || starts_with_base(l, bases, target, 0) { continue }
+    l.report(node.span, "Found a ${names[use_.name]}() call with a url that isn't prefixed with the base path.")
+  }
+  if l.flag("ignoreLinks", false) { return }
+  for element in l.elements("a") {
+    let .Some((_, attribute)) = l.attribute(element, "href") else { continue }
+    let parts = l.parts(attribute.value)
+    if parts.is_empty() { continue }
+    let is_fine = if l.a.data(parts[0]) is .ExpressionTag { expression } {
+      starts_with_base(l, bases, expression, 0) || is_absolute(l, expression) || is_fragment(l, expression)
+    } else {
+      let text = std.text.from_utf8_lossy(l.a.component.data(parts[0]))
+      has_protocol(text) || text.starts_with("#")
+    }
+    if !is_fine { l.report(l.a.component.span(parts[0]), "Found a link with a url that isn't prefixed with the base path.") }
+  }
+}

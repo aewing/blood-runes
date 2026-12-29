@@ -186,6 +186,17 @@ priv fn json_field(text: str, key: str) -> Option<str> {
 }
 
 /// The texts in a JSON array, or none if it is something else.
+/// The items of a list, as JSON.
+fn json_items(text: str) -> Vec<str> {
+  let out: Vec<str> = []
+  try {
+    let list = std.json.Cursor.new(std.bytes.of_str(text))
+    if !(list.kind()? is .Array) { return out }
+    while list.next_elem()? is .Some(item) { out.push(std.text.from_utf8_lossy(item.raw()?)) }
+    out
+  } catch { std.json.Bad { .. } => [] }
+}
+
 fn json_words(text: str) -> Vec<str> { strings(std.json.Cursor.new(std.bytes.of_str(text))) ?? [] }
 
 /// A JSON string without its quotes.
@@ -193,15 +204,8 @@ fn json_text(text: str) -> Option<str> { try { .Some(std.json.Cursor.new(std.byt
 
 /// One of the options, as JSON. Most rules only have the first.
 fn Linter.option_at(l: Linter, index: u64) -> Option<str> {
-  try {
-    let list = std.json.Cursor.new(std.bytes.of_str(l.options))
-    let i: u64 = 0
-    while list.next_elem()? is .Some(item) {
-      if i == index { return .Some(std.text.from_utf8_lossy(item.raw()?)) }
-      i += 1
-    }
-    .None
-  } catch { std.json.Bad { .. } => .None }
+  let items = json_items(l.options)
+  if index < items.len() { .Some(items[index].clone()) } else { .None }
 }
 
 /// An option, as JSON, in the object that most rules take.

@@ -26,14 +26,6 @@ fn Linter.plain_value(l: Linter, value: runes.template.Value) -> Option<str> {
   .Some(out)
 }
 
-fn Linter.start_tag(l: Linter, element: u32) -> runes.js.Span {
-  let node = l.a.component.node(element)
-  let at = node.start + 1
-  if l.a.data(element) is .Element(data) { at = data.name.end }
-  for id in l.attributes(element) { at = std.num.max(at, l.a.component.node(id).end) }
-  runes.js.Span { start: node.start, end: std.bytes.find_byte(l.source(), at.to_u64(), l.source().len, '>').to_u32() + 1 }
-}
-
 /// The elements with a name.
 fn Linter.elements(l: Linter, name: str) -> Vec<u32> {
   let out: Vec<u32> = []
@@ -62,7 +54,7 @@ priv fn button_has_type(mut l: Linter) {
     }
     if l.binding(element, "type") is .Some(_) || l.has_shorthand(element, "type") { continue }
     if l.attributes(element).any({ id => l.a.data(id) is .SpreadAttribute { .. } }) { continue }
-    l.report(l.start_tag(element), "Missing an explicit type attribute for button.")
+    l.report(l.opening_tag(element).span, "Missing an explicit type attribute for button.")
   }
 }
 
@@ -233,4 +225,155 @@ priv fn shorthand_directive(mut l: Linter) {
       if !always && is_short { l.report_with(span, "Expected regular directive syntax.", [Edit { span: runes.js.Span { start: name.end, end: name.end }, text: "={${l.text(name)}}" }], []) }
     }
   }
+}
+
+priv fn prefer_attribute_interpolation(mut l: Linter) {
+  for id in l.every(.Attribute).to_vec() {
+    let .Attribute(attribute) = l.a.data(id) else { continue }
+    let parts = l.parts(attribute.value)
+    if attribute.shorthand || parts.len() != 1 { continue }
+    let .ExpressionTag { expression } = l.a.data(parts[0]) else { continue }
+    let node = l.a.js(expression)
+    let span = l.a.component.span(parts[0])
+    if node.kind != .Template || l.a.component.js.list(node.b).is_empty() { continue }
+    if l.a.component.js.comments.any({ comment => comment.span.start >= span.start && comment.span.end <= span.end }) { continue }
+    if raw_texts(l, expression).any({ text => text.contains("\n") || text.contains("\r") || text.contains("{") || has_useful_escape(text) }) { continue }
+    l.report(span, "Prefer attribute interpolation over a template literal.")
+  }
+}
+
+// Classes that depend on a condition
+
+/// The text that an expression is made of, if all of it is written out.
+priv fn written_text(l: Linter, id: u32) -> Option<str> {
+  let node = l.a.js(id)
+  match node.kind {
+    .String => .Some(l.name(id))
+    .Template => {
+      let out = ""
+      let texts = l.a.component.js.list(node.a)
+      let expressions = l.a.component.js.list(node.b)
+      for i in 0..texts.len {
+        out.push(l.a.name(l.a.js(texts[i]).a))
+        if i < expressions.len { out.push(written_text(l, expressions[i]) ?? return .None) }
+      }
+      .Some(out)
+    }
+    .Binary => if node.op == .Add {
+      let left = written_text(l, node.a) ?? return .None
+      let right = written_text(l, node.b) ?? return .None
+      .Some("$left$right")
+    } else { .None }
+    _ => .None
+  }
+}
+
+/// The texts that a `? :` can give, also through others inside.
+priv fn choices_of(l: Linter, id: u32) -> Option<Vec<str>> {
+  let node = l.a.js(id)
+  if node.kind != .Conditional { return .Some([written_text(l, id) ?? return .None]) }
+  let out = choices_of(l, node.b) ?? return .None
+  out.append_cloned(choices_of(l, node.c) ?? return .None)
+  .Some(out)
+}
+
+priv fn texts_of_part(l: Linter, part: u32) -> Option<Vec<str>> {
+  if l.a.data(part) is .ExpressionTag { expression } { return choices_of(l, expression) }
+  .Some([std.text.from_utf8_lossy(l.a.component.data(part))])
+}
+
+/// Whether a word of its own can stand next to these parts, which come in the order from the nearest.
+priv fn is_apart(l: Linter, parts: [u32], at_end: bool) -> bool {
+  for part in parts {
+    for text in texts_of_part(l, part) ?? return false {
+      if !text.is_empty() { return if at_end { text.trim_end().len() < text.len() } else { text.trim_start().len() < text.len() } }
+    }
+  }
+  true
+}
+
+/// The opposite of a condition, as code.
+priv fn opposite(l: Linter, id: u32) -> str {
+  let node = l.a.js(id)
+  if node.kind == .Unary && node.op == .Not { return l.text(l.a.js(node.a).span) }
+  if node.kind == .Binary && node.op is .Equal | .StrictEqual | .NotEqual | .StrictNotEqual {
+    let sign = runes.js.Span { start: l.a.js(node.a).span.end, end: l.a.js(node.b).span.start }
+    let between = l.text(sign)
+    between = if node.op is .Equal | .StrictEqual { between.replace("==", "!=") } else { between.replace("!=", "==") }
+    return "${l.text(runes.js.Span { start: node.span.start, end: sign.start })}$between${l.text(runes.js.Span { start: sign.end, end: node.span.end })}"
+  }
+  let text = l.text(node.span)
+  if node.kind is .Arrow | .Assign | .Binary | .Conditional | .Logical | .Sequence | .Unary | .Update { "!($text)" } else { "!$text" }
+}
+
+priv fn prefer_class_directive(mut l: Linter) {
+  let prefers_empty = l.choice("prefer", "empty") != "always"
+  for element in l.every(.Element).to_vec() {
+    let .Element(data) = l.a.data(element) else { continue }
+    if !is_html(data.kind) { continue }
+    for id in l.attributes(element) {
+      let .Attribute(attribute) = l.a.data(id) else { continue }
+      if attribute.shorthand || !l.a.component.slice(attribute.name).eq("class") { continue }
+      let parts = l.parts(attribute.value)
+      for i in 0..parts.len() {
+        let .ExpressionTag { expression } = l.a.data(parts[i]) else { continue }
+        let node = l.a.js(expression)
+        if node.kind != .Conditional { continue }
+        let texts = choices_of(l, expression) ?? continue
+        if texts.len() != 2 || prefers_empty && texts.all({ text => !text.trim().is_empty() }) { continue }
+        let before = parts[..i].to_vec()
+        before.reverse()
+        let after = parts[i + 1..].to_vec()
+        let starts_apart = is_apart(l, before, true)
+        let ends_apart = is_apart(l, after, false)
+        let can_change = texts.all({ text => {
+          if text.is_empty() { starts_apart || ends_apart } else {
+            is_class_name(text.trim()) && (ends_apart || text.trim_start().len() < text.len()) && (starts_apart || text.trim_end().len() < text.len())
+          }
+        } })
+        if !can_change { continue }
+        let directives: Vec<str> = []
+        let space = " "
+        for side in 0u64..2 {
+          let name = texts[side].trim().clone()
+          if name.is_empty() { space = texts[side].clone() } else { directives.push("class:$name={${if side == 0 { l.text(l.a.js(node.a).span) } else { opposite(l, node.a) }}}") }
+        }
+        l.report_with(l.a.component.span(parts[i]), "Unexpected class using the ternary operator.", class_fix(l, id, before, parts[i], after, std.text.join(directives, " "), space), [])
+      }
+    }
+  }
+}
+
+priv fn is_class_name(text: str) -> bool { std.bytes.of_str(text).all({ byte => std.text.is_ascii_alnum(byte) || byte is '_' | '-' }) }
+
+/// Takes an expression out of a `class`, with the space around it, and puts directives after the attribute.
+priv fn class_fix(l: Linter, attribute: u32, before: [u32], tag: u32, after: [u32], directives: str, space: str) -> Vec<Edit> {
+  let whole = l.a.component.span(attribute)
+  let has_before = false
+  let fix: Vec<Edit> = []
+  for part in before {
+    let is_text = l.a.data(part) is .Text(_)
+    let text = std.text.from_utf8_lossy(l.a.component.raw(part))
+    let kept = text.trim_end().clone()
+    if is_text && kept != text { fix.push(Edit { span: l.a.component.span(part), text: kept.clone() }) }
+    has_before = !is_text || !kept.is_empty()
+    if has_before { break }
+  }
+  fix.reverse()
+  let has_after = false
+  let last: Vec<Edit> = []
+  for part in after {
+    let is_text = l.a.data(part) is .Text(_)
+    let text = std.text.from_utf8_lossy(l.a.component.raw(part))
+    let kept = text.trim_start().clone()
+    if is_text && kept != text { last.push(Edit { span: l.a.component.span(part), text: kept.clone() }) }
+    has_after = !is_text || !kept.is_empty()
+    if has_after { break }
+  }
+  if !has_before && !has_after { return [Edit { span: whole, text: directives.clone() }] }
+  let gap = if has_before && has_after { if space.is_empty() { " " } else { space.clone() } } else { "" }
+  fix.push(Edit { span: l.a.component.span(tag), text: gap })
+  fix.append_cloned(last)
+  fix.push(Edit { span: runes.js.Span { start: whole.end, end: whole.end }, text: " $directives" })
+  fix
 }

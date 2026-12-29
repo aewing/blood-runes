@@ -17,6 +17,8 @@ struct Declaration {
   value: runes.js.Span
   /// From the property to the end of the value, without the `;`.
   span: runes.js.Span
+  /// With the `;` after it, if there is one.
+  whole: runes.js.Span
 }
 
 /// In the order of the source.
@@ -25,6 +27,7 @@ enum StyleItem {
   Declaration(Declaration)
   /// An expression that stands alone. It can give whole declarations.
   Alone(Hole)
+  Comment(runes.js.Span)
 }
 
 /// Reads the text from `start` to `end`. Gives nothing if it has blocks or an at-rule.
@@ -38,6 +41,7 @@ fn Linter.read_style(l: Linter, start: u32, end: u32, holes: [Hole]) -> Option<V
     if source[at.to_u64()..].starts_with(b"/*") {
       let close = std.num.min(std.bytes.find(source, at.to_u64() + 2, end.to_u64(), b"*/").to_u32() + 2, end)
       if holes.any({ hole => hole.span.start >= at && hole.span.start < close }) { return .None }
+      out.push(.Comment(runes.js.Span { start: at, end: close }))
       at = close
       continue
     }
@@ -54,7 +58,7 @@ fn Linter.read_style(l: Linter, start: u32, end: u32, holes: [Hole]) -> Option<V
       while from < stop && std.text.is_ascii_space(source[from.to_u64()]) { from += 1 }
       let to = stop
       while to > from && std.text.is_ascii_space(source[to.to_u64() - 1]) { to -= 1 }
-      out.push(.Declaration(Declaration { property: runes.js.Span { start: at, end: property }, value: runes.js.Span { start: from, end: to }, span: runes.js.Span { start: at, end: std.num.max(to, colon + 1) } }))
+      out.push(.Declaration(Declaration { property: runes.js.Span { start: at, end: property }, value: runes.js.Span { start: from, end: to }, span: runes.js.Span { start: at, end: std.num.max(to, colon + 1) }, whole: runes.js.Span { start: at, end: if stop < end && source[stop.to_u64()] == ';' { stop + 1 } else { std.num.max(to, colon + 1) } } }))
     } else { for hole in holes { if hole.span.start >= at && hole.span.end <= stop { out.push(.Alone(hole)) } } }
     at = std.num.max(stop, at + 1)
   }
@@ -179,5 +183,6 @@ priv fn add_names(l: Linter, item: StyleItem, mut out: Vec<runes.js.Span>) {
       add_strings(l, hole.expression, mut strings_)
       for id in strings_ { for inner in l.read_style_string(id) ?? [] { add_names(l, inner, mut out) } }
     }
+    .Comment(_) => {}
   }
 }

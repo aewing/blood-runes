@@ -64,9 +64,10 @@ With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
 
 - **Components have types.** ESLint knows nothing about what a `.svelte` file exports, so it says nothing about `dialog.open()` if that returns a promise that nobody waits for. We report it. We also look at conditions in the template, such as `{#if save()}`.
 - **A newer check is missing.** typescript-eslint also reports `a ?? undefined` as unnecessary. The programs with the types don't have that yet.
-
 - **Snippets.** `svelte/prefer-svelte-reactivity` also finds a `Map` or `Date` that is changed inside a `{#snippet}`, where ESLint loses track of variables. It also finds a second one that is assigned to the same variable.
 - **`svelte-ignore` around a snippet.** Svelte applies such a comment to what is in the snippet, and so do we. ESLint calls it unused if there is another one inside.
 - **Unused props.** `svelte/no-unused-props` works without a program for types, because it reads the types that are written in the component. So its option `checkImportedTypes` has no effect, and types that TypeScript has to work out, such as mapped and conditional ones, count as used.
 - **Sass, Less and Stylus.** A `svelte-ignore` comment about unused selectors in front of such a style is never called unused, because that takes compiling the style.
+- **`{ #if }` with a space.** Svelte refuses this in runes mode, so `svelte/mustache-spacing` doesn't ask for it there, whatever `tags.openingBrace` says.
+- **Safer repairs.** `svelte/prefer-style-directive` keeps the parentheses of a condition, and leaves a property alone that is there twice or has `!important` in an expression. `svelte/html-closing-bracket-new-line` doesn't delete a comment before the bracket.
 - **Rules for Svelte 3 and 4.** `svelte/require-event-dispatcher-types` and `svelte/experimental-require-strict-events` never report anything in a project with Svelte 5. They are accepted and do nothing.

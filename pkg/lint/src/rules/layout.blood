@@ -1,0 +1,594 @@
+namespace runes.lint
+
+// The white space, quotes and line breaks of tags, and the order of attributes.
+
+/// An attribute as it is written, also the `this` of `<svelte:element>`, which isn't a node.
+@derive(Copy)
+struct Written {
+  /// `NONE` for `this`.
+  id: u32
+  span: runes.js.Span
+  /// The name with its prefix and modifiers. All of it for what has no name.
+  key: runes.js.Span
+}
+
+/// A start tag or an end tag.
+@derive(Copy)
+struct Tag {
+  span: runes.js.Span
+  /// Where the name or the last attribute ends.
+  inside: u32
+  /// Where `>` or `/>` starts.
+  close: u32
+}
+
+/// All that has a start tag: elements, scripts and styles.
+fn Linter.with_tags(l: Linter) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for kind in [Kind.Element, .Script, .Style] { for id in l.every(kind) { out.push(id) } }
+  out
+}
+
+fn Linter.tag_name(l: Linter, id: u32) -> runes.js.Span {
+  if l.a.data(id) is .Element(data) { return data.name }
+  let start = l.a.component.node(id).start + 1
+  runes.js.Span { start, end: start + if l.a.data(id) is .Script(_) { 6 } else { 5 } }
+}
+
+priv fn written(l: Linter, id: u32) -> Written {
+  let span = l.a.component.span(id)
+  let key = match l.a.data(id) {
+    .Attribute(attribute) => attribute.name
+    .Directive(directive) => l.a.component.name_span(span.start, directive.name, directive.modifiers)
+    .StyleDirective(directive) => l.a.component.name_span(span.start, directive.name, directive.modifiers)
+    _ => span
+  }
+  Written { id, span, key }
+}
+
+/// The attributes in the order of the source.
+fn Linter.written_attributes(l: Linter, element: u32) -> Vec<Written> {
+  let out: Vec<Written> = []
+  let this = if l.a.data(element) is .Element(data) { data.this } else { runes.template.This.None }
+  let has_this = !(this is .None)
+  let at = l.tag_name(element).end
+  for id in l.attributes(element) {
+    if has_this && this_at(l, at, this) is .Some(found) && found.span.end <= l.a.component.node(id).start {
+      out.push(found)
+      has_this = false
+    }
+    out.push(written(l, id))
+    at = l.a.component.node(id).end
+  }
+  if has_this && this_at(l, at, this) is .Some(found) { out.push(found) }
+  out
+}
+
+/// The `this` attribute, if it comes next.
+priv fn this_at(l: Linter, from: u32, value: runes.template.This) -> Option<Written> {
+  let start = l.skip_space(from)
+  let source = l.source()
+  if !source[start.to_u64()..].starts_with(b"this") { return .None }
+  let sign = l.white_space_end(start + 4)
+  if source[sign.to_u64()] != '=' { return .None }
+  let at = l.white_space_end(sign + 1).to_u64()
+  let quote = source[at]
+  let end = at + 1
+  if quote is '"' | '\'' { end = std.bytes.find_byte(source, end, source.len, quote) + 1 } else if quote == '{' {
+    let after = if value is .Expression(expression) { l.a.js(expression).span.end } else { at.to_u32() }
+    end = std.bytes.find_byte(source, l.skip_space(after).to_u64(), source.len, '}') + 1
+  } else { while end < source.len && !(source[end] is '>' | '/') && !std.text.is_ascii_space(source[end]) { end += 1 } }
+  .Some(Written { id: 0, span: runes.js.Span { start, end: end.to_u32() }, key: runes.js.Span { start, end: start + 4 } })
+}
+
+fn Linter.opening_tag(l: Linter, element: u32) -> Tag {
+  let inside = l.tag_name(element).end
+  for attribute in l.written_attributes(element) { inside = attribute.span.end }
+  let close = l.skip_space(inside)
+  let end = std.bytes.find_byte(l.source(), close.to_u64(), l.source().len, '>').to_u32() + 1
+  Tag { span: runes.js.Span { start: l.a.component.node(element).start, end }, inside, close }
+}
+
+fn Linter.is_self_closing(l: Linter, tag: Tag) -> bool { l.source()[tag.close.to_u64()] == '/' }
+
+fn Linter.closing_tag(l: Linter, element: u32, opening: Tag) -> Option<Tag> {
+  let node = l.a.component.node(element)
+  let source = l.source()
+  let name = l.a.component.slice(l.tag_name(element))
+  if node.end <= opening.span.end || source[node.end.to_u64() - 1] != '>' { return .None }
+  let inside = l.space_start(node.end - 1)
+  let start = inside.saturating_sub(name.len.to_u32() + 2)
+  if start < opening.span.end || !source[start.to_u64()..].starts_with(b"</") || !source[start.to_u64() + 2..].starts_with(name) { return .None }
+  .Some(Tag { span: runes.js.Span { start, end: node.end }, inside, close: node.end - 1 })
+}
+
+/// Where the white space before a place starts.
+fn Linter.space_start(l: Linter, from: u32) -> u32 {
+  let at = from
+  while at > 0 && std.text.is_ascii_space(l.source()[at.to_u64() - 1]) { at -= 1 }
+  at
+}
+
+priv fn space_before(l: Linter, at: u32) -> runes.js.Span { runes.js.Span { start: l.space_start(at), end: at } }
+
+priv fn number(l: Linter, name: str, fallback: u64) -> u64 {
+  try { std.num.parse_u64(l.option(name) ?? return fallback)? } catch { std.Malformed { .. } | std.Overflow { .. } => fallback }
+}
+
+/// The text of an option.
+fn Linter.choice(l: Linter, name: str, fallback: str) -> str { json_text(l.option(name) ?? return fallback.clone()) ?? fallback.clone() }
+
+priv fn max_attributes_per_line(mut l: Linter) {
+  let multiline = number(l, "multiline", 1)
+  let singleline = number(l, "singleline", 1)
+  for element in l.with_tags() {
+    let attributes = l.written_attributes(element)
+    if attributes.is_empty() { continue }
+    let tag = l.opening_tag(element).span
+    let late: Vec<Written> = []
+    if l.line(tag.start) == l.line(tag.end) { if attributes.len() > singleline { late.push(attributes[singleline]) } } else {
+      let first: u64 = 0
+      for i in 0..attributes.len() {
+        if i > first && l.line(attributes[first].span.end) != l.line(attributes[i].span.start) { first = i }
+        if i - first == multiline { late.push(attributes[i]) }
+      }
+    }
+    for attribute in late { l.report_with(attribute.span, "'${l.text(attribute.key)}' should be on a new line.", [Edit { span: space_before(l, attribute.span.start), text: "\n" }], []) }
+  }
+}
+
+priv fn first_attribute_linebreak(mut l: Linter) {
+  let multiline = l.choice("multiline", "below")
+  let singleline = l.choice("singleline", "beside")
+  for element in l.with_tags() {
+    let attributes = l.written_attributes(element)
+    if attributes.is_empty() { continue }
+    let first = attributes[0].span
+    let is_single = l.line(first.start) == l.line(attributes[attributes.len() - 1].span.end)
+    let is_beside = (if is_single { singleline } else { multiline }) == "beside"
+    if is_beside == (l.line(l.tag_name(element).end) == l.line(first.start)) { continue }
+    let message = if is_beside { "Expected no linebreak before this attribute." } else { "Expected a linebreak before this attribute." }
+    l.report_with(first, message, [Edit { span: space_before(l, first.start), text: if is_beside { " " } else { "\n" } }], [])
+  }
+}
+
+priv fn html_closing_bracket_spacing(mut l: Linter) {
+  let start_tag = l.choice("startTag", "never")
+  let end_tag = l.choice("endTag", "never")
+  let self_closing_tag = l.choice("selfClosingTag", "always")
+  for element in l.with_tags() {
+    let opening = l.opening_tag(element)
+    check_bracket(mut l, opening, if l.is_self_closing(opening) { self_closing_tag } else { start_tag })
+    if l.closing_tag(element, opening) is .Some(tag) { check_bracket(mut l, tag, end_tag) }
+  }
+}
+
+priv fn check_bracket(mut l: Linter, tag: Tag, wanted: str) {
+  let space = space_before(l, tag.close)
+  if wanted == "ignore" || l.a.component.slice(space).any({ byte => byte == '\n' }) { return }
+  let span = runes.js.Span { start: space.start, end: tag.span.end }
+  if wanted == "always" && space.start == space.end { l.report_with(span, "Expected space before '>', but not found.", [Edit { span: space, text: " " }], []) }
+  if wanted == "never" && space.start < space.end { l.report_with(span, "Expected no space before '>', but found.", [removal(space)], []) }
+}
+
+priv fn html_closing_bracket_new_line(mut l: Linter) {
+  for element in l.with_tags() {
+    let opening = l.opening_tag(element)
+    check_bracket_line(mut l, opening, false)
+    if l.closing_tag(element, opening) is .Some(tag) { check_bracket_line(mut l, tag, true) }
+  }
+}
+
+priv fn check_bracket_line(mut l: Linter, tag: Tag, is_end: bool) {
+  let last = l.line(tag.inside)
+  let is_single = l.line(tag.span.start) == last
+  let name = if is_single { "singleline" } else { "multiline" }
+  let wanted = l.choice(name, if is_single { "never" } else { "always" })
+  if l.is_self_closing(tag) && l.option("selfClosingTag") is .Some(own) && json_at(own, [name]) is .Some(text) { wanted = json_text(text) ?? wanted }
+  let expected: u32 = if wanted == "always" { 1 } else { 0 }
+  let actual = l.line(tag.close) - last
+  if actual == expected || is_end && expected != 0 { return }
+  let span = runes.js.Span { start: tag.inside, end: tag.close }
+  // A comment stays.
+  let fix: Vec<Edit> = if l.space_start(tag.close) == tag.inside { [Edit { span, text: if expected == 1 { "\n" } else { "" } }] } else { [] }
+  l.report_with(span, "Expected ${line_breaks(expected)} before closing bracket, but ${line_breaks(actual)} found.", fix, [])
+}
+
+priv fn line_breaks(count: u32) -> str { if count == 0 { "no line breaks" } else if count == 1 { "1 line break" } else { "$count line breaks" } }
+
+priv const VOID: [str; 16] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "menuitem", "meta", "param", "source", "track", "wbr"]
+
+priv fn html_self_closing(mut l: Linter) {
+  let whole = json_text(l.option_at(0) ?? "{}")
+  for element in l.every(.Element).to_vec() {
+    let .Element(data) = l.a.data(element) else { continue }
+    let children = l.a.component.siblings(l.a.component.first(data.fragment))
+    let is_empty = children.all({ id => l.a.data(id) is .Text(_) && std.text.from_utf8_lossy(l.a.component.data(id)).trim().is_empty() })
+    if !is_empty { continue }
+    let name = l.a.component.slice(data.name)
+    let is_void = std.slice.any(VOID) { known => name.eq(known) }
+    let (kind, words, usual) = if data.kind == .Component { ("component", "Svelte custom components", true) }
+      else if !(data.kind is .Regular | .Slot | .Title) { ("svelte", "Svelte special elements", true) }
+      else if is_void { ("void", "HTML void elements", true) }
+      else if runes.analyze.is_svg(name) { ("svg", "SVG elements", true) }
+      else if runes.analyze.is_mathml(name) { ("math", "MathML elements", false) }
+      else { ("normal", "HTML elements", false) }
+    let wanted = match whole {
+      .Some("all") => true
+      .Some("html") => usual && kind != "component"
+      .Some("none") => false
+      _ => {
+        let choice = l.choice(kind, if usual { "always" } else { "never" })
+        if choice == "ignore" { continue }
+        choice == "always"
+      }
+    }
+    let tag = l.opening_tag(element)
+    let is_closed = l.is_self_closing(tag)
+    if wanted == is_closed { continue }
+    let span = runes.js.Span { start: tag.span.end - if is_closed { 2 } else { 1 }, end: l.a.component.node(element).end }
+    let fix: Vec<Edit> = []
+    if wanted {
+      fix.push(Edit { span: runes.js.Span { start: tag.span.end - 1, end: tag.span.end - 1 }, text: "/" })
+      for id in children { fix.push(removal(l.a.component.span(id))) }
+      if l.closing_tag(element, tag) is .Some(closing) { fix.push(removal(closing.span)) }
+    } else {
+      fix.push(removal(runes.js.Span { start: tag.span.end - 2, end: tag.span.end - 1 }))
+      if !is_void { fix.push(Edit { span: runes.js.Span { start: span.end, end: span.end }, text: "</${l.text(data.name)}>" }) }
+    }
+    l.report_with(span, "${if wanted { "Require" } else { "Disallow" }} self-closing on $words.", fix, [])
+  }
+}
+
+/// The value of an attribute with its quotes, or nothing if there is none.
+priv fn value_span(l: Linter, attribute: Written) -> Option<runes.js.Span> {
+  if attribute.key == attribute.span { return .None }
+  let sign = l.white_space_end(attribute.key.end)
+  if sign >= attribute.span.end || l.source()[sign.to_u64()] != '=' { return .None }
+  let start = l.white_space_end(sign + 1)
+  if start < attribute.span.end { .Some(runes.js.Span { start, end: attribute.span.end }) } else { .None }
+}
+
+/// The braces of a value that is one expression.
+priv fn braces_of(l: Linter, attribute: Written) -> Option<runes.js.Span> {
+  let value = value_span(l, attribute) ?? return .None
+  let width: u32 = if l.source()[value.start.to_u64()] is '"' | '\'' { 1 } else { 0 }
+  let inner = runes.js.Span { start: value.start + width, end: value.end - width }
+  let is_one = match l.a.data(attribute.id) {
+    .Attribute(data) => is_one_expression(l, data.value)
+    .StyleDirective(data) => is_one_expression(l, data.value)
+    _ => inner.start < inner.end && l.source()[inner.start.to_u64()] == '{'
+  }
+  if is_one { .Some(inner) } else { .None }
+}
+
+priv fn is_one_expression(l: Linter, value: runes.template.Value) -> bool {
+  let parts = l.parts(value)
+  parts.len() == 1 && l.a.data(parts[0]) is .ExpressionTag { .. }
+}
+
+priv fn html_quotes(mut l: Linter) {
+  let preferred: u8 = if l.choice("prefer", "double") == "single" { '\'' } else { '"' }
+  let dynamic = l.option("dynamic") ?? "{}"
+  let quotes_dynamic = json_at(dynamic, ["quoted"]) is .Some("true")
+  let follows_html = json_at(dynamic, ["avoidInvalidUnquotedInHTML"]) is .Some("true")
+  for element in l.with_tags() {
+    for attribute in l.written_attributes(element) {
+      let span = value_span(l, attribute) ?? continue
+      if span.end - span.start == 2 && l.source()[span.start.to_u64()] is '"' | '\'' { continue }
+      let wanted: u8 = preferred
+      if braces_of(l, attribute) is .Some(inner) && !quotes_dynamic {
+        let is_invalid = l.a.component.slice(inner).any({ byte => byte is '"' | '\'' | '<' | '=' | '>' | '`' || std.text.is_ascii_space(byte) })
+        if !(follows_html && is_invalid) { wanted = ' ' }
+      }
+      check_quotes(mut l, span, wanted)
+    }
+  }
+}
+
+priv fn check_quotes(mut l: Linter, span: runes.js.Span, preferred: u8) {
+  let first = l.source()[span.start.to_u64()]
+  let actual: u8 = if first is '"' | '\'' { first } else { ' ' }
+  if actual == preferred { return }
+  let width: u32 = if actual == ' ' { 0 } else { 1 }
+  let text = l.a.component.slice(runes.js.Span { start: span.start + width, end: span.end - width })
+  let wanted = preferred
+  let message = if wanted == '\'' { "Expected to be enclosed by single quotes." } else { "Expected to be enclosed by double quotes." }
+  if wanted == ' ' { message = "Unexpected to be enclosed by any quotes." } else if text.any({ byte => byte == preferred }) {
+    let other: u8 = if preferred == '"' { '\'' } else { '"' }
+    if actual != ' ' || text.any({ byte => byte == other }) { return }
+    wanted = other
+    message = "Expected to be enclosed by quotes."
+  }
+  let quote = if wanted == ' ' { "" } else if wanted == '"' { "\"" } else { "'" }
+  l.report_with(span, message, [
+    Edit { span: runes.js.Span { start: span.start, end: span.start + width }, text: quote.clone() },
+    Edit { span: runes.js.Span { start: span.end - width, end: span.end }, text: quote },
+  ], [])
+}
+
+priv fn no_trailing_spaces(mut l: Linter) {
+  let skips_blank = l.flag("skipBlankLines", false)
+  let skips_comments = l.flag("ignoreComments", false)
+  // The lines from the first up to the last one, which isn't among them.
+  let skipped: Vec<(u32, u32)> = []
+  for id in l.all(.TemplateElement) { skipped.push(lines_of(l, l.a.js(id).span)) }
+  if skips_comments {
+    for comment in l.a.component.js.comments {
+      let (first, last) = lines_of(l, comment.span)
+      skipped.push((first, if comment.block { last } else { last + 1 }))
+    }
+    for id in l.every(.Comment) { skipped.push(lines_of(l, l.a.component.span(id))) }
+  }
+  let source = l.source()[..l.a.component.length.to_u64()].to_vec()
+  let at: u64 = 0
+  let line: u32 = l.line(0)
+  while at < source.len() {
+    let start = at
+    // Where the white space at the end starts.
+    let end = at
+    while at < source.len() && line_break_at(source, at) == 0 {
+      let width = runes.js.white_space_at(source, at)
+      at += std.num.max(width, 1)
+      if width == 0 { end = at }
+    }
+    let is_skipped = skips_blank && end == start || skipped.any({ lines => line >= lines.0 && line < lines.1 })
+    if at > end && !is_skipped {
+      let span = runes.js.Span { start: end.to_u32(), end: at.to_u32() }
+      l.report_with(span, "Trailing spaces not allowed.", [removal(span)], [])
+    }
+    at += std.num.max(line_break_at(source, at), 1)
+    line += 1
+  }
+}
+
+priv fn lines_of(l: Linter, span: runes.js.Span) -> (u32, u32) { (l.line(span.start), l.line(span.end)) }
+
+/// The width of a line break, or 0.
+priv fn line_break_at(source: [u8], at: u64) -> u64 {
+  if at >= source.len { return 0 }
+  if source[at..].starts_with(b"\r\n") { return 2 }
+  if source[at] is '\n' | '\r' { return 1 }
+  if source[at] == 0xE2 && at + 2 < source.len && source[at + 1] == 0x80 && source[at + 2] is 0xA8 | 0xA9 { return 3 }
+  0
+}
+
+@derive(Copy)
+priv struct Spacing {
+  opening: bool
+  closing: bool
+}
+
+priv fn spacing(l: Linter, name: str) -> Spacing {
+  let has_space = l.choice(name, "never") == "always"
+  Spacing { opening: has_space, closing: has_space }
+}
+
+priv fn mustache_spacing(mut l: Linter) {
+  let texts = spacing(l, "textExpressions")
+  let attributes = spacing(l, "attributesAndProps")
+  let directives = spacing(l, "directiveExpressions")
+  let tags = l.option("tags") ?? "{}"
+  let closing = json_text(json_at(tags, ["closingBrace"]) ?? "") ?? "never"
+  let with_expression = Spacing { opening: json_at(tags, ["openingBrace"]) == .Some("\"always\""), closing: closing != "never" }
+  // Svelte refuses `{ #if … }` in runes mode.
+  if l.has_runes { with_expression.opening = false }
+  let without = Spacing { opening: with_expression.opening, closing: closing == "always" }
+
+  for element in l.with_tags() {
+    for attribute in l.written_attributes(element) {
+      match l.a.data(attribute.id) {
+        .Attribute(data) => if data.shorthand { check_braces(mut l, attribute.span, attributes) }
+        .SpreadAttribute { .. } => check_braces(mut l, attribute.span, attributes)
+        .Directive(_) | .None => if braces_of(l, attribute) is .Some(span) { check_braces(mut l, span, directives) }
+        _ => {}
+      }
+    }
+  }
+  for id in l.every(.ExpressionTag).to_vec() {
+    let wanted = match l.a.data(l.a.component.node(id).parent) {
+      .Attribute(data) => {
+        if data.shorthand { continue }
+        attributes
+      }
+      .StyleDirective(_) => directives
+      _ => texts
+    }
+    check_braces(mut l, l.a.component.span(id), wanted)
+  }
+  for kind in [Kind.HtmlTag, .DebugTag, .ConstTag, .DeclarationTag, .RenderTag] { for id in l.every(kind).to_vec() { check_braces(mut l, l.a.component.span(id), with_expression) } }
+  for id in l.every(.IfBlock).to_vec() {
+    let .IfBlock(block) = l.a.data(id) else { continue }
+    check_opening(mut l, id, block.consequent, with_expression)
+    if block.alternate != 0 {
+      let first = l.a.component.siblings(l.a.component.first(block.alternate))
+      let is_else_if = !first.is_empty() && l.a.data(first[0]) is .IfBlock(inner) && inner.elseif
+      let close = l.a.component.node(block.alternate).start
+      if !is_else_if { check_braces(mut l, runes.js.Span { start: brace_before(l, close), end: close + 1 }, without) }
+    }
+    if !block.elseif { check_end(mut l, id, without) }
+  }
+  for id in l.every(.EachBlock).to_vec() {
+    let .EachBlock(block) = l.a.data(id) else { continue }
+    check_opening(mut l, id, block.body, with_expression)
+    if block.fallback != 0 {
+      let end = l.a.component.node(block.fallback).start
+      check_braces(mut l, runes.js.Span { start: brace_before(l, end), end }, without)
+    }
+    check_end(mut l, id, without)
+  }
+  for id in l.every(.KeyBlock).to_vec() {
+    let .KeyBlock { fragment, .. } = l.a.data(id) else { continue }
+    check_opening(mut l, id, fragment, with_expression)
+    check_end(mut l, id, without)
+  }
+  for id in l.every(.SnippetBlock).to_vec() {
+    let .SnippetBlock(block) = l.a.data(id) else { continue }
+    check_opening(mut l, id, block.body, with_expression)
+    check_end(mut l, id, without)
+  }
+  for id in l.every(.AwaitBlock).to_vec() {
+    let .AwaitBlock(block) = l.a.data(id) else { continue }
+    if block.pending != 0 { check_opening(mut l, id, block.pending, with_expression) }
+    for (fragment, pattern) in [(block.fulfilled, block.value), (block.rejected, block.error)] {
+      if fragment == 0 { continue }
+      let end = l.a.component.node(fragment).start
+      let is_first = block.pending == 0 && (block.fulfilled == 0 || block.rejected == 0 || end == std.num.min(end, l.a.component.node(if fragment == block.fulfilled { block.rejected } else { block.fulfilled }).start))
+      let start = if is_first { l.a.component.node(id).start } else { clause_start(l, id, end) }
+      let span = runes.js.Span { start, end }
+      check_open_brace(mut l, span, with_expression.opening)
+      // ESLint doesn't look at the end of a `{:then}` without a name.
+      if pattern != 0 || is_first { check_close_brace(mut l, span, if pattern != 0 { with_expression.closing } else { without.closing }) }
+    }
+    check_end(mut l, id, without)
+  }
+}
+
+/// The `{` of the clause of an `{#await}` that ends here.
+priv fn clause_start(l: Linter, block: u32, end: u32) -> u32 {
+  let .AwaitBlock(data) = l.a.data(block) else { return end }
+  let start: u32 = 0
+  for fragment in [data.pending, data.fulfilled, data.rejected] {
+    if fragment == 0 || l.a.component.node(fragment).start >= end { continue }
+    let last = l.a.component.node(fragment).start
+    for child in l.a.component.siblings(l.a.component.first(fragment)) { last = l.a.component.node(child).end }
+    start = std.num.max(start, last)
+  }
+  start
+}
+
+priv fn brace_before(l: Linter, from: u32) -> u32 {
+  let at = from - 1
+  while at > 0 && l.source()[at.to_u64()] != '{' { at -= 1 }
+  at
+}
+
+priv fn check_opening(mut l: Linter, block: u32, fragment: u32, wanted: Spacing) {
+  check_braces(mut l, runes.js.Span { start: l.a.component.node(block).start, end: l.a.component.node(fragment).start }, wanted)
+}
+
+/// Checks a `{/if}` and the like.
+priv fn check_end(mut l: Linter, block: u32, wanted: Spacing) {
+  let end = l.a.component.node(block).end
+  check_braces(mut l, runes.js.Span { start: brace_before(l, end), end }, wanted)
+}
+
+priv fn check_braces(mut l: Linter, span: runes.js.Span, wanted: Spacing) {
+  check_open_brace(mut l, span, wanted.opening)
+  check_close_brace(mut l, span, wanted.closing)
+}
+
+priv fn check_open_brace(mut l: Linter, span: runes.js.Span, wanted: bool) {
+  let space = runes.js.Span { start: span.start + 1, end: l.white_space_end(span.start + 1) }
+  if wanted && space.start == space.end { l.report_with(runes.js.Span { start: span.start, end: span.start + 1 }, "Expected 1 space after '{', but not found.", [Edit { span: space, text: " " }], []) }
+  if !wanted && space.start < space.end { l.report_with(runes.js.Span { start: span.start, end: space.end }, "Expected no space after '{', but found.", [removal(space)], []) }
+}
+
+priv fn check_close_brace(mut l: Linter, span: runes.js.Span, wanted: bool) {
+  let space = space_before(l, span.end - 1)
+  if wanted && space.start == space.end { l.report_with(runes.js.Span { start: span.end - 1, end: span.end }, "Expected 1 space before '}', but not found.", [Edit { span: space, text: " " }], []) }
+  if wanted || space.start == space.end { return }
+  // Without its line break, a comment would go on over the brace.
+  let is_after_comment = l.a.component.js.comments.any({ comment => !comment.block && comment.span.end >= space.start && comment.span.start < space.start })
+  l.report_with(runes.js.Span { start: space.start, end: span.end }, "Expected no space before '}', but found.", if is_after_comment { [] } else { [removal(space)] }, [])
+}
+
+// The order of attributes
+
+priv struct Group {
+  matchers: Vec<(bool, Matcher)>
+  is_sorted: bool
+}
+
+priv const USUAL_ORDER: str = "[\"this\",\"bind:this\",\"id\",\"name\",\"slot\",{\"match\":\"/^--/u\",\"sort\":\"alphabetical\"},[\"style\",\"/^style:/u\"],\"class\",{\"match\":\"/^class:/u\",\"sort\":\"alphabetical\"},{\"match\":[\"!/:/u\",\"!/^(?:this|id|name|style|class)$$/u\",\"!/^--/u\"],\"sort\":\"alphabetical\"},[\"/^bind:/u\",\"!bind:this\",\"/^on:/u\"],{\"match\":\"/^use:/u\",\"sort\":\"alphabetical\"},{\"match\":\"/^transition:/u\",\"sort\":\"alphabetical\"},{\"match\":\"/^in:/u\",\"sort\":\"alphabetical\"},{\"match\":\"/^out:/u\",\"sort\":\"alphabetical\"},{\"match\":\"/^animate:/u\",\"sort\":\"alphabetical\"},{\"match\":\"/^let:/u\",\"sort\":\"alphabetical\"}]"
+
+priv fn groups_of(order: str) -> Vec<Group> {
+  let out: Vec<Group> = []
+  for item in json_items(order) {
+    let words = json_at(item, ["match"]) ?? item.clone()
+    let group = Group { matchers: [], is_sorted: json_at(item, ["sort"]) == .Some("\"alphabetical\"") }
+    let names: Vec<str> = if json_text(words) is .Some(single) { [single] } else { json_words(words) }
+    for word in names {
+      let is_not = word.starts_with("!")
+      let text = if is_not { word[1..word.len()].clone() } else { word }
+      group.matchers.push((is_not, Matcher.parse(text) catch { BadPattern { .. } => continue }))
+    }
+    out.push(move group)
+  }
+  out
+}
+
+priv fn Group.matches(g: Group, name: str) -> bool {
+  // A list that starts with what isn't in it has everything else.
+  let result = !g.matchers.is_empty() && g.matchers[0].0
+  for (is_not, matcher) in g.matchers { if result == is_not && matcher.matches(name) { result = !is_not } }
+  result
+}
+
+/// An attribute's name, with the first group that has it.
+priv struct Place {
+  at: u64
+  name: str
+  group: u64
+}
+
+priv fn goes_after(a: Place, b: Place, groups: [Group]) -> bool {
+  a.group > b.group || a.group == b.group && groups[a.group].is_sorted && a.name > b.name
+}
+
+priv fn sort_attributes(mut l: Linter) {
+  let groups = groups_of(l.option("order") ?? USUAL_ORDER)
+  for element in l.with_tags() {
+    let attributes = l.written_attributes(element)
+    if attributes.len() < 2 { continue }
+    // Those before the last `{...spread}` too.
+    let before: Vec<Place> = []
+    let fine: Vec<u64> = []
+    let after_spread: u64 = 0
+    for at in 0..attributes.len() {
+      let name = match l.a.data(attributes[at].id) {
+        .SpreadAttribute { .. } => {
+          after_spread = at + 1
+          continue
+        }
+        .AttachTag { .. } => "@attach"
+        .StyleDirective(directive) => "style:${l.text(directive.name)}"
+        _ => l.text(attributes[at].key)
+      }
+      let group: u64 = 0
+      while group < groups.len() && !groups[group].matches(name) { group += 1 }
+      if group == groups.len() { continue }
+      let place = Place { at, name, group }
+      if first_after(before, fine, place, groups, 0) is .Some(found) {
+        let wrong: Option<u64> = .Some(found)
+        // An attribute can't move over a spread.
+        if before[found].at < after_spread { wrong = first_after(before, all_until(before.len()), place, groups, after_spread) }
+        if wrong is .Some(i) { report_order(mut l, attributes, before[i], place) }
+      } else { fine.push(before.len()) }
+      before.push(place)
+    }
+  }
+}
+
+/// The first of these places that has to come after another one.
+priv fn first_after(places: [Place], among: [u64], other: Place, groups: [Group], from: u64) -> Option<u64> {
+  for i in among { if places[i].at >= from && goes_after(places[i], other, groups) { return .Some(i) } }
+  .None
+}
+
+/// Moves an attribute to before another one.
+priv fn report_order(mut l: Linter, attributes: [Written], first: Place, last: Place) {
+  let fix: Vec<Edit> = []
+  let moved = last.at
+  for i in first.at..last.at + 1 {
+    fix.push(Edit { span: attributes[i].span, text: l.text(attributes[moved].span) })
+    moved = i
+  }
+  l.report_with(attributes[last.at].span, "Attribute '${last.name}' should go before '${first.name}'.", fix, [])
+}
+
+priv fn all_until(end: u64) -> Vec<u64> {
+  let out: Vec<u64> = []
+  for i in 0..end { out.push(i) }
+  out
+}
