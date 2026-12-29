@@ -194,6 +194,7 @@ function make(seed) {
 			return stars.get(from);
 		};
 		const upper = names(['Card', 'Row', 'Tile', 'Panel', 'Cell']);
+		const taken = new Set();
 		const from_index = component.in_package ? undefined : pick(['$lib', direct('src/lib/index')]);
 		const from_tools = component.in_package ? undefined : pick(['$lib/tools', direct('src/lib/tools'), 'parts/tools']);
 		return {
@@ -202,7 +203,9 @@ function make(seed) {
 			component(other) {
 				if (other.exported && from_index && maybe(0.6)) {
 					if (maybe(0.4)) return text`${star(from_index)}.${other.exported}`;
-					const local = maybe(0.6) ? thing(other.exported.name, 'variable') : thing(upper(), 'variable');
+					const is_same = maybe(0.6) && !taken.has(other.exported.name);
+					const local = thing(is_same ? other.exported.name : upper(), 'variable');
+					taken.add(local.name);
 					other.exported.also.push(local);
 					list.push(text`import { ${alias(other.exported, local)} } from ${quote}${from_index}${quote}`);
 					return text`${local}`;
