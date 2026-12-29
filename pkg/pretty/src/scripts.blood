@@ -31,19 +31,42 @@ fn Printer.js_text(t: Printer, id: u32) -> Vec<u8> {
     let to = if i + 1 < comments.len() { t.c.js.comments[comments[i + 1].to_u64()].span.start } else { node.span.start }
     for byte in t.slice(from, std.num.max(from, to)) { if byte == '(' { open += 1 } }
   }
-  let at = node.span.end
-  while open > 0 {
-    let next = runes.pretty_js.next_code(t.source(), at)
-    if next.to_u64() >= t.length || t.c.js.source[next.to_u64()] != ')' { break }
+  let end = node.span.end
+  while open > 0 && t.closing_parenthesis(end) is .Some(next) {
     text.push(')')
-    at = next + 1
+    end = next
     open -= 1
   }
   unsnip(text, t.contents)
 }
 
+/// Where a `)` ends that is the next thing behind a position.
+priv fn Printer.closing_parenthesis(t: Printer, from: u32) -> Option<u32> {
+  let next = runes.pretty_js.next_code(t.source(), from)
+  if next.to_u64() < t.length && t.c.js.source[next.to_u64()] == ')' { .Some(next + 1) } else { .None }
+}
+
 fn Printer.print_js(mut t: Printer, id: u32, piece: JsPiece) -> u32 {
   let text = t.js_text(id)
+  let doc = t.js_doc(text, id, piece)
+  // In front of `as` of an each block, the last parentheses aren't a part of the expression.
+  let end = t.c.js.node(id).span.end
+  let longer = text.clone()
+  while doc == NONE && t.closing_parenthesis(end) is .Some(next) {
+    longer.push(')')
+    end = next
+    doc = t.js_doc(longer, id, piece)
+  }
+  if doc == NONE { return t.d.bytes(text) }
+  match piece {
+    .FlatExpression => t.d.remove_lines(doc)
+    .Statement => trim_right(mut t.d, doc, .Semicolon)
+    .Binding => t.group([t.indent([SOFTLINE, t.d.group(doc), t.d.dedent(SOFTLINE)])])
+    _ => doc
+  }
+}
+
+priv fn Printer.js_doc(mut t: Printer, text: [u8], id: u32, piece: JsPiece) -> u32 {
   let opts = t.opts.js
   if piece == .QuotedExpression { opts.single_quote = true }
   let is_sequence = t.c.js.node(id).kind == .Sequence
@@ -61,13 +84,7 @@ fn Printer.print_js(mut t: Printer, id: u32, piece: JsPiece) -> u32 {
     source.push_bytes("\n)")
   }
   let parser: runes.pretty_js.Parser = if t.typescript { .BabelTs } else { .Babel }
-  let doc = try { runes.pretty_js.doc_of(mut t.d, source, kind, parser, opts)? } catch { runes.js.Error { .. } => return t.d.bytes(text) }
-  match piece {
-    .FlatExpression => t.d.remove_lines(doc)
-    .Statement => trim_right(mut t.d, doc, .Semicolon)
-    .Binding => t.group([t.indent([SOFTLINE, t.d.group(doc), t.d.dedent(SOFTLINE)])])
-    _ => doc
-  }
+  try { runes.pretty_js.doc_of(mut t.d, source, kind, parser, opts)? } catch { runes.js.Error { .. } => NONE }
 }
 
 /// The name and the parameters of a snippet.

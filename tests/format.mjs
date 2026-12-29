@@ -1,9 +1,10 @@
 // Compares our formatting with that of Prettier and prettier-plugin-svelte, byte for byte.
 // usage: npm ci --prefix tests/format --ignore-scripts
 //        blood build runes.pretty_phase.main --release -o out/pretty_phase
-//        node tests/format.mjs FOLDER [PART...] [--show N] [--only TEXT] [--list]
+//        node tests/format.mjs FOLDER [PART...] [--show N] [--only TEXT] [--list] [--safe]
 // FOLDER gets the sources to compare. PART is one of those below, and without any all of them run. --show prints
 // that many differences, --only takes the files with TEXT in their path, and --list names every file that differs.
+// --safe formats our results again, and compiles components before and after.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -16,11 +17,29 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const modules = path.join(root, 'tests/format/node_modules');
 
 if (!isMainThread) {
+	const answer = workerData.task === 'compile' ? await compileAll(workerData.jobs) : await formatAll(workerData.jobs);
+	parentPort.postMessage(answer);
+}
+
+/** Runs a task on all threads. */
+async function spread(task, jobs) {
+	const count = os.availableParallelism();
+	const answers = await Promise.all(
+		Array.from({ length: count }, (_, n) => {
+			const data = jobs.filter((_, i) => i % count === n);
+			if (data.length) return new Promise((done, fail) => new Worker(fileURLToPath(import.meta.url), { workerData: { task, jobs: data } }).on('message', done).on('error', fail));
+		})
+	);
+	return answers.flatMap((answer) => answer ?? []);
+}
+
+/** Writes what Prettier makes of files. */
+async function formatAll(jobs) {
 	const prettier = await import(path.join(modules, 'prettier/index.mjs'));
 	const svelte = await import(path.join(modules, 'prettier-plugin-svelte/plugin.js'));
 	// The plugin prints what it can't parse.
 	console.error = console.warn = () => {};
-	for (const { source, parser, options, target, filepath } of workerData) {
+	for (const { source, parser, options, target, filepath } of jobs) {
 		let result;
 		try {
 			result = `+${await prettier.format(source, { ...options, parser, filepath, plugins: [svelte] })}`;
@@ -29,7 +48,44 @@ if (!isMainThread) {
 		}
 		fs.writeFileSync(target, result);
 	}
-	parentPort.postMessage('done');
+}
+
+/** Compiles components before and after, and answers with those that don't do the same. */
+async function compileAll(jobs) {
+	const { compile } = await import(path.join(modules, 'svelte/src/compiler/index.js'));
+	const { parse } = await import(path.join(modules, 'acorn/dist/acorn.mjs'));
+	const { walk } = await import(path.join(modules, 'zimmerframe/src/walk.js'));
+	const { print } = await import(path.join(modules, 'esrap/src/index.js'));
+	const { default: ts } = await import(path.join(modules, 'esrap/src/languages/ts/index.js'));
+	/** Without space, quotes and how numbers are written. */
+	const bare = (text) => text.replace(/\/\*.*?\*\//gs, '').replace(/(?<![\w.])(\d*\.\d+|\d+\.?)/g, (number) => String(Number(number))).replace(/\\[nrt]|\\?["'`]|[\s;]/g, '').toLowerCase();
+	const essence = (file) => {
+		try {
+			const { js, css } = compile(fs.readFileSync(file, 'utf8'), { cssHash: () => 'svelte-x', filename: 'A.svelte', warningFilter: () => false });
+			const program = walk(parse(js.code, { ecmaVersion: 'latest', sourceType: 'module' }), null, {
+				// Space between nodes is a node itself, and the others are counted with it.
+				CallExpression: (node, { next }) => {
+					const name = node.callee.object?.name === '$' && node.callee.property.name;
+					const call = next() ?? node;
+					if (name === 'clsx') return call.arguments[0];
+					return ['sibling', 'child', 'only_child', 'first_child'].includes(name) ? { ...call, arguments: call.arguments.slice(0, 1) } : ['next', 'text'].includes(name) ? { ...call, arguments: [] } : call;
+				},
+				ChainExpression: (node, { visit }) => visit(node.expression),
+				Literal: (node) => (node.regex ? node : { type: 'Literal', value: node.value }),
+			});
+			return bare(print(program, ts()).code + (css?.code ?? ''));
+		} catch (error) {
+			return `failed: ${error.code ?? error.message}`;
+		}
+	};
+	const answers = [];
+	for (const { file, actual } of jobs) {
+		const [before, after] = [essence(file), essence(actual)];
+		let at = 0;
+		while (at < before.length && before[at] === after[at]) at++;
+		if (before !== after) answers.push({ file, before: before.slice(Math.max(0, at - 60), at + 80), after: after.slice(Math.max(0, at - 60), at + 80) });
+	}
+	return answers;
 }
 
 /** What Prettier's tests run on the files of a folder. */
@@ -112,6 +168,7 @@ async function main() {
 	const show = Number(option('--show') ?? 0);
 	const only = option('--only');
 	const list = args.includes('--list');
+	const safe = args.includes('--safe');
 	const [folder, ...chosen] = args.filter((arg) => !arg.startsWith('--'));
 	if (!folder) throw new Error('usage: node tests/format.mjs FOLDER [PART...]');
 	git(folder, 'prettier', 'https://github.com/prettier/prettier', '3.10.3', ['tests/format']);
@@ -131,7 +188,7 @@ async function main() {
 			job.name = createHash('sha1').update(JSON.stringify([job.parser, job.options, job.source, path.extname(job.file)])).digest('hex');
 			job.target = path.join(out, 'expected', job.name);
 		}
-		await expect(jobs.filter((job) => !fs.existsSync(job.target)));
+		await spread('format', jobs.filter((job) => !fs.existsSync(job.target)).map(({ source, parser, options, target, file }) => ({ source, parser, options, target, filepath: file })));
 		await format(jobs, path.join(out, 'actual'));
 		const counts = { same: 0, different: 0, refused: 0, unknown: 0, left: 0, unchanged: 0 };
 		for (const job of jobs) {
@@ -164,18 +221,28 @@ async function main() {
 		}
 		const total = counts.same + counts.different;
 		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
+		if (safe) await check(jobs.filter((job) => fs.existsSync(job.actual)), list);
 	}
 }
 
-/** Lets Prettier format what it hasn't yet. */
-async function expect(jobs) {
-	const count = os.availableParallelism();
-	await Promise.all(
-		Array.from({ length: count }, (_, n) => {
-			const data = jobs.filter((_, i) => i % count === n).map(({ source, parser, options, target, file }) => ({ source, parser, options, target, filepath: file }));
-			if (data.length) return new Promise((done, fail) => new Worker(fileURLToPath(import.meta.url), { workerData: data }).on('message', done).on('error', fail));
-		})
-	);
+/** Formats results again, and compiles components before and after. */
+async function check(jobs, list) {
+	const again = jobs.map((job) => ({ ...job, file: job.actual, path: job.file, actual: undefined, name: `${job.name}.again` }));
+	await format(again, path.join(root, 'out/format/actual'));
+	const unstable = again.filter((job) => !fs.existsSync(job.actual) || !fs.readFileSync(job.actual).equals(fs.readFileSync(job.file)));
+	// Prettier's own results aren't always stable either.
+	for (const job of unstable) {
+		job.source = fs.readFileSync(job.file, 'utf8');
+		job.target = `${job.actual}.expected`;
+	}
+	await spread('format', unstable.map(({ source, parser, options, target, path }) => ({ source, parser, options, target, filepath: path })));
+	const own = unstable.filter((job) => !fs.existsSync(job.actual) || fs.readFileSync(job.target, 'utf8') !== `+${fs.readFileSync(job.actual, 'utf8')}`);
+	const changed = await spread('compile', jobs.filter((job) => job.language === 'svelte').map(({ file, actual }) => ({ file, actual })));
+	if (list) {
+		for (const job of unstable) console.log(`not stable ${job.path}`);
+		for (const { file, before, after } of changed) console.log(`compiles differently ${file}\n  ${before}\n  ${after}`);
+	}
+	console.log(`  ${unstable.length} change when they are formatted again, ${own.length} of them not as with Prettier, ${changed.length} compile differently`);
 }
 
 async function format(jobs, out) {
@@ -191,7 +258,7 @@ async function format(jobs, out) {
 			let rest = jobs.filter((_, i) => i % count === n);
 			while (rest.length) {
 				const list = path.join(out, `list-${n}`);
-				fs.writeFileSync(list, rest.map((job) => [job.language, Object.entries({ ...job.options, tsFile: job.file.endsWith('.ts') }).map(([key, value]) => `${key}=${value}`).join(','), job.file, job.actual].join('\t')).join('\n'));
+				fs.writeFileSync(list, rest.map((job) => [job.language, Object.entries({ ...job.options, tsFile: (job.path ?? job.file).endsWith('.ts') }).map(([key, value]) => `${key}=${value}`).join(','), job.file, job.actual].join('\t')).join('\n'));
 				const code = await new Promise((done) => spawn(path.join(root, 'out/pretty_phase'), [list], { stdio: ['ignore', 'ignore', process.env.CRASHES ? 'inherit' : 'ignore'] }).on('close', done));
 				if (code === 0) return;
 				// It writes in order, so the first file without a result is the one it stopped at.
