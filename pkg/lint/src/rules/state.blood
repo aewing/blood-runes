@@ -156,3 +156,91 @@ priv fn no_add_event_listener(mut l: Linter) {
     l.report_with(call.span, "Do not use `addEventListener`. Use the `on` function from `svelte/events` instead.", [], [Suggestion { description: "Use `on` from `svelte/events` instead", edits }])
   }
 }
+
+/// Whether a function uses what an arrow function doesn't have: `this`, `arguments`, `new.target` or its own name.
+priv fn uses_itself(l: Linter, function: u32) -> bool {
+  let node = l.a.js(function)
+  if node.a != 0 && !l.uses_of(node.a).is_empty() { return true }
+  for kind in [runes.js.NodeKind.This, .MetaProperty, .Identifier] {
+    for id in l.all(kind) {
+      let found = l.a.js(id)
+      if found.span.start < node.span.start || found.span.end > node.span.end { continue }
+      if kind == .MetaProperty && found.op != .NewTarget || kind == .Identifier && !l.is_name(id, "arguments") { continue }
+      let holder = l.up(id)
+      while holder != 0 && !(l.a.js(holder).kind is .FunctionExpression | .FunctionDeclaration | .Method | .Field) { holder = l.up(holder) }
+      if holder == function { return true }
+    }
+  }
+  false
+}
+
+/// Where the body of an arrow function starts, after its `=>`.
+priv fn after_arrow(l: Linter, function: u32) -> u32 {
+  let node = l.a.js(function)
+  let fact = l.a.component.js.fact(function)
+  let at = l.skip_space(node.span.start)
+  if fact.annotation != 0 { at = l.a.js(fact.annotation).span.end } else if l.source()[at.to_u64()] == '(' { at = l.skip_space(at + 1) + 1 }
+  l.skip_space(at) + 2
+}
+
+priv fn prefer_derived_over_derived_by(mut l: Linter) {
+  for id in l.all(.Call).to_vec() {
+    let call = l.a.js(id)
+    let callee = l.a.js(call.a)
+    if callee.kind != .Member || !l.is_name(callee.a, "$$derived") || !l.is_name(callee.b, "by") { continue }
+    let arguments = l.a.component.js.list(call.b)
+    if arguments.len != 1 { continue }
+    let function = arguments[0]
+    let node = l.a.js(function)
+    if !(node.kind is .Arrow | .FunctionExpression) || !l.a.component.js.list(node.b).is_empty() || node.has(runes.js.FLAG_ASYNC) || node.has(runes.js.FLAG_GENERATOR) { continue }
+    let body = l.a.js(node.c)
+    let expression = node.c
+    let kept = if node.kind == .Arrow { after_arrow(l, function) } else { node.span.start }
+    let end = node.span.end
+    if body.kind == .Block {
+      let statements = l.a.component.js.list(body.a)
+      if statements.len != 1 || l.a.js(statements[0]).kind != .Return || l.a.js(statements[0]).a == 0 { continue }
+      expression = l.a.js(statements[0]).a
+      kept = l.a.js(statements[0]).span.start + 6
+      // With the parentheses around it.
+      end = l.a.js(expression).span.end
+      loop {
+        let next = l.skip_space(end)
+        if l.source()[next.to_u64()] != ')' { break }
+        end = next + 1
+      }
+    }
+    kept = l.white_space_end(kept)
+    let message = "Unnecessary use of `$$derived.by()`. Use `$$derived()` directly for simple expressions."
+    let fact = l.a.component.js.fact(function)
+    let types = l.a.component.js.fact(id).type_arguments
+    let result = if fact.annotation == 0 { runes.js.Span { start: 0, end: 0 } } else { l.type_span(fact.annotation) }
+    let is_guard = fact.annotation != 0 && l.a.js(l.a.js(fact.annotation).a).kind == .TypePredicate
+    if fact.type_parameters != 0 || is_guard || types != 0 && fact.annotation != 0 && l.text(l.a.js(types).span) != "<${l.text(result)}>" || node.kind == .FunctionExpression && uses_itself(l, function) {
+      l.report(call.span, message)
+      continue
+    }
+    let has_type = types == 0 && fact.annotation != 0
+    let holder_end = l.a.js(callee.a).span.end
+    let removed = [runes.js.Span { start: holder_end, end: callee.span.end }, runes.js.Span { start: node.span.start, end: kept }, runes.js.Span { start: end, end: node.span.end }]
+    let loses_comment = l.a.component.js.comments.any({ comment => {
+      !(has_type && comment.span.start >= result.start && comment.span.end <= result.end) && removed.any({ span => comment.span.start >= span.start && comment.span.end <= span.end })
+    } })
+    if loses_comment {
+      l.report(call.span, message)
+      continue
+    }
+    let needs_parentheses = l.a.js(expression).kind == .Sequence && end == l.a.js(expression).span.end
+    l.report_with(call.span, message, [
+      Edit { span: removed[0], text: if has_type { "<${l.text(result)}>" } else { "" } },
+      Edit { span: removed[1], text: if needs_parentheses { "(" } else { "" } },
+      Edit { span: removed[2], text: if needs_parentheses { ")" } else { "" } },
+    ], [])
+  }
+}
+
+/// The type in an annotation, without the colon.
+fn Linter.type_span(l: Linter, annotation: u32) -> runes.js.Span {
+  let node = l.a.js(annotation)
+  if node.kind == .TypeAnnotation { l.a.js(node.a).span } else { node.span }
+}

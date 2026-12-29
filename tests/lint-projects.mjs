@@ -1,5 +1,5 @@
 // `runes lint` against ESLint in whole projects, with the recommended rules of eslint-plugin-svelte.
-// node tests/lint-projects.mjs PROJECT... [--limit N]
+// node tests/lint-projects.mjs PROJECT... [--limit N] [--config tests/lint/others.json], for the rules of a config
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,6 +13,7 @@ const out = join(root, 'out/lint');
 mkdirSync(out, { recursive: true });
 const run = promisify(execFile);
 const args = process.argv.slice(2);
+const config = args.includes('--config') ? resolve(args.splice(args.indexOf('--config'), 2)[1]) : join(import.meta.dirname, 'lint/recommended.json');
 const limit = args.includes('--limit') ? Number(args.splice(args.indexOf('--limit'), 2)[1]) : 30;
 
 function components(folder, found = []) {
@@ -27,7 +28,7 @@ function components(folder, found = []) {
 
 for (const project of args.map((path) => resolve(path))) {
   const files = components(project).sort();
-  const hash = createHash('sha256').update(readFileSync(join(import.meta.dirname, 'lint/package.json'))).update(readFileSync(join(import.meta.dirname, 'lint/project.mjs')));
+  const hash = createHash('sha256').update(readFileSync(join(import.meta.dirname, 'lint/package.json'))).update(readFileSync(join(import.meta.dirname, 'lint/project.mjs'))).update(readFileSync(config));
   for (const file of files) hash.update(file).update(readFileSync(file));
   const saved = join(out, `project-${hash.digest('hex').slice(0, 16)}.json`);
   if (!existsSync(saved)) {
@@ -36,7 +37,7 @@ for (const project of args.map((path) => resolve(path))) {
     const started = performance.now();
     const parts = await Promise.all(cpus().map(async (_, part, { length }) => {
       const file = `${saved}.${part}`;
-      await run(process.execPath, ['--max-old-space-size=3000', join(import.meta.dirname, 'lint/project.mjs'), list, String(part), String(length), file], { maxBuffer: 1e9, cwd: project });
+      await run(process.execPath, ['--max-old-space-size=3000', join(import.meta.dirname, 'lint/project.mjs'), list, String(part), String(length), file, config], { maxBuffer: 1e9, cwd: project });
       const found = JSON.parse(readFileSync(file, 'utf8'));
       rmSync(file);
       return found;
@@ -47,7 +48,7 @@ for (const project of args.map((path) => resolve(path))) {
   }
   const expected = new Map(JSON.parse(readFileSync(saved, 'utf8')));
   const started = performance.now();
-  const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--format', 'json', '--config', join(import.meta.dirname, 'lint/recommended.json'), project], { maxBuffer: 1e9 }).catch((error) => error);
+  const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--format', 'json', '--config', config, project], { maxBuffer: 1e9 }).catch((error) => error);
   const seconds = ((performance.now() - started) / 1000).toFixed(2);
   if (!stdout) throw new Error(stderr);
   const ours = new Map(JSON.parse(stdout).map((file) => [file.filePath, file.messages.map(plain)]));

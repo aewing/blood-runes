@@ -110,10 +110,10 @@ priv fn no_inline_styles(mut l: Linter) {
   let allows_transitions = l.flag("allowTransitions", true)
   for element in l.every(.Element).to_vec() {
     let .Element(data) = l.a.data(element) else { continue }
-    if !is_html(data.kind) { continue }
+    if !is_html(data.kind) || data.kind == .SvelteElement { continue }
     for id in l.attributes(element) {
       match l.a.data(id) {
-        .Attribute(attribute) => if l.a.component.slice(attribute.name).eq("style") { l.report_at(id, "Found disallowed style attribute.") }
+        .Attribute(attribute) => if !attribute.shorthand && l.a.component.slice(attribute.name).eq("style") { l.report_at(id, "Found disallowed style attribute.") }
         .StyleDirective(_) => l.report_at(id, "Found disallowed style directive.")
         .Directive(directive) => if !allows_transitions && directive.kind is .Transition | .In | .Out { l.report_at(id, "Found disallowed transition.") }
         _ => {}

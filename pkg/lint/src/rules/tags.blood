@@ -138,11 +138,11 @@ priv fn block_lang(mut l: Linter) {
     for language in allowed { if language is .Some(name) && name != "" { names.push(name.clone()) } }
     let blocks = l.every(kind).to_vec()
     if blocks.is_empty() && l.flag(option, false) {
-      let at = if tag == "script" { 0 } else { l.a.component.length }
+      let at = if tag == "script" { 0 } else { l.file.len().to_u32() }
       let suggestions: Vec<Suggestion> = []
       for name in names { suggestions.push(Suggestion { description: "Add a lang attribute to a <$tag> block with the value \"$name\".", edits: [Edit { span: runes.js.Span { start: at, end: at }, text: "<$tag lang=\"$name\">\n</$tag>\n\n" }] }) }
       // ESLint points at the second character.
-      let place = std.num.min(l.a.component.length, 1)
+      let place = std.num.min(l.file.len().to_u32(), 1)
       l.report_with(runes.js.Span { start: place, end: place }, "The <$tag> block should be present and its lang attribute should be ${listed(allowed)}.", [], suggestions)
       l.findings[l.findings.len() - 1].is_point = true
     }

@@ -15,5 +15,19 @@
       "no-unused-props/invalid/imported-type-check-input.svelte"
     ],
     "reason": "With checkImportedTypes the rule needs types from other files. We read only those in the component, which is all that the rule reports without the option."
+  },
+  {
+    "rule": "svelte/prefer-destructured-store-props",
+    "cases": [
+      "prefer-destructured-store-props/invalid/runes-with-store01-input.svelte"
+    ],
+    "reason": "ESLint suggests `$: ({ foo } = $store)`, which doesn't compile in runes mode. We suggest `const { foo } = $derived($store)` there."
+  },
+  {
+    "rule": "svelte/derived-has-same-inputs-outputs",
+    "cases": [
+      "derived-has-same-inputs-outputs/invalid/test01-input.js"
+    ],
+    "reason": "The case declares `const $a`, which Svelte refuses in components and modules. ESLint looks at other files too."
   }
 ]

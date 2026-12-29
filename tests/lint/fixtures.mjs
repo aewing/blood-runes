@@ -13,6 +13,11 @@ const beside = (file, name) => file.replace(/(input|\+.+)(?:\.[a-z]+)+$/, name);
 
 function* inputs(folder) {
   if (!existsSync(folder)) return;
+  // The test of this rule names its files itself.
+  if (folder.includes('no-conflicting-module-names')) {
+    for (const name of readdirSync(folder, { recursive: true }).sort()) if (/(?<!\.d)\.svelte(\.[jt]s)?$/.test(name)) yield join(folder, name);
+    return;
+  }
   for (const name of readdirSync(folder).sort()) {
     if (name.startsWith('_')) continue;
     const path = join(folder, name);
@@ -32,9 +37,9 @@ export function cases(checkout) {
     if (!statSync(join(root, rule)).isDirectory()) continue;
     for (const kind of ['valid', 'invalid']) {
       for (const file of inputs(join(root, rule, kind))) {
-        const wanted = [beside(file, 'requirements.json'), join(dirname(file), '_requirements.json')].find(existsSync);
+        const wanted = [beside(file, 'requirements.json'), join(dirname(file), '_requirements.json')].find((path) => path !== file && existsSync(path));
         const places = ['json', 'js', 'cjs'].flatMap((end) => [beside(file, `config.${end}`), join(dirname(file), `_config.${end}`)]);
-        const at = places.find(existsSync);
+        const at = places.find((path) => path !== file && existsSync(path));
         const config = !at ? {} : at.endsWith('.json') ? JSON.parse(readFileSync(at, 'utf8')) : load(at);
         found.push({ rule, kind, file, name: relative(root, file), config: config.default ?? config, requirements: wanted ? JSON.parse(readFileSync(wanted, 'utf8')) : {} });
       }

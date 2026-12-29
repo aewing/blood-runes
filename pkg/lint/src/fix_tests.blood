@@ -17,6 +17,8 @@ test "a repair keeps the code whole" {
     ("prefer-style-directive", "", "<p style=\"{a ? 'color: red !important' : ''}\"></p>", "<p style=\"{a ? 'color: red !important' : ''}\"></p>"),
     ("prefer-class-directive", "", "<p class=\"{(a) === (b) ? '' : 'x'}\"></p>", "<p class:x={(a) !== (b)}></p>"),
     ("html-closing-bracket-new-line", "", "<p\n  a /* b */></p>", "<p\n  a /* b */></p>"),
+    ("html-self-closing", "", "<Cell>&nbsp;</Cell>", "<Cell>&nbsp;</Cell>"),
+    ("no-trailing-spaces", "", "<p></p> \n<i></i>  \n\t", "<p></p>\n<i></i>\n"),
     // `{ #if }` is a mistake in runes mode.
     ("mustache-spacing", ", { \"tags\": { \"openingBrace\": \"always\" } }", "<script>let a = $$state(1)</script>{#if a}b{/if}", "<script>let a = $$state(1)</script>{#if a}b{/if}"),
   ]

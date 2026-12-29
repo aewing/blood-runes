@@ -87,6 +87,8 @@ pub struct Finding {
 
 pub struct Linter {
   a: runes.analyze.Analysis
+  /// The whole file. The tree leaves out the white space at the end, and has names after it that the compiler adds.
+  file: Vec<u8>
   path: str
   project: Project = Project {}
   /// The nodes of each kind, in the order of the source.
@@ -104,9 +106,10 @@ pub struct Linter {
   has_runes: bool = true
 }
 
-fn Linter.new(move a: runes.analyze.Analysis, path: str) -> Linter {
+fn Linter.new(move a: runes.analyze.Analysis, file: [u8], path: str) -> Linter {
   let l = Linter {
-    lines: runes.js.Positions.new(a.component.js.source),
+    lines: runes.js.Positions.new(file),
+    file: file.to_vec(),
     has_runes: a.component.instance == 0 && a.component.module == 0 && !path.ends_with(".svelte") || a.shows_runes(),
     a: move a,
     path: path.clone(),

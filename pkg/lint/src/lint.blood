@@ -20,7 +20,7 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
       return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
     }
   }
-  let l = Linter.new(move a, path)
+  let l = Linter.new(move a, source, path)
   l.shared = config.shared.clone()
   l.project = project.with_settings(config.shared)
   let lines = l.lines.clone()

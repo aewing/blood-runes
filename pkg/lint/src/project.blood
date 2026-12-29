@@ -15,6 +15,8 @@ pub struct Project {
   pub runes: Option<bool> = .None
   /// `experimental.async` in the Svelte config.
   pub is_async: bool = false
+  /// The file beside this one that an import can mean too: `x.svelte.ts` for `x.svelte` and the other way round.
+  pub twin: str = ""
 }
 
 /// The files that SvelteKit gives a meaning to.
@@ -47,6 +49,14 @@ priv fn find_project(folder: str) -> Project needs { std.sys.Fs } {
   project.runes = if config.runes is .Yes { .Some(true) } else if config.runes is .No { .Some(false) } else { .None }
   project.is_async = config.is_async is .Yes
   project
+}
+
+/// Looks for `x.svelte.ts` beside `x.svelte`, or for the component beside a module.
+priv fn twin_of(file: str) -> str needs { std.sys.Fs } {
+  let places: Vec<str> = []
+  if file.ends_with(".svelte") { for ending in ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"] { places.push("$file.$ending") } } else { places.push(file.strip_suffix(".ts") ?? file.strip_suffix(".js") ?? return "") }
+  for place in places { if place.ends_with(".svelte") != file.ends_with(".svelte") && (std.sys.Fs.exists(place) ?? false) { return std.path.file_name(place) ?? "" } }
+  ""
 }
 
 /// The major version of a package.json, or that of a dependency in it.

@@ -142,3 +142,191 @@ priv fn require_store_reactive_access(mut l: Linter) {
     }
   }
 }
+
+// The parameters of store callbacks
+
+/// Gives a parameter of a function another name, in all places. Nothing if the new name already means something.
+priv fn renamed(l: Linter, function: u32, parameter: u32, to: str) -> Option<Vec<Edit>> {
+  let whole = l.a.js(function).span
+  for id in l.all(.Identifier) {
+    let span = l.a.js(id).span
+    if span.start < whole.start || span.end > whole.end || !l.is_name(id, to) { continue }
+    if !l.a.component.js.is_reference(id, l.up(id)) { continue }
+    let binding = l.binding_of(id)
+    if binding == 0 { return .None }
+    let declared = l.a.js(l.a.scopes.bindings[binding.to_u64()].node).span
+    if declared.start < whole.start || declared.end > whole.end { return .None }
+    let scope = l.a.scopes.bindings[binding.to_u64()].scope
+    if scope == l.scope_of(.Js(function)) || scope == l.scope_of(.Js(l.a.js(function).c)) { return .None }
+  }
+  let out: Vec<Edit> = []
+  if parameter == 0 { return .Some(out) }
+  let start = l.a.js(parameter).span.start
+  out.push(Edit { span: runes.js.Span { start, end: start + l.name(parameter).len().to_u32() }, text: to.clone() })
+  for use_ in l.uses_of(parameter) {
+    // Another variable with the new name would come in between.
+    if l.a.component.js.atoms.find(std.bytes.of_str(to)) is .Some(atom) {
+      let binding = l.a.scopes.get(l.scope_of(.Js(use_)), atom)
+      if binding != 0 && l.a.js(l.a.scopes.bindings[binding.to_u64()].node).span.start >= whole.start && l.a.js(l.a.scopes.bindings[binding.to_u64()].node).span.end <= whole.end { return .None }
+    }
+    let span = l.a.js(use_).span
+    let around = l.up(use_)
+    let is_short = around != 0 && l.a.js(around).kind == .Property && l.a.js(around).has(runes.js.FLAG_SHORTHAND)
+    out.push(if is_short { Edit { span: runes.js.Span { start: span.end, end: span.end }, text: ": $to" } } else { Edit { span, text: to.clone() } })
+  }
+  out.sort_by_key { edit => edit.span.start }
+  .Some(out)
+}
+
+priv fn is_callback(l: Linter, id: u32) -> bool { l.a.js(id).kind is .Arrow | .FunctionExpression }
+
+priv fn require_store_callbacks_use_set_param(mut l: Linter) {
+  for use_ in l.calls_of("svelte/store", ["readable", "writable"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if arguments.len < 2 || !is_callback(l, arguments[1]) { continue }
+    let function = arguments[1]
+    let span = l.a.js(function).span
+    let parameters = l.a.component.js.list(l.a.js(function).b)
+    let parameter = if parameters.is_empty() { 0 } else { parameters[0] }
+    if parameter != 0 && (l.a.js(parameter).kind != .Identifier || l.is_name(parameter, "set")) { continue }
+    let suggestions: Vec<Suggestion> = []
+    if renamed(l, function, parameter, "set") is .Some(edits) {
+      let description = "Add a `set` parameter."
+      let list = edits
+      if parameter == 0 {
+        let at = std.bytes.find_byte(l.source(), span.start.to_u64(), l.source().len, '(').to_u32() + 1
+        list.push(Edit { span: runes.js.Span { start: at, end: at }, text: "set" })
+      } else { description = "Rename parameter from ${l.name(parameter)} to `set`." }
+      suggestions.push(Suggestion { description, edits: list })
+    }
+    l.report_with(span, "Store callbacks must use `set` param.", [], suggestions)
+  }
+}
+
+priv fn derived_has_same_inputs_outputs(mut l: Linter) {
+  for use_ in l.calls_of("svelte/store", ["derived"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if arguments.len < 2 || !is_callback(l, arguments[1]) { continue }
+    let function = arguments[1]
+    let parameters = l.a.component.js.list(l.a.js(function).b)
+    if parameters.is_empty() { continue }
+    let input = l.a.js(arguments[0])
+    let first = l.a.js(parameters[0])
+    let pairs: Vec<(u32, u32)> = []
+    if input.kind == .Identifier { pairs.push((arguments[0], parameters[0])) }
+    if input.kind == .Array && first.kind == .ArrayPattern {
+      let inputs = l.a.component.js.list(input.a)
+      let outputs = l.a.component.js.list(first.a)
+      for i in 0..std.num.min(inputs.len, outputs.len) { pairs.push((inputs[i], outputs[i])) }
+    }
+    for (store, parameter) in pairs {
+      if store == 0 || parameter == 0 || l.a.js(store).kind != .Identifier || l.a.js(parameter).kind != .Identifier { continue }
+      let wanted = "$$${l.name(store)}"
+      let name = l.name(parameter)
+      if name == wanted { continue }
+      let suggestions: Vec<Suggestion> = []
+      if renamed(l, function, parameter, wanted) is .Some(edits) { suggestions.push(Suggestion { description: "Rename the parameter from $name to $wanted.", edits }) }
+      l.report_with(l.a.js(parameter).span, "The argument name should be '$wanted'.", [], suggestions)
+    }
+  }
+}
+
+// Properties of stores
+
+priv const RUNES: [str; 7] = ["$$bindable", "$$derived", "$$effect", "$$host", "$$inspect", "$$props", "$$state"]
+
+priv const RESERVED: str = " abstract arguments await boolean break byte case catch char class const continue debugger default delete do double else enum eval export extends false final finally float for function goto if implements import in instanceof int interface let long native new null package private protected public return short static super switch synchronized this throw throws transient true try typeof undefined var void volatile while with yield "
+
+/// Whether something at the top of the component has this name, or it is a global.
+priv fn is_top_name(l: Linter, name: str) -> bool {
+  if is_global(name) { return true }
+  let atom = l.a.component.js.atoms.find(std.bytes.of_str(name)) ?? return false
+  for scope in [l.a.scopes.instance, l.a.scopes.module] { if scope != 0 && l.a.scopes.get(scope, atom) != 0 { return true } }
+  false
+}
+
+/// Whether all variables in an expression are at the top of the component.
+priv fn has_only_top_names(l: Linter, id: u32) -> bool {
+  let whole = l.a.js(id).span
+  for name in l.all(.Identifier) {
+    let span = l.a.js(name).span
+    if span.start < whole.start || span.end > whole.end || !l.a.component.js.is_reference(name, l.up(name)) { continue }
+    let binding = l.binding_of(name)
+    if binding == 0 { continue }
+    let scope = l.a.scopes.bindings[binding.to_u64()].scope
+    if scope != l.a.scopes.instance && scope != l.a.scopes.module { return false }
+  }
+  true
+}
+
+/// The names that `$: name = $store.property` and `$: ({ property: name } = $store)` give to a property.
+priv fn reactive_names(l: Linter, store: str, property: str) -> Vec<str> {
+  let out: Vec<str> = []
+  for id in l.all(.Labeled) {
+    if !l.is_name(l.a.js(id).a, "$$") { continue }
+    let statement = l.a.js(l.a.js(id).b)
+    if statement.kind != .ExpressionStatement || l.a.js(statement.a).kind != .Assign { continue }
+    let assignment = l.a.js(statement.a)
+    let target = l.a.js(assignment.a)
+    let value = l.a.js(assignment.b)
+    if target.kind == .Identifier && value.kind is .Member | .Index && l.is_name(value.a, store) && l.property_name(assignment.b) == property { out.push(l.name(assignment.a)) }
+    if target.kind == .ObjectPattern && l.is_name(assignment.b, store) {
+      for part in l.a.component.js.list(target.a) {
+        let item = l.a.js(part)
+        if item.kind == .Property && !item.has(runes.js.FLAG_COMPUTED) && l.name(item.a) == property && l.a.js(item.b).kind == .Identifier {
+          out.push(l.name(item.b))
+          break
+        }
+      }
+    }
+  }
+  out
+}
+
+priv fn prefer_destructured_store_props(mut l: Linter) {
+  let end_of_script: Option<u32> = .None
+  let instance = l.a.component.instance
+  if instance != 0 && l.closing_tag(instance, l.opening_tag(instance)) is .Some(tag) { end_of_script = .Some(tag.span.start) }
+  let members = l.all(.Member).to_vec()
+  members.append_cloned(l.all(.Index).to_vec())
+  for id in members {
+    let node = l.a.js(id)
+    if l.a.js(node.a).kind != .Identifier || l.is_in_script(node.span.start) { continue }
+    let store = l.name(node.a)
+    if !store.starts_with("$$") || store.len() < 2 || store.starts_with("$$$$") { continue }
+    if l.has_runes && is_in(RUNES, store) { continue }
+    if !has_only_top_names(l, id) { continue }
+    let suggestions: Vec<Suggestion> = []
+    let property = l.text(l.a.js(node.b).span)
+    if node.kind == .Member {
+      for name in reactive_names(l, store, property) { suggestions.push(Suggestion { description: "Using the predefined reactive variable $name", edits: [Edit { span: node.span, text: name.clone() }] }) }
+      if end_of_script is .Some(at) {
+        let base = if property.starts_with("$$") { property[1..property.len()].clone() } else { property.clone() }
+        let name = base.clone()
+        let suffix: u32 = 0
+        if RESERVED.contains(" $name ") {
+          suffix += 1
+          name = "$base$suffix"
+        }
+        while is_top_name(l, name) {
+          suffix += 1
+          name = "$base$suffix"
+        }
+        let pattern = if name == property { property.clone() } else { "$property: $name" }
+        // Runes mode has no `$:`.
+        let (how, code) = if l.has_runes { ("const { $property } = $$derived($store);", "const { $pattern } = $$derived($store);\n") } else { ("$$: ({ $property } = $store);", "$$: ({ $pattern } = $store);\n") }
+        suggestions.push(Suggestion { description: "Using destructuring like $how will run faster", edits: [Edit { span: runes.js.Span { start: at, end: at }, text: code }, Edit { span: node.span, text: name }] })
+      }
+    } else { property = words_of(property) }
+    l.report_with(node.span, "Destructure $property from $store for better change tracking & fewer redraws", [], suggestions)
+  }
+}
+
+/// A text with a single space for each run of white space.
+priv fn words_of(text: str) -> str {
+  let out: Vec<u8> = []
+  for byte in std.bytes.of_str(text) {
+    if !std.text.is_ascii_space(byte) { out.push(byte) } else if out.is_empty() || out[out.len() - 1] != ' ' { out.push(' ') }
+  }
+  std.text.from_utf8_lossy(out)
+}

@@ -38,7 +38,8 @@ fn Linter.tag_name(l: Linter, id: u32) -> runes.js.Span {
 priv fn written(l: Linter, id: u32) -> Written {
   let span = l.a.component.span(id)
   let key = match l.a.data(id) {
-    .Attribute(attribute) => attribute.name
+    // ESLint takes the `generics` of a script for something of its own.
+    .Attribute(attribute) => if l.a.data(l.a.component.node(id).parent) is .Script(_) && l.a.component.slice(attribute.name).eq("generics") { span } else { attribute.name }
     .Directive(directive) => l.a.component.name_span(span.start, directive.name, directive.modifiers)
     .StyleDirective(directive) => l.a.component.name_span(span.start, directive.name, directive.modifiers)
     _ => span
@@ -320,29 +321,45 @@ priv fn no_trailing_spaces(mut l: Linter) {
     }
     for id in l.every(.Comment) { skipped.push(lines_of(l, l.a.component.span(id))) }
   }
-  let source = l.source()[..l.a.component.length.to_u64()].to_vec()
-  let at: u64 = 0
-  let line: u32 = l.line(0)
-  while at < source.len() {
-    let start = at
-    // Where the white space at the end starts.
-    let end = at
-    while at < source.len() && line_break_at(source, at) == 0 {
-      let width = runes.js.white_space_at(source, at)
-      at += std.num.max(width, 1)
-      if width == 0 { end = at }
-    }
-    let is_skipped = skips_blank && end == start || skipped.any({ lines => line >= lines.0 && line < lines.1 })
-    if at > end && !is_skipped {
-      let span = runes.js.Span { start: end.to_u32(), end: at.to_u32() }
-      l.report_with(span, "Trailing spaces not allowed.", [removal(span)], [])
-    }
-    at += std.num.max(line_break_at(source, at), 1)
+  let line = l.line(0)
+  for whole in l.file_lines() {
+    let span = runes.js.Span { start: whole.start + trimmed(l, whole), end: whole.end }
+    let is_skipped = skips_blank && span.start == whole.start || skipped.any({ lines => line >= lines.0 && line < lines.1 })
+    if span.start < span.end && !is_skipped { l.report_with(span, "Trailing spaces not allowed.", [removal(span)], []) }
     line += 1
   }
 }
 
 priv fn lines_of(l: Linter, span: runes.js.Span) -> (u32, u32) { (l.line(span.start), l.line(span.end)) }
+
+/// The lines of the file, without their line breaks.
+fn Linter.file_lines(l: Linter) -> Vec<runes.js.Span> {
+  let out: Vec<runes.js.Span> = []
+  let start: u64 = 0
+  let at: u64 = 0
+  while at < l.file.len() {
+    let width = line_break_at(l.file, at)
+    if width > 0 {
+      out.push(runes.js.Span { start: start.to_u32(), end: at.to_u32() })
+      start = at + width
+    }
+    at += std.num.max(width, 1)
+  }
+  out.push(runes.js.Span { start: start.to_u32(), end: at.to_u32() })
+  out
+}
+
+/// How long a line is without the white space at its end.
+priv fn trimmed(l: Linter, line: runes.js.Span) -> u32 {
+  let end = line.start
+  let at = line.start
+  while at < line.end {
+    let width = runes.js.white_space_at(l.file, at.to_u64()).to_u32()
+    at += std.num.max(width, 1)
+    if width == 0 { end = at }
+  }
+  end - line.start
+}
 
 /// The width of a line break, or 0.
 priv fn line_break_at(source: [u8], at: u64) -> u64 {
@@ -552,6 +569,7 @@ priv fn sort_attributes(mut l: Linter) {
           continue
         }
         .AttachTag { .. } => "@attach"
+        .Attribute(attribute) => l.text(attribute.name)
         .StyleDirective(directive) => "style:${l.text(directive.name)}"
         _ => l.text(attributes[at].key)
       }
@@ -591,4 +609,80 @@ priv fn all_until(end: u64) -> Vec<u64> {
   let out: Vec<u64> = []
   for i in 0..end { out.push(i) }
   out
+}
+
+// How long blocks are
+
+/// The numbers of the lines that have nothing but these comments.
+priv fn comment_lines(l: Linter, comments: [runes.js.Span], lines: [runes.js.Span]) -> std.IdSet {
+  let out = std.IdSet.new()
+  let first = l.line(0)
+  for comment in comments {
+    for i in l.line(comment.start) - first..l.line(comment.end) - first + 1 {
+      let line = lines[i.to_u64()]
+      let is_alone = (comment.start < line.start || l.white_space_end(line.start) >= comment.start) && (comment.end > line.end || trimmed(l, line) + line.start <= comment.end)
+      if is_alone { let _ = out.insert(i) }
+    }
+  }
+  out
+}
+
+priv fn max_lines_per_block(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let skips_blank = l.flag("skipBlankLines", false)
+  let skips_comments = l.flag("skipComments", false)
+  let lines = l.file_lines()
+  let first = l.line(0)
+  let script_comments: Vec<runes.js.Span> = []
+  let html_comments: Vec<runes.js.Span> = []
+  let style_comments: Vec<runes.js.Span> = []
+  if skips_comments {
+    for comment in l.a.component.js.comments { script_comments.push(comment.span) }
+    for id in l.every(.Comment) { html_comments.push(l.a.component.span(id)) }
+    for id in l.every(.Style) { add_style_comments(l, l.a.component.span(id), mut style_comments) }
+  }
+  let elsewhere = std.IdSet.new()
+  for (kind, option) in [(Kind.Script, "script"), (Kind.Style, "style")] {
+    let most = number(l, option, NO_LIMIT)
+    let without = comment_lines(l, if kind == .Script { script_comments } else { style_comments }, lines)
+    for id in l.every(kind).to_vec() {
+      let span = l.a.component.span(id)
+      let start = l.line(span.start) - first
+      let end = l.line(span.end) - first
+      let count: u64 = 0
+      for i in start..end + 1 {
+        let _ = elsewhere.insert(i)
+        if i > start && i < end && !(skips_blank && trimmed(l, lines[i.to_u64()]) == 0) && !without.contains(i) { count += 1 }
+      }
+      if count > most { l.report(span, "<$option> block has too many lines ($count). Maximum allowed is $most.") }
+    }
+  }
+  let most = number(l, "template", NO_LIMIT)
+  if most == NO_LIMIT { return }
+  for id in l.every(.Element) {
+    if l.a.data(id) is .Element(data) && data.kind == .SvelteOptions { for i in l.line(l.a.component.node(id).start) - first..l.line(l.a.component.node(id).end) - first + 1 { let _ = elsewhere.insert(i) } }
+  }
+  html_comments.append_cloned(script_comments)
+  let without = comment_lines(l, html_comments, lines)
+  let count: u64 = 0
+  for i in 0..lines.len() { if !elsewhere.contains(i.to_u32()) && !(skips_blank && trimmed(l, lines[i]) == 0) && !without.contains(i.to_u32()) { count += 1 } }
+  if count <= most { return }
+  for id in l.a.component.siblings(l.a.component.first(l.a.component.fragment)) {
+    if l.a.data(id) is .Element(data) && data.kind == .SvelteOptions { continue }
+    l.report_at(id, "template block has too many lines ($count). Maximum allowed is $most.")
+    return
+  }
+}
+
+priv const NO_LIMIT: u64 = 0xffff_ffff
+
+priv fn add_style_comments(l: Linter, span: runes.js.Span, mut out: Vec<runes.js.Span>) {
+  let at = span.start.to_u64()
+  let end = span.end.to_u64()
+  while at < end {
+    let start = std.bytes.find(l.file, at, end, b"/*")
+    if start >= end { return }
+    at = std.num.min(std.bytes.find(l.file, start + 2, end, b"*/") + 2, end)
+    out.push(runes.js.Span { start: start.to_u32(), end: at.to_u32() })
+  }
 }

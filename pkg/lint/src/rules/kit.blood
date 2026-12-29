@@ -49,3 +49,15 @@ priv fn no_export_load_in_svelte_module_in_kit_pages(mut l: Linter) {
     if l.a.js(around).kind == .ExportNamed { l.report(span, "disallow exporting load functions in `*.svelte` module in SvelteKit page components.") }
   }
 }
+
+priv fn no_conflicting_module_names(mut l: Linter) {
+  let twin = l.project.twin.clone()
+  if twin == "" { return }
+  let message = if twin.ends_with(".svelte") {
+    "This module has the same name as the component `$twin`. TypeScript resolves the import `./$twin` to this module, not to the component. Rename this file."
+  } else {
+    let own = twin[0..twin.rfind(".") ?? twin.len()]
+    "The module `$twin` has the same name as this component. TypeScript resolves the import `./$own` to that module, not to this component. Rename `$twin`."
+  }
+  l.findings.push(Finding { rule: l.rule.name(), message, is_error: l.is_error, span: runes.js.Span { start: 0, end: 0 }, is_point: true })
+}

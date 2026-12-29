@@ -142,6 +142,7 @@ priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str,
   let path = std.path.relative(folder, file)
   if config.ignores_file(path) { return .None }
   let project = projects.lookup(runes.check.folder_of(file) ?? "") ?? Project {}
+  if config.rules_for(path).any({ active => active.rule == .NoConflictingModuleNames }) { project.twin = twin_of(file) }
   let report = try {
     let source = std.sys.Fs.read(file)?
     std.bytes.validate_utf8(source)?
