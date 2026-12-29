@@ -1,0 +1,135 @@
+/// Two channels in a slab: blood runs along them for as long as each compiler needs.
+namespace bloodshot.runes
+
+priv const LANE: f32 = 0.62
+priv const HALF: f32 = 0.20
+priv const START: f32 = -2.7
+/// Units in a second.
+priv const SPEED: f32 = 1.16
+/// The lanes go on after the longer run.
+priv const LANE_LONG: f32 = 5.35
+priv const SLOW: f32 = 3.3
+priv const QUICK: f32 = 0.9
+/// When both start.
+pub const RACE_GO: f32 = 0.46875
+
+@derive(Copy)
+priv struct SlabField { grain: f32 }
+impl bloodshot.SdfField for SlabField {
+    fn dist(f: SlabField, p: bloodshot.V3) -> f32 {
+        let box = std.f32.max(std.f32.max(std.f32.abs(p.x) - 3.3, std.f32.abs(p.z) - 1.45), std.f32.abs(p.y) - 0.25)
+        if box > 0.15 { return box }
+        let n = bloodshot.Noise { seed: 19u32 }
+        let noise = f.grain * (0.020 * n.fbm3(p.x * 1.9, p.y * 1.9, p.z * 1.9, 3u32) + 0.012 * n.fbm3(p.x * 9.0, p.y * 9.0, p.z * 9.0, 3u32))
+        let solid = box + noise
+        if p.y < -0.05 { return solid }
+        // a lane is a capsule, cut from above
+        let end = START + LANE_LONG + HALF
+        let x = p.x - std.f32.clamp(p.x, START, end - HALF)
+        let z = std.f32.min(std.f32.abs(p.z - LANE), std.f32.abs(p.z + LANE))
+        let deep = 0.25 - p.y
+        let cut = std.f32.sqrt(x * x + z * z) - HALF + 0.25 * deep + 0.4 * noise
+        let hole = std.f32.max(cut, 0.05 - p.y)
+        let k: f32 = 0.03
+        let h = ui.clamp01(0.5 - 0.5 * (solid + hole) / k)
+        solid * (1.0 - h) - hole * h + k * h * (1.0 - h)
+    }
+}
+
+/// What runs: a round nose at the origin, or a body of length 1 behind it.
+@derive(Copy)
+priv struct RunField { nose: bool, cut: bool }
+impl bloodshot.SdfField for RunField {
+    fn dist(f: RunField, p: bloodshot.V3) -> f32 {
+        let side = (if f.nose { std.f32.sqrt(p.x * p.x + p.z * p.z) } else { std.f32.abs(p.z) }) - HALF + 0.012
+        let q = std.f32.max(side + 0.10, 0.0)
+        let top = std.f32.abs(p.y) - 0.10
+        let w = std.f32.max(top + 0.09, 0.0)
+        let round = std.f32.sqrt(q * q + w * w) - 0.10 + std.f32.min(std.f32.max(side + 0.10, top + 0.09), 0.0)
+        if !f.cut { return round }
+        if f.nose { std.f32.max(round, -p.x - 0.014) } else { std.f32.max(round, std.f32.abs(p.x + 0.5) - 0.5) }
+    }
+}
+
+@derive(Copy)
+pub struct Race { pub slab: bloodshot.MeshId, pub nose: bloodshot.MeshId, pub body: bloodshot.MeshId, pub glow: bloodshot.Map3D }
+
+priv fn run_mesh(nose: bool) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let lo = if nose { v(-0.03, -0.16, -0.26) } else { v(-1.04, -0.16, -0.26) }
+    let m = mesh(RunField { nose, cut: true }, lo, v(if nose { 0.26 } else { 0.04 }, 0.16, 0.26), 0.012, 0.008)?
+    // the parts have to meet without a seam, so the cut leaves no trace in the normals
+    bloodshot.sdf_recompute_normals(mut m, RunField { nose, cut: false }, 0.008)
+    for i in 0..m.positions.len() { m.uvs[i] = bloodshot.UV3D { u: 0.5, v: 0.5 + m.positions[i].z / (2.0 * HALF) } }
+    m
+}
+
+pub fn race_meshes(mut g: bloodshot.Geometry3D) -> Race needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    Race {
+        slab: g.add(mesh(SlabField { grain: 1.0 }, v(-3.45, -0.35, -1.6), v(3.45, 0.35, 1.6), 0.0145, 0.009)?)
+        nose: g.add(run_mesh(true)?), body: g.add(run_mesh(false)?), glow: stream_glow(mut g)?
+    }
+}
+
+/// How far each of the two is, in seconds.
+pub fn race_clock(t: f32, time: f32) -> f32 { std.f32.clamp(t - RACE_GO, 0.0, time) }
+
+priv fn race_camera(t: f32) -> bloodshot.Camera3D {
+    let u = t / (10.0 * BEAT)
+    let eye = v(mix(-0.45, 0.30, glide(u)), 4.2, mix(4.5, 4.2, u))
+    bloodshot.Camera3D.photograph(eye, v(mix(-0.10, 0.04, glide(u)), 0.12, -0.16), 5.7, 0.24, 0.350, 5.6)
+}
+
+/// The three parts of a stream that began `clock` seconds ago: its round start, its body and its nose.
+priv fn stream(r: Rig, mut stage: bloodshot.Stage, clock: f32, later: f32, z: f32, matter: bloodshot.Material3D) {
+    if clock <= 0.0 { return () }
+    let y: f32 = 0.13
+    let (a, b) = (START + SPEED * clock, START + SPEED * later)
+    stage.scene3d.instance(r.race.nose, bloodshot.Transform3D { origin: v(START, y, z), ..bloodshot.Transform3D {}.yaw(std.f32.PI) }, matter.clone())
+    stage.scene3d.moving_instance(r.race.body, bloodshot.Transform3D { origin: v(a, y, z), ..bloodshot.Transform3D {}.scaled(a - START, 1.0, 1.0) },
+        bloodshot.Transform3D { origin: v(b, y, z), ..bloodshot.Transform3D {}.scaled(b - START, 1.0, 1.0) }, matter.clone())
+    stage.scene3d.moving_instance_trs(r.race.nose, bloodshot.Transform3D.at(v(a, y, z)), bloodshot.Transform3D.at(v(b, y, z)), matter)
+}
+
+pub fn race_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    stage.scene3d.begin_shutter(race_camera(t), race_camera(t + stage.shutter_s), trace(9u32, 4u32))
+    stage.scene3d.instance(r.race.slab, bloodshot.Transform3D {}, stone_matter())
+    let done = ui.clamp01((t - RACE_GO - QUICK) / 0.05)
+    let flash = done * std.f32.exp(-std.f32.max(0.0, t - RACE_GO - QUICK) * 5.0)
+    let later = t + stage.shutter_s
+    stream(r, mut stage, race_clock(t, QUICK), race_clock(later, QUICK), -LANE, glow_matter(0.75 + 0.8 * flash, r.race.glow))
+    // the other runs with something grey
+    stream(r, mut stage, race_clock(t, SLOW), race_clock(later, SLOW), LANE, bloodshot.Material3D {
+        albedo: v(0.52, 0.51, 0.49), roughness: 0.30, clearcoat: 0.6, coat_roughness: 0.08
+    })
+    let up = v(0.0, 1.0, 0.0)
+    stage.scene3d.area_light(r.card, v(-4.2, 2.6, -3.0), v(0.0, 0.0, 0.0), up, 1.8, 1.4, v(250.0, 243.0, 232.0))
+    stage.scene3d.area_light(r.card, v(4.6, 1.5, -2.2), v(0.0, 0.0, 0.0), up, 0.8, 2.0, v(120.0, 130.0, 150.0))
+}
+
+/// Where a point of the scene is on the stage.
+priv fn on_stage(cam: bloodshot.Camera3D, p: bloodshot.V3) -> (f32, f32) {
+    match cam.finder(16.0 / 9.0).project(p, 16.0 / 9.0) { .Some(q) => (q.u * 960.0, q.v * 540.0), .None => (-900.0, 0.0) }
+}
+
+pub fn race_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    r.cond.write(mut view, mut stage, "1,213 COMPONENTS, COMPILED", Big { x: 58.0, y: 82.0, size: 50.0 })
+    let _ = stamp(mut view, mut stage, "real", "real time", 786.0, 48.0, 19.0)
+    let cam = race_camera(t)
+    for i in 0..2 {
+        let (time, z, name) = if i == 0 { (QUICK, -LANE, "Blood Runes") } else { (SLOW, LANE, "Svelte") }
+        let clock = race_clock(t, time)
+        let ended = clock >= time
+        let (nx, ny) = on_stage(cam, v(START - 0.15, 0.26, z - 0.30))
+        // it rides over the nose, once the nose is past the name
+        let (x, y) = on_stage(cam, v(START + SPEED * clock + HALF, 0.3, z))
+        let ink = if i == 0 { RED } else if ended { BONE } else { DIM }
+        let size: f32 = 72.0
+        let wide = r.cond.width("0.0 S", size, 0.0)
+        let past = nx + 14.4 * name.len().to_f32() + 12.0
+        let at = std.f32.min(std.f32.max(x + 14.0, past), 930.0 - wide)
+        let land = if ended { 1.0 + 0.35 * landing((t - RACE_GO - time) / 0.3) } else { 1.0 }
+        r.cond.write(mut view, mut stage, tenths(clock), Big { x: at, y: y + 22.0, size, ink, zoom: land })
+        r.cond.write(mut view, mut stage, "s", Big { x: at + r.cond.width("0.0", size, 0.0) + 8.0, y: y + 22.0, size: 44.0, ink })
+        small(mut view, mut stage, "name$i", name, nx, ny - 27.0, 24.0, BONE)
+    }
+}

@@ -1,0 +1,99 @@
+/// The dots of the site: every square of a few pixels takes the light under it, and an ordered pattern of 8 by 8 decides if it is bone, red or black.
+namespace bloodshot.runes
+
+priv const DOTS_MSL: str = "
+inline float dots_order(uint2 p) {
+    float v = 0.0f;
+    float w = 0.25f;
+    for (int i = 0; i < 3; i++) {
+        uint a = p.x & 1u;
+        uint b = p.y & 1u;
+        v += w * (a == b ? (a == 1u ? 1.0f : 0.0f) : (a == 1u ? 2.0f : 3.0f));
+        w *= 0.25f;
+        p = uint2(p.x >> 1u, p.y >> 1u);
+    }
+    return v + 0.0078f;
+}
+kernel void runes_dots(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]],
+                       texture2d<float, access::read> plate [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    uint gx = u.x0 + gid.x;
+    uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    uint i = gy * u.stride + gx;
+    uint side = max(1u, uint(u.params[0] * u.scale + 0.5f));
+    uint2 cell = uint2(gx / side, gy / side);
+    float order = dots_order(cell);
+    float2 uv = float2((float(cell.x) + 0.5f) * float(side) / float(u.w), (float(cell.y) + 0.5f) * float(side) / float(u.h));
+    float away = length((uv - float2(u.params[3], u.params[4])) * float2(1.7778f, 1.0f));
+    // params 1: how far the dots have come, from 0 to 1; 2: 1 if they grow from the middle
+    float grown = u.params[1] * (1.0f + u.params[2] * 1.6f) - u.params[2] * away;
+    float3 c = float3(10.0f, 10.0f, 10.0f);
+    // the traced picture shows where nothing is written
+    if (order >= grown) return;
+    {
+        float3 s = float3(0.0f, 0.0f, 0.0f);
+        for (int k = 0; k < 4; k++) {
+            uint ox = min(cell.x * side + (side * (1u + 2u * (uint(k) & 1u))) / 4u, u.w - 1u);
+            uint oy = min(cell.y * side + (side * (1u + 2u * (uint(k) >> 1u))) / 4u, u.h - 1u);
+            s += plate.read(uint2(ox, oy)).rgb * 0.25f;
+        }
+        float cold = max(0.0f, min(s.y, s.z) - 0.0145f);
+        float red = max(0.0f, s.x - 1.25f * s.y) * u.params[6];
+        float grey = cold * u.params[5];
+        if (pow(grey, 0.62f) > order) c = float3(236.0f, 232.0f, 224.0f);
+        if (pow(red, 0.62f) > order) c = float3(232.0f, 48.0f, 74.0f);
+    }
+    img[i] = uchar4(uchar(c.z), uchar(c.y), uchar(c.x), 255);
+}
+"
+
+pub fn dots_shader() -> bloodshot.gpu.CustomShaderSpec {
+    bloodshot.gpu.CustomShaderSpec { id: 1000u32, name: "runes_dots", entry: "runes_dots", msl: DOTS_MSL }
+}
+
+/// `side` is in points. `grown` from 0 to 1 brings the dots, from the point (`x`, `y`) of the frame if `from_middle`.
+@derive(Copy)
+pub struct Dots {
+    pub side: f32 = 2.0
+    pub grown: f32 = 0.0
+    pub from_middle: bool = false
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    pub light: f32 = 1.0
+    pub red: f32 = 1.0
+}
+
+pub fn Dots.stamp(d: Dots, id: bloodshot.gpu.ShaderId) -> bloodshot.gpu.ShaderKind {
+    let middle: f32 = if d.from_middle { 1.0 } else { 0.0 }
+    id.stamp(bloodshot.gpu.CustomParams.zero().vec4(0, d.side, d.grown, middle, d.x).set(4, d.y).set(5, d.light).set(6, d.red))
+}
+
+priv const WIPE_MSL: str = "
+inline float wipe_order(uint2 p) {
+    float v = 0.0f;
+    float w = 0.25f;
+    for (int i = 0; i < 3; i++) {
+        uint a = p.x & 1u;
+        uint b = p.y & 1u;
+        v += w * (a == b ? (a == 1u ? 1.0f : 0.0f) : (a == 1u ? 2.0f : 3.0f));
+        w *= 0.25f;
+        p = uint2(p.x >> 1u, p.y >> 1u);
+    }
+    return v + 0.0078f;
+}
+kernel void runes_wipe(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    uint gx = u.x0 + gid.x;
+    uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    uint side = max(1u, uint(u.params[0] * u.scale + 0.5f));
+    if (wipe_order(uint2(gx / side, gy / side)) >= u.params[1] * 1.02f) return;
+    img[gy * u.stride + gx] = uchar4(74, 48, 232, 255);
+}
+"
+
+/// A cut eats the picture in large red dots.
+pub fn wipe_shader() -> bloodshot.gpu.CustomShaderSpec {
+    bloodshot.gpu.CustomShaderSpec { id: 1001u32, name: "runes_wipe", entry: "runes_wipe", msl: WIPE_MSL }
+}

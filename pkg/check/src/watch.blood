@@ -250,7 +250,7 @@ priv fn listen(mut w: Watcher, program: Program, nanoseconds: u64) -> bool fails
       has_ended = true
       let round = w.output.view_range(0, end).to_vec()
       w.report = read_types(round, folder_of(program.tsconfig) ?? "/")
-      w.failure = mapper_failure(w.report)
+      w.failure = report_failure(w.report, program)
       let text = std.text.from_utf8_lossy(without_colors(round)).trim_end().clone()
       // A tsconfig that only has references has no files, and that's fine.
       if w.failure == "" && w.report.problems.is_empty() && !text.contains("Found 0 errors. $ROUND_ENDS") { w.failure = "TypeScript failed for ${program.tsconfig}:\n$text" }

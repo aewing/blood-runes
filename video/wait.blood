@@ -1,0 +1,118 @@
+/// The wait: a drop grows under the stone while the clock runs. Then it falls.
+namespace bloodshot.runes
+
+priv const SHAPES: u64 = 56
+/// The end of the stone, where the drop hangs.
+priv const TIP_Y: f32 = 0.92
+
+/// A hanging drop at `u` from 0 to 1, with its top at height 0, as a turned shape: a ball that comes out of a film and pulls a neck.
+priv fn hanging(u: f32) -> bloodshot.Mesh3D {
+    let r = 0.13 + 0.22 * std.f32.pow(u, 0.7)
+    let long = -0.02 + 0.60 * std.f32.pow(u, 1.3)
+    let neck = mix(r * 0.93, 0.075, std.f32.smoothstep(0.25, 1.0, u))
+    let path: Vec<bloodshot.Profile3D> = []
+    let steps: u64 = 96
+    let low = -long - r
+    path.push(bloodshot.profile3d(0.0, low))
+    for i in 1..steps + 1 {
+        // close steps near the lowest point, where it's round
+        let part = i.to_f32() / steps.to_f32()
+        let y = low * (1.0 - part * part * (1.6 - 0.6 * part))
+        let c = y + long
+        let ball = std.f32.sqrt(std.f32.max(0.0, r * r - c * c))
+        let film = neck * (if c < 0.0 { ball / r } else { 1.0 }) + 0.20 * std.f32.exp(y / 0.10)
+        // a soft maximum joins the two
+        let k = 0.24 * ui.clamp01((y - low) / r)
+        let h = std.f32.max(k - std.f32.abs(ball - film), 0.0)
+        path.push(bloodshot.profile3d(std.f32.max(ball, film) + (if k > 0.001 { h * h / (4.0 * k) } else { 0.0 }), y))
+    }
+    bloodshot.Mesh3D.lathe(path.view_of(), 72)
+}
+
+/// The drop in the air.
+priv fn falling() -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = []
+    for i in 0..61 {
+        let a = std.f32.PI * i.to_f32() / 60.0
+        let top = std.f32.max(0.0, -std.f32.cos(a))
+        path.push(bloodshot.profile3d(0.36 * std.f32.sin(a) * (1.0 - 0.38 * top * top), -0.36 * std.f32.cos(a) * (1.0 + 0.55 * top * top)))
+    }
+    bloodshot.Mesh3D.lathe(path.view_of(), 72)
+}
+
+@derive(Copy)
+pub struct Wait { pub first: bloodshot.MeshId, pub fall: bloodshot.MeshId }
+
+pub fn wait_meshes(mut g: bloodshot.Geometry3D) -> Wait {
+    let first = g.add(hanging(0.0))
+    for i in 1..SHAPES { let _ = g.add(hanging(i.to_f32() / (SHAPES - 1).to_f32())) }
+    Wait { first, fall: g.add(falling()) }
+}
+
+/// The clock of svelte-check at `t`, in seconds: slow at first, then a time-lapse.
+pub fn wait_clock(t: f32) -> f32 {
+    let u = along(t, 0.95, 3.75)
+    if u < 0.15 { return 168.0 * u * 0.12 }
+    168.0 * (0.018 + 0.982 * std.f32.pow((u - 0.15) / 0.85, 2.4))
+}
+
+priv const FALL: f32 = 10.6 * BEAT
+
+priv fn fell(s: f32) -> f32 { 0.5 * 22.0 * s * s }
+
+pub fn wait_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    let push = glide(along(t, 0.0, 12.0 * BEAT))
+    let eye = v(mix(-0.55, -0.35, push), mix(0.35, 0.10, push), mix(5.4, 4.5, push))
+    let aim = v(mix(-1.00, -0.92, push), mix(0.42, 0.32, push), 0.0)
+    let cam = bloodshot.Camera3D.photograph(eye, aim, eye.length() - 0.2, 0.24, 0.50, 2.8)
+    stage.scene3d.begin_shutter(cam, cam, trace(10u32, 4u32))
+    // the stone hangs from above, with its lowest corner over the drop
+    let pose = bloodshot.Transform3D.at(v(0.04, TIP_Y + 1.115, 0.0)).compose(bloodshot.Transform3D {}.yaw(-0.35 + 0.03 * t))
+    stage.scene3d.instance(r.stone, pose, stone_matter())
+    let grown = std.f32.pow(ui.clamp01(wait_clock(t) / 168.0), 0.55)
+    let shiver = 0.006 * grown * std.f32.sin(t * 21.0)
+    if t < FALL {
+        let k = (ui.clamp01(0.10 + 0.90 * grown) * (SHAPES - 1).to_f32()).to_u64()
+        let at = bloodshot.Transform3D.at(v(shiver, TIP_Y + 0.03, 0.05))
+        stage.scene3d.instance(bloodshot.MeshId { index: r.wait.first.index + k.to_u32() }, at, blood_matter())
+    } else {
+        let a = v(0.0, TIP_Y - 0.62 - fell(t - FALL), 0.05)
+        let b = v(0.0, TIP_Y - 0.62 - fell(t + stage.shutter_s - FALL), 0.05)
+        let at = bloodshot.Transform3D.at(v(0.0, TIP_Y + 0.03, 0.05))
+        stage.scene3d.instance(bloodshot.MeshId { index: r.wait.first.index + 6u32 }, at, blood_matter())
+        if a.y > -3.0 { stage.scene3d.moving_instance_trs(r.wait.fall, bloodshot.Transform3D.at(a), bloodshot.Transform3D.at(b), blood_matter()) }
+    }
+    let up = v(0.0, 1.0, 0.0)
+    let drop = v(0.0, 0.4, 0.0)
+    let on = arrive(along(t, 0.0, 1.4))
+    stage.scene3d.area_light(r.card, v(2.6, 1.6, 2.2), drop, up, 0.7, 2.6, v(150.0, 146.0, 140.0).mul(on))
+    stage.scene3d.area_light(r.card, v(-2.2, 0.6, -2.6), drop, up, 1.0, 3.4, v(190.0, 200.0, 220.0).mul(on))
+    stage.scene3d.aimed_silk(r.card, bloodshot.AimedSilk { position: v(0.6, -3.6, 0.6), target: drop, up: v(0.0, 0.0, 1.0), width: 4.5, height: 4.5, flux: v(26.0, 3.0, 4.6).mul(on) })
+}
+
+pub fn wait_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    if t > 11.0 * BEAT { return }
+    prompt(mut view, mut stage, "npx svelte-check", along(t, 0.12, 0.65), 60.0, 48.0, 24.0, t)
+    if t < 0.95 { return }
+    let clock = wait_clock(t)
+    let done = t >= 4.7
+    let text = if clock >= 9.95 { "${(clock + 0.5).to_u64()}" } else { tenths(clock) }
+    let big = Big { x: 54.0, y: 330.0, size: 226.0, ink: if done { BONE } else { ui.Color.srgb(205u8, 202u8, 196u8, 1.0) } }
+    r.cond.write(mut view, mut stage, text, big)
+    let at = 54.0 + r.cond.width(text, 226.0, 0.0) + 14.0
+    r.cond.write(mut view, mut stage, "s", Big { x: at, size: 100.0, ink: DIM, ..big })
+    if !done { let _ = stamp(mut view, mut stage, "lapse", "time-lapse", 60.0, 100.0, 20.0) }
+    small(mut view, mut stage, "app", "one app, 2,239 components.", 62.0, 372.0, 25.0, faded(BONE, along(t, 1.5, 0.2)))
+    if done { small(mut view, mut stage, "each", "every single time.", 62.0, 410.0, 25.0, DIM) }
+}
+
+/// A line of a shell, typed at `u` from 0 to 1.
+pub fn prompt(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, text: str, u: f32, x: f32, y: f32, size: f32, t: f32) {
+    let step = 0.6 * size
+    small(mut view, mut stage, "sign", "$$", x, y, size, DIM)
+    let done = typed(text, u)
+    small(mut view, mut stage, "command", done, x + 2.0 * step, y, size, BONE)
+    if std.f32.fract(t / (2.0 * BEAT)) < 0.5 {
+        let _ = bloodshot.draw_panel(mut view, "caret", ui.Rect.new(x + (2.0 + done.len.to_f32()) * step + 1.0, y + size * 0.18, step - 2.0, size * 1.08), bloodshot.PanelSpec { fill: RED })
+    }
+}

@@ -46,7 +46,15 @@ cases.forEach((text, i) => {
   if (JSON.stringify(expected) === JSON.stringify(actual)) { same += expected.length; return; }
   if (++wrong <= 5) console.log(`${text}\n  ESLint: ${expected.join('\n          ')}\n  here:   ${actual.join('\n          ')}\n`);
 });
+// The same with `noInlineConfig`, where such comments do nothing
+writeFileSync(join(folder, 'runes-lint.json'), JSON.stringify({ rules: on, noInlineConfig: true }));
+const without = new Map(lint().map((file) => [Number(/(\d+)\.svelte\.js$/.exec(file.filePath)[1]), file.messages.map(plain)]));
+const strict = [{ ...config[0], linterOptions: { noInlineConfig: true } }];
+const unlike = cases.filter((text, i) => JSON.stringify(linter.verify(text, strict, { filename: `${i}.js` }).map(plain)) !== JSON.stringify(without.get(i) ?? []));
+for (const text of unlike.slice(0, 3)) console.log(`with noInlineConfig: ${text}\n  ESLint: ${linter.verify(text, strict, { filename: 'x.js' }).map(plain).join('\n          ')}\n  here:   ${(without.get(cases.indexOf(text)) ?? []).join('\n          ')}`);
+wrong += unlike.length;
+writeFileSync(join(folder, 'runes-lint.json'), JSON.stringify({ rules: on }));
 lint('--fix');
 const again = lint('--fix').flatMap((file) => file.messages).filter((item) => item.fix).length;
-console.log(`${cases.length - wrong} of ${cases.length} texts are the same, with ${same} findings. ${again} fixes are left after a repair.`);
+console.log(`${cases.length} texts, ${wrong} differ, with ${same} findings. ${again} fixes are left after a repair.`);
 process.exit(wrong || again ? 1 : 0);

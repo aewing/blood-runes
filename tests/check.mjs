@@ -114,6 +114,13 @@ if (!args.length) {
 	const is_kept = before.length > 0 && before.every(([name, text]) => after.get(name) === text);
 	console.log(`${is_kept ? 'same' : 'DIFFERENT'}: loose, a list of components after a check with another one`);
 	if (!is_kept) failed = true;
+
+	// A list from long ago that is used again has to look new, or another check takes it away.
+	for (const [name] of lists()) fs.utimesSync(path.join(home, name), 1, 1);
+	await check([]);
+	const is_new = lists().filter(([name]) => fs.statSync(path.join(home, name)).mtimeMs > 1000).length === 1;
+	console.log(`${is_new ? 'same' : 'DIFFERENT'}: loose, the time of a list that is used again`);
+	if (!is_new) failed = true;
 }
 
 // Projects whose expected output is checked directly (Blood scripts, and adjacent `.svelte.d.ts` + relative `types`).

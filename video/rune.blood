@@ -1,0 +1,97 @@
+/// The stone itself: blood rises in the cut, the name lands, and the picture falls into dots.
+namespace bloodshot.runes
+
+priv const LEVELS: u64 = 14
+
+@derive(Copy)
+pub struct Rune { pub first: bloodshot.MeshId, pub glow: bloodshot.Map3D }
+
+priv fn level(i: u64) -> f32 { FACE - DEPTH + 0.02 + (DEPTH - 0.075) * i.to_f32() / (LEVELS - 1).to_f32() }
+
+pub fn rune_meshes(mut g: bloodshot.Geometry3D) -> Rune needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let first = g.add(pool_mesh(level(0), 0.010)?)
+    for i in 1..LEVELS { let _ = g.add(pool_mesh(level(i), 0.010)?) }
+    Rune { first, glow: drop_glow(mut g)? }
+}
+
+/// The stone with its blood, `full` and `power` from 0 to 1.
+pub fn place_rune(r: Rig, mut stage: bloodshot.Stage, open: bloodshot.Transform3D, close: bloodshot.Transform3D, full: f32, power: f32) {
+    stage.scene3d.moving_instance_trs(r.stone, open, close, stone_matter())
+    let k = (ui.clamp01(full) * (LEVELS - 1).to_f32() + 0.5).to_u32()
+    stage.scene3d.moving_instance_trs(bloodshot.MeshId { index: r.rune.first.index + k }, open, close, glow_matter(power, r.rune.glow))
+}
+
+/// Sparks that rise in front of the stone, as on the site.
+pub fn sparks(r: Rig, mut stage: bloodshot.Stage, t: f32, much: f32) {
+    let n = bloodshot.Noise { seed: 41u32 }
+    let cloud = bloodshot.SphereCloud3D {}
+    for i in 0..34 {
+        let k = i.to_u32()
+        let life = t * (0.10 + 0.13 * n.hash1(k)) + n.hash1(k + 50u32)
+        let age = life - std.f32.floor(life)
+        let size = 0.012 * (0.5 + n.hash1(k + 70u32)) * std.f32.min(1.0, (1.0 - age) * 2.5) * std.f32.min(1.0, age * 8.0) * much
+        if size < 0.0008 { continue }
+        let sway = 0.16 * std.f32.sin(t * (0.8 + n.hash1(k + 20u32)) + i.to_f32()) * age
+        cloud.push(v((n.hash1(k + 60u32) - 0.5) * 1.5 + sway, -0.55 + 2.4 * age, 0.55 + 0.7 * n.hash1(k + 90u32)), size)
+    }
+    if cloud.data.len() == 0 { return () }
+    stage.scene3d.sphere_cloud(cloud, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: v(2.6, 0.05, 0.10) })
+}
+
+/// Key from the upper left, a cold rim from behind, and a red floor.
+pub fn rune_lights(r: Rig, mut stage: bloodshot.Stage, key: f32) {
+    let up = v(0.0, 1.0, 0.0)
+    let at = v(0.0, 0.0, 0.0)
+    stage.scene3d.area_light(r.card, v(-3.5, 3.4, 2.9), at, up, 1.4, 1.4, v(560.0, 545.0, 520.0).mul(key))
+    stage.scene3d.area_light(r.card, v(3.6, 1.6, -2.8), at, up, 0.7, 4.0, v(330.0, 350.0, 390.0).mul(key))
+    stage.scene3d.area_light(r.card, v(-2.0, -3.4, -1.6), at, up, 2.4, 1.0, v(120.0, 8.0, 14.0).mul(key))
+}
+
+priv fn stone_camera(s: f32) -> bloodshot.Camera3D {
+    let back = glide(along(s, 0.0, 3.6 * BEAT))
+    let eye = v(mix(0.30, 0.0, back), mix(-0.55, 0.30, back), mix(1.75, 6.3, back))
+    let aim = v(mix(-0.02, 1.18, back), mix(0.02, 0.0, back), mix(0.40, 0.0, back))
+    bloodshot.Camera3D.photograph(eye, aim, mix(1.45, 6.0, back), 0.24, mix(0.42, 0.50, back), mix(2.8, 4.0, back))
+}
+
+priv fn stone_pose(s: f32) -> bloodshot.Transform3D { bloodshot.Transform3D {}.yaw(-0.52 + 0.70 * glide(along(s, 0.0, 9.0 * BEAT)) + 0.03 * s).pitch(0.06) }
+
+pub fn stone_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    stage.scene3d.begin_shutter(stone_camera(t), stone_camera(t + stage.shutter_s), trace(if t > 8.6 * BEAT { 6u32 } else { 10u32 }, 4u32))
+    let full = glide(along(t, 0.0, 2.6 * BEAT))
+    place_rune(r, mut stage, stone_pose(t), stone_pose(t + stage.shutter_s), full, mix(0.25, 1.0, full) * breath(t))
+    rune_lights(r, mut stage, mix(0.55, 1.0, along(t, 0.4, 1.2)))
+    sparks(r, mut stage, t + 3.0, along(t, 1.0, 1.0))
+}
+
+pub fn stone_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    r.cond.write(mut view, mut stage, "BLOOD", Big { x: 512.0, y: 206.0, size: 138.0, ink: RED }.slam(t, 3.0 * BEAT, 0.5))
+    r.cond.write(mut view, mut stage, "RUNES", Big { x: 512.0, y: 310.0, size: 138.0 }.slam(t, 3.5 * BEAT, 0.5))
+    let lines: [str; 3] = ["the Svelte 5 compiler,", "type checker and", "language server."]
+    for i in 0..3 {
+        let on = along(t, (4.5 + 0.5 * i.to_f32()) * BEAT, 0.22)
+        small(mut view, mut stage, "what$i", lines[i], 516.0, 338.0 + 32.0 * i.to_f32() + 10.0 * (1.0 - arrive(on)), 24.0, faded(BONE, on))
+    }
+    if t > 6.0 * BEAT { let _ = stamp(mut view, mut stage, "blood", "written in Blood", 516.0, 446.0, 24.0) }
+}
+
+priv fn end_pose(s: f32) -> bloodshot.Transform3D { bloodshot.Transform3D {}.yaw(-0.62 + 0.62 * arrive(s / 2.2) + 0.22 * std.f32.sin(s * 0.75)).pitch(0.08) }
+
+pub fn end_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    let cam = bloodshot.Camera3D.photograph(v(0.0, 0.0, mix(10.6, 10.0, glide(t / 6.5))), v(0.0, -1.03, 0.0), 9.7, 0.24, 0.50, 5.6)
+    stage.scene3d.begin_shutter(cam, cam, trace(6u32, 3u32))
+    place_rune(r, mut stage, end_pose(t), end_pose(t + stage.shutter_s), 1.0, breath(t))
+    rune_lights(r, mut stage, 0.85)
+    sparks(r, mut stage, t + 9.0, 1.7)
+}
+
+pub fn end_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    let size: f32 = 116.0
+    let whole = r.cond.width("BLOOD RUNES", size, 0.0)
+    let left = 480.0 - whole * 0.5
+    r.cond.write(mut view, mut stage, "BLOOD", Big { x: left, y: 372.0, size, ink: RED }.slam(t, 0.0, 0.5))
+    r.cond.write(mut view, mut stage, "RUNES", Big { x: left + r.cond.width("BLOOD ", size, 0.0), y: 372.0, size }.slam(t, BEAT, 0.5))
+    if t > 2.0 * BEAT { prompt(mut view, mut stage, "npm install -D blood-runes", along(t, 2.0 * BEAT, 0.85), 480.0 - 14.0 * 0.6 * 23.0, 396.0, 23.0, t) }
+    if t > 5.0 * BEAT { let _ = stamp(mut view, mut stage, "url", "runes.vibes.dev", 480.0 - 0.5 * (15.0 * 0.6 + 0.6) * 30.0, 442.0, 30.0) }
+    if t > 7.0 * BEAT { small(mut view, mut stage, "film", "this film is written in Blood, too", 480.0 - 34.0 * 0.3 * 17.0, 500.0, 17.0, faded(DIM, along(t, 7.0 * BEAT, 0.3))) }
+}

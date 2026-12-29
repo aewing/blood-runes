@@ -25,6 +25,7 @@ const files = {
         '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_' }], 'no-empty': ['error', { allowEmptyCatch: true }], 'svelte/no-at-html-tags': 'off',
       } },
       { files: ['src/admin/**'], rules: { 'svelte/no-at-html-tags': 'warn', 'no-empty': ['error', { allowEmptyCatch: false }], '@typescript-eslint/no-explicit-any': 'off' } },
+      { files: ['src/routes/\\\\[id\\\\]/**'], rules: { 'svelte/no-at-html-tags': 'error' } },
       { ignores: ['src/generated/**'] },
     ];`,
   'package.json': '{ "type": "module" }',
@@ -32,6 +33,9 @@ const files = {
   'src/state.svelte.ts': 'export let a = $state(1);\nif (a) {}\nvar b: any = 1;\n',
   'src/state.svelte.spec.ts': 'debugger;\n',
   'src/admin/Panel.svelte': '<script lang="ts">\n  let { html }: { html: any } = $props();\n  try { html() } catch {}\n</script>\n{@html html}\n',
+  // A pattern without care would mean the folders `i` and `d`.
+  'src/routes/[id]/Page.svelte': '{@html 1}\n',
+  'src/routes/i/Page.svelte': '{@html 1}\n',
   'src/generated/Big.svelte': '{@html 1}<button>a</button>\n',
 };
 for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(project, path)), { recursive: true }); writeFileSync(join(project, path), text); }
@@ -51,7 +55,7 @@ assert.deepEqual(config, {
     'svelte/button-has-type': ['warn', { reset: false }],
     'svelte/no-at-html-tags': 'off',
   },
-  overrides: [{ files: ['src/admin/**'], rules: { '@typescript-eslint/no-explicit-any': 'off', 'no-empty': ['error', { allowEmptyCatch: false }], 'svelte/no-at-html-tags': 'warn' } }, { files: ['**/*.ts'], rules: { 'no-undef': 'error' } }],
+  overrides: [{ files: ['src/admin/**'], rules: { '@typescript-eslint/no-explicit-any': 'off', 'no-empty': ['error', { allowEmptyCatch: false }], 'svelte/no-at-html-tags': 'warn' } }, { files: ['src/routes/\\[id\\]/**'], rules: { 'svelte/no-at-html-tags': 'error' } }, { files: ['**/*.ts'], rules: { 'no-undef': 'error' } }],
 });
 assert.match(said.stderr, /These 2 rules don't exist here[^]*\n {2}ESLint itself: curly\n {2}own: banana\n/);
 assert.equal(runes('--init').status, 2, 'it never writes over a config');

@@ -1,0 +1,92 @@
+/// Light, matter and time of the film.
+namespace bloodshot.runes
+
+pub fn grid() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(128.0) }
+pub const BEAT: f32 = 0.46875
+
+/// The beats at which the scenes begin, and the end.
+pub const AT_SPLASH: u64 = 12
+pub const AT_STONE: u64 = 20
+pub const AT_RACE: u64 = 30
+pub const AT_FIELD: u64 = 40
+pub const AT_KEYS: u64 = 50
+pub const AT_SORT: u64 = 60
+pub const AT_END: u64 = 68
+pub const AT_LAST: u64 = 82
+
+/// From 0 to 1 in `long` seconds.
+pub fn along(t: f32, from: f32, long: f32) -> f32 { ui.clamp01((t - from) / long) }
+/// Fast, then slower.
+pub fn arrive(u: f32) -> f32 { bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.16, y1: 1.0, x2: 0.3, y2: 1.0 }, ui.clamp01(u)) }
+/// Slow at both ends.
+pub fn glide(u: f32) -> f32 { bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.45, y1: 0.0, x2: 0.15, y2: 1.0 }, ui.clamp01(u)) }
+pub fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+/// The glow of the drop breathes.
+pub fn breath(t: f32) -> f32 { 0.90 + 0.10 * std.f32.sin(t * 2.0 * std.f32.PI / (BEAT * 4.0)) }
+
+pub fn stone_matter() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: v(0.080, 0.080, 0.088), roughness: 0.58, base_ior: 1.55
+        weather: bloodshot.Weathering { mottle: 0.6, roughness_breakup: 0.7, micro_bump: 0.30, scale: 9.0 }
+    }
+}
+
+/// Blood that takes the light of the room.
+pub fn blood_matter() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.30, 0.0035, 0.009), roughness: 0.25, clearcoat: 1.0, coat_roughness: 0.03, base_ior: 1.4 }
+}
+
+/// Blood that glows, 1 as in the rune. A path ends at a surface that gives light, so `map` has to give it its shape.
+pub fn glow_matter(power: f32, map: bloodshot.Map3D) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.020, 0.004, 0.005), roughness: 1.0, specular_weight: 0.0, emission: v(1.35, 0.013, 0.040).mul(power), emissive_map: map }
+}
+
+/// How the glow lies in the drop: hot and deep in the belly, dark at the edge, with veins. U and V are x and y of the stone.
+pub fn drop_glow(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let side: u64 = 512
+    let n = bloodshot.Noise { seed: 31u32 }
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
+    for j in 0..side {
+        for i in 0..side {
+            let x = (i.to_f32() + 0.5) / side.to_f32() - 0.5
+            let y = 0.6 - 1.2 * (j.to_f32() + 0.5) / side.to_f32()
+            let inside = ui.clamp01(-drop_edge(x, y) / 0.20)
+            let vein = 0.5 + 0.5 * n.fbm3(x * 6.0 + n.fbm3(x * 4.0, y * 4.0, 3.0, 2u32), y * 6.0, 0.0, 4u32)
+            let low = ui.clamp01(0.75 - 0.9 * y)
+            let light = ui.clamp01(0.30 + 0.62 * std.f32.pow(inside, 0.7) * (0.45 + 0.55 * low) + 0.55 * (vein - 0.5))
+            let c = (255.0 * light).to_u8()
+            // the hottest part leans to orange
+            rgba.push(c)
+            rgba.push((255.0 * std.f32.min(1.0, light * (0.55 + 0.9 * inside * low))).to_u8())
+            rgba.push(c)
+            rgba.push(255u8)
+        }
+    }
+    g.image(side.to_u32(), side.to_u32(), rgba)?.clamp()
+}
+
+/// The glow of a stream: a hot line along its middle. V runs across it.
+pub fn stream_glow(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(64 * 4 * 4)
+    for j in 0..64 {
+        let z = std.f32.abs((j.to_f32() + 0.5) / 32.0 - 1.0)
+        let c = (255.0 * (1.0 - 0.62 * std.f32.pow(z, 1.8))).to_u8()
+        for _i in 0..4 { rgba.push(c); rgba.push(c); rgba.push(c); rgba.push(255u8) }
+    }
+    g.image(4u32, 64u32, rgba)?.clamp()
+}
+
+pub fn grade() -> bloodshot.gpu.CinemaGrade {
+    bloodshot.gpu.CinemaGrade {
+        log_contrast: 1.20, bloom_threshold: 0.55, bloom_intensity: 0.13, bloom_radius_px: 34.0, star_intensity: 0.0
+        vignette: 0.12
+    }
+}
+
+/// The trace of all scenes: few samples, and the dots need fewer still.
+pub fn trace(spp: u32, bounces: u32) -> bloodshot.Trace3D {
+    bloodshot.Trace3D {
+        spp, bounces, denoise_passes: 3u32, coverage_filter: 0.62, firefly_limit: 2.5
+        environment: v(0.0122, 0.0122, 0.0122), exposure: 1.0
+    }
+}

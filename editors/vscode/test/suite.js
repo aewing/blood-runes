@@ -75,8 +75,7 @@ exports.run = async () => {
 	await type('\n<img src="a.png">\n');
 	await until('a warning', () => problems(warned).some((item) => code(item) === 'a11y_missing_attribute'));
 	const missing = problems(warned).find((item) => code(item) === 'a11y_missing_attribute');
-	const actions = await vscode.commands.executeCommand('vscode.executeCodeActionProvider', warned.uri, missing.range);
-	const ignore = actions.find((item) => item.title === 'Ignore a11y_missing_attribute here');
+	const ignore = await until('the quick fix', async () => (await vscode.commands.executeCommand('vscode.executeCodeActionProvider', warned.uri, missing.range)).find((item) => item.title === 'Ignore a11y_missing_attribute here'));
 	await vscode.workspace.applyEdit(ignore.edit);
 	await until('the warning to go away', () => !problems(warned).some((item) => code(item) === 'a11y_missing_attribute'));
 	console.log('right: a quick fix');
