@@ -3,23 +3,33 @@
 'use strict';
 const fs = require('node:fs');
 
+const platform = `${process.platform}-${process.arch}`;
+const name = `@blood-runes/cli-${platform}`;
 /** What starts programs that need glibc, and those that need musl. */
 const LOADERS = {
 	x64: ['/lib64/ld-linux-x86-64.so.2', '/lib/ld-musl-x86_64.so.1'],
 	arm64: ['/lib/ld-linux-aarch64.so.1', '/lib/ld-musl-aarch64.so.1']
 };
 
-/** Whether this is a Linux without glibc, such as Alpine, which has a program of its own. */
-function has_musl() {
-	const [glibc, musl] = (process.platform === 'linux' && LOADERS[process.arch]) || [];
-	if (!glibc) return false;
-	if (!fs.existsSync(glibc)) return true;
-	// Both can be there, and then the one of Node counts.
-	return fs.existsSync(musl) && !process.report.getReport().header.glibcVersionRuntime;
+/**
+ * The file in the package. Those for Linux have two: `runes` is faster and needs glibc 2.28, and `runes-musl` needs
+ * no C library. The system can't tell why the wrong one doesn't start, so this looks first, without a process.
+ */
+function file_name() {
+	if (process.platform === 'win32') return 'runes.exe';
+	if (process.platform !== 'linux') return 'runes';
+	const [glibc, musl] = LOADERS[process.arch] ?? [];
+	if (!glibc || !fs.existsSync(glibc)) return 'runes-musl';
+	let minor;
+	try {
+		// Before 2.34 this was a link to a file with the version in its name, such as `ld-2.17.so`.
+		minor = /ld-2\.(\d+)\.so$/.exec(fs.readlinkSync(glibc))?.[1];
+	} catch {}
+	if (minor && Number(minor) < 28) return 'runes-musl';
+	// A system can have both, and Alpine an imitation of glibc. Then the one of Node counts.
+	if (fs.existsSync(musl) && !process.report.getReport().header.glibcVersionRuntime) return 'runes-musl';
+	return 'runes';
 }
-
-const platform = `${process.platform}-${process.arch}${has_musl() ? '-musl' : ''}`;
-const name = `@blood-runes/cli-${platform}`;
 
 function fail(message) {
 	console.error(`runes: ${message}`);
@@ -32,7 +42,7 @@ function find() {
 		fail(`there is no build for ${platform}, only for ${packages.map((other) => other.replace('@blood-runes/cli-', '')).join(', ')}.`);
 	}
 	try {
-		return require.resolve(`${name}/runes${process.platform === 'win32' ? '.exe' : ''}`);
+		return require.resolve(`${name}/${file_name()}`);
 	} catch {
 		fail(`the package ${name} is missing. Install again without \`--omit=optional\`, and on this kind of machine if node_modules comes from another one.`);
 	}

@@ -11,9 +11,8 @@ import { descendants, isWindows, left_of, press_ctrl_c } from './processes.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const from = path.resolve(process.argv[2]);
-const is_musl = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime;
-const platform = `${process.platform}-${process.arch}${is_musl ? '-musl' : ''}`;
-const packages = fs.readdirSync(from).filter((name) => /^blood-runes-cli-\d/.test(name) || new RegExp(`^blood-runes-cli-${platform}-\\d`).test(name));
+const platform = `${process.platform}-${process.arch}`;
+const packages = fs.readdirSync(from).filter((name) => /^blood-runes-cli-\d/.test(name) || name.startsWith(`blood-runes-cli-${platform}-`));
 if (packages.length !== 2) throw new Error(`${from} should have two packages for ${platform}, and has ${packages.join(', ') || 'none'}`);
 
 const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runes-cli-')));
@@ -36,11 +35,21 @@ const install = spawnSync(`npm install --save-dev --ignore-scripts --no-audit --
 check('installs without scripts', install.status === 0, install.stderr);
 fs.cpSync(path.join(root, 'tests/check/node_modules'), path.join(folder, 'node_modules'), { recursive: true, verbatimSymlinks: true, filter: (file) => path.basename(file) !== '.package-lock.json' });
 
-const program = path.join(folder, `node_modules/@blood-runes/cli-${platform}/runes${isWindows ? '.exe' : ''}`);
+const programs = path.join(folder, `node_modules/@blood-runes/cli-${platform}`);
+const program = path.join(programs, file_for_here());
 const launcher = path.join(folder, 'node_modules/@blood-runes/cli/bin/runes.js');
 const run = (command, args, more = {}) => spawnSync(command, args, { cwd: folder, env, encoding: 'utf8', ...more });
 const launch = (args, more) => run(process.execPath, [launcher, ...args], more);
 const lines = (text) => text.replace(/^\d+ /gm, '').trim().split('\n').sort().join('\n');
+
+/** For Linux there are two. The other one is made useless, so that it shows if it is taken. */
+function file_for_here() {
+	if (process.platform !== 'linux') return isWindows ? 'runes.exe' : 'runes';
+	const [, minor = 0] = /^2\.(\d+)/.exec(process.report.getReport().header.glibcVersionRuntime ?? '') ?? [];
+	const [file, other] = minor >= 28 ? ['runes', 'runes-musl'] : ['runes-musl', 'runes'];
+	fs.writeFileSync(path.join(programs, other), '#!/bin/sh\necho the wrong program\n');
+	return file;
+}
 
 // Older versions of Node can't replace themselves by a program.
 const old_node = path.join(folder, 'old-node.cjs');

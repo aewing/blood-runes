@@ -181,7 +181,9 @@ A release has the npm package `blood-runes`, and the `runes` command for Linux x
 
 **The command is built for old machines.** It uses `BLOOD_CPU=generic`, because Blood's default crashes on x64 CPUs from before 2013 and on arm64 without Armv8.2, and there is no measurable difference in speed: 146 ms against 141 for 1,213 components on x64, 217 against 216 on arm64 and 205 against 212 on macOS, all within the noise. On Linux it is built with glibc 2.28.
 
-**Alpine has a program of its own**, a static one with musl. It could be the only one for Linux, but it is slower: 319 ms against 244 for 2,030 components with 4 threads on x64, and 245 against 206 on arm64. The threads wait for each other in musl's allocator. Another allocator could help, but TypeScript takes most of the time of a check. Blood's compiler has no build for Alpine, so there are no types in Blood code in editors there.
+**Linux has two programs**, one for glibc 2.28 or newer and a static one with musl, for Alpine and older systems. The static one alone would do, but it is slower: 319 ms against 244 for 2,030 components with 4 threads on x64, and 245 against 206 on arm64. The threads wait for each other in musl's allocator. Another allocator could help, but TypeScript takes most of the time of a check. Blood's compiler has no build for Alpine, so there are no types in Blood code in editors there.
+
+Both are in the same npm package, and the starting script takes one. A package for musl would be half as big, but not every package manager looks at the C library, and each new name on npm has to be published by hand first.
 
 **`@blood-runes/cli` installs the command with npm.** Each platform has a package with the program, and npm only installs the one that fits. A small script starts it, which adds 26 ms. It is not a part of `blood-runes`, for two reasons:
 
