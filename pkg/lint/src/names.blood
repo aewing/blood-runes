@@ -69,14 +69,9 @@ fn Linter.calls_of(l: Linter, module: str, names: [str]) -> Vec<ImportedCall> {
       match item.kind {
         .ImportSpecifier => {
           let name = l.name(item.a)
-          for i in 0..names.len { if names[i] == name { for use_ in l.with_aliases(l.uses_of(item.b)) { l.add_calls(use_, i, mut out) } } }
+          for i in 0..names.len { if names[i] == name { for use_ in l.uses_of(item.b) { l.add_calls(use_, i, mut out) } } }
         }
-        .ImportNamespace => for use_ in l.with_aliases(l.uses_of(item.a)) {
-          let member = l.up(use_)
-          if member == 0 || !(l.a.js(member).kind is .Member | .Index) || l.a.js(member).a != use_ { continue }
-          let name = l.property_name(member)
-          for i in 0..names.len { if names[i] == name { l.add_calls(member, i, mut out) } }
-        }
+        .ImportNamespace => for use_ in l.uses_of(item.a) { for i in 0..names.len { for read in l.reads_of(use_, names[i]) { l.add_calls(read, i, mut out) } } }
         _ => {}
       }
     }
@@ -94,44 +89,83 @@ fn Linter.uses_of(l: Linter, declared: u32) -> Vec<u32> {
   out
 }
 
-/// Uses of a value together with those of its other names, as `b` in `const b = a`.
-fn Linter.with_aliases(l: Linter, move uses: Vec<u32>) -> Vec<u32> {
-  let out = uses
+/// Every expression that holds the same value as this one: what is around it, as `a ?? b` around `a`, and
+/// the uses of the names that it is given to.
+fn Linter.holders(l: Linter, node: u32) -> Vec<u32> {
+  let out: Vec<u32> = [node]
   let i: u64 = 0
   while i < out.len() {
-    let parent = l.up_value(out[i])
-    if parent != 0 && l.a.js(parent).kind == .Declarator && l.a.js(parent).b == out[i] && l.a.js(l.a.js(parent).a).kind == .Identifier {
-      for id in l.uses_of(l.a.js(parent).a) { if !out.contains(id) { out.push(id) } }
-    }
+    let id = out[i]
     i += 1
+    let parent = l.up(id)
+    if parent == 0 { continue }
+    let around = l.a.js(parent)
+    let is_same = match around.kind {
+      .Chain | .Logical => true
+      .Conditional => around.a != id
+      .Sequence => {
+        let list = l.a.component.js.list(around.a)
+        list[list.len - 1] == id
+      }
+      .Assign => around.b == id
+      _ => around.kind.is_type_wrapper() && around.kind != .TypeAssertion || around.kind == .TypeAssertion || around.kind == .Instantiation || around.kind == .Parenthesized
+    }
+    if is_same && !out.contains(parent) { out.push(parent) }
+    let target = if around.kind is .Declarator | .AssignPattern | .Assign && around.b == id { around.a } else { 0 }
+    if target != 0 && l.a.js(target).kind == .Identifier { for use_ in l.uses_of(target) { if l.usage(use_) != .Write && !out.contains(use_) { out.push(use_) } } }
   }
   out
 }
 
-fn Linter.add_calls(l: Linter, callee: u32, name: u64, mut out: Vec<ImportedCall>) {
-  let child = callee
-  let parent = l.up(callee)
-  while parent != 0 && l.a.js(parent).kind == .Chain {
-    child = parent
-    parent = l.up(parent)
+/// The places that read a property of a value, also by taking it apart, as in `const { name } = value`.
+fn Linter.reads_of(l: Linter, value: u32, name: str) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in l.holders(value) {
+    let parent = l.up(id)
+    if parent == 0 { continue }
+    let around = l.a.js(parent)
+    if around.kind is .Member | .Index && around.a == id { if l.property_name(parent) == name { out.push(parent) } }
+    if !(around.kind is .Declarator | .AssignPattern | .Assign) || around.b != id || l.a.js(around.a).kind != .ObjectPattern { continue }
+    for property in l.a.component.js.list(l.a.js(around.a).a) {
+      let item = l.a.js(property)
+      if item.kind != .Property || item.has(runes.js.FLAG_COMPUTED) || !(l.a.js(item.a).kind is .Identifier | .String) || l.name(item.a) != name { continue }
+      let local = if l.a.js(item.b).kind == .AssignPattern { l.a.js(item.b).a } else { item.b }
+      if l.a.js(local).kind == .Identifier { for use_ in l.uses_of(local) { out.push(use_) } }
+    }
   }
-  if parent != 0 && l.a.js(parent).kind is .Call | .New && l.a.js(parent).a == child { out.push(ImportedCall { call: parent, name }) }
+  out
 }
 
-/// The uses of globals with these names, also as `window.name`, and of their aliases.
-fn Linter.uses_of_globals(l: Linter, names: [str]) -> Vec<u32> {
-  let out: Vec<u32> = []
+/// Adds the calls of a function, under any name.
+fn Linter.add_calls(l: Linter, function: u32, name: u64, mut out: Vec<ImportedCall>) {
+  for callee in l.holders(function) {
+    let parent = l.up(callee)
+    if parent != 0 && l.a.js(parent).kind is .Call | .New && l.a.js(parent).a == callee && !out.any({ found => found.call == parent }) { out.push(ImportedCall { call: parent, name }) }
+  }
+}
+
+/// The uses of globals, also as `window.name`.
+fn Linter.uses_of_globals(l: Linter, names: [str]) -> Vec<(u32, u64)> {
+  let out: Vec<(u32, u64)> = []
   for id in l.all(.Identifier) {
     let parent = l.up(id)
     if !l.a.component.js.is_reference(id, parent) || l.a.scopes.get(l.scope_of(.Js(id)), l.a.js(id).a) != 0 { continue }
     let name = l.name(id)
-    for wanted in names { if wanted == name { out.push(id) } }
-    if name is "window" | "globalThis" | "self" | "global" && parent != 0 && l.a.js(parent).kind is .Member | .Index && l.a.js(parent).a == id {
-      let property = l.property_name(parent)
-      for wanted in names { if wanted == property { out.push(parent) } }
+    let is_window = name is "window" | "globalThis" | "self" | "global"
+    for i in 0..names.len {
+      if names[i] == name { out.push((id, i)) }
+      if is_window { for read in l.reads_of(id, names[i]) { out.push((read, i)) } }
     }
   }
-  l.with_aliases(out)
+  out
+}
+
+/// The calls of globals, under any name.
+fn Linter.calls_of_globals(l: Linter, names: [str]) -> Vec<ImportedCall> {
+  let out: Vec<ImportedCall> = []
+  for (use_, name) in l.uses_of_globals(names) { l.add_calls(use_, name, mut out) }
+  out.sort_by_key { found => l.a.js(found.call).span.start }
+  out
 }
 
 // Options

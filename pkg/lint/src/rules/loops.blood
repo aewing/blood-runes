@@ -22,10 +22,7 @@ priv fn infinite_reactive_loop(mut l: Linter) {
   if statements.is_empty() { return }
   let timers: Vec<u32> = []
   for use_ in l.calls_of("svelte", ["tick"]) { timers.push(use_.call) }
-  for callee in l.uses_of_globals(["setTimeout", "setInterval", "queueMicrotask"]) {
-    let call = l.up(callee)
-    if call != 0 && l.a.js(call).kind == .Call && l.a.js(call).a == callee { timers.push(call) }
-  }
+  for use_ in l.calls_of_globals(["setTimeout", "setInterval", "queueMicrotask"]) { timers.push(use_.call) }
   for id in statements {
     let span = l.a.js(id).span
     let search = Search { names: std.IdSet.new(), timers: timers.clone(), seen: std.IdSet.new(), callers: [], body: l.a.js(id).b, found: [] }

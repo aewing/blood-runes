@@ -31,6 +31,7 @@ pub enum Rule {
   NoUnusedSvelteIgnore
   NoUselessChildrenSnippet
   NoUselessMustaches
+  PreferSvelteReactivity
   PreferWritableDerived
   RequireEachKey
   RequireEventDispatcherTypes
@@ -69,6 +70,7 @@ pub fn Rule.name(rule: Rule) -> str {
     .NoUnusedSvelteIgnore => "svelte/no-unused-svelte-ignore"
     .NoUselessChildrenSnippet => "svelte/no-useless-children-snippet"
     .NoUselessMustaches => "svelte/no-useless-mustaches"
+    .PreferSvelteReactivity => "svelte/prefer-svelte-reactivity"
     .PreferWritableDerived => "svelte/prefer-writable-derived"
     .RequireEachKey => "svelte/require-each-key"
     .RequireEventDispatcherTypes => "svelte/require-event-dispatcher-types"
@@ -128,6 +130,7 @@ priv fn run_rule(mut l: Linter) {
     .NoUnusedSvelteIgnore => no_unused_svelte_ignore(mut l)
     .NoUselessChildrenSnippet => no_useless_children_snippet(mut l)
     .NoUselessMustaches => no_useless_mustaches(mut l)
+    .PreferSvelteReactivity => prefer_svelte_reactivity(mut l)
     .PreferWritableDerived => prefer_writable_derived(mut l)
     .RequireEachKey => require_each_key(mut l)
     // It is only about Svelte 3 and 4.

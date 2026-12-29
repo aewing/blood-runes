@@ -47,8 +47,10 @@ const all = cases(checkout).filter((c) => !saved.results[c.name].skipped && (!wa
 const escape = (path) => path.replace(/[[\]{}*?\\]/g, '\\$&');
 // The settings can differ from case to case, so cases with the same ones run together.
 const settingsOf = (c) => {
-  const given = c.config.languageOptions?.parserOptions?.svelteConfig;
-  return { ...c.config.settings, svelte: { ...(given?.kit && { kit: given.kit }), ...(given?.compilerOptions && { compilerOptions: given.compilerOptions }), ...c.config.settings?.svelte } };
+  const options = c.config.languageOptions?.parserOptions;
+  const given = options?.svelteConfig;
+  const runes = options?.svelteFeatures?.runes ?? given?.compilerOptions?.runes;
+  return { ...c.config.settings, svelte: { ...(given?.kit && { kit: given.kit }), compilerOptions: { ...given?.compilerOptions, ...(runes != null && { runes }) }, ...c.config.settings?.svelte } };
 };
 const groups = Map.groupBy(all, (c) => JSON.stringify(settingsOf(c)));
 // Upstream takes its own folder for one with SvelteKit 2.
