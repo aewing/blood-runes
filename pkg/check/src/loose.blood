@@ -101,12 +101,15 @@ priv fn loose_program(workspace: str, paths: [str]) -> Program needs { std.sys.F
   let name = "$start${std.hash.xxh64(std.bytes.of_str(text), 0)}.json"
   let path = std.path.join(home, name)
   remove_old_lists(home, start, name)
-  if !place_mapper(home)? || !keep_file(path, text) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
+  // A list in use has to look new, or another check takes it away.
+  let is_new = stamp_of(path).modified + DAY > std.sys.Clock.wall().ns
+  if !place_mapper(home)? || !(if is_new { keep_file(path, text) } else { write_file(path, text) }) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
   Program { tsconfig: path.clone(), info: "$path.tsbuildinfo", overlay: path, is_loose: true }
 }
 
 /// In nanoseconds
-priv const MONTH: i64 = 2592000000000000
+priv const DAY: i64 = 86400000000000
+priv const MONTH: i64 = 30 * DAY
 
 /// Takes away what is left of lists from a month ago. No check still runs with those.
 priv fn remove_old_lists(home: str, start: str, name: str) needs { std.sys.Fs, std.sys.Clock } {
