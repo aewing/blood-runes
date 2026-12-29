@@ -1,0 +1,189 @@
+namespace runes.lsp
+
+// The findings of `runes lint`. They only show in projects with a `runes-lint.json`, as others may use ESLint.
+
+priv const LINT: str = "runes lint"
+priv const FIX_ALL: str = "source.fixAll.runes"
+/// Our own request to the editor. Its answer isn't for TypeScript.
+priv const WATCH: str = "\"runes/watch\""
+
+/// Components, and modules such as `x.svelte.ts`.
+priv fn is_linted(path: str) -> bool { is_component(path) || path.ends_with(".svelte.ts") || path.ends_with(".svelte.js") }
+
+/// The config of the linter for a folder. It is read once until something is saved.
+fn Server.find_lint(mut s: Server, folder: str) needs { std.sys.Fs, std.sys.Stdio } {
+  if s.lints.contains(folder) { return }
+  let setup: Option<runes.lint.Setup> = try { runes.lint.setup_for(folder)? } catch {
+    runes.lint.BadConfig { message } => {
+      s.show_once("runes lint: $message")
+      .None
+    }
+  }
+  s.lints.insert(folder.clone(), move setup)
+}
+
+/// Asks the editor to say when a config of the linter changes.
+fn Server.watch_lint(s: Server) needs { std.sys.Stdio } {
+  if !has(s.abilities, "workspace", "didChangeWatchedFiles", "dynamicRegistration") { return }
+  s.tell_editor(call(WATCH, "client/registerCapability", r#"{"registrations":[{"id":"runes/lint","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/runes-lint.json"}]}}]}"#))
+}
+
+fn Server.lint_of(s: Server, path: str, text: [u8]) -> Vec<runes.lint.Finding> needs { std.sys.Fs } {
+  if !is_linted(path) || runes.check.is_blood(text) { return [] }
+  if s.lints.get_view(runes.check.folder_of(path) ?? "/") is .Some(.Some(setup)) { setup.lint(path, text) ?? [] } else { [] }
+}
+
+/// The findings as JSON, each of them.
+priv fn lint_problems(text: [u8], findings: [runes.lint.Finding]) -> Vec<str> fails { std.json.Bad } {
+  let result: Vec<str> = []
+  for finding in findings {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write_reach(mut w, text, reach_of_finding(finding))
+    w.field_u64("severity", if finding.is_error { 1 } else { 2 })
+    w.field_str("source", LINT)
+    w.field_str("code", finding.rule)
+    w.field_raw("codeDescription", "{\"href\":\"${finding.address()}\"}")?
+    w.field_str("message", finding.message)
+    w.end_object()
+    result.push(w.finish())
+  }
+  result
+}
+
+priv fn reach_of_finding(finding: runes.lint.Finding) -> Reach {
+  let start = finding.span.start.to_u64()
+  Reach { start, end: if finding.is_point { start } else { finding.span.end.to_u64() } }
+}
+
+/// What can be done about the findings that the editor asks for, and about all of them at once.
+fn Server.lint_actions(s: Server, path: str, text: [u8], params: std.json.Cursor) -> Vec<str> needs { std.sys.Fs } fails { std.json.Bad } {
+  let result: Vec<str> = []
+  let Option.Some(Option.Some(setup)) = s.lints.get_view(runes.check.folder_of(path) ?? "/") else { return result }
+  if !is_linted(path) || runes.check.is_blood(text) { return result }
+  let uri = std.json.encode(params.field("textDocument")?.str_or("uri", "")?)
+  let context = params.field("context")?
+  let wants_fixes = true
+  let wants_all = false
+  if context.opt_field("only")? is .Some(only) {
+    wants_fixes = false
+    let list = only
+    while list.next_elem()? is .Some(item) {
+      let kind = item.as_str()?
+      if kind is "quickfix" | "" { wants_fixes = true }
+      if kind is "source" | "source.fixAll" | "source.fixAll.runes" { wants_all = true }
+    }
+  }
+  if wants_all && setup.repair(path, text) is .Some(fixed) { result.push("{\"title\":\"Fix all problems of runes lint\",\"kind\":\"$FIX_ALL\",\"edit\":{\"changes\":{$uri:[${difference(text, fixed)}]}}}") }
+  let list = context.opt_field("diagnostics")? ?? return result
+  let findings: Vec<runes.lint.Finding> = []
+  let disabled: Vec<(str, u32)> = []
+  while wants_fixes && list.next_elem()? is .Some(item) {
+    if item.str_or("source", "")? != LINT { continue }
+    if findings.is_empty() { findings = setup.lint(path, text) ?? return result }
+    let code = item.str_or("code", "")?
+    let message = item.str_or("message", "")?
+    let reach = reach_of(text, item.field("range")?)?
+    let about = "\"kind\":\"quickfix\",\"diagnostics\":[${text_of(item.raw()?)}]"
+    for finding in findings {
+      let place = reach_of_finding(finding)
+      if finding.rule != code || finding.message != message || place.start != reach.start || place.end != reach.end { continue }
+      if !finding.fix.is_empty() { result.push("{\"title\":\"Fix $code\",\"isPreferred\":true,$about,\"edit\":{\"changes\":{$uri:${write_edits(text, finding.fix)}}}}") }
+      for suggestion in finding.suggestions { result.push("{\"title\":${std.json.encode(suggestion.description)},$about,\"edit\":{\"changes\":{$uri:${write_edits(text, suggestion.edits)}}}}") }
+      let (line, _) = runes.check.position_of(text, place.start)
+      if disabled.any({ known => known.0 == code && known.1 == line }) { break }
+      disabled.push((code.clone(), line))
+      if s.way_to_disable(setup, path, text, findings, finding) is .Some(way) { result.push("{\"title\":\"Disable $code for this ${way.0}\",$about,\"edit\":{\"changes\":{$uri:[${difference(text, way.1)}]}}}") }
+      break
+    }
+  }
+  result
+}
+
+priv fn write_edits(text: [u8], edits: [runes.lint.Edit]) -> str {
+  // As one, because editors don't agree on what several at the same place do.
+  let edit = runes.lint.whole_edit(text, edits) ?? return "[]"
+  "[${edit_of(text, Reach { start: edit.span.start.to_u64(), end: edit.span.end.to_u64() }, edit.text)}]"
+}
+
+/// One edit that makes the new text of the old one, and leaves their same start and end alone.
+priv fn difference(old: [u8], new: [u8]) -> str {
+  let start: u64 = 0
+  let most = std.num.min(old.len, new.len)
+  while start < most && old[start] == new[start] { start += 1 }
+  let same: u64 = 0
+  while same < most - start && old[old.len - 1 - same] == new[new.len - 1 - same] { same += 1 }
+  // Not in the middle of a character, and not between the two bytes that end a line on Windows.
+  while start > 0 && (start < old.len && old[start] & 0xc0 == 0x80 || start < new.len && new[start] & 0xc0 == 0x80 || old[start - 1] == '\r') { start -= 1 }
+  while same > 0 && (old[old.len - same] & 0xc0 == 0x80 || old[old.len - same] == '\n') { same -= 1 }
+  edit_of(old, Reach { start, end: old.len - same }, text_of(new[start..new.len - same]))
+}
+
+/// A comment that turns a rule off for a finding, as "line" or "element" with the new text. Whether a comment
+/// works in a place shows when the text with it is linted: this finding has to go, and all others stay.
+fn Server.way_to_disable(_s: Server, setup: runes.lint.Setup, path: str, text: [u8], findings: [runes.lint.Finding], finding: runes.lint.Finding) -> Option<(str, Vec<u8>)> needs { std.sys.Fs } {
+  let at = finding.span.start.to_u64()
+  let is_script = !is_component(path)
+  for tag in runes.tsx.find_tags(text) {
+    if tag.start > at || at >= tag.end { continue }
+    if tag.name == "style" { return .None }
+    if tag.name == "script" { is_script = true }
+  }
+  let line = at
+  while line > 0 && text[line - 1] != '\n' { line -= 1 }
+  let first = line
+  while first < text.len && text[first] is ' ' | '\t' { first += 1 }
+  let space = text_of(text[line..first])
+  let end = if line > 1 && text[line - 2] == '\r' { "\r\n" } else { "\n" }
+  let ways: Vec<(str, Vec<u8>)> = []
+  // A comment that is there already gets another name.
+  let above = line
+  while above > 0 && text[above - 1] is '\n' | '\r' { above -= 1 }
+  let start = above
+  while start > 0 && text[start - 1] != '\n' { start -= 1 }
+  let comment = text_of(text[start..above]).trim()
+  if comment.starts_with("// eslint-disable-next-line ") { ways.push(("line", with_text(text, above, ", ${finding.rule}"))) }
+  if comment.starts_with("<!-- eslint-disable-next-line ") && comment.ends_with(" -->") { ways.push(("line", with_text(text, above - 4, ", ${finding.rule}"))) }
+  // Svelte only knows these in tags since a late version of 5, so they are for scripts.
+  if is_script { ways.push(("line", with_text(text, line, "$space// eslint-disable-next-line ${finding.rule}$end"))) }
+  ways.push(("line", with_text(text, line, "$space<!-- eslint-disable-next-line ${finding.rule} -->$end")))
+  if place_for_ignore(text, at) is .Some(place) && !place.is_script && end_of_node(text, place.at) is .Some(after) {
+    let before = place.at
+    while before > 0 && text[before - 1] is ' ' | '\t' { before -= 1 }
+    let indent = text_of(text[before..place.at])
+    let around = with_text(text, after, "$end$indent<!-- eslint-enable ${finding.rule} -->")
+    ways.push(("element", with_text(around, place.at, "<!-- eslint-disable ${finding.rule} -->$end$indent")))
+  }
+  let same = count_of(findings, finding.rule)
+  let others = findings.len() - same
+  for way in ways {
+    let left = setup.lint(path, way.1) ?? continue
+    let left_same = count_of(left, finding.rule)
+    if left.len() - left_same == others && left_same < same { return .Some((way.0.clone(), way.1.clone())) }
+  }
+  .None
+}
+
+priv fn count_of(findings: [runes.lint.Finding], rule: str) -> u64 {
+  let count: u64 = 0
+  for finding in findings { if finding.rule == rule { count += 1 } }
+  count
+}
+
+priv fn with_text(text: [u8], at: u64, added: str) -> Vec<u8> {
+  let result = text[0..at].to_vec()
+  result.push_bytes(std.bytes.of_str(added))
+  result.push_bytes(text[at..])
+  result
+}
+
+/// The end of the element or block that starts at a place.
+priv fn end_of_node(text: [u8], at: u64) -> Option<u64> {
+  let c = shape_of(text).component ?? return .None
+  for node in c.nodes {
+    if !(node.data is .Element(_) | .IfBlock(_) | .EachBlock(_) | .AwaitBlock(_) | .KeyBlock { .. } | .SnippetBlock(_)) { continue }
+    let reach = known_reach(text, node.start, node.end) ?? continue
+    if reach.start == at { return .Some(reach.end) }
+  }
+  .None
+}

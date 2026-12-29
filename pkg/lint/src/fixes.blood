@@ -26,7 +26,7 @@ priv fn apply_fixes(source: [u8], findings: [Finding]) -> Option<Vec<u8>> {
 }
 
 /// Several edits as one that spans them all, which is how ESLint reports a fix.
-fn whole_edit(source: [u8], edits: [Edit]) -> Option<Edit> {
+pub fn whole_edit(source: [u8], edits: [Edit]) -> Option<Edit> {
   if edits.is_empty() { return .None }
   let list = edits.to_vec()
   list.sort_by { a, b => if a.span.start != b.span.start { a.span.start.cmp(b.span.start) } else { a.span.end.cmp(b.span.end) } }
