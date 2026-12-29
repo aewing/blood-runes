@@ -18,7 +18,7 @@ That covers both of Svelte 5's modes: **runes mode**, for components that use `$
 
 These only matter if [your own code calls the compiler](api.md):
 
-- **Deep nesting.** After some hundreds of elements inside each other, you get an `InternalError` that says so. Svelte runs out of stack at about the same depth.
+- **Deep nesting.** After some hundreds of elements inside each other, you get an `InternalError` that says so, and with more than 2,000 a `CompileError` with the code `nested_too_deeply` and the place. Svelte runs out of stack at about the same depth.
 - **Missing keys.** Where Svelte's `parse` returns `index: undefined`, our tree leaves out the key. As JSON, the trees are identical.
 - **`ast` is created on demand.** `compile` only builds it when you first read it.
 - **`ast` never contains types.** With `lang="ts"`, Svelte removes them as well, but leaves some in the `extend` function of `<svelte:options customElement>`.
