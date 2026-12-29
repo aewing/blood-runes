@@ -63,11 +63,11 @@ priv fn writes_elsewhere(l: Linter, pattern: u32, scope: u32) -> bool {
 priv fn find_candidates(l: Linter, declared: u32, has_value: bool, skips_early_reads: bool, mut out: Vec<Candidate>) {
   let binding = l.a.scopes.bindings[l.binding_of(declared).to_u64()]
   let writes: Vec<u32> = []
-  if has_value { writes.push(declared) }
   let is_read_first = false
   let uses = l.uses_of(declared)
+  if has_value { uses.push(declared) }
   uses.sort_by_key { id => l.a.js(id).span.start }
-  for use_ in uses { if l.usage(use_) != .Read { writes.push(use_) } else if writes.is_empty() { is_read_first = true } }
+  for use_ in uses { if use_ == declared || l.usage(use_) != .Read { writes.push(use_) } else if writes.is_empty() { is_read_first = true } }
   let name: u32 = 0
   if writes.len() == 1 && !(is_read_first && skips_early_reads) {
     let writer = writer_around(l, writes[0])
@@ -96,16 +96,22 @@ priv fn declaration_around(l: Linter, name: u32) -> u32 {
 }
 
 priv fn prefer_const(mut l: Linter) {
+  let excluded: Vec<str> = if l.option("excludedRunes") is .Some(text) { json_words(text) } else { ["$$props", "$$derived"] }
+  find_constants(mut l, excluded)
+}
+
+priv fn core_prefer_const(mut l: Linter) { find_constants(mut l, []) }
+
+priv fn find_constants(mut l: Linter, excluded: [str]) {
   let any_of_group = l.choice("destructuring", "any") != "all"
   let skips_early_reads = l.flag("ignoreReadBeforeAssign", false)
-  let excluded: Vec<str> = if l.option("excludedRunes") is .Some(text) { json_words(text) } else { ["$$props", "$$derived"] }
   let candidates: Vec<Candidate> = []
   for id in l.all(.VariableDeclaration) {
     let node = l.a.js(id)
     let around = l.up(id)
     if node.op != .Let || around != 0 && l.a.js(around).kind == .For && l.a.component.js.list(l.a.js(around).a)[0] == id { continue }
     let declarators = l.a.component.js.list(node.a)
-    if declarators.any({ part => excluded.contains(called_by(l, l.a.js(part).b)) }) || is_prop(l, around) { continue }
+    if declarators.any({ part => excluded.any({ name => name == called_by(l, l.a.js(part).b) }) }) || is_prop(l, around) { continue }
     let is_loop = around != 0 && l.a.js(around).kind is .ForIn | .ForOf && l.a.js(around).a == id
     for part in declarators { for name in l.a.component.js.identifiers(l.a.js(part).a) { find_candidates(l, name, l.a.js(part).b != 0 || is_loop, skips_early_reads, mut candidates) } }
   }

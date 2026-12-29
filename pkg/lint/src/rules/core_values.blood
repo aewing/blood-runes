@@ -1,0 +1,536 @@
+namespace runes.lint
+
+// Rules of ESLint about expressions that always have the same value, or that compare in a way that can't work.
+
+priv fn is_global_undefined(l: Linter, id: u32) -> bool { l.is_global_use(id, "undefined") }
+
+/// Whether an operand decides the outcome of `&&` or `||` by itself.
+priv fn decides(l: Linter, id: u32, op: runes.js.Op) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex => {
+      let is_true = node.kind == .Regex || l.fixed_value(id, 0).truthy()
+      op == .Or && is_true || op == .And && !is_true
+    }
+    .Unary => op == .And && node.op == .Void
+    .Logical => node.op == op && (decides(l, node.a, op) || decides(l, node.b, op))
+    .Assign => node.op is .Or | .And && node.op == op && decides(l, node.b, op)
+    _ => false
+  }
+}
+
+/// Whether an expression has the same value each time. As a condition it only has to be as true.
+priv fn is_constant(l: Linter, id: u32, as_condition: bool) -> bool {
+  if id == 0 { return true }
+  let node = l.a.js(id)
+  match node.kind {
+    .Null | .Boolean | .Number | .String | .BigInt | .Regex | .Arrow | .FunctionExpression | .ClassExpression | .Object => true
+    .Template => as_condition && l.list(node.a).any({ part => !l.a.text(l.a.js(part).a).is_empty() }) || are_constant(l, l.list(node.b))
+    .Array => as_condition || are_constant(l, l.list(node.a))
+    .Unary => node.op == .Void || node.op == .Typeof && as_condition || is_constant(l, node.a, node.op == .Not)
+    .Binary => node.op != .In && is_constant(l, node.a, false) && is_constant(l, node.b, false)
+    .Logical => {
+      let left = is_constant(l, node.a, as_condition)
+      let right = is_constant(l, node.b, as_condition)
+      left && right || left && decides(l, node.a, node.op) || as_condition && right && decides(l, node.b, node.op)
+    }
+    .New => as_condition
+    .Assign => if node.op == .None { is_constant(l, node.b, as_condition) } else { node.op is .Or | .And && as_condition && decides(l, node.b, node.op) }
+    .Sequence => is_constant(l, l.list(node.a)[l.list(node.a).len - 1], as_condition)
+    .Spread => is_constant(l, node.a, as_condition)
+    .Call => is_boolean_of_constant(l, id)
+    .Identifier => is_global_undefined(l, id)
+    _ => false
+  }
+}
+
+priv fn are_constant(l: Linter, ids: [u32]) -> bool {
+  for id in ids { if !is_constant(l, id, false) { return false } }
+  true
+}
+
+/// `Boolean()` or `Boolean(1)`.
+priv fn is_boolean_of_constant(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  l.is_global_use(node.a, "Boolean") && (l.list(node.b).is_empty() || is_constant(l, l.list(node.b)[0], true))
+}
+
+priv fn no_constant_condition(mut l: Linter) {
+  let loops = l.option("checkLoops") ?? "\"allExceptWhileTrue\""
+  for kind in [runes.js.NodeKind.If, .Conditional, .While, .DoWhile, .For] {
+    let is_loop = kind is .While | .DoWhile | .For
+    if is_loop && loops is "false" | "\"none\"" { continue }
+    for id in l.all(kind).to_vec() {
+      let condition = l.test_of(id)
+      if condition == 0 || !is_constant(l, condition, true) { continue }
+      if kind == .While && l.kind(condition) == .Boolean && l.a.js(condition).has(runes.js.FLAG_TRUE) && loops == "\"allExceptWhileTrue\"" { continue }
+      // A generator can be left at each `yield`.
+      if is_loop && l.all(.Yield).any({ at => l.function_around(at) == l.function_around(id) && l.is_inside(at, id) && !(kind == .For && l.list(l.a.js(id).a)[0] != 0 && l.is_inside(at, l.list(l.a.js(id).a)[0])) }) { continue }
+      l.report(l.span(condition), "Unexpected constant condition.")
+    }
+  }
+}
+
+priv fn is_null_or_undefined(l: Linter, id: u32) -> bool { l.kind(id) == .Null || is_global_undefined(l, id) || l.kind(id) == .Unary && l.a.js(id).op == .Void }
+
+priv fn last_of(l: Linter, sequence: u32) -> u32 { l.list(l.a.js(sequence).a)[l.list(l.a.js(sequence).a).len - 1] }
+
+/// A call of a global that turns something into a plain value.
+priv fn is_conversion(l: Linter, call: u32, also_boolean: bool) -> bool {
+  let callee = l.a.js(call).a
+  for name in ["String", "Number", "Symbol", "BigInt"] { if l.is_global_use(callee, name) { return true } }
+  also_boolean && l.is_global_use(callee, "Boolean")
+}
+
+/// Whether it is known if a value is `null` or `undefined`.
+priv fn is_nullish_known(l: Linter, id: u32, must_have_value: bool) -> bool {
+  if must_have_value && is_null_or_undefined(l, id) { return false }
+  let node = l.a.js(id)
+  match node.kind {
+    .Object | .Array | .Arrow | .FunctionExpression | .ClassExpression | .New | .Template | .Update | .Binary | .Unary => true
+    .Call => is_conversion(l, id, true)
+    .Logical => node.op == .Coalesce && is_nullish_known(l, node.b, true)
+    .Assign => if node.op == .None { is_nullish_known(l, node.b, must_have_value) } else { !(node.op is .Or | .And | .Coalesce) }
+    .Sequence => is_nullish_known(l, last_of(l, id), must_have_value)
+    .Identifier => is_global_undefined(l, id)
+    kind => is_literal(kind)
+  }
+}
+
+priv fn is_fixed_boolean(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Boolean => true
+    .Call => is_boolean_of_constant(l, id)
+    .Unary => node.op == .Not && is_constant(l, node.a, true)
+    _ => false
+  }
+}
+
+/// Whether it is known how a value compares to a boolean with `==`.
+priv fn compares_loosely_known(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Object | .ClassExpression | .Arrow | .FunctionExpression => true
+    .Array => {
+      let items: u64 = 0
+      for part in l.list(node.a) { if part != 0 && l.kind(part) != .Spread { items += 1 } }
+      l.list(node.a).is_empty() || items > 1
+    }
+    .Unary => node.op is .Void | .Typeof || node.op == .Not && is_constant(l, node.a, true)
+    .Call => is_boolean_of_constant(l, id)
+    .Identifier => is_global_undefined(l, id)
+    .Template => l.list(node.b).is_empty()
+    .Assign => node.op == .None && compares_loosely_known(l, node.b)
+    .Sequence => compares_loosely_known(l, last_of(l, id))
+    kind => is_literal(kind)
+  }
+}
+
+/// The same with `===`.
+priv fn compares_strictly_known(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Object | .Array | .Arrow | .FunctionExpression | .ClassExpression | .New | .Template | .Update => true
+    .Binary => precedence_of(node.op) >= 11 || node.op is .BitAnd | .BitOr | .BitXor
+    .Unary => node.op != .Delete && (node.op != .Not || is_constant(l, node.a, true))
+    .Sequence => compares_strictly_known(l, last_of(l, id))
+    .Identifier => is_global_undefined(l, id)
+    .Assign => if node.op == .None { compares_strictly_known(l, node.b) } else { !(node.op is .Or | .And | .Coalesce) }
+    .Call => is_conversion(l, id, false) || is_boolean_of_constant(l, id)
+    kind => is_literal(kind)
+  }
+}
+
+/// Whether an expression makes an object that nothing else can be equal to.
+priv fn is_always_new(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Object | .Array | .Arrow | .FunctionExpression | .ClassExpression | .Regex => true
+    .New => l.kind(node.a) == .Identifier && is_in(LANGUAGE, l.name(node.a)) && l.is_global_use(node.a, l.name(node.a))
+    .Sequence => is_always_new(l, last_of(l, id))
+    .Assign => node.op == .None && is_always_new(l, node.b)
+    .Conditional => is_always_new(l, node.b) && is_always_new(l, node.c)
+    _ => false
+  }
+}
+
+/// Whether comparing `b` with `a` always ends the same way.
+priv fn has_known_outcome(l: Linter, a: u32, b: u32, op: runes.js.Op) -> bool {
+  let is_loose = op is .Equal | .NotEqual
+  if !is_loose && !(op is .StrictEqual | .StrictNotEqual) { return false }
+  is_null_or_undefined(l, a) && is_nullish_known(l, b, false) || is_fixed_boolean(l, a) && (if is_loose { compares_loosely_known(l, b) } else { compares_strictly_known(l, b) })
+}
+
+priv fn is_plain_value(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  is_literal(node.kind) || node.kind == .Unary && node.op is .Minus | .Plus | .BitNot && is_literal(l.kind(node.a)) || is_global_undefined(l, id) || node.kind == .Template && l.list(node.b).is_empty()
+}
+
+priv fn no_constant_binary_expression(mut l: Linter) {
+  let checks_order = l.flag("checkRelationalComparisons", false)
+  for id in l.all(.Logical).to_vec() {
+    let node = l.a.js(id)
+    let what = if node.op == .Coalesce {
+      if !is_nullish_known(l, node.a, false) { continue }
+      "nullishness"
+    } else {
+      if !is_constant(l, node.a, true) { continue }
+      "truthiness"
+    }
+    l.report(l.span(node.a), "Unexpected constant $what on the left-hand side of a `${node.op.text()}` expression.")
+  }
+  for id in l.all(.Binary).to_vec() {
+    let node = l.a.js(id)
+    let op = node.op.text()
+    if has_known_outcome(l, node.a, node.b, node.op) { l.report(l.span(node.b), "Unexpected constant binary expression. Compares constantly with the left-hand side of the `$op`.") }
+    else if has_known_outcome(l, node.b, node.a, node.op) { l.report(l.span(node.a), "Unexpected constant binary expression. Compares constantly with the right-hand side of the `$op`.") }
+    else if node.op is .StrictEqual | .StrictNotEqual {
+      let side = if is_always_new(l, node.a) { node.a } else if is_always_new(l, node.b) { node.b } else { continue }
+      l.report(l.span(side), "Unexpected comparison to newly constructed object. These two values can never be equal.")
+    } else if node.op is .Equal | .NotEqual {
+      if is_always_new(l, node.a) && is_always_new(l, node.b) { l.report(l.span(node.a), "Unexpected comparison of two newly constructed objects. These two values can never be equal.") }
+    } else if checks_order && node.op is .Less | .LessEqual | .Greater | .GreaterEqual && is_plain_value(l, node.a) && is_plain_value(l, node.b) { l.report(node.span, "Unexpected constant relational comparison. Both sides of the `$op` are literal values.") }
+  }
+}
+
+// Casts to booleans
+
+@derive(Copy)
+priv struct CastOptions {
+  checks_operands: bool
+  checks_inside: bool
+}
+
+/// Whether only the truth of an expression matters where it is.
+priv fn is_only_condition(l: Linter, id: u32, o: CastOptions) -> bool {
+  let parent = l.up(id)
+  if parent == 0 { return false }
+  let around = l.a.js(parent)
+  match around.kind {
+    .Chain => is_only_condition(l, parent, o)
+    .Logical => (if around.op == .Coalesce { o.checks_inside && around.b == id } else { o.checks_operands || o.checks_inside }) && is_only_condition(l, parent, o)
+    .Conditional => around.a == id || o.checks_inside && is_only_condition(l, parent, o)
+    .Sequence => o.checks_inside && last_of(l, parent) == id && is_only_condition(l, parent, o)
+    .Call | .New => l.is_global_use(around.a, "Boolean") && !l.list(around.b).is_empty() && l.list(around.b)[0] == id
+    .Unary => around.op == .Not
+    _ => l.test_of(parent) == id
+  }
+}
+
+/// Whether `inner` has to be in parentheses to take the place of `outer`.
+priv fn needs_parentheses(l: Linter, outer: u32, inner: u32) -> bool {
+  let parent = l.up(outer)
+  if l.kind(parent) == .Chain { return needs_parentheses(l, parent, inner) }
+  let around = l.a.js(parent)
+  let span = l.span(outer)
+  let is_statement = around.kind is .If | .While | .DoWhile | .For
+  // The parentheses of a call or a statement are not its own.
+  if l.is_in_parentheses(outer, if (around.kind is .Call | .New && !l.list(around.b).is_empty() && l.span(l.list(around.b)[0]) == span && l.list(around.b).len == 1) || is_statement && around.kind != .For { 2 } else { 1 }) { return false }
+  match around.kind {
+    .Call | .New => l.kind(inner) == .Sequence
+    .Conditional => if around.a == outer { l.precedence(inner) <= 3 } else { l.precedence(inner) < 1 }
+    .Unary => l.precedence(inner) < 16
+    .Logical => {
+      let node = l.a.js(inner)
+      if node.kind == .Logical && (node.op == .Coalesce) != (around.op == .Coalesce) { return true }
+      if around.a == outer { l.precedence(inner) < precedence_of(around.op) } else { l.precedence(inner) <= precedence_of(around.op) }
+    }
+    _ => false
+  }
+}
+
+/// A space, if what comes in front of a node would run into its replacement.
+priv fn space_for(l: Linter, at: u32, text: str) -> str {
+  let source = l.source()
+  if at > 0 && !std.text.is_ascii_space(source[at.to_u64() - 1]) && !can_touch(source[at.to_u64() - 1], text.byte(0)) { " " } else { "" }
+}
+
+priv fn no_extra_boolean_cast(mut l: Linter) {
+  let o = CastOptions { checks_operands: l.flag("enforceForLogicalOperands", false), checks_inside: l.flag("enforceForInnerExpressions", false) }
+  for id in l.all(.Unary).to_vec() {
+    let node = l.a.js(id)
+    let inner = l.a.js(node.a)
+    if node.op != .Not || inner.kind != .Unary || inner.op != .Not || !is_only_condition(l, id, o) { continue }
+    let fix: Vec<Edit> = []
+    if !l.has_comment(node.span) {
+      let text = l.code(inner.a)
+      text = if needs_parentheses(l, id, inner.a) { "($text)" } else { "${space_for(l, node.span.start, text)}$text" }
+      fix.push(Edit { span: node.span, text })
+    }
+    l.report_with(node.span, "Redundant double negation.", fix, [])
+  }
+  for id in l.all(.Call).to_vec() {
+    let node = l.a.js(id)
+    if !l.is_global_use(node.a, "Boolean") || !is_only_condition(l, id, o) { continue }
+    let arguments = l.list(node.b)
+    let parent = l.up(id)
+    let fix: Vec<Edit> = []
+    if arguments.is_empty() && l.kind(parent) == .Unary && l.a.js(parent).op == .Not {
+      let span = l.span(parent)
+      if !l.has_comment(span) { fix.push(Edit { span, text: "${space_for(l, span.start, "true")}true" }) }
+    } else if l.has_comment(node.span) {}
+    else if arguments.is_empty() { fix.push(Edit { span: node.span, text: "false" }) }
+    else if arguments.len == 1 && l.kind(arguments[0]) != .Spread { fix.push(Edit { span: node.span, text: if needs_parentheses(l, id, arguments[0]) { "(${l.code(arguments[0])})" } else { l.code(arguments[0]) } }) }
+    l.report_with(node.span, "Redundant Boolean call.", fix, [])
+  }
+}
+
+// NaN and typeof
+
+priv fn is_nan_name(l: Linter, id: u32) -> bool {
+  if id == 0 { return false }
+  let checked = l.inside_chain(if l.kind(id) == .Sequence { last_of(l, id) } else { id })
+  l.is_global_use(checked, "NaN") || l.kind(checked) is .Member | .Index && l.key_text(checked) == .Some("NaN") && l.is_global_use(l.a.js(checked).a, "Number")
+}
+
+priv fn use_isnan(mut l: Linter) {
+  for id in l.all(.Binary).to_vec() {
+    let node = l.a.js(id)
+    let is_equality = node.op is .Equal | .NotEqual | .StrictEqual | .StrictNotEqual
+    if !is_equality && !(node.op is .Less | .LessEqual | .Greater | .GreaterEqual) { continue }
+    let is_left = is_nan_name(l, node.a)
+    if !is_left && !is_nan_name(l, node.b) { continue }
+    let suggestions: Vec<Suggestion> = []
+    if is_equality && l.kind(if is_left { node.a } else { node.b }) != .Sequence {
+      let other = in_parentheses_if_sequence(l, if is_left { node.b } else { node.a })
+      let sign = if node.op is .NotEqual | .StrictNotEqual { "!" } else { "" }
+      suggestions.push(Suggestion { description: "Replace with Number.isNaN.", edits: [Edit { span: node.span, text: "${sign}Number.isNaN($other)" }] })
+      if node.op is .Equal | .NotEqual { suggestions.push(Suggestion { description: "Replace with Number.isNaN and cast to a Number.", edits: [Edit { span: node.span, text: "${sign}Number.isNaN(Number($other))" }] }) }
+    }
+    l.report_with(node.span, "Use the isNaN function to compare with NaN.", [], suggestions)
+  }
+  if l.flag("enforceForSwitchCase", true) {
+    for id in l.all(.Switch).to_vec() {
+      let node = l.a.js(id)
+      if is_nan_name(l, node.a) { l.report(node.span, "'switch(NaN)' can never match a case clause. Use Number.isNaN instead of the switch.") }
+      for part in l.list(node.b).to_vec() { if is_nan_name(l, l.a.js(part).a) { l.report(l.span(part), "'case NaN' can never match. Use Number.isNaN before the switch.") } }
+    }
+  }
+  if !l.flag("enforceForIndexOf", false) { return }
+  for id in l.all(.Call).to_vec() {
+    let node = l.a.js(id)
+    let callee = l.a.js(l.inside_chain(node.a))
+    let arguments = l.list(node.b)
+    if !(callee.kind is .Member | .Index) || arguments.is_empty() || arguments.len > 2 || !is_nan_name(l, arguments[0]) { continue }
+    let name = l.key_text(node.a) ?? ""
+    if !(name is "indexOf" | "lastIndexOf") { continue }
+    let suggestions: Vec<Suggestion> = []
+    if arguments.len == 1 && l.kind(arguments[0]) != .Sequence {
+      let better = if name == "indexOf" { "findIndex" } else { "findLastIndex" }
+      suggestions.push(Suggestion { description: "Replace with Array.prototype.$better.", edits: [Edit { span: l.span(callee.b), text: if callee.kind == .Index { "\"$better\"" } else { better } }, Edit { span: l.span(arguments[0]), text: "Number.isNaN" }] })
+    }
+    l.report_with(node.span, "Array prototype method '$name' cannot find NaN.", [], suggestions)
+  }
+}
+
+priv fn valid_typeof(mut l: Linter) {
+  let needs_string = l.flag("requireStringLiterals", false)
+  for id in l.all(.Unary).to_vec() {
+    let parent = l.up(id)
+    if l.a.js(id).op != .Typeof || parent == 0 || l.kind(parent) != .Binary { continue }
+    let around = l.a.js(parent)
+    if !(around.op is .Equal | .NotEqual | .StrictEqual | .StrictNotEqual) { continue }
+    let other = if around.a == id { around.b } else { around.a }
+    let node = l.a.js(other)
+    if is_literal(node.kind) || node.kind == .Template && l.list(node.b).is_empty() {
+      let is_text = node.kind is .String | .Template
+      if !is_text || !((l.literal_text(other) ?? "") is "symbol" | "undefined" | "object" | "boolean" | "number" | "string" | "function" | "bigint") { l.report(node.span, "Invalid typeof comparison value.") }
+    } else if is_global_undefined(l, other) {
+      l.report_with(node.span, if needs_string { "Typeof comparisons should be to string literals." } else { "Invalid typeof comparison value." }, [], [Suggestion { description: "Use `\"undefined\"` instead of `undefined`.", edits: [Edit { span: node.span, text: "\"undefined\"" }] }])
+    } else if needs_string && !(node.kind == .Unary && node.op == .Typeof) { l.report(node.span, "Typeof comparisons should be to string literals.") }
+  }
+}
+
+priv fn prefer_spread(mut l: Linter) {
+  for id in l.all(.Call).to_vec() {
+    let node = l.a.js(id)
+    let callee = l.a.js(l.inside_chain(node.a))
+    let arguments = l.list(node.b)
+    if !(callee.kind is .Member | .Index) || l.key_text(node.a) != .Some("apply") || arguments.len != 2 || l.kind(arguments[1]) is .Array | .Spread { continue }
+    let applied = l.a.js(l.inside_chain(callee.a))
+    let is_same = if applied.kind is .Member | .Index { l.same_code(l.span(applied.a), l.span(arguments[0])) } else { l.kind(arguments[0]) == .Null || l.is_name(arguments[0], "undefined") || l.kind(arguments[0]) == .Unary && l.a.js(arguments[0]).op == .Void }
+    if is_same { l.report(node.span, "Use the spread operator instead of '.apply()'.") }
+  }
+}
+
+// Numbers
+
+/// The digits of a number without zeros at its ends, and the power of ten of the first one.
+@derive(Eq)
+priv struct Digits {
+  text: str
+  power: i64
+}
+
+priv fn without_first_zeros(text: str) -> str {
+  let start: u64 = 0
+  while start < text.len() && text.byte(start) == '0' { start += 1 }
+  text[start..text.len()].clone()
+}
+
+/// The digits in a number as it is written, without `_` and in lower case. Zeros after the point count.
+priv fn written_digits(raw: str) -> Digits {
+  let parts = raw.split("e")
+  let number = parts[0].clone()
+  let power: i64 = if parts.len() > 1 { std.num.parse_i64(parts[1].replace("+", "")) ?? 0 } else { 0 }
+  let halves = number.split(".")
+  let whole = without_first_zeros(halves[0])
+  if halves.len() < 2 || halves[1].is_empty() {
+    let text = whole.clone()
+    while text.ends_with("0") { text = text[0..text.len() - 1].clone() }
+    return Digits { power: power + whole.len().to_i64() - 1, text }
+  }
+  if whole.is_empty() {
+    let text = without_first_zeros(halves[1])
+    return Digits { power: power - (halves[1].len() - text.len()).to_i64() - 1, text }
+  }
+  Digits { text: "$whole${halves[1]}", power: power + whole.len().to_i64() - 1 }
+}
+
+/// All digits of the value that is stored for a number.
+priv fn stored_digits(value: f64) -> Digits {
+  let bits = value.to_bits()
+  let exponent = (bits >> 52 & 2047).to_i64()
+  let fraction = bits & 0xf_ffff_ffff_ffff
+  if exponent == 0 { exponent = 1 } else { fraction |= 1u64 << 52 }
+  let shift = exponent - 1075
+  let whole = std.bigint.BigInt.from_u64(fraction)
+  if shift >= 0 {
+    let text = whole.shl(shift.to_u64()).to_str()
+    return Digits { power: text.len().to_i64() - 1, text }
+  }
+  // Times five instead of divided by two, so that it stays whole.
+  for _ in 0..(-shift).to_u64() { whole = whole.mul(std.bigint.BigInt.from_u64(5)) }
+  let text = whole.to_str()
+  Digits { power: text.len().to_i64() - 1 + shift, text }
+}
+
+/// Rounds to a number of digits.
+priv fn Digits.rounded(d: Digits, count: u64) -> Digits {
+  let digits = std.bytes.of_str(d.text)
+  if digits.len() < count { digits.resize_u8(count, '0') }
+  let is_up = digits.len() > count && digits[count] >= '5'
+  digits.truncate(count)
+  if is_up {
+    let at = count
+    loop {
+      if at == 0 {
+        digits.truncate(count - 1)
+        return Digits { text: "1${std.text.from_utf8_lossy(digits)}", power: d.power + 1 }
+      }
+      at -= 1
+      if digits[at] != '9' {
+        digits[at] += 1
+        break
+      }
+      digits[at] = '0'
+    }
+  }
+  Digits { text: std.text.from_utf8_lossy(digits), power: d.power }
+}
+
+priv fn loses_precision(raw: str, value: f64) -> bool {
+  let bits: u32 = match raw[0..std.num.min(raw.len(), 2)] {
+    "0x" => 4
+    "0b" => 1
+    "0o" => 3
+    _ => 0
+  }
+  if bits != 0 {
+    // It fits when there are at most 53 binary digits between the first and the last 1.
+    let binary = ""
+    for byte in std.bytes.of_str(raw[2..raw.len()]) {
+      let digit = if byte >= 'a' { byte - 'a' + 10 } else { byte - '0' }
+      for i in 0..bits { binary.push(if digit.to_u32() >> (bits - 1 - i) & 1 == 1 { "1" } else { "0" }) }
+    }
+    binary = without_first_zeros(binary)
+    let size = binary.len()
+    while binary.ends_with("0") { binary = binary[0..binary.len() - 1].clone() }
+    return size > 1024 || binary.len() > 53
+  }
+  let written = written_digits(raw)
+  if value == 0.0 { return !without_first_zeros(written.text).is_empty() }
+  if written.text.len() > 100 || !value.is_finite() { return true }
+  written != stored_digits(value).rounded(written.text.len())
+}
+
+priv fn no_loss_of_precision(mut l: Linter) {
+  for id in l.all(.Number).to_vec() {
+    let raw = l.code(id).replace("_", "").lower()
+    if raw.len() < 16 && !raw.contains("e") { continue }
+    if loses_precision(raw, l.a.component.js.numbers[l.a.js(id).a.to_u64()]) { l.report(l.span(id), "This number literal will lose precision at runtime.") }
+  }
+}
+
+// Lines and spaces
+
+/// Reports the token after a node, if it is on another line than the one before it.
+priv fn check_break_after(mut l: Linter, id: u32, message: str) {
+  let next = l.skip_space(l.span(id).end)
+  while l.source()[next.to_u64()] == ')' { next = l.skip_space(next + 1) }
+  if l.line(l.token_end_before(next)) != l.line(next) { l.report(runes.js.Span { start: next, end: next + 1 }, message) }
+}
+
+priv fn no_unexpected_multiline(mut l: Linter) {
+  for id in l.all(.Index).to_vec() { if !l.a.js(id).has(runes.js.FLAG_OPTIONAL) { check_break_after(mut l, l.a.js(id).a, "Unexpected newline between object and [ of property access.") } }
+  for id in l.all(.Call).to_vec() { if !l.a.js(id).has(runes.js.FLAG_OPTIONAL) && !l.list(l.a.js(id).b).is_empty() { check_break_after(mut l, l.a.js(id).a, "Unexpected newline between function and ( of function call.") } }
+  for id in l.all(.TaggedTemplate).to_vec() {
+    let start = l.span(l.a.js(id).b).start
+    if l.line(l.token_end_before(start)) != l.line(start) { l.report(runes.js.Span { start, end: start + 1 }, "Unexpected newline between template tag and template literal.") }
+  }
+  for id in l.all(.Binary).to_vec() {
+    let node = l.a.js(id)
+    let left = l.a.js(node.a)
+    if node.op != .Divide || left.kind != .Binary || left.op != .Divide { continue }
+    let slash = l.skip_space(left.span.end)
+    while l.source()[slash.to_u64()] == ')' { slash = l.skip_space(slash + 1) }
+    let first = l.span(node.b).start.to_u64()
+    let end = first
+    let source = l.source()
+    while end < source.len && is_word_byte(source[end]) { end += 1 }
+    // It looks like the flags of a regular expression.
+    if source[first] != '(' && slash.to_u64() + 1 == first && end > first && std.slice.all(source[first..end], { byte => byte is 'd' | 'g' | 'i' | 'm' | 's' | 'u' | 'v' | 'y' }) { check_break_after(mut l, left.a, "Unexpected newline between numerator and division operator.") }
+  }
+}
+
+/// How many bytes a character takes that looks like a space but isn't one, or 0, and whether it ends a line.
+priv fn irregular_space_at(source: [u8], at: u64) -> (u32, bool) {
+  let rest = source[at..std.num.min(at + 3, source.len)]
+  if rest[0] is 0x0b | 0x0c { return (1, false) }
+  if rest.len >= 2 && rest[0] == 0xc2 && rest[1] is 0x85 | 0xa0 { return (2, false) }
+  if rest.len < 3 || rest[0] < 0xe1 { return (0, false) }
+  let point = (rest[0].to_u32() & 15) << 12 | (rest[1].to_u32() & 63) << 6 | rest[2].to_u32() & 63
+  let is_line_end = point is 0x2028 | 0x2029
+  let is_space = is_line_end || point >= 0x2000 && point <= 0x200b || point is 0x1680 | 0x180e | 0x202f | 0x205f | 0x3000 | 0xfeff
+  (if is_space { 3 } else { 0 }, is_line_end)
+}
+
+priv fn no_irregular_whitespace(mut l: Linter) {
+  let found: Vec<runes.js.Span> = []
+  let at: u64 = if l.file[0..std.num.min(3, l.file.len())].eq(b"\xef\xbb\xbf") { 3 } else { 0 }
+  let joins = false
+  while at < l.file.len() {
+    let byte = l.file[at]
+    if byte < 0x80 && !(byte is 0x0b | 0x0c) {
+      at += 1
+      joins = false
+      continue
+    }
+    let (width, is_line_end) = irregular_space_at(l.file, at)
+    let start = at.to_u32()
+    if width == 0 { at += 1 } else {
+      let last = found.len()
+      if joins && !is_line_end { found[last - 1].end = start + width } else { found.push(runes.js.Span { start, end: start + width }) }
+      at += width.to_u64()
+    }
+    joins = width != 0 && !is_line_end
+  }
+  if found.is_empty() { return }
+  let skipped: Vec<runes.js.Span> = []
+  if l.flag("skipStrings", true) { for id in l.all(.String) { skipped.push(l.span(id)) } }
+  if l.flag("skipRegExps", false) { for id in l.all(.Regex) { skipped.push(l.span(id)) } }
+  if l.flag("skipTemplates", false) { for id in l.all(.Template) { for part in l.list(l.a.js(id).a) { skipped.push(l.span(part)) } } }
+  if l.flag("skipComments", false) { for comment in l.a.component.js.comments { skipped.push(comment.span) } }
+  for span in found { if !skipped.any({ other => other.start <= span.start && span.start < other.end }) { l.report(span, "Irregular whitespace not allowed.") } }
+}

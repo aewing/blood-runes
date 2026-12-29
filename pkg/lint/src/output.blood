@@ -39,7 +39,7 @@ priv fn write_edit(mut w: std.json.Writer, edit: Edit, lines: runes.js.Positions
 
 /// A file as in ESLint's `json` format.
 priv fn write_json(mut w: std.json.Writer, path: str, report: Report) {
-  let lines = runes.js.Positions.new(report.source)
+  let lines = runes.js.Positions.with_all_breaks(report.source)
   let counts = Counts {}
   counts.add(report.findings)
   w.begin_object()
@@ -101,7 +101,7 @@ priv fn spaces(count: u64) -> str {
 /// A file as in ESLint's `stylish` format, or nothing if there is nothing to say.
 priv fn stylish(path: str, report: Report, has_colors: bool) -> str {
   if report.findings.is_empty() { return "" }
-  let lines = runes.js.Positions.new(report.source)
+  let lines = runes.js.Positions.with_all_breaks(report.source)
   let out = "\n${painted(path, "4", has_colors)}\n"
   let widest_line: u64 = 0
   let widest_column: u64 = 0

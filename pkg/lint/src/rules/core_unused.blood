@@ -1,0 +1,634 @@
+namespace runes.lint
+
+// `no-unused-vars` of ESLint and that of typescript-eslint, which also knows types.
+
+priv struct UnusedOptions {
+  is_typed: bool
+  only_local: bool = false
+  args: str = "after-used"
+  checks_caught: bool = true
+  ignores_rest: bool = false
+  ignores_static: bool = false
+  ignores_using: bool = false
+  reports_ignored: bool = false
+  removes_imports: bool = false
+  elements: Option<Named> = .None
+  caught: Option<Named> = .None
+  parameters: Option<Named> = .None
+  variables: Option<Named> = .None
+}
+
+/// A pattern with its text.
+priv struct Named {
+  regex: Regex
+  text: str
+}
+
+priv fn named_pattern(l: Linter, option: str) -> Option<Named> {
+  let text = json_text(l.option(option) ?? return .None) ?? return .None
+  if text.is_empty() { return .None }
+  .Some(Named { regex: Regex.parse(text, "u") catch { BadPattern { .. } => return .None }, text: "/$text/u" })
+}
+
+priv fn unused_options(l: Linter, is_typed: bool) -> UnusedOptions {
+  let first = l.option_at(0) ?? "{}"
+  if first.starts_with("\"") { return UnusedOptions { is_typed, only_local: first == "\"local\"" } }
+  UnusedOptions {
+    is_typed,
+    only_local: l.choice("vars", "all") == "local",
+    args: l.choice("args", "after-used"),
+    checks_caught: l.choice("caughtErrors", "all") != "none",
+    ignores_rest: l.flag("ignoreRestSiblings", false),
+    ignores_static: l.flag("ignoreClassWithStaticInitBlock", false),
+    ignores_using: l.flag("ignoreUsingDeclarations", false),
+    reports_ignored: l.flag("reportUsedIgnorePattern", false),
+    removes_imports: json_at(first, ["enableAutofixRemoval", "imports"]) == .Some("true"),
+    elements: named_pattern(l, "destructuredArrayIgnorePattern"),
+    caught: named_pattern(l, "caughtErrorsIgnorePattern"),
+    parameters: named_pattern(l, "argsIgnorePattern"),
+    variables: named_pattern(l, "varsIgnorePattern"),
+  }
+}
+
+priv fn is_match(pattern: Option<Named>, name: str) -> bool { if pattern is .Some(found) { found.regex.matches(name) } else { false } }
+
+priv fn is_loop(kind: runes.js.NodeKind) -> bool { kind is .While | .DoWhile | .For | .ForIn | .ForOf }
+
+/// Whether nothing takes the value of an expression.
+priv fn is_unused_value(l: Linter, id: u32) -> bool {
+  let parent = l.up(id)
+  if parent == 0 { return false }
+  if l.kind(parent) == .ExpressionStatement { return true }
+  l.kind(parent) == .Sequence && (last_of(l, parent) != id || is_unused_value(l, parent))
+}
+
+/// Whether a function in the new value of a variable could be kept and called later.
+priv fn is_kept_function(l: Linter, id: u32, value: runes.js.Span) -> bool {
+  let node = l.function_around(id)
+  if node == 0 || !is_inside_span(l.span(node), value) { return false }
+  let parent = l.up(node)
+  while parent != 0 && is_inside_span(l.span(parent), value) {
+    let around = l.a.js(parent)
+    match around.kind {
+      .Sequence => if last_of(l, parent) != node { return false }
+      .Call | .New => return around.a != node
+      .Assign | .TaggedTemplate | .Yield | .ExpressionStatement | .Return | .If | .Throw | .Block | .VariableDeclaration | .FunctionDeclaration | .ClassDeclaration | .Switch | .Try | .Labeled => return true
+      _ => if is_loop(around.kind) { return true }
+    }
+    node = parent
+    parent = l.up(parent)
+  }
+  false
+}
+
+/// `for (const a of b) return true` needs the name, though nothing reads it.
+priv fn is_loop_with_return(l: Linter, use_: u32) -> bool {
+  let target = l.up(use_)
+  if target != 0 && l.kind(target) == .Declarator { target = l.up(l.up(target)) }
+  if target == 0 || !(l.kind(target) is .ForIn | .ForOf) { return false }
+  let body = l.a.js(target).c
+  if l.kind(body) == .Block { body = if l.list(l.a.js(body).a).is_empty() { return false } else { l.list(l.a.js(body).a)[0] } }
+  l.kind(body) == .Return
+}
+
+/// Whether a use is in the scope of one of these nodes.
+priv fn is_use_within(l: Linter, scope: u32, nodes: [u32]) -> bool {
+  let at = scope
+  loop {
+    let node = l.names.scopes[at.to_u64()].node
+    if node != 0 && nodes.any({ other => other == node }) { return true }
+    if at == 0 { return false }
+    at = l.names.scopes[at.to_u64()].parent
+  }
+}
+
+/// Whether a use only looks at the type of a variable.
+priv fn is_type_use(l: Linter, variable: Variable, use_: Use) -> bool {
+  if use_.id == 0 { return false }
+  let around = l.up(use_.id)
+  if around != 0 && l.kind(around) == .TypePredicate && l.a.js(around).a == use_.id { return true }
+  while around != 0 && l.kind(around) == .QualifiedName { around = l.up(around) }
+  if around != 0 && l.kind(around) == .TypeQuery { return true }
+  !use_.is_value && variable.definitions.any({ definition => definition.kind == .Variable })
+}
+
+priv fn is_type_import(l: Linter, definition: Definition) -> bool { definition.kind == .Import && (l.a.js(definition.node).has(runes.js.FLAG_TYPE_ONLY) || l.kind(l.up(definition.node)) == .Import && l.a.js(l.up(definition.node)).has(runes.js.FLAG_TYPE_ONLY)) }
+
+priv fn is_used(l: Linter, variable: Variable, is_typed: bool) -> bool {
+  if variable.is_prop || variable.is_seen { return true }
+  let functions: Vec<u32> = []
+  let types: Vec<runes.js.Span> = []
+  let others: Vec<u32> = []
+  for definition in variable.definitions {
+    if definition.node == 0 { continue }
+    let node = l.a.js(definition.node)
+    if definition.kind is .Function | .FunctionName { functions.push(definition.node) }
+    if definition.kind == .Variable && node.kind == .Declarator && node.b != 0 && l.kind(node.b) is .FunctionExpression | .Arrow { functions.push(node.b) }
+    if is_typed && node.kind is .InterfaceDeclaration | .TypeAlias { types.push(node.span) }
+    if is_typed && node.kind is .ModuleDeclaration | .EnumDeclaration { others.push(definition.node) }
+  }
+  let is_imported_type = variable.definitions.all({ definition => is_type_import(l, definition) })
+  let own = l.names.function_scope(variable.scope)
+  // The new value of the variable, in which reading it doesn't count.
+  let value: Option<runes.js.Span> = .None
+  for at in variable.uses {
+    let use_ = l.names.uses[at.to_u64()]
+    if use_.id == 0 { return true }
+    if !is_typed && is_loop_with_return(l, use_.id) { return true }
+    let span = l.span(use_.id)
+    let parent = l.up(use_.id)
+    let around = l.a.js(parent)
+    let is_target = parent != 0 && around.kind is .Assign && around.a == use_.id && is_unused_value(l, parent)
+    let is_for_itself = use_.reads && (is_target && !(around.op is .And | .Or | .Coalesce) || parent != 0 && around.kind == .Update && is_unused_value(l, parent) || value is .Some(kept) && is_inside_span(span, kept) && !is_kept_function(l, use_.id, kept))
+    if !(value is .Some(kept) && is_inside_span(span, kept)) {
+      value = .None
+      if is_target && l.names.function_scope(use_.scope) == own {
+        let outer = parent
+        while outer != 0 && !is_function(l.kind(outer)) && !is_loop(l.kind(outer)) { outer = l.up(outer) }
+        if outer == 0 || is_function(l.kind(outer)) { value = .Some(l.span(around.b)) }
+      }
+    }
+    if !use_.reads || is_for_itself || !functions.is_empty() && is_use_within(l, use_.scope, functions) { continue }
+    if is_typed && (!is_imported_type && is_type_use(l, variable, use_) || types.any({ outer => is_inside_span(span, outer) }) || !others.is_empty() && is_use_within(l, use_.scope, others)) { continue }
+    return true
+  }
+  false
+}
+
+priv fn is_exported_name(l: Linter, variable: Variable, is_typed: bool) -> bool {
+  for definition in variable.definitions {
+    if definition.kind != .Parameter && definition.node != 0 {
+      let node = if l.kind(definition.node) == .Declarator { l.up(definition.node) } else { definition.node }
+      let around = l.up(node)
+      let is_merged = is_typed && variable.is_type && variable.is_value && l.kind(node) is .TypeAlias | .InterfaceDeclaration
+      if definition.kind == .Import && l.a.js(node).kind == .ImportEquals && l.a.js(node).has(runes.js.FLAG_EXPORTED) { return true }
+      if !is_merged && around != 0 && l.kind(around) is .ExportNamed | .ExportDefault | .ExportSpecifier { return true }
+    }
+    if !is_typed { return false }
+  }
+  false
+}
+
+/// Variables that count as used whatever happens to them, by their number.
+priv fn always_used(l: Linter) -> std.IdSet {
+  let out = std.IdSet.new()
+  let marked: Vec<u32> = []
+  for kind in [runes.js.NodeKind.CallSignature, .ConstructorType, .ConstructSignature, .DeclareFunction, .DeclareMethod, .FunctionType, .MethodSignature] {
+    for id in l.all(kind) { for parameter in l.list(l.a.js(id).b) { marked.append_cloned(l.a.component.js.identifiers(parameter)) } }
+  }
+  for id in l.all(.ParameterProperty) {
+    let name = l.a.js(id).a
+    marked.push(if l.kind(name) == .AssignPattern { l.a.js(name).a } else { name })
+  }
+  for kind in [runes.js.NodeKind.Method, .Property] {
+    for id in l.all(kind) { if l.a.js(id).op == .Set && is_function(l.kind(l.a.js(id).b)) { for parameter in l.list(l.a.js(l.a.js(id).b).b) { marked.append_cloned(l.a.component.js.identifiers(parameter)) } } }
+  }
+  for id in l.all(.MappedType) { marked.push(l.a.js(id).a) }
+  for kind in [runes.js.NodeKind.ForIn, .ForOf] {
+    for id in l.all(kind) {
+      let node = l.a.js(id)
+      let body = node.c
+      if l.kind(body) == .Block {
+        if l.list(l.a.js(body).a).len != 1 { continue }
+        body = l.list(l.a.js(body).a)[0]
+      }
+      if l.kind(body) != .Return { continue }
+      if l.kind(node.a) == .VariableDeclaration {
+        let names = l.a.component.js.identifiers(l.a.js(l.list(l.a.js(node.a).a)[0]).a)
+        if !names.is_empty() { marked.push(names[0]) }
+      } else if l.kind(node.a) == .Identifier && l.names.variable_of(node.a) is .Some(index) { let _ = out.insert(index) }
+    }
+  }
+  // What `declare module` has is there for others, unless the module says what it exports.
+  for id in l.all(.ModuleDeclaration) {
+    let body = l.a.js(id).b
+    if body == 0 || l.kind(body) != .ModuleBlock { continue }
+    let outer = id
+    while outer != 0 && !(l.kind(outer) == .ModuleDeclaration && l.is_declared_only(outer)) { outer = l.up(outer) }
+    let statements = l.list(l.a.js(body).a)
+    if outer == 0 || statements.any({ one => is_overriding_export(l, one) }) { continue }
+    for statement in statements {
+      let node = l.a.js(statement)
+      match node.kind {
+        .InterfaceDeclaration | .TypeAlias | .ClassDeclaration | .DeclareFunction | .EnumDeclaration | .ModuleDeclaration => marked.push(node.a)
+        .VariableDeclaration => for part in l.list(node.a) { marked.append_cloned(l.a.component.js.identifiers(l.a.js(part).a)) }
+        _ => {}
+      }
+    }
+  }
+  if marked.is_empty() { return out }
+  let names = std.IdSet.new()
+  for id in marked { let _ = names.insert(id) }
+  for i in 0..l.names.variables.len() { if l.names.variables[i].definitions.any({ definition => names.contains(definition.name) }) { let _ = out.insert(i.to_u32()) } }
+  out
+}
+
+priv fn is_overriding_export(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  node.kind == .ExportNamed && node.a == 0 || node.kind is .ExportAll | .ExportAssignment || node.kind == .ExportDefault && l.kind(node.a) == .Identifier
+}
+
+priv fn has_rest_after(l: Linter, name: u32) -> bool {
+  let property = if name == 0 { 0 } else { l.up(name) }
+  if property == 0 || l.kind(property) != .Property { return false }
+  let pattern = l.up(property)
+  pattern != 0 && l.kind(pattern) == .ObjectPattern && l.kind(last_of(l, pattern)) == .Rest
+}
+
+priv fn is_followed_by_used(l: Linter, index: u64, function: u32, used: std.IdSet, is_typed: bool) -> bool {
+  for i in index + 1..l.names.variables.len() {
+    let other = l.names.variables[i]
+    if !other.definitions.any({ definition => definition.kind == .Parameter && definition.node == function }) { continue }
+    if is_typed && used.contains(i.to_u32()) || other.uses.any({ at => !is_typed || !is_type_use(l, other, l.names.uses[at.to_u64()]) }) { return true }
+  }
+  false
+}
+
+priv fn find_unused(mut l: Linter, is_typed: bool) {
+  let o = unused_options(l, is_typed)
+  let marked = if is_typed { always_used(l) } else { std.IdSet.new() }
+  let reported = std.IdSet.new()
+  for i in 0..l.names.variables.len() {
+    let variable = l.names.variables[i].clone()
+    let scope = l.names.scope_kind(variable.scope)
+    if variable.definitions.is_empty() || scope == .FunctionName || scope == .Class && variable.definitions[0].kind == .Class || is_typed && scope == .Enum || variable.definitions[0].kind == .Reactive { continue }
+    let first = variable.definitions[0]
+    let name = l.a.name(variable.name)
+    let holder = if first.name == 0 { 0 } else { l.up(first.name) }
+    let used = marked.contains(i.to_u32()) || is_typed && is_exported_name(l, variable, true) || is_used(l, variable, is_typed)
+    let is_element = holder != 0 && l.kind(holder) == .ArrayPattern || variable.uses.any({ at => l.names.uses[at.to_u64()].id != 0 && l.up(l.names.uses[at.to_u64()].id) != 0 && l.kind(l.up(l.names.uses[at.to_u64()].id)) == .ArrayPattern })
+    if o.ignores_static && first.kind == .Class && !(is_element && is_match(o.elements, name)) && l.list(l.a.js(l.a.js(first.node).c).a).any({ member => l.kind(member) == .StaticBlock }) { continue }
+    let ignored: Option<str> = if is_element && is_match(o.elements, name) { .Some(". Used elements of array destructuring must not match ${text_of(o.elements)}") } else {
+      match first.kind {
+        .Catch => {
+          if !o.checks_caught { continue }
+          if is_match(o.caught, name) { .Some(". Used caught errors must not match ${text_of(o.caught)}") } else { .None }
+        }
+        .Parameter => {
+          if !is_typed && is_setter_function(l, first.node) || o.args == "none" { continue }
+          if is_match(o.parameters, name) { .Some(". Used args must not match ${text_of(o.parameters)}") } else {
+            if o.args == "after-used" && first.node != 0 && holder == first.node && is_function(l.kind(holder)) && is_followed_by_used(l, i, first.node, marked, is_typed) { continue }
+            .None
+          }
+        }
+        _ => if is_match(o.variables, name) { .Some(". Used vars must not match ${text_of(o.variables)}") } else { .None }
+      }
+    }
+    if ignored is .Some(additional) {
+      if o.reports_ignored && used && first.kind != .EnumMember { l.report(if is_typed { l.name_span(shown_name(l, variable)) } else { l.span(first.name) }, "'$name' is marked as ignored but is used$additional.") }
+      continue
+    }
+    if used || !is_typed && is_exported_name(l, variable, false) { continue }
+    if o.ignores_using && first.kind == .Variable && l.kind(first.node) == .Declarator && l.a.js(l.up(first.node)).op is .Using | .AwaitUsing { continue }
+    if o.ignores_rest && (variable.definitions.any({ definition => has_rest_after(l, definition.name) }) || variable.uses.any({ at => has_rest_after(l, l.names.uses[at.to_u64()].id) })) { continue }
+    let as_type = is_typed && variable.uses.any({ at => is_type_use(l, variable, l.names.uses[at.to_u64()]) })
+    if as_type && variable.definitions.any({ definition => definition.kind == .Import }) { continue }
+    report_unused(mut l, o, i.to_u32(), variable, as_type, mut reported)
+  }
+  if is_typed && l.names.is_component {
+    for word in l.generic_words() {
+      let atom = if word.is_new { l.a.component.js.atoms.find(word.text) } else { continue }
+      let is_unused = if atom is .Some(name) && l.names.scopes[0].variables.lookup(name) is .Some(index) { let variable = l.names.variables[index.to_u64()]; variable.uses.is_empty() && !variable.is_seen } else { !l.generic_words().any({ other => !other.is_new && other.text == word.text }) }
+      if is_unused && !is_match(o.variables, word.text) { l.report(word.span, "'${word.text}' is defined but never used${if o.variables is .Some(_) { ". Allowed unused vars must match ${text_of(o.variables)}" } else { "" }}.") }
+    }
+  }
+  if o.only_local && !is_typed { return }
+  for i in 0..l.noted.len() {
+    let noted = l.noted[i].clone()
+    if noted.is_exported || noted.global == .Off || l.noted[..i].any({ other => !other.is_exported && other.name == noted.name }) { continue }
+    if !l.names.uses.any({ use_ => use_.variable == runes.js.NOWHERE && use_.id != 0 && use_.reads && l.name(use_.id) == noted.name }) { l.report(noted.span, "'${noted.name}' is defined but never used.") }
+  }
+}
+
+priv fn text_of(pattern: Option<Named>) -> str { if pattern is .Some(found) { found.text.clone() } else { "" } }
+
+priv fn is_setter_function(l: Linter, function: u32) -> bool {
+  let parent = if function == 0 { 0 } else { l.up(function) }
+  parent != 0 && l.kind(parent) is .Property | .Method && l.a.js(parent).op == .Set
+}
+
+/// The last write in the function that a variable is of, or where it is declared.
+priv fn shown_name(l: Linter, variable: Variable) -> u32 {
+  let place = variable.definitions[0].name
+  for at in variable.uses {
+    let use_ = l.names.uses[at.to_u64()]
+    if use_.writes && l.names.function_scope(use_.scope) == l.names.function_scope(variable.scope) { place = use_.id }
+  }
+  place
+}
+
+priv fn report_unused(mut l: Linter, o: UnusedOptions, index: u32, variable: Variable, as_type: bool, mut reported: std.IdSet) {
+  let first = variable.definitions[0]
+  let name = l.a.name(variable.name)
+  let writes: Vec<u32> = []
+  let place = shown_name(l, variable)
+  for at in variable.uses { if l.names.uses[at.to_u64()].writes { writes.push(l.names.uses[at.to_u64()].id) } }
+  if place == 0 { return }
+  let action = if writes.is_empty() { "defined" } else { "assigned a value" }
+  let holder = l.up(first.name)
+  let (what, pattern) = if o.elements is .Some(_) && holder != 0 && l.kind(holder) == .ArrayPattern { ("elements of array destructuring", text_of(o.elements)) } else {
+    match first.kind {
+      .Catch => ("caught errors", text_of(o.caught))
+      .Parameter => ("args", text_of(o.parameters))
+      _ => ("vars", text_of(o.variables))
+    }
+  }
+  let additional = if pattern.is_empty() { "" } else { ". Allowed unused $what must match $pattern" }
+  if o.is_typed {
+    let span = l.name_span(place)
+    if as_type {
+      l.report(span, "'$name' is $action but only used as a type$additional.")
+      return
+    }
+    let _ = reported.insert(index)
+    let message = "'$name' is $action but never used$additional."
+    if variable.definitions.len() != 1 {
+      l.report(span, message)
+      return
+    }
+    if first.kind == .Import {
+      let (whole, edit) = import_removal(l, first.node, reported)
+      if o.removes_imports { l.report_with(span, message, [edit], []) } else { l.report_with(span, message, [], [Suggestion { description: if whole { "Remove unused import declaration." } else { "Remove unused variable \"$name\"." }, edits: [edit] }]) }
+    } else if first.kind == .Type && l.kind(first.node) is .InterfaceDeclaration | .TypeAlias {
+      l.report_with(span, message, [], [Suggestion { description: "Remove unused variable \"$name\".", edits: [removal(whole_lines(l, l.span(first.node)))] }])
+    } else { l.report(span, message) }
+    return
+  }
+  let edits = unused_fix(l, first, writes)
+  let suggestions: Vec<Suggestion> = if edits.is_empty() { [] } else { [Suggestion { description: "Remove unused variable '$name'.", edits }] }
+  l.report_with(l.span(place), "'$name' is $action but never used$additional.", [], suggestions)
+}
+
+/// The lines that something is on with their end, if nothing else is there.
+priv fn whole_lines(l: Linter, span: runes.js.Span) -> runes.js.Span {
+  let source = l.file
+  let start = span.start.to_u64()
+  while start > 0 && std.text.is_ascii_space(source[start - 1]) && !(source[start - 1] is '\n' | '\r') { start -= 1 }
+  let end = span.end.to_u64()
+  while end < source.len() && std.text.is_ascii_space(source[end]) && !(source[end] is '\n' | '\r') { end += 1 }
+  if start > 0 && !(source[start - 1] is '\n' | '\r') || end < source.len() && !(source[end] is '\n' | '\r') { return span }
+  if end < source.len() { end += if source[end] == '\r' && end + 1 < source.len() && source[end + 1] == '\n' { 2 } else { 1 } }
+  runes.js.Span { start: start.to_u32(), end: end.to_u32() }
+}
+
+/// How to take out an import, and whether that is the whole statement.
+priv fn import_removal(l: Linter, specifier: u32, reported: std.IdSet) -> (bool, Edit) {
+  let node = l.a.js(specifier)
+  if node.kind == .ImportEquals { return (true, removal(whole_lines(l, node.span))) }
+  let statement = l.up(specifier)
+  let all = l.list(l.a.js(statement).a)
+  let left: Vec<u32> = []
+  for id in all { if !is_reported(l, id, reported) { left.push(id) } }
+  if node.kind == .ImportNamespace || all.len == 1 || left.is_empty() { return (true, removal(whole_lines(l, l.span(statement)))) }
+  let next = l.skip_space(node.span.end)
+  if node.kind == .ImportDefault { return (false, removal(runes.js.Span { start: node.span.start, end: next + 1 })) }
+  if left.all({ id => l.kind(id) != .ImportSpecifier }) {
+    // Only the braces are left.
+    let open = l.span(statement).start
+    while l.source()[open.to_u64()] != '{' { open = l.skip_space(open + 1) }
+    let close = open
+    while l.source()[close.to_u64()] != '}' { close = l.skip_space(close + 1) }
+    return (false, removal(runes.js.Span { start: l.token_end_before(open) - 1, end: close + 1 }))
+  }
+  let before = l.token_end_before(node.span.start)
+  if l.source()[before.to_u64() - 1] == ',' { return (false, removal(runes.js.Span { start: before - 1, end: node.span.end })) }
+  (false, removal(runes.js.Span { start: node.span.start, end: next + 1 }))
+}
+
+priv fn is_reported(l: Linter, specifier: u32, reported: std.IdSet) -> bool {
+  for i in 0..l.names.variables.len() { if l.names.variables[i].definitions.any({ definition => definition.node == specifier }) { return reported.contains(i.to_u32()) } }
+  false
+}
+
+// How to take out a variable, for `no-unused-vars` of ESLint. Nothing means that it can't be done.
+
+priv fn cut(start: u32, end: u32) -> Vec<Edit> { [removal(runes.js.Span { start, end })] }
+
+priv fn cut_node(l: Linter, id: u32) -> Vec<Edit> { [removal(l.span(id))] }
+
+/// Where the token before a place starts, after leaving out as many.
+priv fn token_before(l: Linter, at: u32, skipped: u32) -> u32 {
+  let source = l.source()
+  let start = at
+  for _ in 0..skipped + 1 {
+    let end = l.token_end_before(start)
+    if end == 0 { return 0 }
+    start = end - 1
+    if is_word_byte(source[start.to_u64()]) { while start > 0 && is_word_byte(source[start.to_u64() - 1]) { start -= 1 } }
+    else if end >= 3 && source[end.to_u64() - 3..end.to_u64()].eq(b"...") { start = end - 3 }
+  }
+  start
+}
+
+/// The end of the sign after a node.
+priv fn sign_after(l: Linter, id: u32) -> u32 { l.skip_space(l.span(id).end) + 1 }
+
+priv fn from_before(l: Linter, id: u32) -> Vec<Edit> { cut(token_before(l, l.span(id).start, 0), l.span(id).end) }
+
+priv fn before_is(l: Linter, id: u32, sign: u8) -> bool { l.byte_before(l.span(id).start) == sign }
+
+priv fn after_is(l: Linter, id: u32, sign: u8) -> bool { l.byte_after(l.span(id).end) == sign }
+
+/// Removes from the first place to the last, but not the comments in between.
+priv fn cut_around_comments(l: Linter, places: [runes.js.Span]) -> Vec<Edit> {
+  let out: Vec<Edit> = []
+  let current = places[0]
+  for i in 1..places.len {
+    if l.has_comment(runes.js.Span { start: places[i - 1].end, end: places[i].start }) {
+      out.push(removal(current))
+      current = places[i]
+    } else { current.end = places[i].end }
+  }
+  out.push(removal(current))
+  out
+}
+
+priv fn sign_span(l: Linter, at: u32) -> runes.js.Span { runes.js.Span { start: at, end: at + 1 } }
+
+priv fn has_one_element(l: Linter, pattern: u32) -> bool {
+  let count: u64 = 0
+  for id in l.list(l.a.js(pattern).a) { if id != 0 { count += 1 } }
+  count == 1
+}
+
+/// Whether taking out a statement could join the one before with the one after it.
+priv fn is_unsafe_gap(l: Linter, start: u32, end: u32) -> bool {
+  let next = l.skip_space(end).to_u64()
+  if next >= l.source().len { return false }
+  if l.source()[next] is '"' | '\'' { return true }
+  let last = l.token_end_before(start)
+  if last == 0 { return false }
+  let sign = l.source()[last.to_u64() - 1]
+  if sign is ';' | '{' { return false }
+  if sign != '}' { return true }
+  for id in l.all(.Block) { if l.span(id).end == last && !(l.up(id) != 0 && l.kind(l.up(id)) is .FunctionExpression | .Arrow) { return false } }
+  for id in l.all(.ClassBody) { if l.span(id).end == last && l.kind(l.up(id)) == .ClassDeclaration { return false } }
+  !l.all(.Switch).any({ id => l.span(id).end == last })
+}
+
+priv fn cut_statement(l: Linter, id: u32) -> Vec<Edit> { if is_unsafe_gap(l, l.span(id).start, l.span(id).end) { [] } else { cut_node(l, id) } }
+
+priv fn cut_declarator(l: Linter, id: u32) -> Vec<Edit> {
+  let declaration = l.up(id)
+  let parts = l.list(l.a.js(declaration).a)
+  if !before_is(l, id, ',') { return cut(l.span(id).start, sign_after(l, id)) }
+  let end = l.span(declaration).end
+  let comma = token_before(l, l.span(id).start, 0)
+  if parts[parts.len - 1] == id && l.source()[end.to_u64() - 1] != ';' && is_unsafe_gap(l, comma, end) { return [] }
+  cut(comma, l.span(id).end)
+}
+
+priv fn cut_parameter(l: Linter, id: u32) -> Vec<Edit> {
+  let function = l.up(id)
+  if function == 0 || !is_function(l.kind(function)) { return [] }
+  if l.list(l.a.js(function).b).len == 1 || before_is(l, id, '(') {
+    return if after_is(l, id, ',') { cut_around_comments(l, [l.span(id), sign_span(l, l.skip_space(l.span(id).end))]) } else if l.list(l.a.js(function).b).len == 1 { cut_node(l, id) } else { from_before(l, id) }
+  }
+  from_before(l, id)
+}
+
+/// A pattern that has nothing left in it.
+priv fn cut_pattern(l: Linter, id: u32) -> Vec<Edit> {
+  let parent = l.up(id)
+  if parent == 0 { return [] }
+  if l.kind(parent) == .Declarator {
+    let declaration = l.up(parent)
+    let around = l.up(declaration)
+    if around != 0 && is_loop(l.kind(around)) { return [] }
+    return if l.list(l.a.js(declaration).a).len == 1 { cut_statement(l, declaration) } else { cut_declarator(l, parent) }
+  }
+  if before_is(l, id, ':') && l.up(parent) != 0 && l.kind(l.up(parent)) == .ObjectPattern { return cut_named(l, id) }
+  cut_parameter(l, id)
+}
+
+priv fn cut_nested_property(l: Linter, id: u32) -> Vec<Edit> {
+  let property = l.up(id)
+  let pattern = l.up(property)
+  if pattern == 0 || l.kind(pattern) != .ObjectPattern { return [] }
+  let count = l.list(l.a.js(pattern).a).len
+  let outer = l.up(pattern)
+  if count == 1 { return if outer != 0 && l.up(outer) != 0 && l.kind(l.up(outer)) == .ObjectPattern { cut_nested_property(l, pattern) } else { cut_pattern(l, pattern) } }
+  if before_is(l, property, '{') { cut(l.span(property).start, sign_after(l, property)) } else { from_before(l, property) }
+}
+
+priv fn cut_element(l: Linter, id: u32) -> Vec<Edit> {
+  let pattern = l.up(id)
+  let outer = l.up(pattern)
+  if has_one_element(l, pattern) {
+    if outer != 0 && l.kind(outer) == .ArrayPattern { return cut_element(l, pattern) }
+    if before_is(l, pattern, ':') { return cut_pattern(l, pattern) }
+    return if outer != 0 && l.kind(outer) == .Rest { cut_rest(l, outer) } else { cut_pattern(l, pattern) }
+  }
+  if before_is(l, id, ',') && after_is(l, id, ']') { from_before(l, id) } else { cut_node(l, id) }
+}
+
+/// `{ a: name }`
+priv fn cut_named(l: Linter, id: u32) -> Vec<Edit> {
+  let pattern = l.up(l.up(id))
+  let outer = l.up(pattern)
+  if outer != 0 && l.kind(outer) == .ArrayPattern && l.list(l.a.js(pattern).a).len == 1 { cut_element(l, pattern) } else { cut_nested_property(l, id) }
+}
+
+priv fn cut_rest(l: Linter, id: u32) -> Vec<Edit> {
+  let parent = l.up(id)
+  if is_function(l.kind(parent)) { return if l.list(l.a.js(parent).b).len == 1 { cut_node(l, id) } else { from_before(l, id) } }
+  if l.kind(parent) != .ArrayPattern { return [] }
+  if !has_one_element(l, parent) { return from_before(l, id) }
+  if l.kind(l.up(parent)) == .ArrayPattern { cut_element(l, parent) } else { cut_pattern(l, parent) }
+}
+
+priv fn unused_fix(l: Linter, definition: Definition, writes: [u32]) -> Vec<Edit> {
+  let id = definition.name
+  if definition.node == 0 || writes.any({ write => l.span(write).start != l.span(id).start }) { return [] }
+  let parent = l.up(id)
+  if parent == 0 { return [] }
+  let holder = l.a.js(parent)
+  let outer = l.up(parent)
+  let is_in_object = outer != 0 && l.kind(outer) == .ObjectPattern
+  if holder.kind == .Declarator {
+    if l.list(l.a.js(outer).a).len > 1 { return cut_declarator(l, parent) }
+    let around = l.up(outer)
+    if around != 0 && is_loop(l.kind(around)) && l.a.js(around).c != outer && !(l.kind(around) == .While && l.a.js(around).b == outer) && !(l.kind(around) == .DoWhile) { return [] }
+    if around != 0 && (l.kind(around) == .If || is_loop(l.kind(around))) { return [Edit { span: l.span(outer), text: ";" }] }
+    return cut_statement(l, outer)
+  }
+  if is_in_object {
+    if l.list(l.a.js(outer).a).len == 1 {
+      let around = l.up(outer)
+      if l.kind(around) == .Rest { return cut_rest(l, around) }
+      return if l.kind(around) == .ArrayPattern { cut_element(l, outer) } else { cut_pattern(l, outer) }
+    }
+    if before_is(l, id, ':') {
+      if before_is(l, parent, '{') && after_is(l, parent, ',') { return cut(holder.span.start, sign_after(l, parent)) }
+      return cut(token_before(l, holder.span.start, 0), l.span(id).end)
+    }
+  }
+  match holder.kind {
+    .ArrayPattern => {
+      if has_one_element(l, parent) {
+        if outer != 0 && l.kind(outer) == .Rest { return cut_rest(l, outer) }
+        return if outer != 0 && l.kind(outer) == .ArrayPattern { cut_element(l, parent) } else { cut_pattern(l, parent) }
+      }
+      if before_is(l, id, ',') && after_is(l, id, ',') { return cut_node(l, id) }
+    }
+    .Rest => {
+      if l.kind(outer) == .ArrayPattern {
+        if !has_one_element(l, outer) { return cut(token_before(l, l.span(id).start, 1), l.span(id).end) }
+        return if l.kind(l.up(outer)) == .ArrayPattern { cut_element(l, outer) } else { cut_pattern(l, outer) }
+      }
+      if is_in_object { return if l.list(l.a.js(outer).a).len == 1 { cut_pattern(l, outer) } else { cut(token_before(l, l.span(id).start, 1), l.span(id).end) } }
+      if is_function(l.kind(outer)) { return if l.list(l.a.js(outer).b).len == 1 { cut_node(l, parent) } else { from_before(l, parent) } }
+    }
+    .AssignPattern => {
+      if l.kind(outer) == .ArrayPattern { return cut_element(l, parent) }
+      let pattern = l.up(outer)
+      if pattern != 0 && l.kind(pattern) == .ObjectPattern {
+        if l.list(l.a.js(pattern).a).len == 1 { return if l.kind(l.up(pattern)) == .ArrayPattern { cut_element(l, pattern) } else { cut_pattern(l, pattern) } }
+        return if before_is(l, outer, '{') && after_is(l, outer, ',') { cut(l.span(outer).start, sign_after(l, outer)) } else { from_before(l, outer) }
+      }
+      if is_function(l.kind(outer)) { return cut_parameter(l, parent) }
+    }
+    .FunctionDeclaration | .ClassDeclaration => if holder.a == id { return cut_statement(l, parent) }
+    .ImportDefault | .ImportSpecifier | .ImportNamespace => return cut_import(l, id, parent)
+    .CatchClause => return []
+    _ => {}
+  }
+  if before_is(l, id, ',') && !l.source()[l.skip_space(l.span(id).end).to_u64()..].starts_with(b"=>") { return from_before(l, id) }
+  if after_is(l, id, ',') {
+    if before_is(l, id, '(') { return cut_around_comments(l, [l.span(id), sign_span(l, l.skip_space(l.span(id).end))]) }
+    if before_is(l, id, '{') { return cut(l.span(id).start, sign_after(l, id)) }
+  }
+  if holder.kind == .Arrow && l.list(holder.b).len == 1 && !after_is(l, id, ')') { return [Edit { span: l.span(id), text: "()" }] }
+  cut_node(l, id)
+}
+
+priv fn cut_import(l: Linter, id: u32, specifier: u32) -> Vec<Edit> {
+  let statement = l.up(specifier)
+  let node = l.a.js(statement)
+  let start = l.span(specifier).start
+  let source_start = l.span(node.b).start
+  let all = l.list(node.a)
+  let has_default = all.any({ other => l.kind(other) == .ImportDefault })
+  match l.kind(specifier) {
+    .ImportDefault => if all.len == 1 { cut(start, source_start) } else { cut(l.span(id).start, sign_after(l, id)) }
+    .ImportNamespace => if has_default { from_before(l, specifier) } else { cut(start, source_start) }
+    _ => {
+      let count: u64 = 0
+      for other in all { if l.kind(other) == .ImportSpecifier { count += 1 } }
+      if count > 1 { return if before_is(l, specifier, '{') { cut(start, sign_after(l, specifier)) } else { from_before(l, specifier) } }
+      if !has_default { return cut_node(l, statement) }
+      let next = l.skip_space(l.span(specifier).end)
+      let places: Vec<runes.js.Span> = [sign_span(l, token_before(l, start, 1)), sign_span(l, token_before(l, start, 0)), l.span(specifier)]
+      if l.source()[next.to_u64()] == ',' {
+        places.push(sign_span(l, next))
+        next = l.skip_space(next + 1)
+      }
+      places.push(sign_span(l, next))
+      cut_around_comments(l, places)
+    }
+  }
+}
+
+priv fn no_unused_vars(mut l: Linter) { find_unused(mut l, false) }
+
+priv fn ts_no_unused_vars(mut l: Linter) { find_unused(mut l, true) }

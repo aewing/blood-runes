@@ -88,6 +88,94 @@ pub enum Rule {
   PreferConst
   ValidCompile
   RequireEventPrefix
+  ConstructorSuper
+  ForDirection
+  GetterReturn
+  NoAsyncPromiseExecutor
+  NoCaseDeclarations
+  NoClassAssign
+  NoCompareNegZero
+  NoCondAssign
+  NoConstAssign
+  NoConstantBinaryExpression
+  NoConstantCondition
+  NoControlRegex
+  NoDebugger
+  NoDeleteVar
+  NoDupeArgs
+  NoDupeClassMembers
+  NoDupeElseIf
+  NoDupeKeys
+  NoDuplicateCase
+  NoEmpty
+  NoEmptyCharacterClass
+  NoEmptyPattern
+  NoEmptyStaticBlock
+  NoExAssign
+  NoExtraBooleanCast
+  NoFallthrough
+  NoFuncAssign
+  NoGlobalAssign
+  NoImportAssign
+  NoInvalidRegexp
+  NoIrregularWhitespace
+  NoLossOfPrecision
+  NoMisleadingCharacterClass
+  NoNewNativeNonconstructor
+  NoNonoctalDecimalEscape
+  NoObjCalls
+  NoOctal
+  NoPrototypeBuiltins
+  NoRedeclare
+  NoRegexSpaces
+  NoSelfAssign
+  NoSetterReturn
+  NoShadowRestrictedNames
+  NoSparseArrays
+  NoThisBeforeSuper
+  NoUnassignedVars
+  NoUndef
+  NoUnexpectedMultiline
+  NoUnreachable
+  NoUnsafeFinally
+  NoUnsafeNegation
+  NoUnsafeOptionalChaining
+  NoUnusedLabels
+  NoUnusedPrivateClassMembers
+  NoUnusedVars
+  NoUselessAssignment
+  NoUselessBackreference
+  NoUselessCatch
+  NoUselessEscape
+  NoWith
+  PreserveCaughtError
+  RequireYield
+  UseIsnan
+  ValidTypeof
+  NoVar
+  CorePreferConst
+  PreferRestParams
+  PreferSpread
+  TsBanTsComment
+  TsNoArrayConstructor
+  TsNoDuplicateEnumValues
+  TsNoEmptyObjectType
+  TsNoExplicitAny
+  TsNoExtraNonNullAssertion
+  TsNoMisusedNew
+  TsNoNamespace
+  TsNoNonNullAssertedOptionalChain
+  TsNoRequireImports
+  TsNoThisAlias
+  TsNoUnnecessaryTypeConstraint
+  TsNoUnsafeDeclarationMerging
+  TsNoUnsafeFunctionType
+  TsNoUnusedExpressions
+  TsNoUnusedVars
+  TsNoWrapperObjectTypes
+  TsPreferAsConst
+  TsPreferNamespaceKeyword
+  TsTripleSlashReference
   // These need types.
   AwaitThenable
   NoFloatingPromises
@@ -181,6 +269,94 @@ pub fn Rule.name(rule: Rule) -> str {
     .PreferConst => "svelte/prefer-const"
     .ValidCompile => "svelte/valid-compile"
     .RequireEventPrefix => "svelte/require-event-prefix"
+    .ConstructorSuper => "constructor-super"
+    .ForDirection => "for-direction"
+    .GetterReturn => "getter-return"
+    .NoAsyncPromiseExecutor => "no-async-promise-executor"
+    .NoCaseDeclarations => "no-case-declarations"
+    .NoClassAssign => "no-class-assign"
+    .NoCompareNegZero => "no-compare-neg-zero"
+    .NoCondAssign => "no-cond-assign"
+    .NoConstAssign => "no-const-assign"
+    .NoConstantBinaryExpression => "no-constant-binary-expression"
+    .NoConstantCondition => "no-constant-condition"
+    .NoControlRegex => "no-control-regex"
+    .NoDebugger => "no-debugger"
+    .NoDeleteVar => "no-delete-var"
+    .NoDupeArgs => "no-dupe-args"
+    .NoDupeClassMembers => "no-dupe-class-members"
+    .NoDupeElseIf => "no-dupe-else-if"
+    .NoDupeKeys => "no-dupe-keys"
+    .NoDuplicateCase => "no-duplicate-case"
+    .NoEmpty => "no-empty"
+    .NoEmptyCharacterClass => "no-empty-character-class"
+    .NoEmptyPattern => "no-empty-pattern"
+    .NoEmptyStaticBlock => "no-empty-static-block"
+    .NoExAssign => "no-ex-assign"
+    .NoExtraBooleanCast => "no-extra-boolean-cast"
+    .NoFallthrough => "no-fallthrough"
+    .NoFuncAssign => "no-func-assign"
+    .NoGlobalAssign => "no-global-assign"
+    .NoImportAssign => "no-import-assign"
+    .NoInvalidRegexp => "no-invalid-regexp"
+    .NoIrregularWhitespace => "no-irregular-whitespace"
+    .NoLossOfPrecision => "no-loss-of-precision"
+    .NoMisleadingCharacterClass => "no-misleading-character-class"
+    .NoNewNativeNonconstructor => "no-new-native-nonconstructor"
+    .NoNonoctalDecimalEscape => "no-nonoctal-decimal-escape"
+    .NoObjCalls => "no-obj-calls"
+    .NoOctal => "no-octal"
+    .NoPrototypeBuiltins => "no-prototype-builtins"
+    .NoRedeclare => "no-redeclare"
+    .NoRegexSpaces => "no-regex-spaces"
+    .NoSelfAssign => "no-self-assign"
+    .NoSetterReturn => "no-setter-return"
+    .NoShadowRestrictedNames => "no-shadow-restricted-names"
+    .NoSparseArrays => "no-sparse-arrays"
+    .NoThisBeforeSuper => "no-this-before-super"
+    .NoUnassignedVars => "no-unassigned-vars"
+    .NoUndef => "no-undef"
+    .NoUnexpectedMultiline => "no-unexpected-multiline"
+    .NoUnreachable => "no-unreachable"
+    .NoUnsafeFinally => "no-unsafe-finally"
+    .NoUnsafeNegation => "no-unsafe-negation"
+    .NoUnsafeOptionalChaining => "no-unsafe-optional-chaining"
+    .NoUnusedLabels => "no-unused-labels"
+    .NoUnusedPrivateClassMembers => "no-unused-private-class-members"
+    .NoUnusedVars => "no-unused-vars"
+    .NoUselessAssignment => "no-useless-assignment"
+    .NoUselessBackreference => "no-useless-backreference"
+    .NoUselessCatch => "no-useless-catch"
+    .NoUselessEscape => "no-useless-escape"
+    .NoWith => "no-with"
+    .PreserveCaughtError => "preserve-caught-error"
+    .RequireYield => "require-yield"
+    .UseIsnan => "use-isnan"
+    .ValidTypeof => "valid-typeof"
+    .NoVar => "no-var"
+    .CorePreferConst => "prefer-const"
+    .PreferRestParams => "prefer-rest-params"
+    .PreferSpread => "prefer-spread"
+    .TsBanTsComment => "@typescript-eslint/ban-ts-comment"
+    .TsNoArrayConstructor => "@typescript-eslint/no-array-constructor"
+    .TsNoDuplicateEnumValues => "@typescript-eslint/no-duplicate-enum-values"
+    .TsNoEmptyObjectType => "@typescript-eslint/no-empty-object-type"
+    .TsNoExplicitAny => "@typescript-eslint/no-explicit-any"
+    .TsNoExtraNonNullAssertion => "@typescript-eslint/no-extra-non-null-assertion"
+    .TsNoMisusedNew => "@typescript-eslint/no-misused-new"
+    .TsNoNamespace => "@typescript-eslint/no-namespace"
+    .TsNoNonNullAssertedOptionalChain => "@typescript-eslint/no-non-null-asserted-optional-chain"
+    .TsNoRequireImports => "@typescript-eslint/no-require-imports"
+    .TsNoThisAlias => "@typescript-eslint/no-this-alias"
+    .TsNoUnnecessaryTypeConstraint => "@typescript-eslint/no-unnecessary-type-constraint"
+    .TsNoUnsafeDeclarationMerging => "@typescript-eslint/no-unsafe-declaration-merging"
+    .TsNoUnsafeFunctionType => "@typescript-eslint/no-unsafe-function-type"
+    .TsNoUnusedExpressions => "@typescript-eslint/no-unused-expressions"
+    .TsNoUnusedVars => "@typescript-eslint/no-unused-vars"
+    .TsNoWrapperObjectTypes => "@typescript-eslint/no-wrapper-object-types"
+    .TsPreferAsConst => "@typescript-eslint/prefer-as-const"
+    .TsPreferNamespaceKeyword => "@typescript-eslint/prefer-namespace-keyword"
+    .TsTripleSlashReference => "@typescript-eslint/triple-slash-reference"
     .AwaitThenable => "@typescript-eslint/await-thenable"
     .NoFloatingPromises => "@typescript-eslint/no-floating-promises"
     .NoMisusedPromises => "@typescript-eslint/no-misused-promises"
@@ -201,14 +377,26 @@ fn Rule.named(name: str) -> Option<Rule> {
   .None
 }
 
+/// The rules that the recommended config of typescript-eslint turns off for files of TypeScript.
+priv const CHECKED_BY_TYPESCRIPT: [Rule; 18] = [.ConstructorSuper, .GetterReturn, .NoClassAssign, .NoConstAssign, .NoDupeArgs, .NoDupeClassMembers, .NoDupeKeys, .NoFuncAssign, .NoImportAssign, .NoNewNativeNonconstructor, .NoObjCalls, .NoRedeclare, .NoSetterReturn, .NoThisBeforeSuper, .NoUndef, .NoUnreachable, .NoUnsafeNegation, .NoWith]
+
+/// The level that ESLint's own recommended config gives it.
+fn Rule.recommended_by_eslint(rule: Rule) -> Level {
+  if rule.name().contains("/") || rule is .NoVar | .CorePreferConst | .PreferRestParams | .PreferSpread { .Off } else { .Error }
+}
+
+/// The level that the recommended config of typescript-eslint gives it.
+fn Rule.recommended_by_typescript(rule: Rule) -> Level {
+  if rule.name().starts_with("@typescript-eslint/") && !(rule is .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition) { .Error } else { .Off }
+}
+
 /// The level that the recommended config of `eslint-plugin-svelte` gives it.
 pub fn Rule.recommended(rule: Rule) -> Level {
+  if !rule.name().starts_with("svelte/") { return .Off }
   match rule {
     .NoAtDebugTags | .NoInspect => .Warn
     // Not recommended.
     .RequireEventPrefix | .ValidCompile | .PreferConst | .ValidStyleParse | .NoUnusedClassName | .ConsistentSelectorStyle | .RequireStoreCallbacksUseSetParam | .DerivedHasSameInputsOutputs | .PreferDestructuredStoreProps | .PreferDerivedOverDerivedBy | .MaxLinesPerBlock | .NoConflictingModuleNames | .NoTopLevelBrowserGlobals | .PreferAttributeInterpolation | .PreferClassDirective | .RequireOptimizedStyleAttribute | .PreferStyleDirective | .NoGotoWithoutBase | .NoNavigationWithoutBase | .BlockLang | .MaxAttributesPerLine | .FirstAttributeLinebreak | .HtmlClosingBracketSpacing | .HtmlClosingBracketNewLine | .HtmlSelfClosing | .HtmlQuotes | .NoTrailingSpaces | .MustacheSpacing | .SortAttributes | .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
-    // They need another program, so they have to be asked for.
-    .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => .Off
     _ => .Error
   }
 }
@@ -302,6 +490,91 @@ priv fn run_rule(mut l: Linter) {
     .PreferConst => prefer_const(mut l)
     .ValidCompile => valid_compile(mut l)
     .RequireEventPrefix => require_event_prefix(mut l)
+    .ConstructorSuper => constructor_super(mut l)
+    .ForDirection => for_direction(mut l)
+    .GetterReturn => getter_return(mut l)
+    .NoAsyncPromiseExecutor => no_async_promise_executor(mut l)
+    .NoCaseDeclarations => no_case_declarations(mut l)
+    .NoClassAssign => no_class_assign(mut l)
+    .NoCompareNegZero => no_compare_neg_zero(mut l)
+    .NoCondAssign => no_cond_assign(mut l)
+    .NoConstAssign => no_const_assign(mut l)
+    .NoConstantBinaryExpression => no_constant_binary_expression(mut l)
+    .NoConstantCondition => no_constant_condition(mut l)
+    .NoControlRegex => no_control_regex(mut l)
+    .NoDebugger => no_debugger(mut l)
+    .NoDupeClassMembers => no_dupe_class_members(mut l)
+    .NoDupeElseIf => no_dupe_else_if(mut l)
+    .NoDupeKeys => no_dupe_keys(mut l)
+    .NoDuplicateCase => no_duplicate_case(mut l)
+    .NoEmpty => no_empty(mut l)
+    .NoEmptyCharacterClass => no_empty_character_class(mut l)
+    .NoEmptyPattern => no_empty_pattern(mut l)
+    .NoEmptyStaticBlock => no_empty_static_block(mut l)
+    .NoExAssign => no_ex_assign(mut l)
+    .NoExtraBooleanCast => no_extra_boolean_cast(mut l)
+    .NoFallthrough => no_fallthrough(mut l)
+    .NoFuncAssign => no_func_assign(mut l)
+    .NoGlobalAssign => no_global_assign(mut l)
+    .NoImportAssign => no_import_assign(mut l)
+    .NoInvalidRegexp => no_invalid_regexp(mut l)
+    .NoIrregularWhitespace => no_irregular_whitespace(mut l)
+    .NoLossOfPrecision => no_loss_of_precision(mut l)
+    .NoMisleadingCharacterClass => no_misleading_character_class(mut l)
+    .NoNewNativeNonconstructor => no_new_native_nonconstructor(mut l)
+    .NoObjCalls => no_obj_calls(mut l)
+    .NoPrototypeBuiltins => no_prototype_builtins(mut l)
+    .NoRedeclare => no_redeclare(mut l)
+    .NoRegexSpaces => no_regex_spaces(mut l)
+    .NoSelfAssign => no_self_assign(mut l)
+    .NoSetterReturn => no_setter_return(mut l)
+    .NoShadowRestrictedNames => no_shadow_restricted_names(mut l)
+    .NoSparseArrays => no_sparse_arrays(mut l)
+    .NoThisBeforeSuper => no_this_before_super(mut l)
+    .NoUnassignedVars => no_unassigned_vars(mut l)
+    .NoUndef => no_undef(mut l)
+    .NoUnexpectedMultiline => no_unexpected_multiline(mut l)
+    .NoUnreachable => no_unreachable(mut l)
+    .NoUnsafeFinally => no_unsafe_finally(mut l)
+    .NoUnsafeNegation => no_unsafe_negation(mut l)
+    .NoUnsafeOptionalChaining => no_unsafe_optional_chaining(mut l)
+    .NoUnusedLabels => no_unused_labels(mut l)
+    .NoUnusedPrivateClassMembers => no_unused_private_class_members(mut l)
+    .NoUnusedVars => no_unused_vars(mut l)
+    .NoUselessAssignment => no_useless_assignment(mut l)
+    .NoUselessBackreference => no_useless_backreference(mut l)
+    .NoUselessCatch => no_useless_catch(mut l)
+    .NoUselessEscape => no_useless_escape(mut l)
+    .PreserveCaughtError => preserve_caught_error(mut l)
+    .RequireYield => require_yield(mut l)
+    .UseIsnan => use_isnan(mut l)
+    .ValidTypeof => valid_typeof(mut l)
+    .NoVar => no_var(mut l)
+    .CorePreferConst => core_prefer_const(mut l)
+    .PreferRestParams => prefer_rest_params(mut l)
+    .PreferSpread => prefer_spread(mut l)
+    .TsBanTsComment => ts_ban_ts_comment(mut l)
+    .TsNoArrayConstructor => ts_no_array_constructor(mut l)
+    .TsNoDuplicateEnumValues => ts_no_duplicate_enum_values(mut l)
+    .TsNoEmptyObjectType => ts_no_empty_object_type(mut l)
+    .TsNoExplicitAny => ts_no_explicit_any(mut l)
+    .TsNoExtraNonNullAssertion => ts_no_extra_non_null_assertion(mut l)
+    .TsNoMisusedNew => ts_no_misused_new(mut l)
+    .TsNoNamespace => ts_no_namespace(mut l)
+    .TsNoNonNullAssertedOptionalChain => ts_no_non_null_asserted_optional_chain(mut l)
+    .TsNoRequireImports => ts_no_require_imports(mut l)
+    .TsNoThisAlias => ts_no_this_alias(mut l)
+    .TsNoUnnecessaryTypeConstraint => ts_no_unnecessary_type_constraint(mut l)
+    .TsNoUnsafeDeclarationMerging => ts_no_unsafe_declaration_merging(mut l)
+    .TsNoUnsafeFunctionType => ts_no_unsafe_function_type(mut l)
+    .TsNoUnusedExpressions => ts_no_unused_expressions(mut l)
+    .TsNoUnusedVars => ts_no_unused_vars(mut l)
+    .TsNoWrapperObjectTypes => ts_no_wrapper_object_types(mut l)
+    .TsPreferAsConst => ts_prefer_as_const(mut l)
+    .TsPreferNamespaceKeyword => ts_prefer_namespace_keyword(mut l)
+    .TsTripleSlashReference => ts_triple_slash_reference(mut l)
+    // The parser already refuses what they are about.
+    .NoDeleteVar | .NoDupeArgs | .NoNonoctalDecimalEscape | .NoOctal | .NoWith => {}
     // `typed.blood` has run them already.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => {}
   }

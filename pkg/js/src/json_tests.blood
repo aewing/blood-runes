@@ -15,7 +15,8 @@ test "a tree as JSON" {
 }
 
 test "positions count utf-16 units" {
-  assert utf16_offsets("aé😀") == [0, 1, 2, 2, 4, 4, 4, 4]
+  // The second byte of the last one stands for its second unit.
+  assert utf16_offsets("aé😀") == [0, 1, 2, 2, 3, 3, 4, 4]
   let positions = Positions.new("é\n😀a")
   assert positions.location(7) == Location { line: 2, column: 2, character: 4 }
   assert positions.offset(10) == 7

@@ -1,0 +1,357 @@
+namespace runes.lint
+
+// Rules of ESLint about variables: names that don't exist, that exist twice, or that must not be written to.
+
+fn Names.variable(n: Names, index: u32) -> Variable { n.variables[index.to_u64()].clone() }
+
+/// The uses that write to a variable after its declaration. One use counts once, even with a default value.
+fn Linter.changes(l: Linter, variable: Variable) -> Vec<u32> {
+  let out: Vec<u32> = []
+  let last: u32 = 0
+  for at in variable.uses {
+    let use_ = l.names.uses[at.to_u64()]
+    if use_.writes && !use_.is_first_value && use_.id != last { out.push(use_.id) }
+    last = use_.id
+  }
+  out
+}
+
+/// Reports each change of the variables that were declared as something fixed.
+priv fn report_changes(mut l: Linter, is_fixed: fn(Definition) -> bool, message: fn(str) -> str) {
+  for variable in l.names.variables.clone() {
+    if !variable.definitions.any({ definition => is_fixed(definition) }) { continue }
+    for id in l.changes(variable) { l.report(l.span(id), message(l.name(id))) }
+  }
+}
+
+priv fn no_class_assign(mut l: Linter) { report_changes(mut l, { definition => definition.kind == .Class }, { name => "'$name' is a class." }) }
+
+priv fn no_ex_assign(mut l: Linter) { report_changes(mut l, { definition => definition.kind == .Catch }, { _ => "Do not assign to the exception parameter." }) }
+
+priv fn no_const_assign(mut l: Linter) {
+  for variable in l.names.variables.clone() {
+    if !variable.definitions.any({ definition => definition.kind == .Variable && l.a.js(l.up(definition.node)).op is .Const | .Using | .AwaitUsing }) { continue }
+    for id in l.changes(variable) { l.report(l.span(id), "'${l.name(id)}' is constant.") }
+  }
+}
+
+priv fn no_func_assign(mut l: Linter) {
+  for variable in l.names.variables.clone() {
+    if variable.definitions.is_empty() || !(variable.definitions[0].kind is .Function | .FunctionName) || variable.definitions[0].node == 0 { continue }
+    for id in l.changes(variable) { l.report(l.span(id), "'${l.name(id)}' is a function.") }
+  }
+}
+
+priv fn no_global_assign(mut l: Linter) {
+  let exceptions = l.words("exceptions")
+  let last: u32 = 0
+  for use_ in l.names.uses.clone() {
+    let is_repeated = use_.id == last
+    last = use_.id
+    if is_repeated || !use_.writes || use_.is_first_value || use_.variable != runes.js.NOWHERE || use_.id == 0 { continue }
+    let name = l.name(use_.id)
+    if l.global(name) == .Some(.ReadOnly) && !exceptions.contains(name) { l.report(l.span(use_.id), "Read-only global '$name' should not be modified.") }
+  }
+}
+
+/// Whether a member of an object is written to or deleted.
+priv fn changes_member(l: Linter, object: u32) -> bool {
+  let member = l.up(object)
+  if member == 0 { return false }
+  let node = l.a.js(member)
+  if node.kind is .Member | .Index && node.a == object {
+    let outer = l.up(member)
+    let child = member
+    if outer != 0 && l.kind(outer) == .Chain {
+      child = outer
+      outer = l.up(outer)
+    }
+    if outer == 0 { return false }
+    let around = l.a.js(outer)
+    return match around.kind {
+      .Assign | .AssignPattern | .ForIn | .ForOf => around.a == member
+      .ArrayPattern | .Rest => true
+      .Property => around.b == member && l.kind(l.up(outer)) == .ObjectPattern
+      .Update => around.a == child
+      .Unary => around.op == .Delete
+      _ => false
+    }
+  }
+  if node.kind != .Call || l.list(node.b).is_empty() || l.list(node.b)[0] != object { return false }
+  let callee = l.a.js(l.inside_chain(node.a))
+  if !(callee.kind is .Member | .Index) { return false }
+  let name = l.key_text(node.a) ?? return false
+  l.is_global_use(callee.a, "Object") && name is "assign" | "defineProperty" | "defineProperties" | "freeze" | "setPrototypeOf" || l.is_global_use(callee.a, "Reflect") && name is "defineProperty" | "deleteProperty" | "set" | "setPrototypeOf"
+}
+
+priv fn no_import_assign(mut l: Linter) {
+  for variable in l.names.variables.clone() {
+    if !variable.definitions.any({ definition => definition.kind == .Import && l.kind(definition.node) != .ImportEquals }) { continue }
+    let has_members = variable.definitions.any({ definition => l.kind(definition.node) == .ImportNamespace })
+    let last: u32 = 0
+    for at in variable.uses {
+      let use_ = l.names.uses[at.to_u64()]
+      if use_.id == last || use_.id == 0 { continue }
+      last = use_.id
+      if !use_.writes && !(has_members && changes_member(l, use_.id)) { continue }
+      let place = l.up(use_.id)
+      while place != 0 && !(l.kind(place) is .Assign | .Update | .Unary | .Call | .ForIn | .ForOf) { place = l.up(place) }
+      if place == 0 { place = use_.id }
+      let name = l.name(use_.id)
+      l.report(l.span(place), if use_.writes { "'$name' is read-only." } else { "The members of '$name' are read-only." })
+    }
+  }
+}
+
+priv const NOT_CALLABLE: [str; 7] = ["Atomics", "JSON", "Math", "Reflect", "Intl", "Temporal", "globalThis"]
+
+priv fn no_obj_calls(mut l: Linter) {
+  for found in l.calls_of_globals(NOT_CALLABLE) {
+    let callee = l.inside_chain(l.a.js(found.call).a)
+    let name = if l.kind(callee) is .Member | .Index { l.key_text(callee) ?? "null" } else if l.kind(callee) == .Identifier { l.name(callee) } else { "undefined" }
+    let global = NOT_CALLABLE[found.name]
+    if l.global(global) is .None { continue }
+    l.report(l.span(found.call), if name == global { "'$name' is not a function." } else { "'$name' is reference to '$global', which is not a function." })
+  }
+}
+
+/// Whether a statement that starts here with `(` or `[` would become a part of the one before.
+fn Linter.needs_semicolon(l: Linter, at: u32) -> bool {
+  let end = l.token_end_before(at)
+  if end == 0 { return false }
+  let before = l.source()[end.to_u64() - 1]
+  if before is ':' | ';' | '{' { return false }
+  if l.source()[..end.to_u64()].ends_with(b"=>") || before is '+' | '-' && end > 1 && l.source()[end.to_u64() - 2] == before { return false }
+  // The statement that ends here, if any.
+  let inner: u32 = 0
+  for kind in [runes.js.NodeKind.ExpressionStatement, .VariableDeclaration, .Return, .Throw, .Break, .Continue, .Debugger, .Import, .ExportNamed, .ExportAll, .ExportDefault, .TypeAlias, .DeclareFunction, .ImportEquals, .DoWhile] {
+    for id in l.all(kind) { if l.span(id).end == end { inner = id } }
+  }
+  if inner == 0 { return false }
+  let node = l.a.js(inner)
+  match node.kind {
+    .ExpressionStatement | .Throw | .ExportDefault => true
+    .Return => node.a != 0
+    .VariableDeclaration => l.a.js(l.list(node.a)[l.list(node.a).len - 1]).b != 0 && !(l.kind(l.a.js(l.list(node.a)[l.list(node.a).len - 1]).b) is .AsExpression | .SatisfiesExpression)
+    _ => false
+  }
+}
+
+/// The statement of an expression that starts where it does, or `NONE`.
+fn Linter.statement_started_by(l: Linter, id: u32) -> u32 {
+  let start = l.span(id).start
+  let around = l.up(id)
+  while around != 0 && l.span(around).start == start {
+    if l.kind(around) == .ExpressionStatement { return around }
+    around = l.up(around)
+  }
+  0
+}
+
+priv fn no_new_native_nonconstructor(mut l: Linter) {
+  for id in l.all(.New).to_vec() {
+    let node = l.a.js(id)
+    if !l.is_global_use(node.a, "Symbol") && !l.is_global_use(node.a, "BigInt") { continue }
+    let name = l.name(node.a)
+    let word_end = node.span.start + 3
+    let next = l.white_space_end(word_end)
+    let suggestions: Vec<Suggestion> = []
+    if !(l.source()[next.to_u64()..].starts_with(b"/") && l.line(node.span.start) != l.line(l.span(node.a).start)) {
+      let needs_semicolon = l.is_in_parentheses(node.a, 1) && l.statement_started_by(id) != 0 && l.needs_semicolon(node.span.start)
+      let edits: Vec<Edit> = [Edit { span: runes.js.Span { start: node.span.start, end: next }, text: if needs_semicolon { ";" } else { "" } }]
+      if l.list(node.b).is_empty() && !(l.source()[node.span.end.to_u64() - 1] == ')' && l.byte_before(node.span.end - 1) == '(') { edits.push(insertion(node.span.end, "()")) }
+      suggestions.push(Suggestion { description: "Remove `new`.", edits })
+    }
+    l.report_with(l.span(node.a), "`$name` cannot be called as a constructor.", [], suggestions)
+  }
+}
+
+priv fn no_redeclare(mut l: Linter) {
+  let has_globals = l.flag("builtinGlobals", true)
+  // Comments for globals
+  for i in 0..l.noted.len() {
+    let noted = l.noted[i].clone()
+    if noted.is_exported || l.global(noted.name) is .None { continue }
+    let is_first = !l.noted[..i].any({ other => !other.is_exported && other.name == noted.name })
+    let is_known = has_globals && l.global_without_comments(noted.name) is .Some(_)
+    if is_known { l.report(noted.span, "'${noted.name}' is already defined as a built-in global variable.") }
+    else if !is_first { l.report(noted.span, "'${noted.name}' is already defined.") }
+  }
+  for variable in l.names.variables.clone() {
+    // ESLint doesn't look at the top of components. A type and a value can share a name there anyway.
+    if variable.definitions.len() < 2 || variable.scope == 0 && l.names.is_component || !(l.names.scope_kind(variable.scope) is .Module | .Function | .Block) { continue }
+    let first = variable.definitions[0]
+    for definition in variable.definitions { if definition.name != first.name && definition.kind != .Reactive { l.report(l.name_span(definition.name), "'${l.a.name(variable.name)}' is already defined.") } }
+  }
+}
+
+/// Where a declared name is, without its type.
+fn Linter.name_span(l: Linter, id: u32) -> runes.js.Span {
+  let node = l.a.js(id)
+  let length = l.a.text(node.a).len().to_u32()
+  if node.kind == .TypeParameter {
+    // Words such as `const` can be in front.
+    let start = node.span.start
+    while start + length < node.span.end && !(l.source()[start.to_u64()..].starts_with(l.a.text(node.a)) && !is_word_byte(l.source()[(start + length).to_u64()])) { start = l.skip_space(start + 1) }
+    return runes.js.Span { start, end: start + length }
+  }
+  // Without a type it is the whole, which can be longer because of escapes.
+  if node.kind != .Identifier || l.a.component.js.fact(id).annotation == 0 && l.source()[node.span.end.to_u64() - 1] != '?' { return node.span }
+  runes.js.Span { start: node.span.start, end: node.span.start + length }
+}
+
+priv fn no_shadow_restricted_names(mut l: Linter) {
+  let also_global_this = l.flag("reportGlobalThis", true)
+  let seen = std.IdSet.new()
+  for variable in l.names.variables.clone() {
+    let name = l.a.name(variable.name)
+    if !(name is "undefined" | "NaN" | "Infinity" | "arguments" | "eval" || also_global_this && name == "globalThis") { continue }
+    if !variable.definitions.any({ definition => definition.kind is .Variable | .Function | .FunctionName | .Parameter | .Catch | .Import | .Class }) { continue }
+    // `var undefined` changes nothing.
+    if name == "undefined" && variable.definitions.all({ definition => definition.kind == .Variable && l.kind(definition.node) == .Declarator && l.a.js(definition.node).b == 0 }) && !variable.uses.any({ at => l.names.uses[at.to_u64()].writes }) { continue }
+    for definition in variable.definitions { if seen.insert(definition.name) { l.report(l.span(definition.name), "Shadowing of global property '$name'.") } }
+  }
+}
+
+fn Linter.is_declared_only(l: Linter, id: u32) -> bool { l.a.component.js.fact(id).marks.has(.Declare) }
+
+priv fn no_unassigned_vars(mut l: Linter) {
+  for variable in l.names.variables.clone() {
+    if variable.definitions.is_empty() || variable.is_prop { continue }
+    if variable.uses.any({ at => l.names.uses[at.to_u64()].writes }) || !variable.uses.any({ at => l.names.uses[at.to_u64()].reads }) { continue }
+    for definition in variable.definitions {
+      if definition.kind != .Variable || l.kind(definition.node) != .Declarator || l.a.js(definition.node).b != 0 || l.a.js(definition.node).a != definition.name { continue }
+      let declaration = l.up(definition.node)
+      if l.a.js(declaration).op == .Const || l.is_declared_only(declaration) { continue }
+      let around = l.up(declaration)
+      while around != 0 && !(l.kind(around) == .ModuleDeclaration && l.is_declared_only(around)) { around = l.up(around) }
+      if around == 0 { l.report(l.span(definition.node), "'${l.a.name(variable.name)}' is always 'undefined' because it's never assigned.") }
+    }
+  }
+}
+
+priv fn no_undef(mut l: Linter) {
+  let also_typeof = l.flag("typeof", false)
+  for use_ in l.names.uses.clone() {
+    if use_.variable != runes.js.NOWHERE || use_.id == 0 { continue }
+    let name = l.name(use_.id)
+    let parent = l.up(use_.id)
+    if !also_typeof && parent != 0 && l.kind(parent) == .Unary && l.a.js(parent).op == .Typeof { continue }
+    if use_.is_value && l.global(name) is .Some(_) || use_.is_type && (is_in(LANGUAGE_TYPES, name) || l.global(name) is .Some(_)) { continue }
+    l.report(l.name_span(use_.id), "'$name' is not defined.")
+  }
+}
+
+priv fn prefer_rest_params(mut l: Linter) {
+  for id in l.all(.Identifier).to_vec() {
+    if !l.is_name(id, "arguments") { continue }
+    let variable = l.names.variable_of(id) ?? continue
+    if !l.names.variable(variable).definitions.is_empty() { continue }
+    let parent = l.up(id)
+    if parent != 0 && l.kind(parent) == .Member && l.a.js(parent).a == id { continue }
+    l.report(l.span(id), "Use the rest parameters instead of 'arguments'.")
+  }
+}
+
+// `var`
+
+/// The variables that a declaration makes.
+fn Linter.variables_of(l: Linter, declaration: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  let parts = l.list(l.a.js(declaration).a).to_vec()
+  for i in 0..l.names.variables.len() { if l.names.variables[i].definitions.any({ definition => definition.kind == .Variable && parts.contains(definition.node) }) { out.push(i.to_u32()) } }
+  out
+}
+
+/// Whether a value uses the name that it is for.
+priv fn uses_itself_early(l: Linter, declarator: u32, variable: Variable) -> bool {
+  let value = l.a.js(declarator).b
+  if value == 0 { return false }
+  let span = l.span(value)
+  let name = variable.definitions[0].name
+  let parent = l.up(name)
+  let fallback = if parent != 0 && l.kind(parent) == .AssignPattern { l.span(l.a.js(parent).b) } else { runes.js.Span { start: 0, end: 0 } }
+  variable.uses.any({ at => {
+    let use_ = l.names.uses[at.to_u64()]
+    let place = l.span(use_.id)
+    !use_.is_first_value && (place.start < l.span(name).start || place.start >= fallback.start && place.end <= fallback.end && fallback.end > 0 || !is_function(l.kind(value)) && place.start >= span.start && place.end <= span.end)
+  } })
+}
+
+/// Whether a function that uses the variable is called before the declaration.
+priv fn is_used_by_early_call(l: Linter, variable: Variable) -> bool {
+  let start = l.span(variable.definitions[0].node).start
+  for at in variable.uses {
+    let use_ = l.names.uses[at.to_u64()]
+    if use_.is_first_value || l.span(use_.id).start < start { continue }
+    let scope = l.names.function_scope(use_.scope)
+    while scope != variable.scope && scope != 0 {
+      let function = l.names.scopes[scope.to_u64()].node
+      if function != 0 && l.kind(function) == .FunctionDeclaration && l.a.js(function).a != 0 {
+        let name = l.a.js(l.a.js(function).a).a
+        for other in l.names.variables {
+          if other.name != name || !other.definitions.any({ definition => definition.node == function }) { continue }
+          for call in other.uses {
+            let id = l.names.uses[call.to_u64()].id
+            if id != 0 && l.span(id).start < start && l.up(id) != 0 && l.kind(l.up(id)) == .Call && l.a.js(l.up(id)).a == id { return true }
+          }
+        }
+      }
+      scope = l.names.function_scope(l.names.scopes[scope.to_u64()].parent)
+    }
+  }
+  false
+}
+
+priv fn can_be_let(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  let parent = l.up(id)
+  if parent == 0 { return false }
+  let around = l.a.js(parent)
+  let is_loop_head = around.kind is .ForIn | .ForOf && around.a == id
+  if around.kind == .SwitchCase || !is_loop_head && !(around.kind == .For && l.list(around.a)[0] == id) && !(around.kind is .Program | .Block | .StaticBlock | .ModuleBlock) { return false }
+  let holder = parent
+  while holder != 0 && !(l.kind(holder) is .Program | .Block | .Switch | .For | .ForIn | .ForOf) { holder = l.up(holder) }
+  let loop_ = parent
+  while loop_ != 0 && !is_function(l.kind(loop_)) && !(l.kind(loop_) is .While | .DoWhile | .For | .ForIn | .ForOf) { loop_ = l.up(loop_) }
+  let is_in_loop = loop_ != 0 && !is_function(l.kind(loop_))
+  if is_in_loop && !is_loop_head && !l.list(node.a).all({ part => l.a.js(part).b != 0 }) { return false }
+  for index in l.variables_of(id) {
+    let variable = l.names.variable(index)
+    let first = variable.definitions[0]
+    if variable.definitions.len() > 1 || l.a.text(variable.name).eq("let") { return false }
+    let span = l.span(holder)
+    if l.kind(holder) == .Program { span = runes.js.Span { start: 0, end: std.u32.MAX } }
+    let start = l.span(first.node).start
+    let own = l.names.function_scope(variable.scope)
+    for at in variable.uses {
+      let use_ = l.names.uses[at.to_u64()]
+      let place = l.span(use_.id)
+      if place.start < span.start || place.end > span.end || !use_.is_first_value && place.start < start || is_in_loop && l.names.function_scope(use_.scope) != own { return false }
+    }
+    if uses_itself_early(l, first.node, variable) || is_used_by_early_call(l, variable) { return false }
+    // A name in between, which is the parameter of a `catch`.
+    let catcher = parent
+    while catcher != 0 && !is_function(l.kind(catcher)) && l.kind(catcher) != .StaticBlock {
+      if l.kind(catcher) == .CatchClause && l.a.js(catcher).a != 0 && l.a.component.js.identifiers(l.a.js(catcher).a).any({ name => l.a.js(name).a == variable.name }) { return false }
+      catcher = l.up(catcher)
+    }
+  }
+  true
+}
+
+priv fn no_var(mut l: Linter) {
+  for id in l.all(.VariableDeclaration).to_vec() {
+    let node = l.a.js(id)
+    if node.op != .Var { continue }
+    let around = l.up(id)
+    if around != 0 && l.kind(around) == .ModuleBlock && l.up(around) != 0 && l.a.js(l.up(around)).has(runes.js.FLAG_GLOBAL) { continue }
+    let fix: Vec<Edit> = []
+    if can_be_let(l, id) {
+      let start = node.span.start
+      while !l.source()[start.to_u64()..].starts_with(b"var") { start += 1 }
+      fix = [insertion(node.span.start, ""), Edit { span: runes.js.Span { start, end: start + 3 }, text: "let" }, insertion(node.span.end, "")]
+    }
+    l.report_with(node.span, "Unexpected var, use let or const instead.", fix, [])
+  }
+}

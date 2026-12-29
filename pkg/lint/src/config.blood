@@ -18,6 +18,18 @@ pub struct Setting {
 pub struct Section {
   pub files: Vec<str> = []
   pub settings: Vec<Setting> = []
+  /// Names that exist without being declared.
+  pub globals: Vec<(str, Global)> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Global { Off, ReadOnly, Writable }
+
+/// Where the code runs, which says what globals there are.
+@derive(Copy, Eq, Show)
+pub struct Environment {
+  pub has_browser: bool = true
+  pub has_node: bool = true
 }
 
 pub struct Config {
@@ -28,6 +40,7 @@ pub struct Config {
   /// Rules in the config that we don't have.
   pub unknown: Vec<str> = []
   pub reports_unused_directives: Level = Level.Off
+  pub environment: Environment = Environment {}
 }
 
 /// What is wrong with a config.
@@ -41,16 +54,36 @@ struct Active {
 }
 
 /// The recommended rules, without a config.
-pub fn Config.recommended() -> Config { Config { sections: [recommended_section()] } }
+pub fn Config.recommended() -> Config { Config { sections: [set_of({ rule => rule.recommended() })] } }
 
-priv fn recommended_section() -> Section {
+priv fn set_of(level_of: fn(Rule) -> Level) -> Section {
   let section = Section {}
   for i in 0..LAST.index() + 1 {
     let rule = Rule.of(i)
-    let level = rule.recommended()
+    let level = level_of(rule)
     if level != .Off { section.settings.push(Setting { rule, level }) }
   }
   section
+}
+
+/// Adds what is behind a name in `extends`.
+priv fn add_base(mut sections: Vec<Section>, name: str) fails { BadConfig } {
+  match name {
+    "recommended" => sections.push(set_of({ rule => rule.recommended() }))
+    "eslint:recommended" => sections.push(set_of({ rule => rule.recommended_by_eslint() }))
+    "typescript-eslint:recommended" => {
+      let section = set_of({ rule => rule.recommended_by_typescript() })
+      // The one that knows types takes its place.
+      section.settings.push(Setting { rule: .NoUnusedVars, level: .Off })
+      sections.push(section)
+      // TypeScript itself finds these. The others are only for its files in the original too.
+      let checked = Section { files: ["**/*.ts"] }
+      for rule in CHECKED_BY_TYPESCRIPT { checked.settings.push(Setting { rule, level: .Off }) }
+      for rule in [Rule.NoVar, .CorePreferConst, .PreferRestParams, .PreferSpread] { checked.settings.push(Setting { rule, level: .Error }) }
+      sections.push(checked)
+    }
+    _ => fail BadConfig { message: "`extends` knows \"recommended\", \"eslint:recommended\" and \"typescript-eslint:recommended\", but not \"$name\"" }
+  }
 }
 
 pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
@@ -58,10 +91,14 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
   try {
     let root = std.json.Cursor.new(runes.check.plain_json(source))
     if root.get_field("extends")? is .Some(base) {
-      let name = base.as_str()?
-      if name != "recommended" { fail BadConfig { message: "`extends` can only be \"recommended\", not \"$name\"" } }
-      config.sections.push(recommended_section())
+      if base.kind()? is .Array { for name in strings(base)? { add_base(mut config.sections, name)? } } else { add_base(mut config.sections, base.as_str()?)? }
     }
+    if root.get_field("env")? is .Some(list) {
+      let names = strings(list)?
+      for name in names { if !(name is "browser" | "node") { fail BadConfig { message: "`env` can have \"browser\" and \"node\", but not \"$name\"" } } }
+      config.environment = Environment { has_browser: names.contains("browser"), has_node: names.contains("node") }
+    }
+    if root.get_field("globals")? is .Some(names) { config.sections.push(Section { globals: read_globals(names)? }) }
     if root.get_field("ignores")? is .Some(list) { config.ignores = strings(list)? }
     if root.get_field("settings")? is .Some(shared) { config.shared = std.text.from_utf8_lossy(shared.raw()?) }
     if root.get_field("reportUnusedDisableDirectives")? is .Some(level) { config.reports_unused_directives = read_level(level)? }
@@ -71,6 +108,7 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
       while list.next_elem()? is .Some(item) {
         let section = Section { files: strings(item.field("files")?)? }
         if item.get_field("rules")? is .Some(rules) { section.settings = read_rules(rules, mut config.unknown)? }
+        if item.get_field("globals")? is .Some(names) { section.globals = read_globals(names)? }
         config.sections.push(section)
       }
     }
@@ -86,6 +124,23 @@ priv fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
   let list = c
   while list.next_elem()? is .Some(item) { out.push(item.as_str()?) }
   out
+}
+
+priv fn read_globals(c: std.json.Cursor) -> Vec<(str, Global)> fails { std.json.Bad, BadConfig } {
+  let out: Vec<(str, Global)> = []
+  let fields = c
+  while fields.next_field()? is .Some(field) { out.push((std.text.from_utf8_lossy(field.key_raw), global_of(std.text.from_utf8_lossy(field.value.raw()?).replace("\"", ""))?)) }
+  out
+}
+
+/// The words that ESLint knows for a global.
+fn global_of(text: str) -> Global fails { BadConfig } {
+  match text {
+    "off" => .Off
+    "true" | "writable" | "writeable" => .Writable
+    "false" | "null" | "readonly" | "readable" | "" => .ReadOnly
+    _ => fail BadConfig { message: "a global is \"readonly\", \"writable\" or \"off\", not \"$text\"" }
+  }
 }
 
 priv fn read_level(c: std.json.Cursor) -> Level fails { std.json.Bad, BadConfig } {
@@ -138,6 +193,17 @@ fn Config.rules_for(config: Config, path: str) -> Vec<Active> {
   }
   let out: Vec<Active> = []
   for i in 0..levels.len() { if levels[i] != .Off { out.push(Active { rule: Rule.of(i), is_error: levels[i] == .Error, options: options[i].clone() }) } }
+  out
+}
+
+/// The globals that the config adds for a file.
+fn Config.globals_for(config: Config, path: str) -> Map<str, Global> {
+  let out: Map<str, Global> = Map.new()
+  let bytes = std.bytes.of_str(path)
+  for section in config.sections {
+    if section.globals.is_empty() || !section.files.is_empty() && !section.files.any({ files => glob_matches(std.bytes.of_str(files), bytes) }) { continue }
+    for (name, global) in section.globals { out.insert(name.clone(), global) }
+  }
   out
 }
 

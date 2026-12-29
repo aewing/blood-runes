@@ -9,20 +9,26 @@ const require = createRequire(import.meta.url);
 const { Linter } = require('eslint');
 const plugin = (await import('eslint-plugin-svelte')).default;
 const parser = await import('svelte-eslint-parser');
-const ts = require('typescript-eslint').parser;
+const tseslint = require('typescript-eslint');
+const ts = tseslint.parser;
 const globals = require('globals');
 const wanted = JSON.parse(readFileSync(config, 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-const rules = Object.assign({}, ...(wanted.extends ? plugin.configs['flat/recommended'].map((c) => c.rules ?? {}) : []), wanted.rules);
-const own = Object.fromEntries(Object.entries(rules).filter(([name]) => name.startsWith('svelte/')));
+const sets = {
+  recommended: plugin.configs['flat/recommended'],
+  'eslint:recommended': [require('@eslint/js').configs.recommended],
+  'typescript-eslint:recommended': tseslint.configs.recommended,
+};
+const ours = (rules) => Object.fromEntries(Object.entries(rules).filter(([name]) => name.startsWith('svelte/') || sets['eslint:recommended'][0].rules[name] || /^@typescript-eslint|^(no-var|prefer-(const|rest-params|spread))$/.test(name)));
+const bases = [wanted.extends ?? []].flat().flatMap((name) => sets[name].map(({ files, rules = {} }) => ({ files: name === 'recommended' ? ['**'] : files ?? ['**'], rules: ours(rules) })));
 const files = JSON.parse(readFileSync(list, 'utf8'));
 const results = [];
 const linter = new Linter();
 for (let i = Number(part); i < files.length; i += Number(parts)) {
-  const messages = linter.verify(readFileSync(files[i], 'utf8'), {
-    files: ['**'], plugins: { svelte: plugin }, rules: own, processor: 'svelte/svelte',
+  const messages = linter.verify(readFileSync(files[i], 'utf8'), [{
+    files: ['**'], plugins: { svelte: plugin, '@typescript-eslint': tseslint.plugin }, processor: 'svelte/svelte',
     linterOptions: { reportUnusedDisableDirectives: 'off' },
-    languageOptions: { globals: { ...globals.browser }, parser, ecmaVersion: 'latest', sourceType: 'module', parserOptions: { parser: ts, extraFileExtensions: ['.svelte'] } },
-  }, files[i]);
-  results.push([files[i], messages.filter((m) => m.ruleId?.startsWith('svelte/') || m.fatal).map(plain)]);
+    languageOptions: { globals: { ...globals.browser, ...globals.node }, parser, ecmaVersion: 'latest', sourceType: 'module', parserOptions: { parser: ts, extraFileExtensions: ['.svelte'] } },
+  }, ...bases, { files: ['**'], rules: wanted.rules ?? {} }], files[i]);
+  results.push([files[i], messages.filter((m) => !/^Definition for rule .* not found/.test(m.message)).map(plain)]);
 }
 writeFileSync(out, JSON.stringify(results));

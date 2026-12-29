@@ -52,6 +52,17 @@ pub fn Positions.new(source: [u8]) -> Positions {
   Positions { offsets: utf16_offsets(source), lines }
 }
 
+/// Positions with every line break of JavaScript, as ESLint counts them.
+pub fn Positions.with_all_breaks(source: [u8]) -> Positions {
+  let positions = Positions.new(source)
+  let others = other_line_breaks(source)
+  if !others.is_empty() {
+    positions.lines.append_copy(others)
+    positions.lines.sort_by_key() { start => start }
+  }
+  positions
+}
+
 /// Positions that know which parts of the source were read as JavaScript.
 pub fn Tree.positions(tree: Tree) -> Positions {
   let positions = Positions.new(tree.source)
@@ -126,13 +137,14 @@ priv fn Positions.located(positions: Positions, at: u32, line: (u32, u32)) -> Lo
   Location { line: line.0, column: character - positions.offset(line.1), character }
 }
 
+/// The byte after the first one of a character with two units stands for the second unit.
 pub fn utf16_offsets(source: [u8]) -> Vec<u32> {
   let offsets = Vec.with_capacity<u32>(source.len() + 1)
   let units: u32 = 0
   for i in 0..source.len() {
     let byte = source[i]
     offsets.push(units)
-    if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2 } else { 1 } }
+    if byte & 0xc0 != 0x80 || i >= 2 && source[i - 2] >= 0xf0 { units += 1 }
   }
   offsets.push(units)
   offsets

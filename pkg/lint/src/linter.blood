@@ -108,11 +108,26 @@ pub struct Linter {
   questions: Vec<Question> = []
   answers: Vec<Question> = []
   is_asking: bool = false
+  environment: Environment = Environment {}
+  /// The globals from the config, and what comments say about names.
+  globals: Map<str, Global> = Map.new()
+  noted: Vec<NotedName> = []
+  /// Only filled for the rules of ESLint itself.
+  names: Names = Names {}
+}
+
+/// A name in `/* global a, b:writable */` or `/* exported a */`.
+struct NotedName {
+  name: str
+  span: runes.js.Span
+  comment: runes.js.Span
+  global: Global
+  is_exported: bool
 }
 
 fn Linter.new(move a: runes.analyze.Analysis, file: [u8], path: str) -> Linter {
   let l = Linter {
-    lines: runes.js.Positions.new(file),
+    lines: runes.js.Positions.with_all_breaks(file),
     file: file.to_vec(),
     has_runes: a.component.instance == 0 && a.component.module == 0 && !path.ends_with(".svelte") || a.shows_runes(),
     a: move a,
@@ -120,8 +135,26 @@ fn Linter.new(move a: runes.analyze.Analysis, file: [u8], path: str) -> Linter {
     js: Vec.filled(runes.js.NodeKind.TypePredicate.index() + 1, []),
     template: Vec.filled(Kind.Style.index() + 1, []),
   }
+  add_type_parents(mut l)
   sort_nodes(mut l)
   l
+}
+
+/// The compiler has no use for the parents of types.
+priv fn add_type_parents(mut l: Linter) {
+  if !l.a.component.js.typescript { return }
+  let open: Vec<u32> = []
+  for i in 1..l.a.scopes.parents.len() { if !(l.a.scopes.parents[i] is .None) || l.a.component.js.nodes[i].kind == .Program { open.push(i.to_u32()) } }
+  let at: u64 = 0
+  while at < open.len() {
+    let id = open[at]
+    at += 1
+    for child in kids(l, id) {
+      if !(l.a.scopes.parents[child.to_u64()] is .None) || l.a.component.js.nodes[child.to_u64()].kind == .Program { continue }
+      l.a.scopes.parents[child.to_u64()] = .Js(id)
+      open.push(child)
+    }
+  }
 }
 
 /// Puts each node into the list of its kind.

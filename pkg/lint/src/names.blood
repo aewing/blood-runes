@@ -225,3 +225,59 @@ fn Linter.words(l: Linter, name: str) -> Vec<str> { json_words(l.option(name) ??
 
 /// Whether this name exists in browsers without being declared.
 fn is_global(name: str) -> bool { is_in(LANGUAGE, name) || is_in(BROWSER_AND_NODE, name) || is_in(ONLY_BROWSER, name) }
+
+/// What is known about a name that nothing declares, or nothing if there is no such global.
+fn Linter.global(l: Linter, name: str) -> Option<Global> {
+  let found: Option<Global> = .None
+  for noted in l.noted { if !noted.is_exported && noted.name == name { found = .Some(noted.global) } }
+  if found is .None { l.global_without_comments(name) } else if found == .Some(.Off) { .None } else { found }
+}
+
+/// The same without what comments such as `/* global a */` say.
+fn Linter.global_without_comments(l: Linter, name: str) -> Option<Global> {
+  if l.globals.lookup(name) is .Some(found) { return if found == .Off { .None } else { .Some(found) } }
+  let is_known = is_in(LANGUAGE, name) || is_in(BROWSER_AND_NODE, name) && (l.environment.has_browser || l.environment.has_node) || is_in(ONLY_BROWSER, name) && l.environment.has_browser || is_in(ONLY_NODE, name) && l.environment.has_node || is_in(RUNES, name) || l.path.ends_with(".svelte") && name is "$$$$slots" | "$$$$props" | "$$$$restProps"
+  if !is_known { .None } else if name is "location" | "exports" || name.starts_with("on") { .Some(.Writable) } else { .Some(.ReadOnly) }
+}
+
+/// The names in comments such as `/* global a, b:writable */`.
+fn Linter.find_noted_names(l: Linter) -> Vec<NotedName> {
+  let out: Vec<NotedName> = []
+  for comment in l.a.component.js.comments {
+    if !comment.block { continue }
+    let text = l.a.component.js.slice(runes.js.Span { start: comment.span.start + 2, end: comment.span.end - 2 })
+    let end = end_of_directive(text)
+    let at: u64 = 0
+    while at < end && std.text.is_ascii_space(text[at]) { at += 1 }
+    let first = at
+    while at < end && !std.text.is_ascii_space(text[at]) { at += 1 }
+    let word = std.text.from_utf8_lossy(text[first..at])
+    if !(word is "global" | "globals" | "exported") { continue }
+    let is_exported = word == "exported"
+    loop {
+      while at < end && (std.text.is_ascii_space(text[at]) || text[at] == ',') { at += 1 }
+      if at >= end { break }
+      let start = at
+      while at < end && !std.text.is_ascii_space(text[at]) && !(text[at] is ',' | ':') { at += 1 }
+      let name_end = at
+      let after = at
+      while after < end && std.text.is_ascii_space(text[after]) { after += 1 }
+      let value = ""
+      if after < end && text[after] == ':' {
+        after += 1
+        while after < end && std.text.is_ascii_space(text[after]) { after += 1 }
+        let from = after
+        while after < end && !std.text.is_ascii_space(text[after]) && text[after] != ',' { after += 1 }
+        value = std.text.from_utf8_lossy(text[from..after])
+        at = after
+      }
+      if name_end == start {
+        at += 1
+        continue
+      }
+      let base = comment.span.start + 2
+      out.push(NotedName { name: std.text.from_utf8_lossy(text[start..name_end]), span: runes.js.Span { start: base + start.to_u32(), end: base + name_end.to_u32() }, comment: comment.span, global: global_of(value) ?? .ReadOnly, is_exported })
+    }
+  }
+  out
+}

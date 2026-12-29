@@ -24,8 +24,12 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   l.shared = config.shared.clone()
   l.project = project.with_settings(config.shared)
   l.answers = answers.to_vec()
+  l.environment = config.environment
+  l.globals = config.globals_for(path)
+  l.noted = l.find_noted_names()
   let lines = l.lines.clone()
   let rules = config.rules_for(path)
+  if rules.any({ active => !active.rule.name().starts_with("svelte/") }) { l.names = l.find_names() }
   let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }))
   let reports_unused: Option<bool> = .None
   for active in rules {
