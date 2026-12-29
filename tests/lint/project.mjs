@@ -19,7 +19,7 @@ const sets = {
   'typescript-eslint:recommended': tseslint.configs.recommended,
 };
 const ours = (rules) => Object.fromEntries(Object.entries(rules).filter(([name]) => name.startsWith('svelte/') || sets['eslint:recommended'][0].rules[name] || /^@typescript-eslint|^(no-var|prefer-(const|rest-params|spread))$/.test(name)));
-const bases = [wanted.extends ?? []].flat().flatMap((name) => sets[name].map(({ files, rules = {} }) => ({ files: name === 'recommended' ? ['**'] : files ?? ['**'], rules: ours(rules) })));
+const bases = [wanted.extends ?? []].flat().flatMap((name) => sets[name].map(({ files, rules = {} }) => ({ files: files ?? ['**'], rules: ours(rules) })));
 const files = JSON.parse(readFileSync(list, 'utf8'));
 const results = [];
 const linter = new Linter();

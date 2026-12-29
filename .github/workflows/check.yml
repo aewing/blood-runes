@@ -109,7 +109,8 @@ jobs:
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
-  # `runes lint` against ESLint: the test cases of eslint-plugin-svelte, and the rules that need types.
+  # `runes lint` against ESLint: the test cases of all three sets of rules, a config that `--init` takes over, and
+  # the rules that need types.
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -123,8 +124,10 @@ jobs:
       - run: npm ci --prefix tests/lint --ignore-scripts
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
       - run: node tests/lint-types.mjs
-      # Those that differ ask for types that we don't look up yet.
       - run: node tests/lint.mjs
+      - run: node tests/lint-core.mjs
+      - run: node tests/lint-unused.mjs
+      - run: node tests/lint-init.mjs
 
   # `runes lsp` next to the official server, in VS Code, with our extension, and in Neovim, with the setup from the docs.
   editors:

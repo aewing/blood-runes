@@ -1,0 +1,5 @@
+{
+  // All that ESLint, typescript-eslint and eslint-plugin-svelte recommend. Without types, ESLint never reports unused props.
+  "extends": ["eslint:recommended", "typescript-eslint:recommended", "recommended"],
+  "rules": { "svelte/no-unused-props": "off" }
+}

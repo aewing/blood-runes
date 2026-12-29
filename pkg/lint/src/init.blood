@@ -123,7 +123,7 @@ priv fn question(files: [str]) -> str {
   w.begin_object()
   for name in ["eslint:recommended", "typescript-eslint:recommended", "recommended"] {
     let sections: Vec<Section> = []
-    add_base(mut sections, name) catch { BadConfig { .. } => {} }
+    try { add_base(mut sections, name)? } catch { BadConfig { .. } => continue }
     w.key(name)
     w.begin_array()
     for section in sections {

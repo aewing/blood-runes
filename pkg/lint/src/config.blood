@@ -104,8 +104,8 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
     let root = std.json.Cursor.new(runes.check.plain_json(source))
     if root.get_field("extends")? is .Some(base) {
       let names: Vec<str> = if base.kind()? is .Array { strings(base)? } else { [base.as_str()?] }
-      // The rules for Svelte know best what is fine in a component.
-      names.sort_by_key { name => name == "recommended" }
+      // Each knows better than those before what is fine in a component.
+      names.sort_by_key { name => if name == "recommended" { 2u64 } else if name == "typescript-eslint:recommended" { 1 } else { 0 } }
       for name in names { add_base(mut config.sections, name)? }
     }
     if root.get_field("env")? is .Some(list) {

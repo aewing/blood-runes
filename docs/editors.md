@@ -71,6 +71,7 @@ After the start, the first types appear in 0.6 seconds with `tsrs`, and in 10.5 
 ## What you get
 
 - **Problems**, the same as in `runes check`, with quick fixes: missing imports, and a comment that turns off a warning.
+- **Lint problems**, the same as in [`runes lint`](linting.md), in projects that have a `runes-lint.json`. Quick fixes repair them or turn a rule off for a line or an element. `source.fixAll.runes` repairs a whole file, so your editor can do it on save. Rules that need types only run on the command line.
 - **Completions** in scripts and expressions with imports, for elements, components, props and attributes, after `bind:`, `class:`, `style:`, `on:`, `use:` and the like, for blocks, and in styles.
 - **Hovers, definitions, references and renames** across components and scripts, also for `$store` and for `{name}` in a tag.
 - **Explanations** of elements, attributes, selectors, properties and Svelte's own blocks, with a link to MDN or Svelte's docs. A hover over a selector shows its specificity, and one over a variable of CSS its values.

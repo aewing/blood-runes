@@ -1,13 +1,27 @@
 # Linting
 
-`runes lint` finds in components what [`eslint-plugin-svelte`](https://sveltejs.github.io/eslint-plugin-svelte/) finds, with the same rules, messages and positions. It is **experimental**: options can change.
+`runes lint` finds in components what [`eslint-plugin-svelte`](https://sveltejs.github.io/eslint-plugin-svelte/) finds, with the same rules, messages, positions and repairs. It also has the recommended rules of [ESLint](https://eslint.org) and [typescript-eslint](https://typescript-eslint.io), and rules that need the types in components. It is **experimental**: options can change.
 
 ```bash
 npx runes lint src
 npx runes lint src --fix
 ```
 
-Without a config, the recommended rules apply. It looks at `*.svelte`, `*.svelte.js` and `*.svelte.ts`. Lint your other files with oxlint or ESLint.
+Without a config, the recommended rules of `eslint-plugin-svelte` apply. It looks at `*.svelte`, `*.svelte.js` and `*.svelte.ts`. Lint your other files with oxlint or ESLint.
+
+It ends with 0 if there are no errors, with 1 if there are errors or more warnings than `--max-warnings` allows, and with 2 if the arguments or the config are wrong. `runes lint --help` lists all options.
+
+[In editors](editors.md), `runes lsp` shows the same problems while you type.
+
+## Move from ESLint
+
+```bash
+npx runes lint --init src
+```
+
+This asks the ESLint in your project which rules apply to each file, and writes a `runes-lint.json` that does the same. It names each rule of yours that doesn't exist here, by plugin. In Immich that takes two seconds and takes over 127 rules.
+
+If you need the rules that are missing, keep ESLint for them and turn off there what `runes lint` does. Without ESLint in the project, `--init` writes a config with the recommended rules. It never overwrites one.
 
 ## Configure it
 
@@ -15,17 +29,29 @@ Put a `runes-lint.json` into the folder of your project. Rules have the names an
 
 ```json
 {
-  "extends": "recommended",
+  "extends": ["eslint:recommended", "typescript-eslint:recommended", "recommended"],
   "ignores": ["src/generated"],
   "rules": {
-    "svelte/no-at-html-tags": "off",
+    "no-empty": "off",
+    "@typescript-eslint/no-explicit-any": "warn",
     "svelte/no-reactive-reassign": ["error", { "props": false }]
   },
   "overrides": [{ "files": ["src/routes/**"], "rules": { "svelte/no-at-html-tags": "error" } }]
 }
 ```
 
-It names the rules in your config that it doesn't have, so you know what nothing checks. `eslint-disable` comments work as in ESLint, in scripts and in HTML comments.
+| Key | What it takes |
+|---|---|
+| `extends` | `"recommended"` for the rules of `eslint-plugin-svelte`, `"eslint:recommended"`, `"typescript-eslint:recommended"`, or a list of them. The order doesn't matter |
+| `rules` | `"off"`, `"warn"` or `"error"`, or a list with that and the options |
+| `overrides` | A list with `files`, and the `rules` and `globals` for them |
+| `ignores` | Files and folders to leave out |
+| `env` | Whose globals exist: `["browser", "node"]`, which is also what applies without it |
+| `globals` | More of them, such as `{ "gtag": "readonly" }`. Also `"writable"` and `"off"` |
+| `settings` | What the rules for Svelte read from ESLint's `settings.svelte` |
+| `reportUnusedDisableDirectives` | What an `eslint-disable` without a use is, `"warn"` if you don't say |
+
+It names the rules in your config that it doesn't have, so you know what nothing checks. The comments of ESLint work: `eslint-disable` and its relatives in scripts and in HTML comments, and `/* eslint no-empty: "off" */`, `/* global gtag */` and `/* exported name */` in scripts.
 
 ## Rules that need types
 
@@ -62,6 +88,17 @@ Seconds for these four rules on all components, on a virtual machine with 4 thre
 
 With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
 
+## How fast it is
+
+Seconds for all components and modules, with the recommended rules of ESLint, typescript-eslint and `eslint-plugin-svelte`, on a virtual machine with 4 threads of an Intel Xeon at 2.6 GHz, December 2026:
+
+| Project | Files | ESLint, 4 processes | `runes lint`, 4 threads |
+|---|---:|---:|---:|
+| Immich | 460 | 10 | 0.10 |
+| Windmill | 2,403 | 45 | 0.83 |
+
+ESLint has four processes here, each with a quarter of the files. In an editor, linting a component with 755 lines takes 3 ms after a key.
+
 ## Differences from ESLint
 
 - **Components have types.** ESLint knows nothing about what a `.svelte` file exports, so it says nothing about `dialog.open()` if that returns a promise that nobody waits for. We report it. We also look at conditions in the template, such as `{#if save()}`.
@@ -77,5 +114,9 @@ With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
 - **Animations and empty classes.** `svelte/consistent-selector-style` doesn't take the `from` and `50%` of `@keyframes`, or what is in `:nth-child()` and `::part()`, for elements. `svelte/no-unused-class-name` doesn't report a class without a name, which ESLint finds in `class="{a} {b}"`.
 - **What the compiler says.** `svelte/valid-compile` compiles the component as it is. It says nothing about components with an `enum` and the like, because they need a preprocessor first. `warningFilter` of your Svelte config counts if it only compares codes, and `onwarn` doesn't.
 - **Safer repairs.** `svelte/prefer-style-directive` keeps the parentheses of a condition, and leaves a property alone that is there twice or has `!important` in an expression. `svelte/html-self-closing` doesn't take `<Cell>&nbsp;</Cell>` for empty. `svelte/html-closing-bracket-new-line` doesn't delete a comment before the bracket.
+- **Imports and stores.** ESLint takes `export type { Props }` in a component for an assignment to an import, and a store that only has `$count++` for an unused variable. We don't.
+- **Names in the template.** `no-unused-vars` reports the name in `{#each items as item}`, but doesn't suggest to remove it, because that breaks the block.
+- **Comments without a use.** We only call an `eslint-disable` unused if it names a rule that is on. A comment for all rules can be for one that only your ESLint has.
+- **What Svelte can't read.** ESLint knows syntax such as `using` that Svelte refuses in components. That is an error here.
 - **No `svelte/indent`.** Leave the layout to a formatter.
 - **Rules for Svelte 3 and 4.** `svelte/require-event-dispatcher-types` and `svelte/experimental-require-strict-events` never report anything in a project with Svelte 5. They are accepted and do nothing.
