@@ -29,20 +29,14 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   l.noted = l.find_noted_names()
   let lines = l.lines.clone()
   let rules = config.rules_for(path)
-  if rules.any({ active => !active.rule.name().starts_with("svelte/") }) { l.names = l.find_names() }
   let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }))
+  for inline in directives.inline { set_inline(inline, mut rules) }
+  if rules.any({ active => !active.rule.name().starts_with("svelte/") }) { l.names = l.find_names() }
   let reports_unused: Option<bool> = .None
   for active in rules {
     l.rule = active.rule
     l.is_error = active.is_error
     l.options = active.options.clone()
-    let is_off = false
-    for inline in directives.inline {
-      if inline.name != active.rule.name() { continue }
-      is_off = inline.value is "\"off\"" | "0"
-      l.is_error = !(inline.value is "\"warn\"" | "1")
-    }
-    if is_off { continue }
     run_rule(mut l)
     if l.rule == .CommentDirective && l.flag("reportUnusedDisableDirectives", false) { reports_unused = .Some(l.is_error) }
   }
@@ -66,6 +60,31 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   }
   out.sort_by_key { finding => finding.span.start }
   out
+}
+
+/// Changes the rules as `/* eslint a: off, b: ["error", { "x": 1 }] */` says. Without options, those of the
+/// config stay.
+priv fn set_inline(inline: Inline, mut rules: Vec<Active>) {
+  let rule = Rule.named(inline.name) ?? return
+  let items: Vec<str> = if inline.value.starts_with("[") { json_items(inline.value) } else { [inline.value.clone()] }
+  if items.is_empty() { return }
+  let is_error = match items[0] {
+    "\"off\"" | "0" => {
+      rules.retain { active => active.rule != rule }
+      return
+    }
+    "\"warn\"" | "1" => false
+    "\"error\"" | "2" => true
+    _ => return
+  }
+  let options: Option<str> = if items.len() > 1 { .Some("[${std.text.join(items[1..items.len()].to_vec(), ",")}]") } else { .None }
+  for i in 0..rules.len() {
+    if rules[i].rule != rule { continue }
+    rules[i].is_error = is_error
+    if options is .Some(own) { rules[i].options = own.clone() }
+    return
+  }
+  rules.push(Active { rule, is_error, options: options ?? "[]" })
 }
 
 /// The tree with its scopes. Types stay in it.

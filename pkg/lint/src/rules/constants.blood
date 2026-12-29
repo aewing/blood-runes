@@ -69,7 +69,9 @@ priv fn find_candidates(l: Linter, declared: u32, has_value: bool, skips_early_r
   uses.sort_by_key { id => l.a.js(id).span.start }
   for use_ in uses { if use_ == declared || l.usage(use_) != .Read { writes.push(use_) } else if writes.is_empty() { is_read_first = true } }
   let name: u32 = 0
-  if writes.len() == 1 && !(is_read_first && skips_early_reads) {
+  // Another component can write to it.
+  let is_shared = l.names.variables.any({ variable => variable.is_prop && variable.definitions.any({ definition => definition.name == declared }) })
+  if writes.len() == 1 && !is_shared && !(is_read_first && skips_early_reads) {
     let writer = writer_around(l, writes[0])
     let is_fine = can_declare(l, writer) && l.scope_of(.Js(writes[0])) == binding.scope && !(l.a.js(writer).kind == .Assign && writes_elsewhere(l, l.a.js(writer).a, binding.scope))
     if is_fine { name = if is_read_first { declared } else { writes[0] } }

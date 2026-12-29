@@ -316,6 +316,9 @@ priv fn read_function(l: Linter, mut n: Names, outer: u32, id: u32) {
     n.scopes[scope.to_u64()].variables.insert(atom, (n.variables.len() - 1).to_u32())
   }
   read_types(l, mut n, scope, fact.type_parameters)
+  // Those of a method are at the method.
+  let holder = l.up(id)
+  if holder != 0 && l.kind(holder) is .Method | .Property && l.a.js(holder).b == id { read_types(l, mut n, scope, l.a.component.js.fact(holder).type_parameters) }
   let nothing: u32 = 0
   let (parameters, body, result) = if node.kind is .FunctionDeclaration | .FunctionExpression | .Arrow | .DeclareFunction | .DeclareMethod { (node.b, node.c, fact.annotation) } else { (node.b, nothing, node.c) }
   for parameter in l.a.component.js.list(parameters) {
@@ -562,7 +565,7 @@ priv fn read_entity(l: Linter, mut n: Names, scope: u32, id: u32, is_value: bool
   if first == 0 { return }
   if l.a.js(first).kind != .Identifier { if l.a.js(first).kind != .ThisType && l.a.js(first).kind != .This { read_node(l, mut n, scope, first) } }
   // The namespace in front of a type is found as a type or a value.
-  else if !l.is_name(first, "const") { add_use(mut n, Use { id: first, scope, reads: true, writes: false, is_type: !is_value, is_value, is_qualifier: is_part && !is_value }) }
+  else if !l.is_name(first, "const") && !l.is_name(first, "this") { add_use(mut n, Use { id: first, scope, reads: true, writes: false, is_type: !is_value, is_value, is_qualifier: is_part && !is_value }) }
 }
 
 /// Whether something other than `$:` declares a name at the top.
