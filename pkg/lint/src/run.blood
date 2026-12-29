@@ -15,6 +15,8 @@ pub struct Arguments {
   quiet: bool,
   @cli.Command(short: "c", value_name: "FILE", help: "The config. Without this it is the nearest runes-lint.json, and without one the recommended rules apply")
   config: Option<str>,
+  @cli.Command(help: "Write a runes-lint.json that does what ESLint does in this folder, and name the rules that don't exist here")
+  init: bool,
   @cli.Command(short: "f", value_name: "FORMAT", help: "stylish or json", default: "stylish")
   format: str,
   @cli.Command(help: "Use colors, also if the output goes to a file")
@@ -43,7 +45,7 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
   try {
     folder = std.path.resolve(".")?
     let file = a.config.clone()
-    if file is .None { file = nearest_config(folder) }
+    if file is .None && !a.init { file = nearest_config(folder) }
     if file is .Some(path) {
       config = Config.parse(std.sys.Fs.read(path)?)?
       folder = std.path.resolve(runes.check.folder_of(std.path.resolve(path)?) ?? ".")?
@@ -58,6 +60,7 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
   for place in places {
     try { find_files(place, mut files)? } catch { std.sys.IoError { kind, path } => return refuse("$path: ${kind.message()}") }
   }
+  if a.init { return init(folder, files) }
   let projects = std.Map<str, Project>.new()
   for file in files {
     let inside = runes.check.folder_of(file) ?? continue

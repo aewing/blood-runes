@@ -6,6 +6,14 @@ namespace runes.lint
 @derive(Copy, Eq, Show)
 pub enum Level { Off, Warn, Error }
 
+fn Level.word(level: Level) -> str {
+  match level {
+    .Off => "off"
+    .Warn => "warn"
+    .Error => "error"
+  }
+}
+
 /// What a config says about a rule. Without options, those of an earlier entry stay.
 pub struct Setting {
   pub rule: Rule
@@ -69,7 +77,11 @@ priv fn set_of(level_of: fn(Rule) -> Level) -> Section {
 /// Adds what is behind a name in `extends`.
 priv fn add_base(mut sections: Vec<Section>, name: str) fails { BadConfig } {
   match name {
-    "recommended" => sections.push(set_of({ rule => rule.recommended() }))
+    "recommended" => {
+      sections.push(set_of({ rule => rule.recommended() }))
+      // Without runes, `list = list` tells a component that the list has changed.
+      sections.push(Section { files: ["**/*.svelte"], settings: [Setting { rule: .NoSelfAssign, level: .Off }] })
+    }
     "eslint:recommended" => sections.push(set_of({ rule => rule.recommended_by_eslint() }))
     "typescript-eslint:recommended" => {
       let section = set_of({ rule => rule.recommended_by_typescript() })
@@ -91,7 +103,10 @@ pub fn Config.parse(source: [u8]) -> Config fails { BadConfig } {
   try {
     let root = std.json.Cursor.new(runes.check.plain_json(source))
     if root.get_field("extends")? is .Some(base) {
-      if base.kind()? is .Array { for name in strings(base)? { add_base(mut config.sections, name)? } } else { add_base(mut config.sections, base.as_str()?)? }
+      let names: Vec<str> = if base.kind()? is .Array { strings(base)? } else { [base.as_str()?] }
+      // The rules for Svelte know best what is fine in a component.
+      names.sort_by_key { name => name == "recommended" }
+      for name in names { add_base(mut config.sections, name)? }
     }
     if root.get_field("env")? is .Some(list) {
       let names = strings(list)?
