@@ -4,6 +4,7 @@
 /// type definitions that Svelte and its packages ship are made for that output.
 Package {
     name: "runes.tsx"
+    version: "0.11.0"
     src: "src"
     caps: []
     deps: [
