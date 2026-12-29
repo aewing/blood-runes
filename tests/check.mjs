@@ -102,6 +102,18 @@ if (!args.length) {
 		}
 	}
 	fs.rmSync(copy, { recursive: true });
+
+	// Two checks at once can have other components, and TypeScript reads their list later. So none may change that of another.
+	const home = path.join(fixtures, 'node_modules/.runes');
+	const lists = () => fs.readdirSync(home).filter((name) => /^loose\..*\.json$/.test(name)).map((name) => [name, fs.readFileSync(path.join(home, name), 'utf8')]);
+	const check = (more) => run(path.join(root, 'out/runes'), ['check', '--no-tsconfig', '--typescript', compilers[0], ...more], path.join(fixtures, 'loose'));
+	await check([]);
+	const before = lists();
+	await check(['--ignore', 'other/Out.svelte']);
+	const after = new Map(lists());
+	const is_kept = before.length > 0 && before.every(([name, text]) => after.get(name) === text);
+	console.log(`${is_kept ? 'same' : 'DIFFERENT'}: loose, a list of components after a check with another one`);
+	if (!is_kept) failed = true;
 }
 
 // Projects whose expected output is checked directly (Blood scripts, and adjacent `.svelte.d.ts` + relative `types`).
