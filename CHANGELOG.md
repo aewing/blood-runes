@@ -4,13 +4,16 @@ What changed for people who use Blood Runes. Each [release](https://github.com/a
 
 ## Unreleased
 
+- `runes lsp` renames names in Blood code that stay inside of a component. A name that JavaScript or another file can use is refused.
+- `runes lsp` finds references in Blood code.
+
+## 0.12.0
+
 - The `runes` command runs on Alpine and other systems with musl.
 - `runes lsp` starts Blood without a shell.
 - `runes format`, an experimental formatter with the layout of Prettier 3.10.3 and `prettier-plugin-svelte` 4.2.0. [What it does](docs/formatting.md). `runes lsp` formats with it too.
 - `runes check --no-tsconfig` finds all errors while another check of the same folder runs, such as one with `--watch`. It could miss some. If TypeScript can't read the list of components, that is a failure and no longer looks like a project without errors.
 - An app with a single Blood component works on a server. It failed with "BufferSource argument is empty".
-- `runes lsp` renames names in Blood code that stay inside of a component. A name that JavaScript or another file can use is refused.
-- `runes lsp` finds references in Blood code.
 
 ## 0.11.0
 
