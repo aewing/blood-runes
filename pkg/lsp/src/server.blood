@@ -11,7 +11,8 @@ priv enum Purpose {
   Editor(Question)
   /// The edits for a rename, and where a name leads that they leave alone.
   Job(u64)
-  Doubt(DoubtQuestion)
+  /// What TypeScript says about a place, for a rename.
+  Answer(u64)
   End
 }
 
@@ -172,6 +173,7 @@ fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) 
       continue
     }
     s.end_late_trial()
+    s.end_late_jobs()
     if s.refresh_at is .Some(time) && std.sys.Clock.now() >= time {
       s.refresh_at = .None
       for path in s.documents.keys_view().to_vec() { s.check(path) }
@@ -181,8 +183,10 @@ fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) 
 
 /// When there is something to do without news.
 fn Server.next_time(s: Server) -> Option<u64> {
-  if s.blood.trial is .None { return s.refresh_at }
-  .Some(std.num.min(s.refresh_at ?? std.u64.MAX, s.blood.trial_until))
+  let next = s.refresh_at ?? std.u64.MAX
+  if s.blood.trial is .Some(_) { next = std.num.min(next, s.blood.trial_until) }
+  for entry in s.jobs.entries() { next = std.num.min(next, entry.1.until) }
+  if next == std.u64.MAX { .None } else { .Some(next) }
 }
 
 priv fn write_frame(text: str) -> str { "Content-Length: ${text.len()}\r\n\r\n$text" }
@@ -655,7 +659,7 @@ fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, st
       })
     }
     .Job(number) => s.take_edits(number, message)?
-    .Doubt(question) => s.take_definition(question, message)?
+    .Answer(number) => s.take_places(number, message)?
     .End => {}
   }
 }

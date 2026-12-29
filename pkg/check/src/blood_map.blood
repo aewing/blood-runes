@@ -12,7 +12,7 @@ priv fn map_typings(source: [u8], code: [u8]) -> Vec<runes.tsx.Mapping> {
   let end = std.bytes.find_byte(code, start, code.len, ':')
   let names: Vec<(str, str, u32)> = runes.blood.declared_names(source) ?? runes.blood.declared_names(without_template(source)) ?? []
   map_structs(mut mappings, names, code[0..start])
-  mappings.push(runes.tsx.Mapping { at: start.to_u32(), length: (end - start).to_u32(), from: 0, original: 0, atom: true, features: runes.tsx.FEATURE_DEFINITION })
+  mappings.push(runes.tsx.Mapping { at: start.to_u32(), length: (end - start).to_u32(), from: 0, original: 0, atom: true, features: runes.tsx.FEATURE_DEFINITION | runes.tsx.FEATURE_REFERENCES })
   let shape = std.bytes.find(code, end, code.len, b"Component<{ ")
   if shape < code.len { map_fields(mut mappings, names, "", code, shape + 12) }
   mappings

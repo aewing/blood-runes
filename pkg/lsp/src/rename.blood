@@ -111,7 +111,7 @@ fn Server.fix_edits(s: Server, change: Change, new: str) -> str needs { std.sys.
         let reach = reach_of(text, edit.field("range")?)?
         let written = edit.str_or("newText", "")?
         // What stands between the tags of the component in its parents has no name there.
-        if (new == "children" || text[reach.start..reach.end].eq("children")) && !written.starts_with("${text_of(text[reach.start..reach.end])}: ") && props.contains(reach) { fail runes.check.Refusal { message: "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name." } }
+        if (new == "children" || text[reach.start..reach.end].eq("children")) && !written.starts_with("${text_of(text[reach.start..reach.end])}: ") && props.contains(reach) { fail runes.check.Refusal { message: CHILDREN } }
         if is_route(path) && !written.starts_with("${text_of(text[reach.start..reach.end])}: ") && props.contains(reach) { fail runes.check.Refusal { message: ROUTE_PROPS } }
         fix_edit(mut kept, text, shorts, edit)?
       } else { add_once(mut kept, text_of(edit.raw()?)) }
@@ -121,6 +121,7 @@ fn Server.fix_edits(s: Server, change: Change, new: str) -> str needs { std.sys.
   "[${std.text.join(kept, ",")}]"
 }
 
+priv const CHILDREN: str = "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name."
 priv const ROUTE_PROPS: str = "SvelteKit gives this component its props, so they can't have other names."
 
 /// `+page.svelte` and `+layout.svelte`, whose props no component passes.
@@ -171,63 +172,38 @@ priv fn is_read(text: [u8], place: u64) -> bool {
   at > 0 && text[at - 1] == '<' && at < text.len && (std.text.is_ascii_lower(text[at]) || text[at] == '/' && at + 1 < text.len && std.text.is_ascii_alpha(text[at + 1]))
 }
 
-/// Fails if a rename changes a field of a type, and a type in Blood has one of the same name whose values can be the
-/// same. Nothing ties the two together, neither for TypeScript nor for Blood.
+/// Fails if a rename changes something that can be a field, and a type in Blood has one of the same name whose values
+/// can be the same. Nothing ties the two together, neither for TypeScript nor for Blood.
 fn Server.check_shared(s: Server, list: [Change]) needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
-  let names: Vec<str> = []
+  let fields: Vec<(str, str)> = []
   let paths: Vec<str> = []
   for change in list {
     let path = path_of(change.uri) ?? continue
     if path.contains("/node_modules/") { continue }
     paths.push(path.clone())
     let text = s.text_at(path)
-    if runes.check.is_blood(text) { continue }
-    let fields: Vec<Reach> = []
+    if is_component(path) && runes.check.is_blood(text) { continue }
+    let code: Option<Code> = .None
     for edits in change.edits {
       let items = std.json.Cursor.new(std.bytes.of_str(edits))
       while items.next_elem()? is .Some(edit) {
         let reach = reach_of(text, edit.field("range")?)?
         let old = text_of(text[reach.start..reach.end])
         // In `{ old: new }`, the field stays.
-        if edit.str_or("newText", "")?.starts_with("$old: ") || names.contains(old) { continue }
-        if fields.is_empty() { fields = fields_of(path, text) }
-        if fields.contains(reach) { names.push(old) }
+        if edit.str_or("newText", "")?.starts_with("$old: ") || std.slice.any(fields, { item => item.0 == old }) { continue }
+        if code is .None { code = .Some(s.code_of(path)) }
+        if code is .Some(known) && !is_certain(known, reach) { fields.push((old, spot(path, text, reach.start))) }
       }
     }
   }
-  if names.is_empty() { return }
+  if fields.is_empty() { return }
   for path in s.files_around(paths, false) {
     let text = s.text_at(path)
     if !runes.check.is_blood(text) { continue }
-    for name in names {
+    for (name, place) in fields {
       if !has_word(text, name) { continue }
       let owner = (runes.blood.shared_member(text, name) ?? .None) ?? continue
-      fail runes.check.Refusal { message: "`$owner` in ${std.path.file_name(path) ?? path} also has `$name`, and its values go to JavaScript or come from there. Nothing shows whether it is the same one, so change both by hand." }
-    }
-  }
-}
-
-/// Where a file names the fields of types and objects, and texts, which can be a type as well. Props that are written
-/// right behind `$$props()` are no fields: nobody can have a value of that type.
-priv fn fields_of(path: str, text: [u8]) -> Vec<Reach> {
-  let result: Vec<Reach> = []
-  let own: Vec<Reach> = []
-  if is_component(path) {
-    let c = shape_of(text).component ?? return result
-    add_fields(mut result, text, c.js)
-    own = inline_props(text, c.js)
-  } else { add_fields(mut result, text, runes.js.parse_bytes(text, runes.js.Options { kind: .Module, typescript: true, types: .Keep }).tree) }
-  result.retain { reach => !own.contains(reach) }
-  result
-}
-
-priv fn add_fields(mut list: Vec<Reach>, text: [u8], js: runes.js.Tree) {
-  for node in js.nodes {
-    match node.kind {
-      .PropertySignature | .MethodSignature | .Property | .Field | .Method | .EnumMember => if node.a != runes.js.NONE && known_reach(text, js.node(node.a).span.start, js.node(node.a).span.end) is .Some(reach) { list.push(reach) }
-      // Without the quotes
-      .String => if known_reach(text, node.span.start, node.span.end) is .Some(reach) && reach.end > reach.start + 2 { list.push(Reach { start: reach.start + 1, end: reach.end - 1 }) }
-      _ => {}
+      fail runes.check.Refusal { message: "`$name` at $place can be a field, and `$owner` in ${std.path.file_name(path) ?? path} also has one with that name, whose values go to JavaScript or come from there. Nothing shows whether they are the same, so change both by hand." }
     }
   }
 }

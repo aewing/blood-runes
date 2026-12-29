@@ -498,7 +498,7 @@ async function bloodNames() {
 	// Others give objects with this field, and nothing ties their names to it.
 	const crossing = "`Point` goes to or comes from JavaScript, where `x` is also the name of a property. Who uses that can't be found for certain.";
 	check('no rename for a field of a struct in a prop', await rename('src/Typed.svelte', 'x: i64'), crossing);
-	check('and none from a parent', await rename('src/Parent.svelte', 'x: 1'), '`Point` in Typed.svelte also has `x`, and its values go to JavaScript or come from there. Nothing shows whether it is the same one, so change both by hand.');
+	check('and none from a parent', await rename('src/Parent.svelte', 'x: 1'), '`x` at Parent.svelte:6 can be a field, and `Point` in Typed.svelte also has one with that name, whose values go to JavaScript or come from there. Nothing shows whether they are the same, so change both by hand.');
 	check('a component in Blood', await rename('src/Host.svelte', 'Typed points', 0, 'Card'), { 'Host.svelte': ["import Card from './Typed.svelte'", '<Card points={[]} {size} onpick={(a, b) => size += 1} /><Card bind:size />'] });
 	check('a prop of a component with TypeScript', (await rename('src/Uses.svelte', 'start='))['Uses.svelte'], ['<Counter other={1} />']);
 	check('and from there', (await rename('src/Counter.svelte', 'start'))['Uses.svelte'], ['<Counter other={1} />']);
@@ -542,7 +542,7 @@ async function doubts() {
 	// A type that a component with TypeScript has for what one with Blood gives it
 	client.open('src/lib/List.svelte', '<script lang="ts">\n\timport type { Entry } from \'./tools\';\n\tlet { entries }: { entries: Entry[] } = $props();\n</script>\n\n{#each entries as entry}{entry.id}{/each}\n');
 	client.open('src/parents/Gives.svelte', '<script lang="blood">\n\timport List from \'../lib/List.svelte\'\n\tstruct Entry { id: i64, title: str }\n\tlet all: Vec<Entry> = $state([])\n</script>\n\n<List entries={all} />\n');
-	check('a field that a parent with Blood fills', await rename('src/lib/tools.ts', 'id: number'), '`Item` in Barrel.svelte also has `id`, and its values go to JavaScript or come from there. Nothing shows whether it is the same one, so change both by hand.');
+	check('a field that a parent with Blood fills', await rename('src/lib/tools.ts', 'id: number'), '`id` at tools.ts:2 can be a field, and `Item` in Barrel.svelte also has one with that name, whose values go to JavaScript or come from there. Nothing shows whether they are the same, so change both by hand.');
 	// Props that SvelteKit passes, in a file whose address can be written in two ways
 	client.open('src/parents/+page.svelte', '<script lang="blood">\n\tlet { data }: { data: str } = $props()\n</script>\n\n{data}\n');
 	client.open('src/parents/+layout.svelte', '<script lang="ts">\n\tlet { data }: { data: string } = $props();\n</script>\n\n{data}\n');
@@ -633,11 +633,11 @@ async function lost() {
 	}
 	const objects = await open(folder, ['objects/src/Child.svelte', 'objects/src/Lost.svelte']);
 	const mounted = await rename(objects, 'objects/src/Child.svelte', 'size: i64');
-	check('props in the object of `mount`', mounted, 'main.ts gives this component its props in an object, and also has the name. TypeScript doesn\'t say whether they belong together.');
+	check('props in an object', mounted, 'Spread.svelte:6 has `{...}` on this component, so it isn\'t certain which props Child.svelte gets there. Change this name by hand.');
 	objects.open('objects/src/Spread.svelte');
-	check('and from the object', await rename(objects, 'objects/src/Spread.svelte', 'wide: 3'), 'Spread.svelte gives this component its props with `{...}`, and also has the name. TypeScript doesn\'t say whether they belong together.');
-	check('props in `{...all}`', await rename(objects, 'objects/src/Child.svelte', 'wide: i64'), 'Spread.svelte gives this component its props with `{...}`, and also has the name. TypeScript doesn\'t say whether they belong together.');
-	check('a prop of a component that isn\'t there', await rename(objects, 'objects/src/Lost.svelte', 'size={4}'), 'Lost.svelte has this name for something whose types can\'t be found, so it isn\'t clear whether it is the same one.');
+	check('and from the object', await rename(objects, 'objects/src/Spread.svelte', 'wide: 3'), 'Spread.svelte:6 has `{...}` on this component, so it isn\'t certain which props Child.svelte gets there. Change this name by hand.');
+	check('props in `{...all}`', await rename(objects, 'objects/src/Child.svelte', 'wide: i64'), 'Spread.svelte:6 has `{...}` on this component, so it isn\'t certain which props Child.svelte gets there. Change this name by hand.');
+	check('a prop of a component that isn\'t there', await rename(objects, 'objects/src/Lost.svelte', 'size={4}'), 'The component that gets this doesn\'t name such a prop, so it isn\'t certain what else has to change. Change it by hand.');
 	await objects.stop();
 	const passes = await open(path.join(folder, 'passed'), ['src/Passes.svelte']);
 	check('a prop that goes on as one with the same name', await rename(passes, 'src/Passes.svelte', 'size: number'), ['passed/src/Passes.svelte 2']);
@@ -648,9 +648,9 @@ async function lost() {
 		'held/src/Child.svelte': child,
 		'held/src/Spread.svelte': '<script lang="ts">\n\timport Child from \'./Child.svelte\';\n\tconst Held = Child;\n\tconst all = { size: 3 };\n</script>\n\n<Held {...all} />\n'
 	});
-	for (const [name, how] of [['named', 'behind a dot'], ['held', 'in a variable']]) {
+	for (const [name, how, reason] of [['named', 'behind a dot', 'has `{...}` on this component'], ['held', 'in a variable', 'uses this component as a value']]) {
 		const client = await open(path.join(folder, name), ['src/Child.svelte']);
-		check(`props in an object for a component ${how}`, await rename(client, 'src/Child.svelte', 'size: i64'), 'Spread.svelte gives this component its props with `{...}`, and also has the name. TypeScript doesn\'t say whether they belong together.');
+		check(`props in an object for a component ${how}`, await rename(client, 'src/Child.svelte', 'size: i64'), `Spread.svelte:${name === 'held' ? 3 : 6} ${reason}, so it isn't certain which props Child.svelte gets there. Change this name by hand.`);
 		await client.stop();
 	}
 	fs.rmSync(path.join(folder, 'held'), { recursive: true });
@@ -698,6 +698,70 @@ async function lost() {
 	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 }
 
+/** Uses of a component with Blood that nobody can follow: the rename is refused, and names the file and line. */
+async function border() {
+	const folder = path.join(root, `tests/check/.border-${process.pid}`);
+	const child = '<script lang="blood">\n\tlet { size = 1, on = false }: { size: i64, on: bool } = $props()\n</script>\n\n{size}{on}\n';
+	const blood = (code, tags) => `<script lang="blood">\n\t${code}\n</script>\n\n${tags}\n`;
+	const typed = (code, tags, lang = ' lang="ts"') => `<script${lang}>\n\timport Child from './Child.svelte';\n\t${code}\n</script>\n\n${tags}\n`;
+	const user = blood('import Show from \'./Show.svelte\'\n\timport { save } from \'./user\'\n\tstruct User { id: i64, name: Option<str> }\n\tlet user: User = $state(User { id: 1, name: .None })\n\t$effect { save(user) }', '<Show {user} />');
+	const page = blood("import Child from './Child.svelte'", '<Child size={3} /><Child size={4} />');
+	// What is there besides Child.svelte, where the rename starts, and the result: the files that change, or the place that is named.
+	const cases = {
+		'a plain tag': [{ 'P.svelte': typed('', '<Child size={3} />') }, 'Child.svelte', 'size: i64', ['Child.svelte 2', 'P.svelte 1']],
+		'an alias of an index.ts': [{ 'index.ts': "export { default as One } from './Child.svelte';\n", 'P.svelte': typed("import { One as Two } from './index';\n\timport * as all from './index';", '<Two size={3} /><all.One size={3} />') }, 'Child.svelte', 'size: i64', ['Child.svelte 2', 'P.svelte 2']],
+		'a spread from another file': [{ 'defaults.ts': 'export const defaults = { size: 3 };\n', 'P.svelte': typed("import { defaults } from './defaults';", '<Child {...defaults} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
+		'and from there': [{ 'defaults.ts': 'export const defaults = { size: 3 };\n', 'P.svelte': typed("import { defaults } from './defaults';", '<Child {...defaults} />') }, 'defaults.ts', 'size', 'P.svelte:6'],
+		'and from a module as a whole': [{ 'defaults.ts': 'export const size = 3;\n', 'P.svelte': typed("import * as defaults from './defaults';", '<Child {...defaults} />') }, 'defaults.ts', 'size', 'P.svelte:6'],
+		'a wrapper with rest props': [{ 'W.svelte': typed('let { a, ...rest }: { a: number; [key: string]: any } = $props();', '{a}<Child {...rest} />'), 'P.svelte': typed("import W from './W.svelte';", '<W a={1} size={3} />') }, 'Child.svelte', 'size: i64', 'W.svelte:6'],
+		'a wrapper from Svelte 4': [{ 'W.svelte': typed('export let a = 1;', '{a}<Child {...$$restProps} />') }, 'Child.svelte', 'size: i64', 'W.svelte:6'],
+		'a list of components': [{ 'P.svelte': typed('const tabs = [{ view: Child, props: { size: 3 } }];', '{#each tabs as tab}<tab.view {...tab.props} />{/each}') }, 'Child.svelte', 'size: i64', 'P.svelte:3'],
+		mount: [{ 'main.ts': "import { mount as start } from 'svelte';\nimport Child from './Child.svelte';\nimport { props } from './props';\nstart<any, any>(Child, { target: document.body, props });\n", 'props.ts': 'export const props = { size: 3 };\n' }, 'Child.svelte', 'size: i64', 'main.ts:4'],
+		'a function of its own': [{ 'P.svelte': typed("import { open } from './open';\n\topen(Child, { size: 3 });", ''), 'open.ts': "import type { Component } from 'svelte';\nexport function open(what: Component<any>, props: Record<string, unknown>) {\n\treturn [what, props];\n}\n" }, 'Child.svelte', 'size: i64', 'P.svelte:4'],
+		'a story': [{ 'Child.stories.ts': "import Child from './Child.svelte';\nexport default { component: Child, args: { size: 3 } };\n" }, 'Child.svelte', 'size: i64', 'Child.stories.ts:2'],
+		'a registry': [{ 'registry.ts': "import type { Component } from 'svelte';\nimport One from './Child.svelte';\nexport const all: Record<string, Component<any>> = { one: One };\n" }, 'Child.svelte', 'size: i64', 'registry.ts:3'],
+		'another type': [{ 'P.svelte': `<script lang="ts">\n\timport type { Component } from 'svelte';\n\timport C from './Child.svelte';\n\tconst Child: Component<any> = C;\n</script>\n\n<Child size={3} />\n` }, 'Child.svelte', 'size: i64', 'P.svelte:4'],
+		'the type of the component': [{ 'P.svelte': typed("import type { ComponentProps } from 'svelte';\n\tconst all: ComponentProps<typeof Child> = { size: 3 };", '{all.size}') }, 'Child.svelte', 'size: i64', 'P.svelte:4'],
+		'a declaration of the module': [{ 'ui.d.ts': "declare module 'ui/Child.svelte' {\n\tconst it: import('svelte').Component<any>;\n\texport default it;\n}\n", 'P.svelte': "<script lang=\"ts\">\n\timport Child from 'ui/Child.svelte';\n</script>\n\n<Child size={3} />\n" }, 'Child.svelte', 'size: i64', /ui\.d\.ts:1|P\.svelte:2/],
+		'import() of a script without types': [{ 'late.js': "export const late = () => import('./Child.svelte').then((it) => it.default);\n" }, 'Child.svelte', 'size: i64', 'late.js:1'],
+		'import() with a name made up': [{ 'late.js': 'export const late = (name) => import(`./${name}.svelte`);\n' }, 'Child.svelte', 'size: i64', 'late.js'],
+		'import.meta.glob': [{ 'late.ts': "export const all = (import.meta as any).glob('./*.svelte');\n" }, 'Child.svelte', 'size: i64', 'late.ts:1'],
+		'an index.ts as a value': [{ 'index.ts': "export { default as One } from './Child.svelte';\n", 'P.svelte': "<script lang=\"ts\">\n\timport * as all from './index';\n\tconst list = Object.values(all) as any[];\n</script>\n\n{#each list as It}<It size={3} />{/each}\n" }, 'Child.svelte', 'size: i64', 'P.svelte:3'],
+		'svelte:component': [{ 'P.svelte': typed('', '<svelte:component this={Child} size={3} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
+		'a name that is there already': [{ 'P.svelte': typed('', '<Child size={3} {...{}} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
+		// Components without Blood that take anything, from a page with Blood
+		'all props as one': [{ 'Child.svelte': '<script lang="ts">\n\tlet props: Record<string, unknown> = $props();\n</script>\n\n{props.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
+		'all props without types': [{ 'Child.svelte': '<script>\n\tlet props = $props();\n</script>\n\n{props.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
+		'a rest with any name': [{ 'Child.svelte': '<script lang="ts">\n\tlet { on, ...rest }: { on?: boolean; [key: string]: unknown } = $props();\n</script>\n\n{on}{rest.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
+		'a prop next to such a rest': [{ 'Child.svelte': '<script lang="ts">\n\tlet { size, ...rest }: { size?: number; [key: string]: unknown } = $props();\n</script>\n\n{size}{rest.on}\n', 'Page.svelte': page }, 'Page.svelte', 'size', ['Child.svelte 2', 'Page.svelte 2']],
+		'props of JavaScript': [{ 'Child.svelte': '<script>\n\tlet { size } = $props();\n</script>\n\n{size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', ['Child.svelte 1', 'Page.svelte 2']],
+		// Fields that have a twin in Blood
+		'a parameter that is a property': [{ 'User.svelte': user, 'Show.svelte': typed('let { user }: { user: { id: number; name?: string } } = $props();', '{user.name}'), 'user.ts': 'export class User {\n\tid = 1;\n\tconstructor(public name?: string) {}\n}\nexport const save = (user: User) => user;\n' }, 'user.ts', 'name', 'User.svelte'],
+		'a property of a class': [{ 'User.svelte': user, 'Show.svelte': typed('let { user } = $props();', '{user.name}', ''), 'user.js': 'export class User {\n\tconstructor() {\n\t\tthis.id = 1;\n\t\tthis.name = "a";\n\t}\n}\nexport const save = (user) => user;\n' }, 'user.js', 'name', 'User.svelte'],
+		'a type in a comment': [{ 'User.svelte': user, 'Show.svelte': typed('let { user } = $props();', '{user.name}', ''), 'user.js': '/**\n * @typedef {object} User\n * @property {number} id\n * @property {string} [name]\n */\n/** @param {User} user */\nexport const save = (user) => user.name;\n' }, 'user.js', 'name', 'User.svelte'],
+		'a variable with the name of such a field': [{ 'User.svelte': user, 'Show.svelte': typed('let { user } = $props();', '{user.name}', ''), 'user.js': 'const name = 1;\nexport const save = (user) => [user, name];\n' }, 'user.js', 'name', ['user.js 2']]
+	};
+	const options = { module: 'esnext', moduleResolution: 'bundler', target: 'esnext', strict: true, allowJs: true, types: [], paths: { 'ui/*': ['./src/*'] } };
+	const names = Object.keys(cases);
+	await Promise.all(Array.from({ length: 4 }, async (_, worker) => {
+		for (const [index, name] of names.entries()) {
+			if (index % 4 !== worker) continue;
+			const [files, start, word, expected] = cases[name];
+			const project = path.join(folder, String(index));
+			fs.mkdirSync(path.join(project, 'src'), { recursive: true });
+			fs.writeFileSync(path.join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: options, include: ['src'] }));
+			for (const [file, text] of Object.entries({ 'Child.svelte': child, ...files })) fs.writeFileSync(path.join(project, 'src', file), text);
+			const client = await open(project, [`src/${start}`], ['--scripts']);
+			const edit = await client.request('textDocument/rename', { ...client.at(`src/${start}`, word), newName: 'width' }).catch((error) => error.message.replace('textDocument/rename: ', ''));
+			const actual = typeof edit === 'string' || !edit ? edit : (edit.documentChanges?.map((change) => [change.textDocument.uri, change.edits]) ?? Object.entries(edit.changes)).filter(([, edits]) => edits.length).map(([address, edits]) => `${path.basename(fileURLToPath(address))} ${edits.length}`).sort();
+			if (Array.isArray(expected)) check(name, actual, expected);
+			else check(name, typeof actual === 'string' && (expected instanceof RegExp ? expected.test(actual) : actual.includes(expected)) ? expected.toString() : actual, expected.toString());
+			await client.stop();
+		}
+	}));
+	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+}
+
 /** Large and strange components. */
 async function extremes() {
 	const client = await open(path.join(root, 'tests/check/blood'), []);
@@ -717,5 +781,6 @@ await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
 await Promise.all([renames(), loose(), explanations(), bloodNames()]);
 await Promise.all([doubts(), extremes(), lost()]);
+await Promise.all([border()]);
 await overflow();
 process.exit(failed ? 1 : 0);

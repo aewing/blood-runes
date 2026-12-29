@@ -94,6 +94,9 @@ priv fn bound_at(f: Finder, start: u32) -> Option<Bound> {
   .None
 }
 
+/// Where the imports of a script are.
+pub fn import_spans(source: [u8]) -> Vec<(u32, u32)> fails { runes.diagnostics.Diagnostic } { [(span.start, span.end) for span in read_bindings(source)?.script.imports] }
+
 /// Where a component has its props, and the fields of its structs. The first is the struct, or "" for a prop.
 pub fn declared_names(source: [u8]) -> Vec<(str, str, u32)> fails { runes.diagnostics.Diagnostic } {
   let f = read_bindings(source)?

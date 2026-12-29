@@ -116,7 +116,7 @@ priv fn edits_of(text: [u8], edits: [runes.blood.NameEdit]) -> Vec<str> { [edit_
 
 /// Asks TypeScript the same about the place where a component has the name for others. `earlier` are lists of
 /// answers that are known already.
-fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.sys.Fs, std.os.Libc, Handles } fails { std.json.Bad } {
+fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.os.Libc, Handles } fails { std.json.Bad } {
   let (line, column) = runes.check.position_of(text, at)
   let w = std.json.Writer.new()
   w.begin_object()

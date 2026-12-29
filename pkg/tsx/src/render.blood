@@ -151,7 +151,7 @@ fn Conversion.outer_slots(c: Conversion, s: Instance) -> Option<str> {
 
 fn Conversion.export_component(mut c: Conversion, s: Instance) {
   let name = c.unused_name()
-  let declared = c.spans.made("const $name", 0, 0, FEATURE_DEFINITION)
+  let declared = c.spans.made("const $name", 0, 0, FEATURE_DEFINITION | FEATURE_REFERENCES)
   let doc = documentation_text(c.documentation)
   if s.generics.has_any() { c.export_generic(s, name, declared, doc) } else { c.export_simple(s, name, declared, doc) }
 }
