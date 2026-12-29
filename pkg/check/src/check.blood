@@ -89,7 +89,7 @@ priv struct Plan {
 
 /// `keeps_running` is for TypeScript processes that stay, and must not fill the memory. `rest` has components
 /// without a tsconfig, if that is known already.
-priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool, rest: [str]) -> Plan needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Refusal } {
+priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool, rest: [str]) -> Plan needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refusal } {
   let sources = a.diagnostic_sources.split(",")
   let loose: Option<Vec<Loose>> = if a.no_tsconfig { .Some(list_loose(workspace, read_ignored(a.ignore ?? "")?)) } else { .None }
   let tsconfig = if a.no_tsconfig { "" } else if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else { find_tsconfig(workspace)? }
