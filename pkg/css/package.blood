@@ -1,6 +1,7 @@
 /// Stylesheets: parser, analysis and scoped output, after Svelte's `<style>` handling.
 Package {
     name: "runes.css"
+    version: "0.11.0"
     src: "src"
     caps: []
     deps: [

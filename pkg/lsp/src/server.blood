@@ -86,7 +86,7 @@ struct Server {
 priv const SETTLING: u64 = 200 * 1000000
 
 /// Serves an editor until it leaves. Gives what the program ends with.
-pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Handles } {
+pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Handles, Places } {
   // An editor or a TypeScript that is gone shows in what a write gives.
   std.sys.Process.ignore_sigpipe()
   let wires = try { lay_wires()? } catch {
@@ -117,12 +117,12 @@ pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Std
 }
 
 /// One of the things that happen at the same time.
-priv fn do_task(task: u64, wires: Wires, server: std.sync.Mutex<Server>, events: std.sync.Channel<Event>, starts: Starts, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, Handles } {
+priv fn do_task(task: u64, wires: Wires, server: std.sync.Mutex<Server>, events: std.sync.Channel<Event>, starts: Starts, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, Handles, Places } {
   match task {
     0 => server.with { mut s => s.serve(events, starts) }
     1 => listen_to_editor(wires.editor, events)
-    2 => listen_to_program(starts.typescript, events, .None, wires.typescript, inputs)
-    3 => listen_to_program(starts.blood, events, .Some(wires.blood_input), wires.blood, inputs)
+    2 => listen_to_program(starts.typescript, events, false, wires.typescript, inputs)
+    3 => listen_to_program(starts.blood, events, true, wires.blood, inputs)
     4 => write_to_program(starts.to_typescript, wires.typescript)
     5 => write_to_program(starts.to_blood, wires.blood)
     _ => read_library_of(starts.library, events)

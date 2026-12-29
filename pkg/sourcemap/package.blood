@@ -1,6 +1,7 @@
 /// Source maps: which place in the source each piece of the output comes from.
 Package {
     name: "runes.sourcemap"
+    version: "0.11.0"
     src: "src"
     caps: []
     deps: [Dep { name: "runes.js" }]

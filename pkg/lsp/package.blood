@@ -2,10 +2,11 @@
 /// through `runes.check`. Problems are judged by the same rules as in `runes check`.
 Package {
     name: "runes.lsp"
+    version: "0.11.0"
     src: "src"
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
-    // Only on Windows: what starts a program and gives it an input of ours.
-    ffi: Ffi { symbols: ["GetStdHandle", "SetStdHandle", "CreatePipe", "ReadFile", "WriteFile", "CloseHandle"] }
+    // What gives a program an input of ours when it starts. All but `dup2` is for Windows.
+    ffi: Ffi { symbols: ["dup2", "GetStdHandle", "SetStdHandle", "CreatePipe", "ReadFile", "WriteFile", "CloseHandle"] }
     deps: [
         Dep { name: "runes.diagnostics" },
         Dep { name: "runes.sourcemap" },
