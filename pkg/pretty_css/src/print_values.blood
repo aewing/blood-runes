@@ -267,7 +267,7 @@ priv fn Printer.print_words(mut t: Printer, v: Values, id: u32) -> u32 {
     let next_value = v.value(next)
     if next_value[..].eq("...") { continue }
     if value[..].eq("with") && v.is_parens(next) {
-      let all = t.d.fill(parts.list)
+      let all = t.fill(parts.list)
       parts.list = [t.d.concat([all, SPACE])]
       continue
     }
@@ -284,7 +284,7 @@ priv fn Printer.print_words(mut t: Printer, v: Values, id: u32) -> u32 {
     let _ = try parts.list.insert(0, HARDLINE)
     let _ = try parts.list.insert(0, NONE)
   }
-  let fill = t.d.fill(parts.list)
+  let fill = t.fill(parts.list)
   if items.len() == 2 && v.value(items[0])[..].eq("url") && rule[..].eq("import") { return t.d.group(fill) }
   t.d.group(t.d.indent(fill))
 }
@@ -327,7 +327,7 @@ priv fn Printer.print_list(mut t: Printer, v: Values, id: u32) -> u32 {
       let list = t.d.concat(parts)
       return t.d.indent(t.d.concat([HARDLINE, list]))
     }
-    let list = t.d.fill(parts)
+    let list = t.fill(parts)
     return t.d.indent(t.d.group(t.d.concat([if is_value { SOFTLINE } else { NONE }, list])))
   }
   let parts: Vec<u32> = []

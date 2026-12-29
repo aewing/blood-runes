@@ -13,6 +13,8 @@ fn ch(byte: u8) -> u32 { runes.doc.ch(byte) }
 @derive(Copy)
 pub struct Options {
   pub single_quote: bool = false
+  /// Whether the styles are in another file. Prettier lays out a value without spaces a bit differently there.
+  pub is_embedded: bool = false
 }
 
 struct Printer {
@@ -50,6 +52,8 @@ priv fn Printer.source(t: Printer, id: u32) -> [u8] {
   let node = t.tree.node(id)
   t.tree.css[node.start..node.end]
 }
+
+fn Printer.fill(mut t: Printer, parts: [u32]) -> u32 { if t.opts.is_embedded && parts.len() == 1 { parts[0] } else { t.d.fill(parts) } }
 
 /// The nodes in a block with the empty lines between them.
 priv fn Printer.print_nodes(mut t: Printer, parent: u32) -> u32 {

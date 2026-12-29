@@ -230,7 +230,7 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
       }
     }
   } else if language == "scss" || language == "less" { return NONE } else {
-    doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.opts.js.single_quote })? } catch {
+    doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.opts.js.single_quote, is_embedded: true })? } catch {
       runes.js.Error { span, message } => {
         if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
         return NONE

@@ -139,7 +139,11 @@ fn P.ends_with_semicolon(p: P, id: u32) -> bool {
 fn P.print_kind(mut p: P, id: u32, args: Args) -> u32 {
   let node = p.n(id)
   match node.kind {
-    .None | .Error | .TypeCast => NONE
+    .None => NONE
+    .Error | .TypeCast => {
+      p.has_error = true
+      NONE
+    }
     .Null | .Boolean | .Number | .String | .BigInt | .Regex => p.print_literal(id)
     .Program | .Block | .StaticBlock | .ModuleBlock => p.print_block(id)
     .Empty => if p.is_meaningful_empty(id) { ch(';') } else { NONE }
