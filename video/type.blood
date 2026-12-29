@@ -1,0 +1,127 @@
+/// The type of the film: OpenMono in three cuts.
+namespace bloodshot.runes
+
+pub const BONE: ui.Color = ui.Color.srgb(242u8, 240u8, 236u8, 1.0)
+pub const DIM: ui.Color = ui.Color.srgb(165u8, 162u8, 156u8, 1.0)
+pub const RED: ui.Color = ui.Color.srgb(255u8, 66u8, 88u8, 1.0)
+pub const INK: ui.Color = ui.Color.srgb(10u8, 10u8, 10u8, 1.0)
+
+/// Slots of the fonts.
+pub const TEXT: u8 = 17u8
+pub const TEXT_BOLD: u8 = 18u8
+priv const COND: u8 = 19u8
+
+pub fn load_fonts() needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    for (slot, file) in [(TEXT, "openmono-kinky-400"), (TEXT_BOLD, "openmono-brand-700"), (COND, "openmono-cond-500")] {
+        if !bloodshot.register_font_file("target/runes_data/fonts/$file.ttf", slot) {
+            fail bloodshot.err(bloodshot.ErrorKind.Host, "target/runes_data/fonts/$file.ttf is missing; see video/README.md")
+        }
+    }
+}
+
+pub fn font_specs() -> Vec<bloodshot.FontSpec> {
+    [
+        bloodshot.FontSpec { slot: TEXT, spec: "target/runes_data/fonts/openmono-kinky-400.ttf" }
+        bloodshot.FontSpec { slot: TEXT_BOLD, spec: "target/runes_data/fonts/openmono-brand-700.ttf" }
+        bloodshot.FontSpec { slot: COND, spec: "target/runes_data/fonts/openmono-cond-500.ttf" }
+    ]
+}
+
+/// A face for big type. In a text, `*` stands for the sign for times.
+@derive(Copy)
+pub struct Face {
+    priv slot: u8
+    /// Width of a sign, height of a capital, and the baseline below the middle of a line, for a size of 1.
+    pub step: f32
+    pub cap: f32
+    priv base: f32
+}
+
+priv fn face(slot: u8, step: f32) -> Face needs { bloodshot.TextHost } {
+    let m = bloodshot.exact_font_metrics(100.0, slot)
+    Face { slot, step, cap: m.cap_height / 100.0, base: (m.ascent - std.f32.abs(m.descent)) / 200.0 - 0.023 }
+}
+
+pub fn bold_face() -> Face needs { bloodshot.TextHost } { face(TEXT_BOLD, 0.6) }
+pub fn cond_face() -> Face needs { bloodshot.TextHost } { face(COND, 0.525) }
+
+/// A line of big type. (`x`, `y`) is the left end of the baseline, or its middle with `align` 0.5.
+@derive(Copy)
+pub struct Big {
+    pub x: f32
+    pub y: f32
+    pub size: f32
+    pub ink: ui.Color = BONE
+    pub align: f32 = 0.0
+    pub track: f32 = 0.0
+    pub alpha: f32 = 1.0
+    /// The point that stays in place while it lands; its own middle if there is none.
+    pub pivot: Option<f32> = .None
+    /// Larger than 1 while it lands.
+    pub zoom: f32 = 1.0
+}
+
+pub fn Face.width(f: Face, text: str, size: f32, track: f32) -> f32 {
+    text.len.to_f32() * (f.step + track) * size
+}
+
+pub fn Face.write(f: Face, mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, text: str, b: Big) {
+    if b.alpha <= 0.003 { return }
+    let size = b.size * b.zoom
+    let wide = f.width(text, b.size, b.track)
+    let mid = b.x + (0.5 - b.align) * wide
+    let middle = match b.pivot { .Some(p) => p + (mid - p) * b.zoom, .None => mid }
+    // it grows around the middle of the capitals
+    let baseline = b.y + 0.5 * f.cap * b.size * (b.zoom - 1.0)
+    let y = baseline - f.base * size - 0.5 * bloodshot.line_height(size)
+    let style = bloodshot.TypeStyle.new(size, f.slot, faded(b.ink, b.alpha)).tracking(b.track)
+    stage.type_line(mut view, "big${view.decl.len()}", text.replace("*", "×"), bloodshot.StyledTextSpec { x: middle - 0.5 * wide * b.zoom, y, style })
+}
+
+/// How far type of a landing hit is from its place: 1 at the hit, 0 at rest.
+pub fn landing(x: f32) -> f32 {
+    let u = 1.0 - ui.clamp01(x)
+    u * u * u * u
+}
+
+/// Type that lands: it's there at once, too large, and settles.
+pub fn Big.slam(b: Big, t: f32, from: f32, much: f32) -> Big {
+    if t < from { return Big { alpha: 0.0, ..b } }
+    Big { zoom: 1.0 + much * landing((t - from) / 0.32), ..b }
+}
+
+/// A line of small type; `y` is the top of its line.
+pub fn small(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, ink: ui.Color) {
+    if ink.a <= 0.01 || text.len == 0 { return }
+    bloodshot.draw_text(mut view, mut stage, key, text, bloodshot.TextSpec { x, y, size_pt: size, face: TEXT, ink })
+}
+
+/// Black type on a red ground. Returns its width.
+pub fn stamp(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32) -> f32 {
+    let w = text.len.to_f32() * 0.6 * size + size * 0.6
+    let _ = bloodshot.draw_panel(mut view, "${key}_g", ui.Rect.new(x, y, w, size * 1.42), bloodshot.PanelSpec { fill: RED })
+    bloodshot.draw_text(mut view, mut stage, key, text, bloodshot.TextSpec { x: x + size * 0.3, y: y + size * 0.05, size_pt: size, face: TEXT_BOLD, ink: INK })
+    w
+}
+
+/// The part of `text` that is typed at `u` from 0 to 1.
+pub fn typed(text: str, u: f32) -> str {
+    let n = (ui.clamp01(u) * text.len.to_f32() + 0.001).to_u64()
+    text[0..n].clone()
+}
+
+/// `n` with a comma between the thousands.
+pub fn thousands(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let r = n % 1000
+    let pad = if r < 10 { "00" } else if r < 100 { "0" } else { "" }
+    "${n / 1000},$pad$r"
+}
+
+/// Tenths, as 3.6.
+pub fn tenths(x: f32) -> str {
+    let n = (x * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+pub fn faded(c: ui.Color, a: f32) -> ui.Color { ui.Color { a: c.a * ui.clamp01(a), ..c } }

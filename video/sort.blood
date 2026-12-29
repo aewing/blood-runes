@@ -1,0 +1,114 @@
+/// Two rows of pillars are sorted by merging, the red one 4.2 times as fast.
+namespace bloodshot.runes
+
+priv const PILLARS: u64 = 32
+priv const PASSES: u64 = 5
+priv const SORT_GO: f32 = 0.46875
+/// Seconds of the slower row.
+priv const SORT_LONG: f32 = 2.70
+
+/// The height of each pillar, and its place after each pass.
+pub struct Sorting { pub height: Vec<f32>, pub place: Vec<Vec<u32>> }
+
+priv fn places_of(row: Vec<u32>) -> Vec<u32> {
+    let place = Vec.filled<u32>(PILLARS, 0u32)
+    for i in 0..PILLARS { place[row[i].to_u64()] = i.to_u32() }
+    place
+}
+
+pub fn sorting() -> Sorting {
+    let height: Vec<f32> = []
+    let noise = bloodshot.Noise { seed: 5u32 }
+    let order: Vec<u32> = []
+    for i in 0..PILLARS { order.push(i.to_u32()) }
+    // a shuffle with a fixed seed
+    for i in 0..PILLARS - 1 {
+        let last = PILLARS - 1 - i
+        let j = (noise.hash1(last.to_u32()) * (last + 1).to_f32()).to_u64()
+        let a = order[last]
+        order[last] = order[std.num.min(j, last)]
+        order[std.num.min(j, last)] = a
+    }
+    for i in 0..PILLARS { height.push(0.18 + 1.75 * (order[i] + 1u32).to_f32() / PILLARS.to_f32()) }
+    let places: Vec<Vec<u32>> = []
+    let row: Vec<u32> = []
+    for i in 0..PILLARS { row.push(i.to_u32()) }
+    places.push(places_of(row))
+    let run: u64 = 2
+    while run <= PILLARS {
+        let next: Vec<u32> = []
+        let at: u64 = 0
+        while at < PILLARS {
+            let (a, b) = (at, at + run / 2)
+            while a < at + run / 2 || b < at + run {
+                let left = b >= at + run || (a < at + run / 2 && height[row[a].to_u64()] <= height[row[b].to_u64()])
+                if left { next.push(row[a]); a += 1 } else { next.push(row[b]); b += 1 }
+            }
+            at += run
+        }
+        row = move next
+        places.push(places_of(row))
+        run *= 2
+    }
+    Sorting { height, place: places }
+}
+
+/// Where pillar `i` is at `u` from 0 to 1 of the sorting, and how high it jumps.
+priv fn moved(s: Sorting, i: u64, u: f32) -> (f32, f32) {
+    let x = ui.clamp01(u) * PASSES.to_f32()
+    let pass = std.num.min(x.to_u64(), PASSES - 1)
+    let part = x - pass.to_f32()
+    let a = s.place[pass][i].to_f32()
+    let b = s.place[pass + 1][i].to_f32()
+    let k = bloodshot.ease_at(bloodshot.Ease.CubicInOut, ui.clamp01(part * 1.15))
+    (mix(a, b, k), std.f32.sin(std.f32.PI * k) * std.f32.min(0.5, std.f32.abs(b - a) * 0.06))
+}
+
+priv fn sort_camera(s: f32) -> bloodshot.Camera3D {
+    let u = glide(s / (8.0 * BEAT))
+    let eye = v(mix(2.9, 2.1, u), mix(2.6, 2.3, u), mix(7.6, 7.1, u))
+    bloodshot.Camera3D.photograph(eye, v(-1.0, 0.98, 0.0), 7.2, 0.24, 0.40, 4.0)
+}
+
+priv fn pillar_pose(s: f32, r: Rig, i: u64, long: f32, z: f32) -> bloodshot.Transform3D {
+    let (x, hop) = moved(r.sorting, i, (s - SORT_GO) / long)
+    let h = r.sorting.height[i]
+    bloodshot.Transform3D { origin: v(-2.5 + 5.0 * (x + 0.5) / PILLARS.to_f32(), h * 0.5 + hop, z), ..bloodshot.Transform3D {}.scaled(1.0, h, 1.0) }
+}
+
+pub fn sort_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    stage.scene3d.begin_shutter(sort_camera(t), sort_camera(t + stage.shutter_s), trace(9u32, 4u32))
+    let later = t + stage.shutter_s
+    for side in 0..2 {
+        let (long, z) = if side == 0 { (SORT_LONG / 4.2, 1.15f32) } else { (SORT_LONG, -1.15f32) }
+        let done = t - SORT_GO - long
+        // the row is lit when it's done
+        let glow = if done < 0.0 { 0.0 } else { 0.45 + 1.8 * std.f32.exp(-done * 5.0) }
+        if glow > 0.0 { stage.scene3d.area_light(r.card, v(-0.5, 2.6, z + 2.4), v(0.0, 0.7, z), v(0.0, 1.0, 0.0), 5.0, 0.5, v(150.0, 146.0, 140.0).mul(glow)) }
+        for i in 0..PILLARS {
+            let matter = if side == 0 {
+                bloodshot.Material3D { albedo: v(0.60, 0.012, 0.030), roughness: 0.28, clearcoat: 1.0, coat_roughness: 0.06 }
+            } else {
+                bloodshot.Material3D { albedo: v(0.20, 0.197, 0.190), roughness: 0.55 }
+            }
+            stage.scene3d.moving_instance_trs(r.pillar, pillar_pose(t, r, i, long, z), pillar_pose(later, r, i, long, z), matter)
+        }
+    }
+    stage.scene3d.instance(r.keys.plate, bloodshot.Transform3D.at(v(0.0, -0.2, 0.0)), bloodshot.Material3D { albedo: v(0.014, 0.014, 0.015), roughness: 0.40 })
+    let up = v(0.0, 1.0, 0.0)
+    let at = v(0.0, 0.7, 0.0)
+    stage.scene3d.area_light(r.card, v(-3.6, 4.8, 3.0), at, up, 1.6, 1.6, v(520.0, 505.0, 480.0))
+    stage.scene3d.area_light(r.card, v(3.6, 2.6, -4.4), at, up, 3.0, 1.4, v(420.0, 440.0, 480.0))
+}
+
+pub fn sort_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    r.cond.write(mut view, mut stage, "BLOOD IN YOUR COMPONENTS", Big { x: 58.0, y: 82.0, size: 50.0 })
+    let _ = stamp(mut view, mut stage, "try", "experimental", 752.0, 48.0, 19.0)
+    let hit = 2.0 * BEAT
+    r.bold.write(mut view, mut stage, "4.2*", Big { x: 48.0, y: 268.0, size: 158.0, ink: RED, pivot: .Some(100.0) }.slam(t, hit, 0.4))
+    if t > hit + BEAT {
+        small(mut view, mut stage, "speed", "JavaScript's speed,", 62.0, 296.0, 24.0, BONE)
+        small(mut view, mut stage, "sort", "sorting 200,000", 62.0, 328.0, 24.0, BONE)
+        small(mut view, mut stage, "numbers", "numbers.", 62.0, 360.0, 24.0, BONE)
+    }
+}

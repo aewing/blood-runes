@@ -1,0 +1,134 @@
+/// The rune stone of the site, as a solid: the planes of `site/src/lib/rune.js`, worn by noise, with the drop of the logo cut into it.
+namespace bloodshot.runes
+
+/// Normal and distance of each face, front and back first.
+priv const PLANES: [[f32; 4]; 29] = [
+    [0.00000, 0.00000, 1.00000, 0.40000]
+    [0.00000, 0.00000, -1.00000, 0.40000]
+    [0.72578, 0.09052, 0.68194, 0.88874]
+    [0.99231, 0.12376, 0.00000, 1.07107]
+    [0.73758, 0.09199, -0.66896, 0.88000]
+    [0.50967, 0.58564, 0.63029, 0.87153]
+    [0.65649, 0.75434, 0.00000, 1.13729]
+    [0.48796, 0.56069, -0.66896, 0.88000]
+    [-0.10351, 0.64948, 0.75330, 0.87366]
+    [-0.15738, 0.98754, 0.00000, 1.12433]
+    [-0.11698, 0.73403, -0.66896, 0.88000]
+    [-0.57131, 0.52822, 0.62816, 0.90528]
+    [-0.73426, 0.67887, 0.00000, 1.06434]
+    [-0.54577, 0.50460, -0.66896, 0.88000]
+    [-0.63722, 0.14767, 0.75640, 0.89822]
+    [-0.97418, 0.22576, 0.00000, 1.08195]
+    [-0.72410, 0.16780, -0.66896, 0.88000]
+    [-0.66446, -0.43744, 0.60592, 0.90338]
+    [-0.83525, -0.54987, 0.00000, 1.09208]
+    [-0.62084, -0.40872, -0.66896, 0.88000]
+    [-0.26882, -0.64723, 0.71332, 0.89339]
+    [-0.38357, -0.92351, 0.00000, 1.12455]
+    [-0.28511, -0.68644, -0.66896, 0.88000]
+    [0.20628, -0.68289, 0.70079, 0.90079]
+    [0.28916, -0.95728, 0.00000, 1.14759]
+    [0.21493, -0.71154, -0.66896, 0.88000]
+    [0.62109, -0.37738, 0.68690, 0.88519]
+    [0.85461, -0.51927, 0.00000, 1.14576]
+    [0.63523, -0.38597, -0.66896, 0.88000]
+]
+
+/// The corners of the drop in the logo, counterclockwise from the tip.
+priv const DROP: [[f32; 2]; 10] = [
+    [0.196, 0.5586], [-0.16366, 0.16366], [-0.31066, -0.03234], [-0.32634, -0.22834], [-0.22834, -0.392]
+    [-0.049, -0.45766], [0.13034, -0.47334], [0.31066, -0.343], [0.343, -0.08134], [0.16366, 0.147]
+]
+
+pub const FACE: f32 = 0.40
+pub const DEPTH: f32 = 0.17
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+/// The signed distance to the outline of the drop, negative inside.
+priv fn drop_edge(x: f32, y: f32) -> f32 {
+    let best: f32 = 9.0
+    let sign: f32 = 1.0
+    for i in 0..10 {
+        let (ax, ay) = (DROP[i][0], DROP[i][1])
+        let (bx, by) = (DROP[(i + 1) % 10][0], DROP[(i + 1) % 10][1])
+        let (ex, ey) = (bx - ax, by - ay)
+        let (wx, wy) = (x - ax, y - ay)
+        let u = ui.clamp01((wx * ex + wy * ey) / (ex * ex + ey * ey))
+        let (dx, dy) = (wx - ex * u, wy - ey * u)
+        best = std.f32.min(best, dx * dx + dy * dy)
+        let above = y >= ay
+        let below = y < by
+        let left = ex * wy > ey * wx
+        if (above && below && left) || (!above && !below && !left) { sign = -sign }
+    }
+    sign * std.f32.sqrt(best)
+}
+
+@derive(Copy)
+priv struct StoneField { rough: f32 }
+impl bloodshot.SdfField for StoneField {
+    fn dist(f: StoneField, p: bloodshot.V3) -> f32 {
+        let d: f32 = -9.0
+        for q in PLANES { d = std.f32.max(d, p.x * q[0] + p.y * q[1] + p.z * q[2] - q[3]) }
+        if d > 0.12 { return d }
+        let n = bloodshot.Noise { seed: 7u32 }
+        // broad chips eat the edges, fine grain covers the faces
+        let chip = n.fbm3(p.x * 2.3, p.y * 2.3, p.z * 2.3, 3u32)
+        let grain = n.fbm3(p.x * 11.0 + 5.0, p.y * 11.0, p.z * 11.0, 4u32)
+        let body = d + f.rough * (0.030 * chip + 0.016 * grain + 0.010)
+        let round = p.length() - 1.215 + 0.05 * chip
+        let solid = std.f32.max(body, round)
+        if p.z < FACE - DEPTH - 0.1 { return solid }
+        // the cut leans in, and its lip is worn
+        let deep = FACE - p.z
+        let cut = drop_edge(p.x, p.y) + 0.10 * deep + 0.010 * grain - 0.004
+        let floor = FACE - DEPTH - p.z
+        let k: f32 = 0.018
+        let hole = std.f32.max(cut, floor)
+        let h = ui.clamp01(0.5 - 0.5 * (solid + hole) / k)
+        solid * (1.0 - h) - hole * h + k * h * (1.0 - h)
+    }
+}
+
+/// What fills the cut: a pool with a round edge.
+@derive(Copy)
+priv struct PoolField { level: f32 }
+impl bloodshot.SdfField for PoolField {
+    fn dist(f: PoolField, p: bloodshot.V3) -> f32 {
+        let side = drop_edge(p.x, p.y) + 0.10 * (FACE - p.z) - 0.012
+        let top = p.z - (f.level - 0.03 * std.f32.exp(side * 16.0))
+        let k: f32 = 0.05
+        let h = ui.clamp01(0.5 + 0.5 * (side - top) / k)
+        let cap = top * (1.0 - h) + side * h + k * h * (1.0 - h)
+        std.f32.max(cap, FACE - DEPTH - 0.03 - p.z)
+    }
+}
+
+priv fn mesh<F: bloodshot.SdfField + std.Copy>(field: F, lo: bloodshot.V3, hi: bloodshot.V3, step: f32, eps: f32) -> bloodshot.Mesh3D
+    needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let cells = (hi.x - lo.x) / step
+    let grid = bloodshot.SdfGrid {
+        min: lo, max: hi
+        nx: cells.to_u32(), ny: ((hi.y - lo.y) / step).to_u32(), nz: ((hi.z - lo.z) / step).to_u32()
+        lipschitz: 1.8
+    }
+    let out = bloodshot.sdf_mesh_field_par(field, grid, 0u32)?
+    let m = move out.mesh
+    bloodshot.sdf_recompute_normals(mut m, field, eps)
+    m
+}
+
+/// Where a point of the drop is in the picture of its glow.
+pub fn drop_uv(x: f32, y: f32) -> bloodshot.UV3D { bloodshot.UV3D { u: x + 0.5, v: (y + 0.6) / 1.2 } }
+
+/// The stone, `step` units to a cell.
+pub fn stone_mesh(step: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    mesh(StoneField { rough: 1.0 }, v(-1.28, -1.28, -0.5), v(1.28, 1.28, 0.5), step, step * 0.6)?
+}
+
+pub fn pool_mesh(level: f32, step: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let m = mesh(PoolField { level }, v(-0.4, -0.54, FACE - DEPTH - 0.06), v(0.4, 0.62, FACE + 0.06), step, step)?
+    for i in 0..m.positions.len() { m.uvs[i] = drop_uv(m.positions[i].x, m.positions[i].y) }
+    m
+}

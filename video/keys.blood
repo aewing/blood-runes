@@ -1,0 +1,115 @@
+/// Two keys go down at once. Each lights up when its language server has found the error.
+namespace bloodshot.runes
+
+priv const PRESS: f32 = 0.9375
+priv const OURS: f32 = 0.037
+priv const THEIRS: f32 = 2.96
+
+/// A cap with sloping sides, a dished top and the drop cut into it. Its top is at height 0.
+@derive(Copy)
+priv struct CapField { grain: f32 }
+impl bloodshot.SdfField for CapField {
+    fn dist(f: CapField, p: bloodshot.V3) -> f32 {
+        let deep = -p.y
+        let half = 0.80 + 0.20 * deep
+        let qx = std.f32.max(std.f32.abs(p.x) - half + 0.16, 0.0)
+        let qz = std.f32.max(std.f32.abs(p.z) - half + 0.16, 0.0)
+        let side = std.f32.sqrt(qx * qx + qz * qz) - 0.16
+        let dish = 0.05 * (p.x * p.x + p.z * p.z)
+        let top = p.y - dish + 0.03
+        if std.f32.max(side, top) > 0.2 { return std.f32.max(side, top) }
+        let k: f32 = 0.07
+        let h = ui.clamp01(0.5 + 0.5 * (side - top) / k)
+        let n = bloodshot.Noise { seed: 23u32 }
+        let grain = f.grain * n.fbm3(p.x * 14.0, p.y * 14.0, p.z * 14.0, 3u32)
+        let body = std.f32.max(top * (1.0 - h) + side * h + k * h * (1.0 - h), -p.y - 0.95) + 0.006 * grain
+        let cut = 0.95 * drop_edge(p.x / 0.95, (-p.z) / 0.95 - 0.03) + 0.1 * deep
+        let hole = std.f32.max(cut, -0.16 - p.y)
+        let c: f32 = 0.02
+        let j = ui.clamp01(0.5 - 0.5 * (body + hole) / c)
+        body * (1.0 - j) - hole * j + c * j * (1.0 - j)
+    }
+}
+
+@derive(Copy)
+priv struct InsetField { level: f32 }
+impl bloodshot.SdfField for InsetField {
+    fn dist(f: InsetField, p: bloodshot.V3) -> f32 {
+        let side = 0.95 * drop_edge(p.x / 0.95, (-p.z) / 0.95 - 0.03) - 0.012
+        std.f32.max(std.f32.max(side, p.y - f.level), -0.22 - p.y)
+    }
+}
+
+@derive(Copy)
+pub struct Keys { pub cap: bloodshot.MeshId, pub inset: bloodshot.MeshId, pub plate: bloodshot.MeshId }
+
+pub fn key_meshes(mut g: bloodshot.Geometry3D) -> Keys needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let inset = mesh(InsetField { level: -0.085 }, v(-0.42, -0.26, -0.66), v(0.42, 0.0, 0.54), 0.012, 0.01)?
+    for i in 0..inset.positions.len() { inset.uvs[i] = drop_uv(inset.positions[i].x / 0.95, -inset.positions[i].z / 0.95 - 0.03) }
+    Keys {
+        cap: g.add(mesh(CapField { grain: 1.0 }, v(-1.12, -1.02, -1.12), v(1.12, 0.14, 1.12), 0.0125, 0.008)?)
+        inset: g.add(move inset)
+        plate: g.add(bloodshot.Mesh3D.slab_segs(v(30.0, 0.4, 14.0), 0.02, 1))
+    }
+}
+
+/// How far a key is down, from 0 to 1.
+priv fn down(t: f32) -> f32 {
+    let go = along(t, PRESS - 0.060, 0.060)
+    let back = arrive(along(t, PRESS + 0.13, 0.22))
+    go * go * (1.0 - back)
+}
+
+priv fn keys_camera(s: f32) -> bloodshot.Camera3D {
+    let u = glide(s / (10.0 * BEAT))
+    let eye = v(mix(-0.35, 0.35, u), 4.0, 5.3)
+    bloodshot.Camera3D.photograph(eye, v(0.0, -0.80, 0.0), 6.2, 0.24, 0.348, 3.2)
+}
+
+priv fn key_pose(s: f32, x: f32, turn: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(v(x, -0.30 * down(s), 0.0)).compose(bloodshot.Transform3D {}.yaw(turn)) }
+
+pub fn keys_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    stage.scene3d.begin_shutter(keys_camera(t), keys_camera(t + stage.shutter_s), trace(10u32, 4u32))
+    let later = t + stage.shutter_s
+    for i in 0..2 {
+        let (x, turn, time) = if i == 0 { (-2.25f32, 0.10f32, OURS) } else { (2.25f32, -0.10f32, THEIRS) }
+        let since = t - PRESS - time
+        let lit = if since < 0.0 { 0.0 } else { 0.55 + 0.6 * std.f32.exp(-since * 6.0) }
+        // the light in the key falls on what's around it
+        if lit > 0.0 { stage.scene3d.point_light(r.card, bloodshot.PointLight3D { position: v(x, 0.42, 0.05), intensity: v(0.42, 0.004, 0.012).mul(lit), softening2: 0.02, radius: 0.2 }) }
+        stage.scene3d.moving_instance_trs(r.keys.cap, key_pose(t, x, turn), key_pose(later, x, turn), stone_matter())
+        stage.scene3d.moving_instance_trs(r.keys.inset, key_pose(t, x, turn), key_pose(later, x, turn), glow_matter(0.012 + lit, r.rune.glow))
+    }
+    stage.scene3d.instance(r.keys.plate, bloodshot.Transform3D.at(v(0.0, -1.35, 0.0)), bloodshot.Material3D { albedo: v(0.012, 0.012, 0.013), roughness: 0.38 })
+    let up = v(0.0, 1.0, 0.0)
+    let at = v(0.0, -0.4, 0.0)
+    stage.scene3d.area_light(r.card, v(-3.2, 4.4, -3.4), at, up, 3.0, 1.2, v(430.0, 420.0, 402.0))
+    stage.scene3d.area_light(r.card, v(5.2, 2.0, -1.2), at, up, 0.7, 3.0, v(80.0, 86.0, 98.0))
+}
+
+pub fn keys_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    r.cond.write(mut view, mut stage, "FROM THE KEY TO THE ERROR", Big { x: 58.0, y: 82.0, size: 50.0 })
+    let _ = stamp(mut view, mut stage, "real", "real time", 786.0, 48.0, 19.0)
+    for i in 0..2 {
+        let (mid, time, name) = if i == 0 { (242.0f32, OURS, "runes lsp") } else { (718.0f32, THEIRS, "svelte-language-server") }
+        let clock = std.f32.clamp(t - PRESS, 0.0, time)
+        let found = t >= PRESS + time
+        let ink = if i == 0 && t >= PRESS { RED } else if found { BONE } else { DIM }
+        let text = thousands((clock * 1000.0 + 0.5).to_u64())
+        let size: f32 = 92.0
+        let whole = r.cond.width(text, size, 0.0) + r.cond.width("ms", 50.0, 0.0) + 8.0
+        let land = if found { 1.0 + 0.30 * landing((t - PRESS - time) / 0.3) } else { 1.0 }
+        r.cond.write(mut view, mut stage, text, Big { x: mid - whole * 0.5, y: 481.0, size, ink, zoom: land })
+        r.cond.write(mut view, mut stage, "ms", Big { x: mid + whole * 0.5 - r.cond.width("ms", 50.0, 0.0), y: 481.0, size: 50.0, ink })
+        small(mut view, mut stage, "name$i", name, mid - name.len.to_f32() * 0.3 * 22.0, 377.0, 22.0, BONE)
+        if found {
+            let words = "Cannot find name 'totals'."
+            let wide = words.len.to_f32() * 0.6 * 19.0 + 24.0
+            let y: f32 = 112.0
+            let _ = bloodshot.draw_panel(mut view, "tip$i", ui.Rect.new(mid - wide * 0.5, y, wide, 34.0), bloodshot.PanelSpec { fill: ui.Color.srgb(44u8, 14u8, 19u8, 1.0) })
+            let _ = bloodshot.draw_panel(mut view, "edge$i", ui.Rect.new(mid - wide * 0.5, y, 4.0, 34.0), bloodshot.PanelSpec { fill: RED })
+            small(mut view, mut stage, "error$i", words, mid - wide * 0.5 + 14.0, y + 4.0, 19.0, ui.Color.srgb(255u8, 214u8, 218u8, 1.0))
+        }
+    }
+    small(mut view, mut stage, "note", "Immich, 412 components", 62.0, 500.0, 17.0, DIM)
+}
