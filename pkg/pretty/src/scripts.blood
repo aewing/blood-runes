@@ -229,8 +229,13 @@ fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str)
         return NONE
       }
     }
-  } else {
-    return NONE
+  } else if language == "scss" || language == "less" { return NONE } else {
+    doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.opts.js.single_quote })? } catch {
+      runes.js.Error { span, message } => {
+        if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
+        return NONE
+      }
+    }
   }
   let body = trim_right(mut t.d, t.d.strip_trailing_hardline(doc), .Lines)
   let inner = t.cat([HARDLINE, body])

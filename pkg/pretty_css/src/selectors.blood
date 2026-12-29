@@ -1,0 +1,322 @@
+namespace runes.pretty_css
+
+// Selectors, after `postcss-selector-parser` 2.
+
+@derive(Copy, Eq)
+enum SelectorKind {
+  Root
+  Selector
+  Tag
+  Class
+  Id
+  Universal
+  Nesting
+  Pseudo
+  Attribute
+  Combinator
+  String
+}
+
+struct SelectorNode {
+  kind: SelectorKind
+  value: Vec<u8>
+  /// What is in front of `|`, or nothing if nothing is.
+  has_namespace: bool = false
+  prefix: Vec<u8> = []
+  /// Of attributes.
+  operator: Vec<u8> = []
+  name: Vec<u8> = []
+  is_insensitive: bool = false
+  children: Vec<u32> = []
+  parent: u32 = NO
+}
+
+struct Selectors {
+  nodes: Vec<SelectorNode>
+}
+
+@derive(Copy, Eq)
+priv enum SelectorToken { Space, Combinator, Star, Ampersand, Comma, OpenSquare, CloseSquare, Colon, Semicolon, Open, Close, String, AtWord, Word }
+
+@derive(Copy)
+priv struct SelectorPiece {
+  kind: SelectorToken
+  start: u64
+  end: u64
+}
+
+priv struct NotASelector {}
+
+priv struct SelectorParser {
+  text: Vec<u8>
+  tokens: Vec<SelectorPiece>
+  at: u64
+  s: Selectors
+  current: u32
+}
+
+/// The parts of a selector, or nothing if it isn't one that Prettier would change.
+fn parse_selector(text: [u8]) -> Option<Selectors> {
+  let bare = without_strings(text)
+  if contains(bare, "/*") || contains(bare, "//") { return .None }
+  let p = SelectorParser { text: text.to_vec(), tokens: [], at: 0, s: Selectors { nodes: [SelectorNode { kind: .Root, value: [] }] }, current: 0 }
+  p.current = p.push(SelectorNode { kind: .Selector, value: [], parent: 0 })
+  try {
+    p.tokens = selector_tokens(text)?
+    while p.at < p.tokens.len() { p.step(true)? }
+  } catch { NotASelector {} => return .None }
+  .Some(p.s)
+}
+
+priv fn selector_tokens(text: [u8]) -> Vec<SelectorPiece> fails { NotASelector } {
+  let tokens: Vec<SelectorPiece> = []
+  let pos = 0u64
+  let end = text.len()
+  while pos < end {
+    let c = text[pos]
+    let next = pos + 1
+    let kind: SelectorToken = .Word
+    match c {
+      '\n' | ' ' | '\t' | '\r' | 0x0c => {
+        kind = .Space
+        while next < end && text[next] is '\n' | ' ' | '\t' | '\r' | 0x0c { next += 1 }
+      }
+      '+' | '>' | '~' | '|' => {
+        kind = .Combinator
+        while next < end && text[next] is '+' | '>' | '~' | '|' { next += 1 }
+      }
+      '*' => kind = .Star
+      '&' => kind = .Ampersand
+      ',' => kind = .Comma
+      '[' => kind = .OpenSquare
+      ']' => kind = .CloseSquare
+      ':' => kind = .Colon
+      ';' => kind = .Semicolon
+      '(' => kind = .Open
+      ')' => kind = .Close
+      '\'' | '"' => {
+        kind = .String
+        let close = find_unescaped(text, pos, end, c)
+        if close == end { fail NotASelector {} }
+        next = close + 1
+      }
+      '@' => {
+        kind = .AtWord
+        while next < end && !(text[next] is ' ' | '\n' | '\t' | '\r' | '{' | '(' | ')' | '\'' | '"' | '\\' | ';' | '/') { next += 1 }
+      }
+      '\\' => {
+        while next < end && text[next] == '\\' { next += 1 }
+        if (next - pos) % 2 == 1 && next < end && !(text[next] is '/' | ' ' | '\n' | '\t' | '\r' | 0x0c) { next += 1 }
+      }
+      _ => while next < end && !(text[next] is ' ' | '\n' | '\t' | '\r' | '(' | ')' | '*' | ':' | ';' | '@' | '!' | '&' | '\'' | '"' | '+' | '|' | '~' | '>' | ',' | '[' | ']' | '\\') { next += 1 }
+    }
+    // A character that takes more than a byte stays whole.
+    while next < end && text[next] >= 0x80 && text[next] < 0xc0 { next += 1 }
+    tokens.push(SelectorPiece { kind, start: pos, end: next })
+    pos = next
+  }
+  tokens
+}
+
+priv fn SelectorParser.push(mut p: SelectorParser, move node: SelectorNode) -> u32 {
+  let id = p.s.nodes.len().to_u32()
+  let parent = node.parent.to_u64()
+  p.s.nodes.push(node)
+  p.s.nodes[parent].children.push(id)
+  id
+}
+
+priv fn SelectorParser.add(mut p: SelectorParser, kind: SelectorKind, value: [u8]) -> u32 { p.push(SelectorNode { kind, value: value.to_vec(), parent: p.current }) }
+
+priv fn SelectorParser.token_text(p: SelectorParser, at: u64) -> [u8] { p.text[p.tokens[at].start..p.tokens[at].end] }
+
+priv fn SelectorParser.is_at(p: SelectorParser, at: u64, kind: SelectorToken) -> bool { at < p.tokens.len() && p.tokens[at].kind == kind }
+
+priv fn SelectorParser.is_bar(p: SelectorParser, at: u64) -> bool { at < p.tokens.len() && p.token_text(at).eq("|") }
+
+priv fn SelectorParser.last(p: SelectorParser) -> u32 {
+  let items = p.s.nodes[p.current.to_u64()].children
+  if items.is_empty() { NO } else { items[items.len() - 1] }
+}
+
+priv fn SelectorParser.step(mut p: SelectorParser, is_outside: bool) fails { NotASelector } {
+  let token = p.tokens[p.at]
+  match token.kind {
+    .Space => {
+      if p.at == 0 || p.is_at(p.at - 1, .Comma) || p.is_at(p.at - 1, .Open) { p.at += 1 } else if p.at + 1 == p.tokens.len() || p.is_at(p.at + 1, .Comma) || p.is_at(p.at + 1, .Close) {
+        if p.last() == NO { fail NotASelector {} }
+        p.at += 1
+      } else { p.combinator()? }
+    }
+    .Combinator => p.combinator()?
+    .Open => p.parentheses()?
+    .Close => { if is_outside { fail NotASelector {} } }
+    .OpenSquare => p.attribute()?
+    .AtWord | .Word => p.word(false, [])?
+    .Colon => p.pseudo()?
+    .Comma => {
+      if p.at + 1 < p.tokens.len() { p.current = p.push(SelectorNode { kind: .Selector, value: [], parent: p.s.nodes[p.current.to_u64()].parent }) }
+      p.at += 1
+    }
+    .Star => p.universal(false, [])?
+    .Ampersand => {
+      let _ = p.add(.Nesting, b"&")
+      p.at += 1
+    }
+    .String => {
+      let _ = p.add(.String, p.token_text(p.at).to_vec())
+      p.at += 1
+    }
+    .CloseSquare | .Semicolon => fail NotASelector {}
+  }
+}
+
+priv fn SelectorParser.combinator(mut p: SelectorParser) fails { NotASelector } {
+  if p.is_bar(p.at) {
+    p.prefix()?
+    return ()
+  }
+  let value: Vec<u8> = []
+  let has_value = false
+  while p.is_at(p.at, .Space) || p.is_at(p.at, .Combinator) {
+    if !p.is_at(p.at + 1, .Combinator) && !(p.at > 0 && p.is_at(p.at - 1, .Combinator)) {
+      // Prettier would lose one of two combinators.
+      if has_value && p.is_at(p.at, .Combinator) { fail NotASelector {} }
+      value = p.token_text(p.at).to_vec()
+    } else if p.is_at(p.at, .Combinator) { fail NotASelector {} }
+    if p.is_at(p.at, .Combinator) { has_value = true }
+    p.at += 1
+  }
+  let _ = p.add(.Combinator, value)
+}
+
+/// At a `|`, with what is in front of it.
+priv fn SelectorParser.prefix(mut p: SelectorParser) fails { NotASelector } {
+  let before = if p.at > 0 { p.token_text(p.at - 1).to_vec() } else { [] }
+  p.at += 1
+  if p.is_at(p.at, .Word) { p.word(true, before)? } else if p.is_at(p.at, .Star) { p.universal(true, before)? } else { fail NotASelector {} }
+}
+
+priv fn SelectorParser.universal(mut p: SelectorParser, has_namespace: bool, prefix: [u8]) fails { NotASelector } {
+  if p.is_bar(p.at + 1) {
+    p.at += 1
+    p.prefix()?
+    return ()
+  }
+  let id = p.add(.Universal, b"*")
+  p.set_namespace(id, has_namespace, prefix)
+  p.at += 1
+}
+
+priv fn SelectorParser.set_namespace(mut p: SelectorParser, id: u32, has_namespace: bool, prefix: [u8]) {
+  if !has_namespace { return () }
+  p.s.nodes[id.to_u64()].has_namespace = true
+  p.s.nodes[id.to_u64()].prefix = trim(prefix).to_vec()
+}
+
+priv fn SelectorParser.word(mut p: SelectorParser, has_namespace: bool, prefix: [u8]) fails { NotASelector } {
+  if p.is_bar(p.at + 1) {
+    p.at += 1
+    p.prefix()?
+    return ()
+  }
+  let _ = p.split_word(false, has_namespace, prefix)
+}
+
+/// Tags, classes and ids that are written together. The first can belong to a pseudo-class, and comes back then.
+priv fn SelectorParser.split_word(mut p: SelectorParser, takes_first: bool, has_namespace: bool, prefix: [u8]) -> (Vec<u8>, bool) {
+  let word = p.token_text(p.at).to_vec()
+  while p.is_at(p.at + 1, .Word) {
+    p.at += 1
+    word.push_bytes(p.token_text(p.at))
+    if ends_with(word, "\\") && p.is_at(p.at + 1, .Space) {
+      word.push_bytes(p.token_text(p.at + 1))
+      p.at += 1
+    }
+  }
+  p.at += 1
+  let first: Vec<u8> = []
+  let start = 0u64
+  let is_split = false
+  while start < word.len() {
+    let end = start + 1
+    while end < word.len() && word[end] != '.' && !(word[end] == '#' && byte_at(word, end + 1) != '{') { end += 1 }
+    if start > 0 { is_split = true }
+    if start == 0 && takes_first { first = word[..end].to_vec() } else {
+      let is_id = word[start] == '#' && byte_at(word, start + 1) != '{'
+      let id = if word[start] == '.' { p.add(.Class, word[start + 1..end]) } else if is_id { p.add(.Id, word[start + 1..end]) } else { p.add(.Tag, word[start..end]) }
+      p.set_namespace(id, has_namespace, prefix)
+    }
+    start = end
+  }
+  (first, is_split)
+}
+
+priv fn SelectorParser.pseudo(mut p: SelectorParser) fails { NotASelector } {
+  let value: Vec<u8> = []
+  while p.is_at(p.at, .Colon) {
+    value.push(':')
+    p.at += 1
+  }
+  if !p.is_at(p.at, .Word) { fail NotASelector {} }
+  // The rest of the word goes behind it.
+  let id = p.add(.Pseudo, value)
+  let (first, is_split) = p.split_word(true, false, [])
+  p.s.nodes[id.to_u64()].value.push_bytes(first)
+  if is_split && p.is_at(p.at, .Open) { fail NotASelector {} }
+}
+
+priv fn SelectorParser.parentheses(mut p: SelectorParser) fails { NotASelector } {
+  let last = p.last()
+  if last == NO { fail NotASelector {} }
+  let depth = 1i64
+  p.at += 1
+  if p.s.nodes[last.to_u64()].kind == .Pseudo {
+    let outer = p.current
+    p.current = p.push(SelectorNode { kind: .Selector, value: [], parent: last })
+    while p.at < p.tokens.len() && depth > 0 {
+      if p.is_at(p.at, .Close) {
+        depth -= 1
+        p.at += 1
+      } else { p.step(false)? }
+    }
+    p.current = outer
+  } else {
+    p.s.nodes[last.to_u64()].value.push('(')
+    while p.at < p.tokens.len() && depth > 0 {
+      if p.is_at(p.at, .Open) { depth += 1 }
+      if p.is_at(p.at, .Close) { depth -= 1 }
+      let text = p.token_text(p.at).to_vec()
+      p.s.nodes[last.to_u64()].value.push_bytes(text)
+      p.at += 1
+    }
+  }
+  if depth > 0 { fail NotASelector {} }
+}
+
+priv fn SelectorParser.attribute(mut p: SelectorParser) fails { NotASelector } {
+  let start = p.tokens[p.at].end
+  while p.at < p.tokens.len() && !p.is_at(p.at, .CloseSquare) { p.at += 1 }
+  if p.at == p.tokens.len() { fail NotASelector {} }
+  let text = p.text[start..p.tokens[p.at].start].to_vec()
+  p.at += 1
+  let equals = std.bytes.find_byte(text, 0, text.len(), '=')
+  let name_end = if equals > 0 && equals < text.len() && text[equals - 1] is '*' | '~' | '^' | '$' | '|' { equals - 1 } else { equals }
+  let name = text[..name_end]
+  let id = p.add(.Attribute, [])
+  let bar = std.bytes.find_byte(name, 0, name.len(), '|')
+  if bar < name.len() {
+    p.set_namespace(id, true, name[..bar])
+    name = name[bar + 1..]
+    name = name[..std.bytes.find_byte(name, 0, name.len(), '|')]
+  }
+  p.s.nodes[id.to_u64()].name = trim(name).to_vec()
+  if equals == text.len() { return () }
+  p.s.nodes[id.to_u64()].operator = text[name_end..equals + 1].to_vec()
+  let value = trim(text[equals + 1..])
+  if value.len() > 2 && value[value.len() - 1] == 'i' && is_blank(value[value.len() - 2]) {
+    value = trim_end(value[..value.len() - 1])
+    p.s.nodes[id.to_u64()].is_insensitive = true
+  }
+  p.s.nodes[id.to_u64()].value = value.to_vec()
+}

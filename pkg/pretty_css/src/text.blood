@@ -1,0 +1,224 @@
+namespace runes.pretty_css
+
+// Helpers for text, after Prettier's `language-css/print/misc.js` and the regular expressions there.
+
+fn is_blank(c: u8) -> bool { c is ' ' | '\t' | '\n' | '\r' | 0x0b | 0x0c }
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn is_letter(c: u8) -> bool { let c = std.text.ascii_lower(c); c >= 'a' && c <= 'z' }
+
+fn byte_at(text: [u8], i: u64) -> u8 { if i < text.len() { text[i] } else { 0 } }
+
+fn starts_at(text: [u8], at: u64, word: str) -> bool { at + word.len() <= text.len() && text[at..at + word.len()].eq(word) }
+
+fn ends_with(text: [u8], word: str) -> bool { text.len() >= word.len() && text[text.len() - word.len()..].eq(word) }
+
+/// Where a word is, or the length of the text.
+fn find(text: [u8], word: str, from: u64) -> u64 {
+  let i = from
+  while i + word.len() <= text.len() {
+    i = std.bytes.find_byte(text, i, text.len(), word.byte(0))
+    if starts_at(text, i, word) { return i }
+    i += 1
+  }
+  text.len()
+}
+
+fn contains(text: [u8], word: str) -> bool { find(text, word, 0) < text.len() }
+
+fn trim_start(text: [u8]) -> [u8] {
+  let start = 0u64
+  while start < text.len() && is_blank(text[start]) { start += 1 }
+  text[start..]
+}
+
+fn trim_end(text: [u8]) -> [u8] {
+  let end = text.len()
+  while end > 0 && is_blank(text[end - 1]) { end -= 1 }
+  text[..end]
+}
+
+fn trim(text: [u8]) -> [u8] { trim_start(trim_end(text)) }
+
+fn lower(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = Vec.with_capacity(text.len())
+  for byte in text { out.push(std.text.ascii_lower(byte)) }
+  out
+}
+
+/// Whether text is a word in lower case, whatever case the text has.
+fn is_word(text: [u8], word: str) -> bool {
+  if text.len() != word.len() { return false }
+  for i in 0..text.len() { if std.text.ascii_lower(text[i]) != word.byte(i) { return false } }
+  true
+}
+
+/// In lower case, unless something in it could be a variable.
+fn maybe_lower(text: [u8]) -> Vec<u8> {
+  let keeps = contains(text, "$$") || contains(text, "@") || contains(text, "#") || starts_at(text, 0, "%") || starts_at(text, 0, "--") || starts_at(text, 0, ":--") || (contains(text, "(") && contains(text, ")"))
+  if keeps { text.to_vec() } else { lower(text) }
+}
+
+fn last_line_has_comment(text: [u8]) -> bool {
+  let start = text.len()
+  while start > 0 && text[start - 1] != '\n' && text[start - 1] != '\r' { start -= 1 }
+  contains(text[start..], "//")
+}
+
+/// The end of the string that starts here, if one does and it ends.
+priv fn string_end(text: [u8], start: u64) -> u64 {
+  if start >= text.len() || !(text[start] is '"' | '\'') { return start }
+  let i = start + 1
+  while i < text.len() && text[i] != text[start] { i += if text[i] == '\\' { 2 } else { 1 } }
+  if i < text.len() { i + 1 } else { start }
+}
+
+/// Strings with the quotes that Prettier wants.
+fn adjust_strings(text: [u8], single: bool) -> Vec<u8> {
+  let out: Vec<u8> = Vec.with_capacity(text.len())
+  let i = 0u64
+  while i < text.len() {
+    let end = string_end(text, i)
+    if end == i {
+      out.push(text[i])
+      i += 1
+    } else {
+      out.push_bytes(runes.pretty_js.quoted(text[i..end], single))
+      i = end
+    }
+  }
+  out
+}
+
+fn without_strings(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = []
+  let i = 0u64
+  while i < text.len() {
+    let end = string_end(text, i)
+    if end == i {
+      out.push(text[i])
+      i += 1
+    } else { i = end }
+  }
+  out
+}
+
+/// The end of the number that starts here: digits with a dot and an exponent.
+priv fn number_end(text: [u8], start: u64) -> u64 {
+  let i = start
+  while i < text.len() && is_digit(text[i]) { i += 1 }
+  if byte_at(text, i) == '.' && is_digit(byte_at(text, i + 1)) {
+    i += 1
+    while i < text.len() && is_digit(text[i]) { i += 1 }
+  } else if i == start { return start } else if byte_at(text, i) == '.' { i += 1 }
+  if byte_at(text, i) is 'e' | 'E' {
+    let digits = if byte_at(text, i + 1) is '+' | '-' { i + 2 } else { i + 1 }
+    if is_digit(byte_at(text, digits)) {
+      i = digits
+      while i < text.len() && is_digit(text[i]) { i += 1 }
+    }
+  }
+  i
+}
+
+priv fn starts_word(c: u8) -> bool { c == '_' || c >= 0x80 || is_letter(c) }
+
+/// Where a word ends that has a number in it, or where it starts if it has none. The word can start with `$` or `@`.
+priv fn numbered_word_end(text: [u8], start: u64) -> u64 {
+  let first = if text[start] is '$' | '@' { start + 1 } else { start }
+  if !starts_word(byte_at(text, first)) { return start }
+  let last = first + 1
+  while last < text.len() && (text[last] == '-' || starts_word(text[last]) || is_digit(text[last])) { last += 1 }
+  while last > first {
+    let end = number_end(text, last)
+    if end > last { return end }
+    last -= 1
+  }
+  start
+}
+
+/// Numbers that aren't a part of a word without the digits and signs that they don't need.
+fn adjust_numbers(text: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = Vec.with_capacity(text.len())
+  let i = 0u64
+  while i < text.len() {
+    let end = string_end(text, i)
+    if end == i { end = numbered_word_end(text, i) }
+    if end > i {
+      while end < text.len() && is_letter(text[end]) && !(text[end - 1] is '"' | '\'') { end += 1 }
+      out.push_bytes(text[i..end])
+      i = end
+      continue
+    }
+    end = number_end(text, i)
+    if end == i {
+      out.push(text[i])
+      i += 1
+      continue
+    }
+    let unit_end = end
+    while unit_end < text.len() && is_letter(text[unit_end]) { unit_end += 1 }
+    let unit = text[end..unit_end]
+    if unit.is_empty() || is_word(unit, "n") || is_unit(unit) {
+      out.push_bytes(css_number(text[i..end]))
+      out.push_bytes(unit_name(lower(unit)))
+    } else { out.push_bytes(text[i..unit_end]) }
+    i = unit_end
+  }
+  out
+}
+
+fn css_number(raw: [u8]) -> Vec<u8> {
+  let text = runes.pretty_js.number(raw)
+  let at = find(text, ".0", 0)
+  if at < text.len() && (at + 2 == text.len() || text[at + 2] == 'e') {
+    let out = text[..at].to_vec()
+    out.push_bytes(text[at + 2..])
+    return out
+  }
+  text
+}
+
+priv fn is_unit(unit: [u8]) -> bool {
+  if unit.len() > 5 { return false }
+  std.text.from_utf8_lossy(lower(unit)) is "em" | "rem" | "ex" | "rex" | "cap" | "rcap" | "ch" | "rch" | "ic" | "ric" | "lh" | "rlh" | "vw" | "svw" | "lvw"
+    | "dvw" | "vh" | "svh" | "lvh" | "dvh" | "vi" | "svi" | "lvi" | "dvi" | "vb" | "svb" | "lvb" | "dvb" | "vmin"
+    | "svmin" | "lvmin" | "dvmin" | "vmax" | "svmax" | "lvmax" | "dvmax" | "cm" | "mm" | "q" | "in" | "pt" | "pc"
+    | "px" | "deg" | "grad" | "rad" | "turn" | "s" | "ms" | "hz" | "khz" | "dpi" | "dpcm" | "dppx" | "x" | "cqw"
+    | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" | "fr"
+}
+
+/// A unit as the standard writes it.
+fn unit_name(unit: [u8]) -> Vec<u8> {
+  if is_word(unit, "q") { return b"Q".to_vec() }
+  if is_word(unit, "hz") { return b"Hz".to_vec() }
+  if is_word(unit, "khz") { return b"kHz".to_vec() }
+  if is_unit(unit) { lower(unit) } else { unit.to_vec() }
+}
+
+/// The value of an attribute in a selector, with quotes.
+fn quote_attribute(text: [u8], single: bool) -> Vec<u8> {
+  let value = text
+  let flag = 0u8
+  let n = text.len()
+  if n > 2 && is_letter(text[n - 1]) && is_blank(text[n - 2]) {
+    let rest = trim_end(text[..n - 1])
+    if !rest.is_empty() && !contains(rest, "\n") {
+      value = rest
+      flag = text[n - 1]
+    }
+  }
+  let out: Vec<u8> = []
+  if contains(value, "\"") || contains(value, "'") { out.push_bytes(value) } else {
+    let quote: u8 = if single { '\'' } else { '"' }
+    out.push(quote)
+    out.push_bytes(value)
+    out.push(quote)
+  }
+  if flag != 0 {
+    out.push(' ')
+    out.push(flag)
+  }
+  out
+}

@@ -44,7 +44,9 @@ priv fn run(language: str, all: runes.pretty.Options, source: [u8], out: str) ne
   let d = runes.doc.Docs.new()
   let has_mark = std.bytes.starts_with(source, b"\xef\xbb\xbf")
   let source = if has_mark { source[3..] } else { source }
-  let doc = try { runes.pretty_js.doc_of(mut d, source, .Program, parser, opts)? } catch {
+  let doc = try {
+    if language == "css" { runes.pretty_css.doc_of(mut d, source, runes.pretty_css.Options { single_quote: opts.single_quote })? } else { runes.pretty_js.doc_of(mut d, source, .Program, parser, opts)? }
+  } catch {
     runes.js.Error { span, message } => {
       std.sys.write_text("$out.error", "${span.start}: $message")?
       return ()

@@ -87,6 +87,7 @@ const parts = {
 	'immich-other': (folder) => components(path.join(folder, 'immich/web'), { printWidth: 70, semi: false, singleQuote: false, trailingComma: 'none', tabWidth: 4, arrowParens: 'avoid', bracketSameLine: true }),
 	'windmill-other': (folder) => components(path.join(folder, 'windmill/frontend'), { printWidth: 80 }),
 	libraries: (folder) => components(path.join(folder, 'libraries'), {}),
+	css: (folder) => fixtures(path.join(folder, 'prettier/tests/format/css'), { css: { parsers: ['css'] } }),
 	ts: (folder) => fixtures(path.join(folder, 'prettier/tests/format/typescript'), { ts: { parsers: ['typescript'], name: 'ts' } }),
 };
 

@@ -9,6 +9,7 @@ Package {
         Dep { name: "runes.js" }
         Dep { name: "runes.diagnostics" }
         Dep { name: "runes.pretty" }
+        Dep { name: "runes.pretty_css" }
         Dep { name: "runes.pretty_js" }
     ]
 }
