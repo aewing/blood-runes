@@ -55,8 +55,8 @@ jobs:
           merge-multiple: true
       # Nothing is published if something is missing.
       - run: |
-          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do test -f "$name-$VERSION.tgz"; done
-          for name in linux-x64 linux-arm64 macos-arm64 macos-x64; do test -f "runes-$name.tar.gz"; done
+          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-linux-x64-musl blood-runes-cli-linux-arm64-musl blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do test -f "$name-$VERSION.tgz"; done
+          for name in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl macos-arm64 macos-x64; do test -f "runes-$name.tar.gz"; done
           test -f runes-windows-x64.zip
           test -f blood-runes-vscode.vsix
       - run: sha256sum blood-runes-*.tgz runes-*.tar.gz runes-*.zip *.vsix | tee SHA256SUMS.txt

@@ -6,47 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
-  try:
-    name: try ${{ matrix.cpu }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { cpu: x64, runner: ubuntu-latest, target: x86_64 }
-          - { cpu: arm64, runner: ubuntu-24.04-arm, target: aarch64 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+  speed:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: sudo apt-get update -q && sudo apt-get install -yq musl-dev && clang --version
-      - run: tools/setup.sh "$GITHUB_WORKSPACE/out/svelte"
-      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: BLOOD_CPU=generic blood build runes.cli.main --release --target ${{ matrix.target }}-unknown-linux-musl -o out/runes && file out/runes
-      - run: node tools/cli-packages.mjs out/install && node tools/cli-packages.mjs out/install linux-${{ matrix.cpu }}-musl out/runes
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-dev
+      - run: tools/setup.sh "$PWD/out/svelte"
       - run: |
-          cat > out/alpine.sh <<'SH'
-          apk add --no-cache procps-ng >/dev/null; cat /etc/alpine-release; node -v
-          npm ci --prefix tests/check --ignore-scripts --silent; npm ci --prefix tests/lsp --ignore-scripts --silent
-          ls tests/check/node_modules/@tsrs tests/check/node_modules/@typescript
-          failed=0
-          part() { echo "== $*"; "$@" || { echo "FAILED: $*"; failed=1; }; }
-          part node tests/cli-package.mjs out/install
-          part node tests/check.mjs
-          part node tests/watch.mjs
-          part node tests/incremental.mjs
-          part node tests/lsp.mjs
-          part node tests/lsp-session.mjs
-          cd out/svelte/packages/svelte/tests
-          part node /repo/tests/command.mjs /repo/out/svelte/packages/svelte runtime-* snapshot css validator hydration server-side-rendering sourcemaps
-          exit $failed
-          SH
-          docker run --rm -v "$PWD:/repo" -w /repo node:24-alpine sh out/alpine.sh
-      - name: speed, next to glibc
-        if: always()
-        run: |
-          BLOOD_CPU=generic blood build runes.cli.main --release -o out/runes-glibc
-          cd out/svelte/packages/svelte/tests; nproc
-          for i in 1 2 3 4 5 6 7; do for p in runes-glibc runes; do s=$(date +%s%N); /home/runner/work/blood-runes/blood-runes/out/$p runtime-runes runtime-legacy --quiet --async --out /tmp/o-$p 2>/dev/null; echo "$p $(( ($(date +%s%N) - s) / 1000000 ))"; done; done | sort
+          export PATH="$HOME/.blood/bin:$PATH" BLOOD_CPU=generic; nproc
+          blood build runes.cli.main --release -o out/runes-glibc
+          blood build runes.cli.main --release --target aarch64-unknown-linux-musl -o out/runes-musl
+          for i in 1 2 3 4 5 6 7 8 9; do for p in glibc musl; do s=$(date +%s%N); out/runes-$p out/svelte/packages/svelte/tests/runtime-runes --quiet --async --out /tmp/o-$p 2>/dev/null || true; echo "time $p $(( ($(date +%s%N) - s) / 1000000 ))"; done; done

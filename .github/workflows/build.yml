@@ -157,10 +157,59 @@ jobs:
       - run: npm ci --prefix tests/check --ignore-scripts
       - run: node tests/cli-package.mjs out/install
 
+  # The command for Alpine and other systems with musl. It has all of the C library in it. The tests run in Alpine,
+  # where actions of GitHub don't work on arm64, so everything else happens outside. `runes lsp` isn't among them,
+  # because Blood has no compiler for Alpine, and the tests need it.
+  alpine:
+    name: command for ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-musl
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - name: linux-arm64-musl
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-dev
+      - run: tools/setup.sh "$PWD/out/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: BLOOD_CPU=generic blood build runes.cli.main --release --target ${{ matrix.target }} -o out/runes
+      - run: |
+          mkdir -p out/pack out/release
+          cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
+          tar -czf "out/release/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
+          node tools/cli-packages.mjs out/release ${{ matrix.name }} out/runes
+          node tools/cli-packages.mjs out/install && cp out/release/*.tgz out/install
+      - run: |
+          cat > out/test.sh <<'END'
+          set -eu
+          apk add --no-cache procps-ng
+          npm ci --prefix tests/check --ignore-scripts
+          node tests/cli-package.mjs out/install
+          node tests/check.mjs
+          cd out/svelte/packages/svelte/tests
+          node /repo/tests/command.mjs /repo/out/svelte/packages/svelte runtime-* snapshot css validator hydration server-side-rendering sourcemaps
+          END
+          docker run --rm -v "$PWD:/repo" -w /repo node:24-alpine sh out/test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: out/release/*
+          if-no-files-found: error
+
   # The release job gets the files in the same way, and has to find each where it looks.
   files:
     name: files of a release
-    needs: [package, command]
+    needs: [package, command, alpine]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -174,8 +223,8 @@ jobs:
           path: files
       - run: |
           version=$(node -p "require('./source/npm/package.json').version")
-          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do echo "$name-$version.tgz"; done > expected
-          for name in linux-x64 linux-arm64 macos-arm64 macos-x64; do echo "runes-$name.tar.gz"; done >> expected
+          for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-linux-x64-musl blood-runes-cli-linux-arm64-musl blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do echo "$name-$version.tgz"; done > expected
+          for name in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl macos-arm64 macos-x64; do echo "runes-$name.tar.gz"; done >> expected
           echo runes-windows-x64.zip >> expected
           echo blood-runes-vscode.vsix >> expected
           diff <(sort expected) <(cd files && find . -type f | sed 's|^\./||' | sort)
