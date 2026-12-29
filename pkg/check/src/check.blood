@@ -89,7 +89,7 @@ priv struct Plan {
 
 /// `keeps_running` is for TypeScript processes that stay, and must not fill the memory. `rest` has components
 /// without a tsconfig, if that is known already.
-priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool, rest: [str]) -> Plan needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Refusal } {
+priv fn make_plan(a: Arguments, workspace: str, keeps_running: bool, rest: [str]) -> Plan needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refusal } {
   let sources = a.diagnostic_sources.split(",")
   let loose: Option<Vec<Loose>> = if a.no_tsconfig { .Some(list_loose(workspace, read_ignored(a.ignore ?? "")?)) } else { .None }
   let tsconfig = if a.no_tsconfig { "" } else if a.tsconfig is .Some(path) { placed(workspace, path, HOST) } else { find_tsconfig(workspace)? }
@@ -352,11 +352,16 @@ priv fn typescript_command(launch: Launch, program: Program) -> std.sys.Command 
   command
 }
 
-/// What TypeScript says if it can't work with our mapper, or "".
-priv fn mapper_failure(report: TypeReport) -> str {
+/// Why a report can't be used, or "".
+priv fn report_failure(report: TypeReport, program: Program) -> str {
   for problem in report.problems {
     let code = number_in(problem.finding.code)
     if problem.finding.source == "" && code >= 18065 && code <= 18124 && code != 18074 && code != 18080 { return "TypeScript could not read the components: ${problem.finding.message}" }
+  }
+  // The list of components is ours, so nobody else would say that TypeScript could not read it.
+  if program.is_loose && report.files.is_empty() {
+    let reason = if report.problems.is_empty() { "it checked no files" } else { report.problems[0].finding.message.clone() }
+    return "TypeScript could not check the components without a tsconfig: $reason"
   }
   ""
 }
@@ -387,6 +392,6 @@ priv fn read_run(output: [u8], errors: str, status: std.sys.Exit, folder: str, p
     run.failure = "TypeScript failed for ${program.tsconfig} ($status):\n${std.text.trim_end(text)}"
     return run
   }
-  run.failure = mapper_failure(run.report)
+  run.failure = report_failure(run.report, program)
   run
 }
