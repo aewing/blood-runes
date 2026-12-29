@@ -41,7 +41,11 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
     run_rule(mut l)
     if l.rule == .CommentDirective && l.flag("reportUnusedDisableDirectives", false) { reports_unused = .Some(l.is_error) }
   }
-  for finding in typed { l.findings.push(finding.clone()) }
+  for finding in typed {
+    let placed = finding.clone()
+    placed.span = l.start_of_arrow(finding.span)
+    l.findings.push(placed)
+  }
   let out: Vec<Finding> = []
   let ignored = l.ignored_warnings()
   for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }
@@ -105,4 +109,16 @@ priv fn without_styles(source: [u8], also_css: bool) -> Vec<u8> {
     for i in tag.start..tag.end { if out[i] != '\n' { out[i] = ' ' } }
   }
   out
+}
+
+/// The programs that know types report an arrow function at its `=>`, and ESLint the whole of it.
+fn Linter.start_of_arrow(l: Linter, span: runes.js.Span) -> runes.js.Span {
+  if !l.a.component.js.slice(span).eq("=>") { return span }
+  let found = span
+  for id in l.all(.Arrow) {
+    let node = l.a.js(id)
+    // The last one that starts before it is the innermost.
+    if node.span.start < span.start && l.a.js(node.c).span.start >= span.end && node.span.end > span.end { found = node.span }
+  }
+  found
 }

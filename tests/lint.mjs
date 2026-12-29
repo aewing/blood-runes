@@ -2,6 +2,7 @@
 // `npm ci --prefix tests/lint --ignore-scripts`.
 // node tests/lint.mjs                 every test case of eslint-plugin-svelte
 // node tests/lint.mjs --rule NAME     those of one rule, with what differs
+// node tests/lint.mjs --known N       fails unless exactly N cases differ
 // ESLint's answers are kept in out/lint, until a version changes.
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -97,4 +98,6 @@ for (const [rule, row] of table) {
   if (row.different) console.log(`DIFFERENT: ${rule}, ${row.different} of ${row.same + row.different}`);
 }
 console.log(`${table.size} rules, ${same} cases are the same, ${different} differ, and ${named} on purpose. ${unknown.size} rules are missing`);
-process.exitCode = different ? 1 : 0;
+// More that differ is a mistake, and fewer means that the number is out of date.
+const expected = process.argv.includes('--known') ? Number(process.argv[process.argv.indexOf('--known') + 1]) : 0;
+if (different !== expected) process.exitCode = 1;

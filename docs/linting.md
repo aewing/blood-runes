@@ -27,7 +27,43 @@ Put a `runes-lint.json` into the folder of your project. Rules have the names an
 
 It names the rules in your config that it doesn't have, so you know what nothing checks. `eslint-disable` comments work as in ESLint, in scripts and in HTML comments.
 
+## Rules that need types
+
+These look at the types in components, which ESLint can only do slowly and other native linters can't do at all:
+
+```json
+{
+  "extends": "recommended",
+  "rules": {
+    "@typescript-eslint/no-floating-promises": "error",
+    "@typescript-eslint/no-misused-promises": "error",
+    "@typescript-eslint/await-thenable": "error",
+    "@typescript-eslint/no-unnecessary-condition": "warn"
+  }
+}
+```
+
+They need a program that knows TypeScript, next to `runes`:
+
+```bash
+npm install --save-dev oxlint-tsgolint
+```
+
+[`tsrs`](https://github.com/oxc-project/tsrs), which `runes check` uses, works too if `oxlint-tsgolint` isn't there. It is three times as fast, but `no-unnecessary-condition` finds less with it: it accepts `record[key]?.name` where typescript-eslint doesn't.
+
+Seconds for these four rules on all components, on a virtual machine with 4 threads of an Intel Xeon at 2.6 GHz, December 2026:
+
+| Project | Components and modules | With `tsrs` | With `oxlint-tsgolint` |
+|---|---:|---:|---:|
+| Immich | 460 | 0.4 | 1.2 |
+| Windmill | 2,403 | 1.9 | 5.8 |
+
+With SvelteKit, run `svelte-kit sync` first, as for `runes check`.
+
 ## Differences from ESLint
+
+- **Components have types.** ESLint knows nothing about what a `.svelte` file exports, so it says nothing about `dialog.open()` if that returns a promise that nobody waits for. We report it. We also look at conditions in the template, such as `{#if save()}`.
+- **A newer check is missing.** typescript-eslint also reports `a ?? undefined` as unnecessary. The programs with the types don't have that yet.
 
 - **Snippets.** `svelte/prefer-svelte-reactivity` also finds a `Map` or `Date` that is changed inside a `{#snippet}`, where ESLint loses track of variables. It also finds a second one that is assigned to the same variable.
 - **`svelte-ignore` around a snippet.** Svelte applies such a comment to what is in the snippet, and so do we. ESLint calls it unused if there is another one inside.

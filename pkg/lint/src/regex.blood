@@ -30,6 +30,7 @@ pub struct Regex {
 }
 
 /// The pattern has a mistake, or something that we don't know.
+@derive(Copy)
 pub struct BadPattern {}
 
 priv struct PatternReader {

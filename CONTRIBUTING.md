@@ -45,6 +45,10 @@ node tests/watch.mjs                            # `runes check --watch` against 
 node tests/lsp.mjs                              # `runes lsp` with unsaved text against a new `runes check`
 node tests/lsp-official.mjs                     # and its answers against svelte-language-server. `npm ci --prefix tests/lsp --ignore-scripts` first. Known differences are in tests/lsp/differences.txt, and `--update` writes them again
 node tests/lsp-session.mjs                      # configs that change, scripts, missing packages
+node tests/lint.mjs                             # `runes lint` against ESLint, with the test cases of eslint-plugin-svelte. `npm ci --prefix tests/lint --ignore-scripts` first
+node tests/lint-types.mjs                       # its rules that need types
+node tests/lint-projects.mjs PROJECT...         # the same comparison for all components of a project
+node tools/lint-names.mjs                       # generate the names that its rules know again
 node tests/typing.mjs DIR... [--every N]        # every text that is there while someone types these components, converted and compiled. Nothing may stop
 node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`

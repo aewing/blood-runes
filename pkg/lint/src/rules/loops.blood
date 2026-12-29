@@ -88,6 +88,7 @@ priv fn runs_later(l: Linter, s: Search, id: u32) -> bool {
   false
 }
 
+@derive(Copy)
 priv struct Visit { node: u32, is_leaving: bool, is_later: bool = false }
 
 priv fn search_body(l: Linter, mut s: Search, body: u32, starts_same: bool) {

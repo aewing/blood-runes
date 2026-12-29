@@ -71,23 +71,17 @@ priv fn major_of(version: str) -> Option<u32> {
 
 /// The version of SvelteKit, which `settings.svelte.kit.version` can override.
 fn Linter.kit_version(l: Linter) -> Option<u32> {
-  try {
-    if std.json.Cursor.new(std.bytes.of_str(l.shared)).get_field("svelte")? is .Some(svelte) && svelte.get_field("kit")? is .Some(kit) && kit.get_field("version")? is .Some(version) {
-      return .Some(version.as_u64()?.to_u32())
-    }
-  } catch { std.json.Bad { .. } => {} }
-  l.project.kit
+  match l.setting(["kit", "version"]) {
+    .Some(version) => try { .Some(std.num.parse_u64(version)?.to_u32()) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+    .None => l.project.kit
+  }
 }
 
 /// Which file of SvelteKit this is.
 fn Linter.kit_file(l: Linter) -> KitFile {
   if l.kit_version() is .None { return .None }
   let routes = if l.project.routes == "" { "src/routes" } else { l.project.routes.clone() }
-  try {
-    if std.json.Cursor.new(std.bytes.of_str(l.shared)).get_field("svelte")? is .Some(svelte) && svelte.get_field("kit")? is .Some(kit) && kit.get_field("files")? is .Some(files) {
-      routes = files.str_or("routes", routes)?
-    }
-  } catch { std.json.Bad { .. } => {} }
+  if l.setting(["kit", "files", "routes"]) is .Some(given) { routes = json_text(given) ?? routes }
   if !l.project.folder.starts_with(std.path.join(l.project.root, routes.strip_prefix("/") ?? routes)) { return .None }
   match std.path.file_name(l.path) ?? "" {
     "+page.svelte" => .Page
@@ -100,11 +94,8 @@ fn Linter.kit_file(l: Linter) -> KitFile {
 /// `settings.svelte.compilerOptions` go before those of the Svelte config.
 fn Project.with_settings(project: Project, shared: str) -> Project {
   let out = project.clone()
-  try {
-    if std.json.Cursor.new(std.bytes.of_str(shared)).get_field("svelte")? is .Some(svelte) && svelte.get_field("compilerOptions")? is .Some(options) {
-      if options.get_field("runes")? is .Some(runes_) { out.runes = .Some(runes_.as_bool()?) }
-      if options.get_field("experimental")? is .Some(experimental) { out.is_async = experimental.bool_or("async", out.is_async)? }
-    }
-  } catch { std.json.Bad { .. } => {} }
+  let options = json_at(shared, ["svelte", "compilerOptions"]) ?? return out
+  if json_at(options, ["runes"]) is .Some(runes_) { out.runes = .Some(runes_ == "true") }
+  if json_at(options, ["experimental", "async"]) is .Some(is_async) { out.is_async = is_async == "true" }
   out
 }

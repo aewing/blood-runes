@@ -170,18 +170,45 @@ fn Linter.calls_of_globals(l: Linter, names: [str]) -> Vec<ImportedCall> {
 
 // Options
 
-/// An option, as JSON, in the object that most rules take.
-fn Linter.option(l: Linter, name: str) -> Option<str> {
+/// What a JSON object has under these keys, one inside the other, as JSON.
+fn json_at(text: str, keys: [str]) -> Option<str> {
+  let current = text.clone()
+  for key in keys { current = json_field(current, key) ?? return .None }
+  .Some(current)
+}
+
+priv fn json_field(text: str, key: str) -> Option<str> {
+  try {
+    let object = std.json.Cursor.new(std.bytes.of_str(text))
+    if !(object.kind()? is .Object) { return .None }
+    if object.get_field(key)? is .Some(found) { .Some(std.text.from_utf8_lossy(found.raw()?)) } else { .None }
+  } catch { std.json.Bad { .. } => .None }
+}
+
+/// The texts in a JSON array, or none if it is something else.
+fn json_words(text: str) -> Vec<str> { strings(std.json.Cursor.new(std.bytes.of_str(text))) ?? [] }
+
+/// A JSON string without its quotes.
+fn json_text(text: str) -> Option<str> { try { .Some(std.json.Cursor.new(std.bytes.of_str(text)).as_str()?) } catch { std.json.Bad { .. } => .None } }
+
+/// One of the options, as JSON. Most rules only have the first.
+fn Linter.option_at(l: Linter, index: u64) -> Option<str> {
   try {
     let list = std.json.Cursor.new(std.bytes.of_str(l.options))
-    while list.next_elem()? is .Some(first) {
-      if !(first.kind()? is .Object) { return .None }
-      if first.get_field(name)? is .Some(found) { return .Some(std.text.from_utf8_lossy(found.raw()?)) }
-      return .None
+    let i: u64 = 0
+    while list.next_elem()? is .Some(item) {
+      if i == index { return .Some(std.text.from_utf8_lossy(item.raw()?)) }
+      i += 1
     }
     .None
   } catch { std.json.Bad { .. } => .None }
 }
+
+/// An option, as JSON, in the object that most rules take.
+fn Linter.option(l: Linter, name: str) -> Option<str> { json_field(l.option_at(0) ?? return .None, name) }
+
+/// A part of `settings.svelte`, as JSON.
+fn Linter.setting(l: Linter, keys: [str]) -> Option<str> { json_at(json_at(l.shared, ["svelte"]) ?? return .None, keys) }
 
 fn Linter.flag(l: Linter, name: str, fallback: bool) -> bool {
   match l.option(name) {
@@ -190,10 +217,7 @@ fn Linter.flag(l: Linter, name: str, fallback: bool) -> bool {
   }
 }
 
-fn Linter.words(l: Linter, name: str) -> Vec<str> {
-  let text = l.option(name) ?? return []
-  strings(std.json.Cursor.new(std.bytes.of_str(text))) ?? []
-}
+fn Linter.words(l: Linter, name: str) -> Vec<str> { json_words(l.option(name) ?? return []) }
 
 /// Whether this name exists in browsers without being declared.
 fn is_global(name: str) -> bool { is_in(LANGUAGE, name) || is_in(BROWSER_AND_NODE, name) || is_in(ONLY_BROWSER, name) }

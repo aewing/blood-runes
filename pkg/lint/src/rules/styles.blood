@@ -1,11 +1,13 @@
 namespace runes.lint
 
-/// The options with texts and patterns. A pattern that we can't read matches nothing.
-fn Linter.matchers(l: Linter, name: str) -> Vec<Matcher> {
+/// Texts and patterns. A pattern that we can't read matches nothing.
+fn matchers_of(words: [str]) -> Vec<Matcher> {
   let out: Vec<Matcher> = []
-  for word in l.words(name) { out.push(Matcher.parse(word) catch { BadPattern { .. } => continue }) }
+  for word in words { out.push(Matcher.parse(word) catch { BadPattern { .. } => continue }) }
   out
 }
+
+fn Linter.matchers(l: Linter, name: str) -> Vec<Matcher> { matchers_of(l.words(name)) }
 
 priv fn any_matches(list: [Matcher], text: str) -> bool {
   for matcher in list { if matcher.matches(text) { return true } }

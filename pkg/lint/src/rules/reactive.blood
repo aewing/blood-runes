@@ -113,8 +113,7 @@ priv fn is_written(l: Linter, binding: u32, mut seen: std.IdSet) -> bool {
 priv fn no_immutable_reactive_statements(mut l: Linter) {
   for id in l.reactive_statements() {
     let span = l.a.js(id).span
-    let reacts = false
-    for use_ in l.all(.Identifier) {
+    let reacts = for use_ in l.all(.Identifier) {
       let at = l.a.js(use_).span
       if at.start < span.start || at.end > span.end || !l.a.component.js.is_reference(use_, l.up(use_)) { continue }
       let binding = l.a.scopes.get(l.scope_of(.Js(use_)), l.a.js(use_).a)
@@ -122,16 +121,12 @@ priv fn no_immutable_reactive_statements(mut l: Linter) {
       if binding == 0 && is_global(l.name(use_)) { continue }
       if binding == 0 || found is .None {
         // A store, or something that isn't there.
-        reacts = true
-        break
+        break true
       }
       let scope = l.a.scopes.bindings[binding.to_u64()].scope
       if scope != l.a.scopes.instance && scope != l.a.scopes.module || l.usage(use_) == .Write { continue }
-      if can_change(l, binding) {
-        reacts = true
-        break
-      }
-    }
+      if can_change(l, binding) { break true }
+    } else { false }
     if reacts { continue }
     let assignment = reactive_assignment(l, id)
     let place = if assignment != 0 && l.a.js(assignment).op == .None { l.a.js(assignment).b } else { l.a.js(id).b }

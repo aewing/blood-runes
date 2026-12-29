@@ -66,6 +66,7 @@ priv fn hole_at(holes: [Hole], at: u32) -> Option<Hole> {
   .None
 }
 
+@derive(Copy)
 priv struct Piece {
   colon: Option<u32> = .None
   /// Where the name of another declaration starts, if this one has no `;`.
