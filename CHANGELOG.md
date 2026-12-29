@@ -6,6 +6,7 @@ What changed for people who use Blood Runes. Each [release](https://github.com/a
 
 - The `runes` command runs on Alpine and other systems with musl.
 - `runes lsp` starts Blood without a shell.
+- An app with a single Blood component works on a server. It failed with "BufferSource argument is empty".
 - `runes lsp` renames in Blood code again. It refuses a name that others can use in a way that can't be followed, and says where.
 
 ## 0.11.0
