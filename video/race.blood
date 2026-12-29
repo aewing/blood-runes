@@ -119,16 +119,17 @@ pub fn race_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<b
         let (time, z, name) = if i == 0 { (QUICK, -LANE, "Blood Runes") } else { (SLOW, LANE, "Svelte") }
         let clock = race_clock(t, time)
         let ended = clock >= time
-        // it rides over the nose
+        let (nx, ny) = on_stage(cam, v(START - 0.15, 0.26, z - 0.30))
+        // it rides over the nose, once the nose is past the name
         let (x, y) = on_stage(cam, v(START + SPEED * clock + HALF, 0.3, z))
         let ink = if i == 0 { RED } else if ended { BONE } else { DIM }
         let size: f32 = 72.0
         let wide = r.cond.width("0.0 S", size, 0.0)
-        let at = std.f32.min(x + 14.0, 930.0 - wide)
+        let past = nx + 14.4 * name.len().to_f32() + 12.0
+        let at = std.f32.min(std.f32.max(x + 14.0, past), 930.0 - wide)
         let land = if ended { 1.0 + 0.35 * landing((t - RACE_GO - time) / 0.3) } else { 1.0 }
         r.cond.write(mut view, mut stage, tenths(clock), Big { x: at, y: y + 22.0, size, ink, zoom: land })
         r.cond.write(mut view, mut stage, "s", Big { x: at + r.cond.width("0.0", size, 0.0) + 8.0, y: y + 22.0, size: 44.0, ink })
-        let (nx, ny) = on_stage(cam, v(START - 0.15, 0.26, z - 0.30))
         small(mut view, mut stage, "name$i", name, nx, ny - 27.0, 24.0, BONE)
     }
 }
