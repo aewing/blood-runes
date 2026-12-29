@@ -20,7 +20,7 @@ priv fn score() -> audio.Buffer {
         s.boom(audio.BoomSpec { at_ns: grid().beat_ns(beat), midi: 26.0, vel: 0.62 * much, decay_ms: 420.0 + 380.0 * much, grit: 0.85 })
     }
     for beat in [AT_STONE, AT_RACE, AT_FIELD, AT_SORT, AT_END] {
-        s.riser_ns(audio.Rack.tension_riser(), grid().beat_ns(beat - 2), grid().beat_ns(beat), -15.0)
+        s.riser_ns(audio.Rack.tension_riser(), grid().beat_ns(beat - 2), grid().beat_ns(beat), -21.0)
     }
     // half time under the splash, then the groove
     s.drums(kit, .Kick, 4u32, 5u32, "x.........x.....", "9.........6.....")

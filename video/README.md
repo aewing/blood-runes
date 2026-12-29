@@ -18,8 +18,10 @@ To look at frames without a render, from `~/film/bloodshot` after `. ~/film/env.
 
 ```bash
 target/runes --stills target/look --at f255,f700,f1300 --size 960x540 --scale 1   # add BLOODSHOT_SPP=4 in front for a quick one
-target/runes --lint        # what the verifier finds: only the type that lands on a beat
+target/runes --lint        # what the verifier finds, see below
 ```
+
+The verifier fails the film, and `render.sh` goes past it (`--no-verify`). Nearly all of its findings are type that lands on a beat: it's there at once, too large, and its size changes with each frame while it settles ("pop-in", "text_size_step"). The jumps at the first clock are labels that get another number, nothing moves there. Contrast, overlaps, overflow and sound have no findings; keep it so.
 
 With `RUNES_DRAFT=1` it takes the frames of the splash that are there, and doesn't simulate the others.
 
