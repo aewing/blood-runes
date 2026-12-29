@@ -82,6 +82,11 @@ pub enum Rule {
   MaxLinesPerBlock
   NoConflictingModuleNames
   NoTopLevelBrowserGlobals
+  ValidStyleParse
+  NoUnusedClassName
+  ConsistentSelectorStyle
+  PreferConst
+  ValidCompile
   // These need types.
   AwaitThenable
   NoFloatingPromises
@@ -169,6 +174,11 @@ pub fn Rule.name(rule: Rule) -> str {
     .MaxLinesPerBlock => "svelte/max-lines-per-block"
     .NoConflictingModuleNames => "svelte/no-conflicting-module-names"
     .NoTopLevelBrowserGlobals => "svelte/no-top-level-browser-globals"
+    .ValidStyleParse => "svelte/valid-style-parse"
+    .NoUnusedClassName => "svelte/no-unused-class-name"
+    .ConsistentSelectorStyle => "svelte/consistent-selector-style"
+    .PreferConst => "svelte/prefer-const"
+    .ValidCompile => "svelte/valid-compile"
     .AwaitThenable => "@typescript-eslint/await-thenable"
     .NoFloatingPromises => "@typescript-eslint/no-floating-promises"
     .NoMisusedPromises => "@typescript-eslint/no-misused-promises"
@@ -192,7 +202,7 @@ pub fn Rule.recommended(rule: Rule) -> Level {
   match rule {
     .NoAtDebugTags | .NoInspect => .Warn
     // Not recommended.
-    .RequireStoreCallbacksUseSetParam | .DerivedHasSameInputsOutputs | .PreferDestructuredStoreProps | .PreferDerivedOverDerivedBy | .MaxLinesPerBlock | .NoConflictingModuleNames | .NoTopLevelBrowserGlobals | .PreferAttributeInterpolation | .PreferClassDirective | .RequireOptimizedStyleAttribute | .PreferStyleDirective | .NoGotoWithoutBase | .NoNavigationWithoutBase | .BlockLang | .MaxAttributesPerLine | .FirstAttributeLinebreak | .HtmlClosingBracketSpacing | .HtmlClosingBracketNewLine | .HtmlSelfClosing | .HtmlQuotes | .NoTrailingSpaces | .MustacheSpacing | .SortAttributes | .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
+    .ValidCompile | .PreferConst | .ValidStyleParse | .NoUnusedClassName | .ConsistentSelectorStyle | .RequireStoreCallbacksUseSetParam | .DerivedHasSameInputsOutputs | .PreferDestructuredStoreProps | .PreferDerivedOverDerivedBy | .MaxLinesPerBlock | .NoConflictingModuleNames | .NoTopLevelBrowserGlobals | .PreferAttributeInterpolation | .PreferClassDirective | .RequireOptimizedStyleAttribute | .PreferStyleDirective | .NoGotoWithoutBase | .NoNavigationWithoutBase | .BlockLang | .MaxAttributesPerLine | .FirstAttributeLinebreak | .HtmlClosingBracketSpacing | .HtmlClosingBracketNewLine | .HtmlSelfClosing | .HtmlQuotes | .NoTrailingSpaces | .MustacheSpacing | .SortAttributes | .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
     // They need another program, so they have to be asked for.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => .Off
     _ => .Error
@@ -282,6 +292,11 @@ priv fn run_rule(mut l: Linter) {
     .MaxLinesPerBlock => max_lines_per_block(mut l)
     .NoConflictingModuleNames => no_conflicting_module_names(mut l)
     .NoTopLevelBrowserGlobals => no_top_level_browser_globals(mut l)
+    .ValidStyleParse => valid_style_parse(mut l)
+    .NoUnusedClassName => no_unused_class_name(mut l)
+    .ConsistentSelectorStyle => consistent_selector_style(mut l)
+    .PreferConst => prefer_const(mut l)
+    .ValidCompile => valid_compile(mut l)
     // `typed.blood` has run them already.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => {}
   }

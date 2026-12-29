@@ -1,5 +1,10 @@
 {
   "rules": {
+    "svelte/valid-compile": "error",
+    "svelte/consistent-selector-style": ["error", { "style": ["class", "id", "type"] }],
+    "svelte/prefer-const": "error",
+    "svelte/no-unused-class-name": "error",
+    "svelte/valid-style-parse": "error",
     "svelte/block-lang": "error",
     "svelte/button-has-type": "error",
     "svelte/derived-has-same-inputs-outputs": "error",

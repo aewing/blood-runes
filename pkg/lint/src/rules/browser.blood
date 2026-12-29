@@ -16,7 +16,7 @@ priv fn runs_at_once(l: Linter, id: u32) -> bool {
   let current = runes.analyze.Ref.Js(id)
   loop {
     match current {
-      .Js(node) => if l.a.js(node).kind.is_function() || l.a.js(node).kind is .Method | .TypeAnnotation | .TypeArguments | .TypeReference | .TypeQuery | .InterfaceDeclaration | .TypeAlias { return false }
+      .Js(node) => if l.a.js(node).kind.is_function() || l.a.js(node).kind is .Method | .TypeAnnotation | .TypeArguments | .TypeReference | .TypeQuery | .TypeLiteral | .InterfaceDeclaration | .TypeAlias { return false }
       .Template(node) => if l.a.data(node) is .SnippetBlock(_) { return false }
       .None => return true
     }

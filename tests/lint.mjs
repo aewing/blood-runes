@@ -50,8 +50,9 @@ const escape = (path) => path.replace(/[[\]{}*?\\]/g, '\\$&');
 const settingsOf = (c) => {
   const options = c.config.languageOptions?.parserOptions;
   const given = options?.svelteConfig;
-  const runes = options?.svelteFeatures?.runes ?? given?.compilerOptions?.runes;
-  return { ...c.config.settings, svelte: { ...(given?.kit && { kit: given.kit }), compilerOptions: { ...given?.compilerOptions, ...(runes != null && { runes }) }, ...c.config.settings?.svelte } };
+  const asked = given?.compilerOptions?.runes;
+  const runes = options?.svelteFeatures?.runes ?? (typeof asked === 'function' ? asked({ filename: c.file }) : asked);
+  return { ...c.config.settings, svelte: { ...(given?.warningFilter && { warningFilter: `${given.warningFilter}` }), ...(given?.kit && { kit: given.kit }), compilerOptions: { ...given?.compilerOptions, runes: runes ?? undefined }, ...c.config.settings?.svelte } };
 };
 const groups = Map.groupBy(all, (c) => JSON.stringify(settingsOf(c)));
 // Upstream takes its own folder for one with SvelteKit 2.

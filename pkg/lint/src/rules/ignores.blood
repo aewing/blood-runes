@@ -131,14 +131,52 @@ fn Linter.language_of(l: Linter, id: u32) -> str {
 
 /// How many warnings the compiler has, except for those about the comments themselves. Nothing if it fails.
 priv fn warnings_of(l: Linter, source: [u8]) -> Option<u64> {
-  let text = without_foreign_styles(source)
-  let result = runes.compiler.compile(text, runes.compiler.Request { filename: .Some(l.path.clone()), generate: "none", is_async: l.project.is_async, runes: l.project.runes })
-  let done = match result {
-    .Done(compiled) => compiled
-    .Asking(pending) => runes.compiler.resume(move pending, "")
-  }
+  let done = compiled(l, source, false)
   if done.error is .Some(_) { return .None }
   let count: u64 = 0
   for warning in done.warnings { if !(warning.code is "unknown_code" | "legacy_code") { count += 1 } }
   .Some(count)
+}
+
+priv fn compiled(l: Linter, source: [u8], custom_element: bool) -> runes.compiler.Compiled {
+  let request = runes.compiler.Request { filename: .Some(l.path.clone()), generate: "none", is_async: l.project.is_async, runes: l.project.runes, custom_element }
+  match runes.compiler.compile(without_foreign_styles(source), request) {
+    .Done(done) => done
+    .Asking(pending) => runes.compiler.resume(move pending, "")
+  }
+}
+
+priv fn valid_compile(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let done = compiled(l, l.file, l.a.component.options.custom_element is .Some(_))
+  if done.error is .Some(problem) {
+    // An enum and the like take a preprocessor, and then there is no telling what Svelte would say.
+    return if problem.code != "typescript_invalid_feature" { report_problem(mut l, problem) }
+  }
+  if l.flag("ignoreWarnings", false) { return }
+  let filter = runes.check.read_filter(l.project.warning_filter)
+  let is_global = l.every(.Style).any({ id => l.attributes(id).any({ part => l.a.data(part) is .Attribute(attribute) && l.a.component.slice(attribute.name).eq("global") }) })
+  for warning in done.warnings {
+    if is_global && warning.code == "css_unused_selector" || filter.keeps(warning.code, warning.message) == .Some(false) { continue }
+    report_problem(mut l, warning)
+  }
+}
+
+priv fn report_problem(mut l: Linter, problem: runes.compiler.Problem) {
+  let span = runes.js.Span { start: 0, end: 0 }
+  if problem.place is .Some(place) { span = runes.js.Span { start: l.offset_of(place.start), end: l.offset_of(place.end) } }
+  l.report(span, "${problem.message}(${problem.code})")
+}
+
+/// The byte at a line and a column of UTF-16.
+priv fn Linter.offset_of(l: Linter, place: runes.js.Location) -> u32 {
+  let line = l.file_lines()[(place.line - l.line(0)).to_u64()]
+  let at = line.start
+  let column: u32 = 0
+  while at < line.end && column < place.column {
+    let byte = l.file[at.to_u64()]
+    at += if byte < 0x80 { 1 } else if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 }
+    column += if byte < 0xf0 { 1 } else { 2 }
+  }
+  at
 }

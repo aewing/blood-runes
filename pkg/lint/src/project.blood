@@ -15,6 +15,8 @@ pub struct Project {
   pub runes: Option<bool> = .None
   /// `experimental.async` in the Svelte config.
   pub is_async: bool = false
+  /// The source of `warningFilter` in the Svelte config, or "".
+  pub warning_filter: str = ""
   /// The file beside this one that an import can mean too: `x.svelte.ts` for `x.svelte` and the other way round.
   pub twin: str = ""
 }
@@ -48,6 +50,7 @@ priv fn find_project(folder: str) -> Project needs { std.sys.Fs } {
   project.routes = config.routes.clone()
   project.runes = if config.runes is .Yes { .Some(true) } else if config.runes is .No { .Some(false) } else { .None }
   project.is_async = config.is_async is .Yes
+  project.warning_filter = config.warning_filter.clone()
   project
 }
 
@@ -104,6 +107,7 @@ fn Linter.kit_file(l: Linter) -> KitFile {
 /// `settings.svelte.compilerOptions` go before those of the Svelte config.
 fn Project.with_settings(project: Project, shared: str) -> Project {
   let out = project.clone()
+  if json_at(shared, ["svelte", "warningFilter"]) is .Some(text) { out.warning_filter = json_text(text) ?? "" }
   let options = json_at(shared, ["svelte", "compilerOptions"]) ?? return out
   if json_at(options, ["runes"]) is .Some(runes_) { out.runes = .Some(runes_ == "true") }
   if json_at(options, ["experimental", "async"]) is .Some(is_async) { out.is_async = is_async == "true" }

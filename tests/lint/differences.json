@@ -29,5 +29,28 @@
       "derived-has-same-inputs-outputs/invalid/test01-input.js"
     ],
     "reason": "The case declares `const $a`, which Svelte refuses in components and modules. ESLint looks at other files too."
+  },
+  {
+    "rule": "svelte/valid-compile",
+    "cases": [
+      "valid-compile/invalid/svelte-config-custom-warn/a11y-input.svelte",
+      "valid-compile/invalid/svelte-config-onwarn/a11y-input.svelte",
+      "valid-compile/valid/svelte-config-onwarn/a11y-input.svelte"
+    ],
+    "reason": "`onwarn` is a function of the Svelte config, and we don't run configs. `warningFilter` works if it only compares codes."
+  },
+  {
+    "rule": "svelte/valid-compile",
+    "cases": [
+      "valid-compile/invalid/invalid-svelte-ignore03-input.svelte"
+    ],
+    "reason": "ESLint takes out `svelte-ignore` comments before it compiles, and then calls a block empty that had nothing else in it. Svelte doesn't."
+  },
+  {
+    "rule": "svelte/valid-compile",
+    "cases": [
+      "valid-compile/invalid/ts/enum01-input.svelte"
+    ],
+    "reason": "Svelte itself refuses an enum. Projects that use them have a preprocessor, which we don't run."
   }
 ]

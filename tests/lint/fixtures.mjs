@@ -89,6 +89,8 @@ async function main([checkout, part, parts, out]) {
         ...(parser ? { parser } : {}),
       },
     }, file);
+    // Paths in messages start at the folder that a program runs in, and ours runs in that of the cases.
+    for (const m of messages) m.message = m.message.replaceAll('tests/fixtures/rules/', '');
     results.push({ name, messages: messages.map(plain), fatal: messages.some((m) => m.fatal) });
   }
   writeFileSync(out, JSON.stringify(results));

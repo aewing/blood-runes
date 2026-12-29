@@ -1,0 +1,210 @@
+namespace runes.lint
+
+// Classes, ids and the selectors for them.
+
+priv fn valid_style_parse(mut l: Linter) {
+  let styles = l.every(.Style)
+  if styles.is_empty() { return }
+  let style = styles[0]
+  match l.style_sheet() {
+    .Unknown(language) => l.report_at(style, "Found unsupported style element language \"$language\"")
+    .Bad(bad) => {
+      let start = l.lines.location(l.style_content(style).start)
+      let place = l.lines.location(bad.at)
+      let column = if place.line == start.line { place.column - start.column + 1 } else { place.column + 1 }
+      l.report_at(style, "Error parsing style element. Error message: \"${l.path}:${place.line - start.line + 1}:$column: ${bad.message}\"")
+    }
+    _ => {}
+  }
+}
+
+/// The words of a `class` that are written out.
+priv fn written_classes(l: Linter, attribute: runes.template.Attribute) -> Vec<str> {
+  let out: Vec<str> = []
+  for part in l.parts(attribute.value) {
+    if !(l.a.data(part) is .Text(_)) { continue }
+    let word: Vec<u8> = []
+    for byte in l.a.component.data(part) {
+      if !std.text.is_ascii_space(byte) { word.push(byte) } else if !word.is_empty() {
+        out.push(std.text.from_utf8_lossy(word))
+        word.clear()
+      }
+    }
+    if !word.is_empty() { out.push(std.text.from_utf8_lossy(word)) }
+  }
+  out
+}
+
+/// The elements of HTML, without `<svelte:element>`.
+priv fn html_elements(l: Linter) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in l.every(.Element) { if l.a.data(id) is .Element(data) && data.kind is .Regular | .Slot | .Title { out.push(id) } }
+  out
+}
+
+/// The classes that an attribute or directive names.
+priv fn classes_of(l: Linter, id: u32) -> Vec<str> {
+  match l.a.data(id) {
+    .Attribute(attribute) => if !attribute.shorthand && l.a.component.slice(attribute.name).eq("class") { written_classes(l, attribute) } else { [] }
+    .Directive(directive) => if directive.kind == .Class { [l.text(directive.name)] } else { [] }
+    _ => []
+  }
+}
+
+priv fn no_unused_class_name(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let used: std.Map<str, bool> = std.Map.new()
+  match l.style_sheet() {
+    .None => {}
+    .Rules(rules) => for rule in rules { for part in l.selector_parts(rule.selector) { if part.kind == .Class { used.insert(part.name.clone(), true) } } }
+    _ => return
+  }
+  let allowed = l.matchers("allowedClassNames")
+  for element in html_elements(l) {
+    for id in l.attributes(element) {
+      for name in classes_of(l, id) { if !used.contains(name) && !any_matches(allowed, name) { l.report(l.opening_tag(element).span, "Unused class \"$name\".") } }
+    }
+  }
+}
+
+/// The elements that can have a class or an id.
+priv struct Selected {
+  /// Names that are written out.
+  exact: Vec<(str, u32)>
+  /// The start and end of names that come from expressions.
+  affixes: Vec<(Option<str>, Option<str>, u32)>
+  /// There is an expression that can give any name.
+  is_open: bool
+}
+
+priv fn Selected.with(s: Selected, name: str) -> Vec<(u32, bool)> {
+  let out: Vec<(u32, bool)> = []
+  for (own, element) in s.exact { if own == name { out.push((element, true)) } }
+  for (start, end, element) in s.affixes { if (start is .None || name.starts_with(start ?? "")) && (end is .None || name.ends_with(end ?? "")) { out.push((element, false)) } }
+  out
+}
+
+/// Whether there can be several of an element, because it is in a loop, a snippet or a component.
+priv fn can_repeat(l: Linter, element: u32) -> bool {
+  let id = l.a.component.node(element).parent
+  while id != 0 {
+    match l.a.data(id) {
+      .EachBlock(_) | .SnippetBlock(_) => return true
+      .Element(data) => if data.kind == .Component { return true }
+      _ => {}
+    }
+    id = l.a.component.node(id).parent
+  }
+  false
+}
+
+/// The text that an expression always starts or ends with, if that is written somewhere.
+priv fn affix_of(l: Linter, id: u32, at_end: bool, depth: u64) -> Option<str> {
+  if id == 0 || depth > DEEPEST { return .None }
+  let node = l.a.js(id)
+  match node.kind {
+    .String => .Some(l.name(id))
+    .Binary => affix_of(l, if at_end { node.b } else { node.a }, at_end, depth + 1)
+    .Identifier => affix_of(l, initial_of(l, id), at_end, depth + 1)
+    .Template => {
+      let texts = raw_texts(l, id)
+      let parts = l.a.component.js.list(node.b)
+      let text = texts[if at_end { texts.len() - 1 } else { 0 }].clone()
+      if text != "" { .Some(text) } else if parts.is_empty() { .None } else { affix_of(l, parts[if at_end { parts.len - 1 } else { 0 }], at_end, depth + 1) }
+    }
+    _ => .None
+  }
+}
+
+priv fn add_affixes(l: Linter, expression: u32, element: u32, mut out: Selected) {
+  let start = affix_of(l, expression, false, 0)
+  let end = affix_of(l, expression, true, 0)
+  if start is .None && end is .None { out.is_open = true } else { out.affixes.push((start, end, element)) }
+}
+
+priv fn consistent_selector_style(mut l: Linter) {
+  let .Rules(rules) = l.style_sheet() else { return }
+  let checks_global = l.flag("checkGlobal", false)
+  let order: Vec<str> = if l.option("style") is .Some(text) { json_words(text) } else { ["type", "id", "class"] }
+  let types: Vec<(str, u32)> = []
+  let classes = Selected { exact: [], affixes: [], is_open: false }
+  let ids = Selected { exact: [], affixes: [], is_open: false }
+  let conditional: Vec<str> = []
+  for element in html_elements(l) {
+    types.push((l.text(l.tag_name(element)), element))
+    for id in l.attributes(element) {
+      for name in classes_of(l, id) {
+        if l.a.data(id) is .Directive(_) { conditional.push(name.clone()) }
+        classes.exact.push((name.clone(), element))
+      }
+      let .Attribute(attribute) = l.a.data(id) else { continue }
+      if attribute.shorthand { continue }
+      let name = l.text(attribute.name)
+      for part in l.parts(attribute.value) {
+        if l.a.data(part) is .ExpressionTag { expression } {
+          if name == "class" { add_affixes(l, expression, element, mut classes) }
+          if name == "id" { add_affixes(l, expression, element, mut ids) }
+        } else if name == "id" { ids.exact.push((std.text.from_utf8_lossy(l.a.component.data(part)), element)) }
+      }
+    }
+  }
+  for i in 0..rules.len() {
+    if is_in_global(l, rules, i, checks_global) || is_in_keyframes(l, rules, i) { continue }
+    for part in l.selector_parts(rules[i].selector) {
+      if part.is_global && !checks_global || part.kind == .Class && (classes.is_open || conditional.contains(part.name)) || part.kind == .Id && ids.is_open { continue }
+      let found = match part.kind {
+        .Class => classes.with(part.name)
+        .Id => ids.with(part.name)
+        .Type => {
+          let out: Vec<(u32, bool)> = []
+          for (name, element) in types { if name == part.name { out.push((element, true)) } }
+          out
+        }
+      }
+      for wanted in order {
+        let is_own = wanted == "class" && part.kind == .Class || wanted == "id" && part.kind == .Id || wanted == "type" && part.kind == .Type
+        if is_own { break }
+        let can_use = match wanted {
+          "class" => true
+          "id" => found.is_empty() || found.len() == 1 && !can_repeat(l, found[0].0)
+          _ => can_use_type(l, found, types)
+        }
+        if !can_use { continue }
+        let better = if wanted == "class" { "class" } else if wanted == "id" { "ID" } else { "element type" }
+        let own = match part.kind { .Class => "class", .Id => "ID", .Type => "element type" }
+        l.report(part.span, "Selector should select by $better instead of $own")
+        break
+      }
+    }
+  }
+}
+
+/// Whether the name of an element selects the same elements.
+priv fn can_use_type(l: Linter, found: [(u32, bool)], types: [(str, u32)]) -> bool {
+  if found.is_empty() { return true }
+  let name = l.text(l.tag_name(found[0].0))
+  for (element, is_exact) in found { if l.text(l.tag_name(element)) != name || !is_exact && can_repeat(l, element) { return false } }
+  let count: u64 = 0
+  for (other, element) in types {
+    if other != name { continue }
+    count += 1
+    if !found.any({ pair => pair.0 == element }) { return false }
+  }
+  count == found.len
+}
+
+/// Whether a rule is inside a `:global { … }` block.
+priv fn is_in_global(l: Linter, rules: [StyleRule], at: u64, checks_global: bool) -> bool {
+  let i = at
+  while !checks_global && rules[i].parent != i {
+    i = rules[i].parent
+    if l.a.component.js.source.len() > 0 && std.slice.eq(l.file[rules[i].selector.start.to_u64()..rules[i].selector.end.to_u64()], b":global") { return true }
+  }
+  false
+}
+
+/// Whether a rule is `from`, `to` or a percentage of an animation.
+priv fn is_in_keyframes(l: Linter, rules: [StyleRule], at: u64) -> bool {
+  let around = rules[rules[at].parent]
+  around.selector.start == around.selector.end && l.file[around.start.to_u64()] == '@' && std.text.from_utf8_lossy(l.file[around.start.to_u64()..std.num.min(around.start.to_u64() + 30, l.file.len())]).lower().split(" ")[0].ends_with("keyframes")
+}

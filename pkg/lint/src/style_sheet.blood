@@ -1,0 +1,480 @@
+namespace runes.lint
+
+// Reads a style the way PostCSS and postcss-scss do: nested, with syntax of plugins in it, and with their words
+// for what is wrong. The compiler's own reader only takes what is valid CSS.
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+priv enum TokenKind {
+  Space
+  Word
+  String
+  /// `(…)` with nothing in it that matters.
+  Brackets
+  AtWord
+  Comment
+  /// A character that stands for itself.
+  Sign
+}
+
+@derive(Copy, Eq, Show)
+priv struct Token {
+  kind: TokenKind
+  /// The first byte.
+  sign: u8
+  start: u32
+  end: u32
+}
+
+/// A mistake in a style, in the words of PostCSS.
+struct BadStyle {
+  message: str
+  at: u32
+}
+
+/// A rule with its selector, or an at-rule.
+@derive(Copy)
+struct StyleRule {
+  /// From the selector or `@` on.
+  start: u32
+  /// Empty for an at-rule.
+  selector: runes.js.Span
+  /// The rule around it, as an index. The rule itself if there is none.
+  parent: u64
+}
+
+priv struct StyleReader {
+  text: [u8]
+  end: u32
+  at: u32
+  scss: bool
+  returned: Vec<Token>
+  /// The last word that didn't come before a `(` yet. For `url(`.
+  last_word: runes.js.Span
+  last_bad_bracket: u32
+  rules: Vec<StyleRule>
+  open: Vec<u64>
+}
+
+priv fn is_style_space(byte: u8) -> bool { byte is ' ' | '\n' | '\t' | '\r' | 0x0C }
+
+priv fn StyleReader.byte(r: StyleReader, at: u32) -> u8 { if at < r.end { r.text[at.to_u64()] } else { 0 } }
+
+priv fn StyleReader.find(r: StyleReader, from: u32, byte: u8) -> Option<u32> {
+  let at = from
+  while at < r.end {
+    if r.text[at.to_u64()] == byte { return .Some(at) }
+    at += 1
+  }
+  .None
+}
+
+priv fn StyleReader.is_done(r: StyleReader) -> bool { r.returned.is_empty() && r.at >= r.end }
+
+priv fn StyleReader.slice(r: StyleReader, token: Token) -> [u8] { r.text[token.start.to_u64()..token.end.to_u64()] }
+
+/// Skips from a quote or a `(` to the byte that ends it, over escapes.
+priv fn end_of_quoted(r: StyleReader, from: u32, byte: u8, what: str) -> u32 fails { BadStyle } {
+  let at = from + 1
+  while at < r.end {
+    let current = r.byte(at)
+    if current == byte { return at }
+    if current == '\\' { at += 1 }
+    if r.scss && current == '#' && r.byte(at + 1) == '{' { at = end_of_interpolation(r, at + 1, from)? - 1 }
+    at += 1
+  }
+  fail BadStyle { message: "Unclosed $what", at: from }
+}
+
+/// The end of a `#{…}`, from its `{` on.
+priv fn end_of_interpolation(r: StyleReader, from: u32, start: u32) -> u32 fails { BadStyle } {
+  let at = from + 1
+  let depth: u32 = 1
+  let quote: u8 = 0
+  while at < r.end {
+    let byte = r.byte(at)
+    if quote != 0 { if byte == '\\' { at += 1 } else if byte == quote { quote = 0 } }
+    else if byte is '"' | '\'' { quote = byte } else if byte == '}' { depth -= 1 } else if byte == '#' && r.byte(at + 1) == '{' { depth += 1 }
+    at += 1
+    if depth == 0 { return at }
+  }
+  fail BadStyle { message: "Unclosed interpolation", at: start }
+}
+
+priv fn ends_word(r: StyleReader, byte: u8, next: u8) -> bool {
+  is_style_space(byte) || byte is '!' | '"' | '#' | '\'' | '(' | ')' | ':' | ';' | '@' | '[' | '\\' | ']' | '{' | '}' || byte == '/' && next == '*' || r.scss && byte == ','
+}
+
+priv fn is_hex(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte >= 'a' && byte <= 'f' || byte >= 'A' && byte <= 'F' }
+
+priv fn next_token(mut r: StyleReader) -> Token fails { BadStyle } {
+  if !r.returned.is_empty() {
+    let token = r.returned[r.returned.len() - 1]
+    r.returned.truncate(r.returned.len() - 1)
+    return token
+  }
+  let start = r.at
+  let byte = r.byte(start)
+  let end = start + 1
+  let kind = TokenKind.Sign
+  if is_style_space(byte) {
+    kind = .Space
+    while end < r.end && is_style_space(r.byte(end)) { end += 1 }
+  } else if byte is '[' | ']' | '{' | '}' | ':' | ';' | ')' { kind = .Sign }
+  else if byte == ',' && r.scss { kind = .Word }
+  else if byte == '(' {
+    let is_url = std.bytes.eq_ignore_ascii_case(r.text, r.last_word.start.to_u64(), r.last_word.end.to_u64(), "url") && r.last_word.end == start
+    if is_url && !(r.byte(after_style_space(r, start + 1)) is '"' | '\'') {
+      kind = .Brackets
+      if r.scss {
+        // This one never complains.
+        let depth: u32 = 1
+        while end < r.end && depth > 0 {
+          if r.byte(end) == '(' { depth += 1 } else if r.byte(end) == ')' { depth -= 1 }
+          end += 1
+        }
+      } else { end = end_of_quoted(r, start, ')', "bracket")? + 1 }
+    } else if start >= r.last_bad_bracket {
+      if r.find(start + 1, ')') is .Some(close) {
+        // The byte after the `(` may be anything.
+        let is_bad = false
+        for at in start + 1..close { if r.byte(at) is '\r' | '\n' | '"' | '\'' | '(' | '/' | '\\' { is_bad = true } }
+        if is_bad { r.last_bad_bracket = if r.scss { 0 } else { close + 1 } } else {
+          kind = .Brackets
+          end = close + 1
+        }
+      } else { r.last_bad_bracket = r.end }
+    }
+  } else if byte is '"' | '\'' {
+    kind = .String
+    end = end_of_quoted(r, start, byte, "string")? + 1
+  } else if byte == '@' {
+    kind = .AtWord
+    while end < r.end && !is_style_space(r.byte(end)) && !(r.byte(end) is '"' | '#' | '\'' | '(' | ')' | '/' | ';' | '[' | '\\' | ']' | '{' | '}') { end += 1 }
+  } else if byte == '\\' {
+    kind = .Word
+    let escapes = true
+    while r.byte(end) == '\\' {
+      end += 1
+      escapes = !escapes
+    }
+    let next = r.byte(end)
+    if escapes && end < r.end && next != '/' && !is_style_space(next) {
+      end += 1
+      if is_hex(next) {
+        while is_hex(r.byte(end)) { end += 1 }
+        if is_style_space(r.byte(end)) { end += 1 }
+      }
+    }
+  } else if r.scss && byte == '#' && r.byte(start + 1) == '{' {
+    kind = .Word
+    end = end_of_interpolation(r, start + 1, start)?
+  } else if byte == '/' && r.byte(start + 1) == '*' {
+    kind = .Comment
+    let close = std.bytes.find(r.text, start.to_u64() + 2, r.end.to_u64(), b"*/").to_u32()
+    if close >= r.end { fail BadStyle { message: "Unclosed comment", at: start } }
+    end = close + 2
+  } else if r.scss && byte == '/' && r.byte(start + 1) == '/' {
+    kind = .Comment
+    while end < r.end && !(r.byte(end) is '\n' | '\r' | 0x0C) { end += 1 }
+  } else {
+    kind = .Word
+    while end < r.end && !ends_word(r, r.byte(end), r.byte(end + 1)) { end += 1 }
+    r.last_word = runes.js.Span { start, end }
+  }
+  r.at = end
+  Token { kind, sign: byte, start, end }
+}
+
+priv fn after_style_space(r: StyleReader, from: u32) -> u32 {
+  let at = from
+  while at < r.end && is_style_space(r.byte(at)) { at += 1 }
+  at
+}
+
+priv fn Token.is_sign(token: Token, sign: u8) -> bool { token.kind == .Sign && token.sign == sign }
+
+priv fn Token.is_gap(token: Token) -> bool { token.kind is .Space | .Comment }
+
+priv fn unknown_word(r: StyleReader, token: Token) -> BadStyle { BadStyle { message: "Unknown word ${std.text.from_utf8_lossy(r.slice(token))}", at: token.start } }
+
+/// The rules of a style between two places in the source.
+priv fn read_style_rules(text: [u8], start: u32, end: u32, scss: bool) -> Vec<StyleRule> fails { BadStyle } {
+  let r = StyleReader { text, end, at: start, scss, returned: [], last_word: runes.js.Span { start: 0, end: 0 }, last_bad_bracket: 0, rules: [], open: [] }
+  while !r.is_done() {
+    let token = next_token(mut r)?
+    if token.is_gap() || token.is_sign(';') { continue }
+    if token.is_sign('}') {
+      if r.open.is_empty() { fail BadStyle { message: "Unexpected }", at: token.start } }
+      r.open.truncate(r.open.len() - 1)
+    } else if token.is_sign('{') { open_rule(mut r, token.start, runes.js.Span { start: token.start, end: token.start }) }
+    else if token.kind == .AtWord { read_at_rule(mut r, token)? }
+    else { read_other(mut r, token)? }
+  }
+  if !r.open.is_empty() { fail BadStyle { message: "Unclosed block", at: r.rules[r.open[r.open.len() - 1]].start } }
+  r.rules
+}
+
+priv fn open_rule(mut r: StyleReader, start: u32, selector: runes.js.Span) {
+  let id = r.rules.len()
+  r.rules.push(StyleRule { start, selector, parent: if r.open.is_empty() { id } else { r.open[r.open.len() - 1] } })
+  r.open.push(id)
+}
+
+priv fn read_at_rule(mut r: StyleReader, name: Token) fails { BadStyle } {
+  if name.end - name.start == 1 && !(r.scss && r.byte(name.end) == '#') { fail BadStyle { message: "At-rule without name", at: name.start } }
+  let brackets: Vec<u8> = []
+  while !r.is_done() {
+    let token = next_token(mut r)?
+    if token.is_sign('(') { brackets.push(')') } else if token.is_sign('[') { brackets.push(']') } else if token.is_sign('{') && !brackets.is_empty() { brackets.push('}') }
+    else if token.kind == .Sign && !brackets.is_empty() && brackets[brackets.len() - 1] == token.sign {
+      brackets.truncate(brackets.len() - 1)
+      continue
+    }
+    if !brackets.is_empty() { continue }
+    if token.is_sign(';') { return }
+    if token.is_sign('{') { return open_rule(mut r, name.start, runes.js.Span { start: 0, end: 0 }) }
+    if token.is_sign('}') {
+      r.returned.push(token)
+      return
+    }
+  }
+}
+
+/// Reads a declaration or a rule.
+priv fn read_other(mut r: StyleReader, first: Token) fails { BadStyle } {
+  let is_custom = r.slice(first).starts_with(b"--")
+  let tokens: Vec<Token> = []
+  let brackets: Vec<u8> = []
+  let outer = first
+  let has_colon = false
+  let is_end = false
+  let token = first
+  loop {
+    tokens.push(token)
+    let opens = if token.is_sign('(') { ')' } else if token.is_sign('[') { ']' } else if is_custom && has_colon && token.is_sign('{') { '}' } else { 0u8 }
+    if opens != 0 {
+      if brackets.is_empty() { outer = token }
+      brackets.push(opens)
+    } else if brackets.is_empty() {
+      if token.is_sign(';') {
+        if has_colon { return check_declaration(r, tokens, is_custom)? }
+        break
+      }
+      if token.is_sign('{') { return read_rule(mut r, tokens)? }
+      if token.is_sign('}') {
+        tokens.truncate(tokens.len() - 1)
+        r.returned.push(token)
+        is_end = true
+        break
+      }
+      if token.is_sign(':') { has_colon = true }
+    } else if token.kind == .Sign && token.sign == brackets[brackets.len() - 1] { brackets.truncate(brackets.len() - 1) }
+    if r.is_done() { break }
+    token = next_token(mut r)?
+  }
+  if r.is_done() { is_end = true }
+  if !brackets.is_empty() { fail BadStyle { message: "Unclosed bracket", at: outer.start } }
+  if !is_end || !has_colon { fail unknown_word(r, tokens[0]) }
+  if !is_custom { while !tokens.is_empty() && tokens[tokens.len() - 1].is_gap() { tokens.truncate(tokens.len() - 1) } }
+  check_declaration(r, tokens, is_custom)?
+}
+
+priv fn read_rule(mut r: StyleReader, tokens: [Token]) fails { BadStyle } {
+  let end = tokens.len - 1
+  if r.scss && value_of_nested(r, tokens) is .Some(value) {
+    check_value(r, tokens, value, end)?
+    open_rule(mut r, tokens[0].start, runes.js.Span { start: 0, end: 0 })
+    return
+  }
+  while end > 0 && tokens[end - 1].is_gap() { end -= 1 }
+  open_rule(mut r, tokens[0].start, runes.js.Span { start: tokens[0].start, end: if end == 0 { tokens[0].start } else { tokens[end - 1].end } })
+}
+
+/// Where the value of `font: bold { family: x }` starts, if this is such a declaration.
+priv fn value_of_nested(r: StyleReader, tokens: [Token]) -> Option<u64> {
+  let depth: i32 = 0
+  let start: Option<u64> = .None
+  for i in 0..tokens.len {
+    let token = tokens[i]
+    if token.kind == .Space && r.slice(token).any({ byte => byte == '\n' }) { break }
+    if token.is_sign('(') { depth += 1 } else if token.is_sign(')') { depth -= 1 } else if depth == 0 && token.is_sign(':') {
+      start = .Some(i + 1)
+      break
+    }
+  }
+  let from = start ?? return .None
+  let is_first = true
+  let has_word = false
+  let looks_like_selector = false
+  for token in tokens[from..tokens.len - 1] {
+    if token.kind == .Comment { continue }
+    if is_first { looks_like_selector = token.sign is '#' | ':' | '-' || std.text.is_ascii_alpha(token.sign) }
+    is_first = false
+    if token.kind != .Space { has_word = true }
+  }
+  if has_word && !looks_like_selector { .Some(from) } else { .None }
+}
+
+/// Looks for the mistakes that PostCSS finds in `property: value`.
+priv fn check_declaration(r: StyleReader, all: [Token], is_custom: bool) fails { BadStyle } {
+  let end = all.len
+  if end > 0 && all[end - 1].is_sign(';') { end -= 1 }
+  let at: u64 = 0
+  while at < end && all[at].kind != .Word {
+    if at == end - 1 { fail unknown_word(r, all[at]) }
+    at += 1
+  }
+  while at < end && !all[at].is_sign(':') && !all[at].is_gap() { at += 1 }
+  while at < end && !all[at].is_sign(':') {
+    if all[at].kind == .Word && r.slice(all[at]).any({ byte => std.text.is_ascii_alnum(byte) || byte == '_' }) { fail unknown_word(r, all[at]) }
+    at += 1
+  }
+  at += 1
+  if is_custom || at >= end { return }
+  check_value(r, all, at, end)?
+}
+
+/// Looks for a second colon, which is a sign of a `;` that is missing.
+priv fn check_value(r: StyleReader, all: [Token], start: u64, end: u64) fails { BadStyle } {
+  let at = start
+  while at < end && all[at].is_gap() { at += 1 }
+  let depth: i32 = 0
+  let colon: Option<u64> = .None
+  for i in at..end {
+    let token = all[i]
+    if token.is_sign('(') { depth += 1 }
+    if token.is_sign(')') { depth -= 1 }
+    if depth != 0 || !token.is_sign(':') { continue }
+    if i == at { fail BadStyle { message: "Double colon", at: token.start } }
+    if all[i - 1].kind == .Word && r.slice(all[i - 1]).eq("progid") { continue }
+    colon = .Some(i)
+    break
+  }
+  let from = colon ?? return
+  let found: u32 = 0
+  let last = all[at]
+  let i = from
+  while i > at && found < 2 {
+    i -= 1
+    last = all[i]
+    if last.kind != .Space { found += 1 }
+  }
+  fail BadStyle { message: "Missed semicolon", at: if last.kind == .Word { last.end } else { last.start } }
+}
+
+/// What there is to say about the style of a component.
+enum StyleSheet {
+  None
+  Unknown(str)
+  Bad(BadStyle)
+  Rules(Vec<StyleRule>)
+}
+
+/// Where the content of a style is.
+fn Linter.style_content(l: Linter, style: u32) -> runes.js.Span {
+  let opening = l.opening_tag(style)
+  runes.js.Span { start: opening.span.end, end: if l.closing_tag(style, opening) is .Some(tag) { tag.span.start } else { l.a.component.node(style).end } }
+}
+
+fn Linter.style_sheet(l: Linter) -> StyleSheet {
+  let styles = l.every(.Style)
+  if styles.is_empty() { return .None }
+  let language = "css"
+  if l.attribute(styles[0], "lang") is .Some((_, attribute)) && l.plain_value(attribute.value) is .Some(text) { language = text }
+  if !(language is "css" | "postcss" | "scss") { return .Unknown(language) }
+  let content = l.style_content(styles[0])
+  try { .Rules(read_style_rules(l.file, content.start, content.end, language == "scss")?) } catch { BadStyle { message, at } => .Bad(BadStyle { message, at }) }
+}
+
+// Selectors
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+enum SelectorKind { Class, Id, Type }
+
+/// `.name`, `#name` or `name` in a selector.
+struct SelectorPart {
+  kind: SelectorKind
+  name: str
+  span: runes.js.Span
+  /// Inside `:global(…)`.
+  is_global: bool
+}
+
+priv fn starts_name(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte is '_' | '-' | '\\' || byte >= 0x80 }
+
+/// Reads a name with its escapes. Gives where it ends.
+priv fn read_name(text: [u8], from: u32, end: u32) -> (str, u32) {
+  let out: Vec<u8> = []
+  let at = from
+  while at < end && starts_name(text[at.to_u64()]) {
+    if text[at.to_u64()] != '\\' {
+      out.push(text[at.to_u64()])
+      at += 1
+      continue
+    }
+    at += 1
+    let code: u32 = 0
+    let digits: u32 = 0
+    while at < end && digits < 6 && is_hex(text[at.to_u64()]) {
+      let byte = text[at.to_u64()]
+      code = code * 16 + if byte <= '9' { byte - '0' } else { (byte | 0x20) - 'a' + 10 }.to_u32()
+      digits += 1
+      at += 1
+    }
+    if digits > 0 {
+      for byte in std.bytes.of_str(std.text.from_scalar(if code > 0x10ffff || code >= 0xd800 && code < 0xe000 || code == 0 { 0xfffd } else { code })) { out.push(byte) }
+      if at < end && is_style_space(text[at.to_u64()]) { at += 1 }
+    } else if at < end {
+      out.push(text[at.to_u64()])
+      at += 1
+    }
+  }
+  (std.text.from_utf8_lossy(out), at)
+}
+
+/// The classes, ids and element names in a selector, also those in `:not(…)` and the like.
+fn Linter.selector_parts(l: Linter, selector: runes.js.Span) -> Vec<SelectorPart> {
+  let out: Vec<SelectorPart> = []
+  let text = l.file
+  let at = selector.start
+  let end = selector.end
+  // For each open parenthesis, whether it is one of `:global`.
+  let open: Vec<bool> = []
+  while at < end {
+    let byte = text[at.to_u64()]
+    if text[at.to_u64()..end.to_u64()].starts_with(b"/*") { at = std.num.min(std.bytes.find(text, at.to_u64() + 2, end.to_u64(), b"*/").to_u32() + 2, end) }
+    else if text[at.to_u64()..end.to_u64()].starts_with(b"//") { at = std.bytes.find_byte(text, at.to_u64(), end.to_u64(), '\n').to_u32() }
+    else if byte is '"' | '\'' { at = std.num.min(std.bytes.find_byte(text, at.to_u64() + 1, end.to_u64(), byte).to_u32() + 1, end) }
+    else if byte == '[' { at = std.num.min(std.bytes.find_byte(text, at.to_u64(), end.to_u64(), ']').to_u32() + 1, end) }
+    else if byte == '#' && at + 1 < end && text[at.to_u64() + 1] == '{' { at = std.num.min(std.bytes.find_byte(text, at.to_u64(), end.to_u64(), '}').to_u32() + 1, end) }
+    else if byte is '.' | '#' {
+      let (name, after) = read_name(text, at + 1, end)
+      if after > at + 1 { out.push(SelectorPart { kind: if byte == '.' { .Class } else { .Id }, name, span: runes.js.Span { start: at, end: after }, is_global: open.contains(true) }) }
+      at = after
+    } else if byte == ':' {
+      let start = at
+      while at < end && text[at.to_u64()] == ':' { at += 1 }
+      let (name, after) = read_name(text, at, end)
+      at = after
+      if at < end && text[at.to_u64()] == '(' {
+        // What `:nth-child(2n)` and `:lang(en)` have in them isn't a selector.
+        if name.starts_with("nth-") || name is "lang" | "dir" | "state" | "part" | "highlight" { at = std.num.min(std.bytes.find_byte(text, at.to_u64(), end.to_u64(), ')').to_u32() + 1, end) } else {
+          open.push(name == "global" && at - start == 7)
+          at += 1
+        }
+      }
+    } else if byte == ')' {
+      if !open.is_empty() { open.truncate(open.len() - 1) }
+      at += 1
+    } else if byte is '&' | '%' | '$' {
+      at = read_name(text, at + 1, end).1
+    } else if starts_name(byte) {
+      let (name, after) = read_name(text, at, end)
+      out.push(SelectorPart { kind: .Type, name, span: runes.js.Span { start: at, end: after }, is_global: open.contains(true) })
+      at = after
+    } else { at += 1 }
+  }
+  out
+}

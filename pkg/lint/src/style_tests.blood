@@ -1,0 +1,31 @@
+namespace runes.lint
+
+priv fn read_as(text: str, scss: bool) -> str {
+  let source = std.bytes.of_str(text)
+  try {
+    let out: Vec<str> = []
+    for rule in read_style_rules(source, 0, source.len().to_u32(), scss)? { out.push(std.text.from_utf8_lossy(source[rule.selector.start.to_u64()..rule.selector.end.to_u64()])) }
+    std.text.join(out, "|")
+  } catch { BadStyle { message, at } => "$message at $at" }
+}
+
+test "styles are read the way PostCSS does" {
+  let cases = [
+    (".a, .b { color: red } @media (x) { .c {} }", false, ".a, .b||.c"),
+    ("a { &:hover { x: y } }", false, "a|&:hover"),
+    ("a { font: { family: x } }", true, "a|font:"),
+    ("a { b: 1 { c: d } }", true, "a|"),
+    ("a { // {\n}", true, "a"),
+    ("a { b: url(x;y) }", false, "a"),
+    ("a { b: \"}", false, "Unclosed string at 7"),
+    ("a { b c }", false, "Unknown word b at 4"),
+    ("a { b: c d: e }", false, "Missed semicolon at 8"),
+    ("a {", false, "Unclosed block at 0"),
+    ("}", false, "Unexpected } at 0"),
+    ("a { b: (c }", false, "Unclosed bracket at 7"),
+    ("/* x", false, "Unclosed comment at 0"),
+    ("a { b:: c }", false, "Double colon at 6"),
+    ("a { b: 1 c: 2 { d: e } }", true, "Missed semicolon at 8"),
+  ]
+  for (text, scss, wanted) in cases { assert read_as(text, scss) == wanted }
+}
