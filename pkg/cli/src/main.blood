@@ -35,7 +35,7 @@ priv fn lsp() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 }
 
 /// `runes lint`, the linter.
-priv fn lint() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+priv fn lint() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
   let arguments = try { cli.parse<runes.lint.Arguments>(words_after_command())? } catch { usage => return cli.report(move usage) }
   runes.lint.run(arguments)
 }

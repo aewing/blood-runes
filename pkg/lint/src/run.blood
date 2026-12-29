@@ -32,7 +32,7 @@ priv fn refuse(message: str) -> u8 needs { std.sys.Stdio } {
 
 /// Lints what the arguments name. Gives 1 if there are errors or too many warnings, and 2 for wrong
 /// arguments or a wrong config, as ESLint does.
-pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
   let format = match a.format {
     "stylish" => Format.Stylish
     "json" => Format.Json
@@ -63,7 +63,20 @@ pub fn run(a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
     let inside = runes.check.folder_of(file) ?? continue
     if !projects.contains(inside) { projects.insert(inside.clone(), find_project(inside)) }
   }
-  let reports = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, projects, a.fix, a.quiet) }
+  // Fixes come first, because types are about what is there then.
+  if a.fix { let _ = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, projects, [], true, a.quiet) } }
+  let typed = TypedResult { findings: std.Map.new() }
+  let wanted: Vec<TypedFile> = []
+  for file in files {
+    let path = std.path.relative(folder, file)
+    if config.ignores_file(path) { continue }
+    let rules = config.rules_for(path)
+    rules.retain { active => active.rule.needs_types() }
+    if !rules.is_empty() { wanted.push(TypedFile { path: file.clone(), rules }) }
+  }
+  if !wanted.is_empty() { typed = lint_types(wanted, folder) }
+  if typed.failure != "" { return refuse(typed.failure) }
+  let reports = std.tasks.par_map_dynamic(files, 1) { file => lint_file(file, folder, config, projects, typed.findings.lookup(file) ?? [], false, a.quiet) }
   let total = Counts {}
   let has_colors = a.color || !a.no_color && runes.check.has_colors()
   let out = ""
@@ -125,7 +138,7 @@ priv fn find_files(place: str, mut out: Vec<str>) needs { std.sys.Fs } fails { s
   for file in found { out.push(file.clone()) }
 }
 
-priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str, Project>, fix: bool, quiet: bool) -> Option<Report> needs { std.sys.Fs } {
+priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str, Project>, typed: Vec<Finding>, fix: bool, quiet: bool) -> Option<Report> needs { std.sys.Fs } {
   let path = std.path.relative(folder, file)
   if config.ignores_file(path) { return .None }
   let project = projects.lookup(runes.check.folder_of(file) ?? "") ?? Project {}
@@ -136,7 +149,7 @@ priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str,
       let done = lint_and_fix(source, path, config, project)
       if done.is_changed { std.sys.Fs.write_atomic(file, done.source)? }
       done
-    } else { Report { path: file.clone(), findings: lint(source, path, config, project), source } }
+    } else { Report { path: file.clone(), findings: lint_with(source, path, config, project, typed), source } }
   } catch {
     std.sys.IoError { kind, .. } => unread(file, "The file can't be read or written: ${kind.message()}")
     std.Malformed { .. } => unread(file, "The file is not UTF-8")

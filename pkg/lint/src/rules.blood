@@ -40,6 +40,11 @@ pub enum Rule {
   System
   ValidEachKey
   ValidPropNamesInKitPages
+  // These need types.
+  AwaitThenable
+  NoFloatingPromises
+  NoMisusedPromises
+  NoUnnecessaryCondition
 }
 
 pub fn Rule.name(rule: Rule) -> str {
@@ -80,11 +85,15 @@ pub fn Rule.name(rule: Rule) -> str {
     .System => "svelte/system"
     .ValidEachKey => "svelte/valid-each-key"
     .ValidPropNamesInKitPages => "svelte/valid-prop-names-in-kit-pages"
+    .AwaitThenable => "@typescript-eslint/await-thenable"
+    .NoFloatingPromises => "@typescript-eslint/no-floating-promises"
+    .NoMisusedPromises => "@typescript-eslint/no-misused-promises"
+    .NoUnnecessaryCondition => "@typescript-eslint/no-unnecessary-condition"
   }
 }
 
 /// The last one in the list above.
-priv const LAST: Rule = Rule.ValidPropNamesInKitPages
+priv const LAST: Rule = Rule.NoUnnecessaryCondition
 
 fn Rule.named(name: str) -> Option<Rule> {
   for i in 0..LAST.index() + 1 {
@@ -98,9 +107,13 @@ fn Rule.named(name: str) -> Option<Rule> {
 pub fn Rule.recommended(rule: Rule) -> Level {
   match rule {
     .NoAtDebugTags | .NoInspect => .Warn
+    // They need another program, so they have to be asked for.
+    .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => .Off
     _ => .Error
   }
 }
+
+pub fn Rule.needs_types(rule: Rule) -> bool { rule is .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition }
 
 priv fn run_rule(mut l: Linter) {
   match l.rule {
@@ -141,5 +154,7 @@ priv fn run_rule(mut l: Linter) {
     .RequireStoreReactiveAccess => require_store_reactive_access(mut l)
     .ValidEachKey => valid_each_key(mut l)
     .ValidPropNamesInKitPages => valid_prop_names_in_kit_pages(mut l)
+    // `typed.blood` has run them already.
+    .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => {}
   }
 }

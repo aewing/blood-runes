@@ -474,6 +474,42 @@ priv const SHORTHANDS: [str; 35] = [
   "transition transition-delay transition-duration transition-property transition-timing-function",
 ]
 
+/// What typescript-eslint says for each id of a message.
+priv const TYPED_MESSAGES: [str; 33] = [
+  "await-thenable/await Unexpected `await` of a non-Promise (non-\"Thenable\") value.",
+  "await-thenable/awaitUsingOfNonAsyncDisposable Unexpected `await using` of a value that is not async disposable.",
+  "await-thenable/convertToOrdinaryFor Convert to an ordinary `for...of` loop.",
+  "await-thenable/forAwaitOfNonAsyncIterable Unexpected `for await...of` of a value that is not async iterable.",
+  "await-thenable/invalidPromiseAggregatorInput Unexpected iterable of non-Promise (non-\"Thenable\") values passed to promise aggregator.",
+  "await-thenable/removeAwait Remove unnecessary `await`.",
+  "no-floating-promises/floating Promises must be awaited, end with a call to .catch, or end with a call to .then with a rejection handler.",
+  "no-floating-promises/floatingFixAwait Add await operator.", "no-floating-promises/floatingFixVoid Add void operator to ignore.",
+  "no-floating-promises/floatingPromiseArray An array of Promises may be unintentional. Consider handling the promises' fulfillment or rejection with Promise.all or similar.",
+  "no-floating-promises/floatingPromiseArrayVoid An array of Promises may be unintentional. Consider handling the promises' fulfillment or rejection with Promise.all or similar, or explicitly marking the expression as ignored with the `void` operator.",
+  "no-floating-promises/floatingUselessRejectionHandler Promises must be awaited, end with a call to .catch, or end with a call to .then with a rejection handler. A rejection handler that is not a function will be ignored.",
+  "no-floating-promises/floatingUselessRejectionHandlerVoid Promises must be awaited, end with a call to .catch, end with a call to .then with a rejection handler or be explicitly marked as ignored with the `void` operator. A rejection handler that is not a function will be ignored.",
+  "no-floating-promises/floatingVoid Promises must be awaited, end with a call to .catch, end with a call to .then with a rejection handler or be explicitly marked as ignored with the `void` operator.",
+  "no-misused-promises/conditional Expected non-Promise value in a boolean conditional.",
+  "no-misused-promises/predicate Expected a non-Promise value to be returned.",
+  "no-misused-promises/spread Expected a non-Promise value to be spread in an object.",
+  "no-misused-promises/voidReturnArgument Promise returned in function argument where a void return was expected.",
+  "no-misused-promises/voidReturnAttribute Promise-returning function provided to attribute where a void return was expected.",
+  "no-misused-promises/voidReturnProperty Promise-returning function provided to property where a void return was expected.",
+  "no-misused-promises/voidReturnReturnValue Promise-returning function provided to return value where a void return was expected.",
+  "no-misused-promises/voidReturnVariable Promise-returning function provided to variable where a void return was expected.",
+  "no-unnecessary-condition/alwaysFalsy Unnecessary conditional, value is always falsy.",
+  "no-unnecessary-condition/alwaysFalsyFunc This callback should return a conditional, but return is always falsy.",
+  "no-unnecessary-condition/alwaysNullish Unnecessary conditional, left-hand side of `??` operator is always `null` or `undefined`.",
+  "no-unnecessary-condition/alwaysTruthy Unnecessary conditional, value is always truthy.",
+  "no-unnecessary-condition/alwaysTruthyFunc This callback should return a conditional, but return is always truthy.",
+  "no-unnecessary-condition/never Unnecessary conditional, value is `never`.",
+  "no-unnecessary-condition/neverNullish Unnecessary conditional, expected left-hand side of `??` operator to be possibly null or undefined.",
+  "no-unnecessary-condition/neverOptionalChain Unnecessary optional chain on a non-nullish value.",
+  "no-unnecessary-condition/noOverlapBooleanExpression Unnecessary conditional, the types have no overlap.",
+  "no-unnecessary-condition/noStrictNullCheck This rule requires the `strictNullChecks` compiler option to be turned on to function correctly.",
+  "no-unnecessary-condition/suggestRemoveOptionalChain Remove unnecessary optional chain",
+]
+
 /// Whether a sorted list has a name.
 priv fn is_in(names: [str], name: str) -> bool {
   let _ = std.slice.binary_search_by(names, { other => other.cmp(name) }) catch { std.NotFound { .. } => return false }

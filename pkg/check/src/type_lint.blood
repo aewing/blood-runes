@@ -1,0 +1,99 @@
+namespace runes.check
+
+// What the linter needs for rules about types. A program that knows TypeScript checks the converted
+// components, which it gets as files that are only in memory: `x.svelte.ts` for `x.svelte`, because that is
+// where TypeScript looks for an import of `x.svelte`. So it doesn't have to know about Svelte.
+
+/// How the components of a project are converted.
+pub struct Converter {
+  options: runes.tsx.Options
+}
+
+/// A project whose files are linted with types.
+pub struct TypedProject {
+  pub tsconfig: str
+  /// The tsconfig, except for where its list of files goes.
+  pub text: Vec<u8>
+  pub converter: Converter
+}
+
+/// The program that lints with types.
+pub struct TypeLinter {
+  pub program: str
+  pub arguments: Vec<str>
+}
+
+/// The tsconfig that a file belongs to: the nearest one.
+pub fn tsconfig_for(folder: str) -> Option<str> needs { std.sys.Fs } { nearest_tsconfig(folder) }
+
+/// Looks for `tsgolint` first, which is closer to typescript-eslint, and then for `tsrs`.
+pub fn find_type_linter(folder: str) -> Option<TypeLinter> needs { std.sys.Fs } {
+  if nearest(folder, "node_modules/oxlint-tsgolint/package.json") is .Some(path) {
+    let current = try { folder_of(real_path(path)?) ?? "" } catch { std.sys.IoError { .. } => "" }
+    loop {
+      let modules = std.path.join(current, "node_modules/@oxlint-tsgolint")
+      for entry in try { std.sys.Fs.list(modules)? } catch { std.sys.IoError { .. } => [] } {
+        for name in ["tsgolint", "tsgolint.exe"] {
+          let program = std.path.join(modules, "${entry.name}/$name")
+          if exists(program) { return .Some(TypeLinter { program, arguments: ["headless"] }) }
+        }
+      }
+      let above = folder_of(current) ?? break
+      if above == current { break }
+      current = above
+    }
+  }
+  let (program, _) = try { find_typescript(folder, "tsrs")? } catch { Refusal { .. } => return .None }
+  .Some(TypeLinter { program, arguments: ["--lint", "headless"] })
+}
+
+pub fn open_typed_project(tsconfig: str) -> TypedProject needs { std.sys.Fs } fails { Refusal } {
+  let folder = folder_of(tsconfig) ?? "/"
+  let text = try { plain_json(std.sys.Fs.read(tsconfig)?) } catch { std.sys.IoError { kind, .. } => fail Refusal { message: "$tsconfig can't be read: ${kind.message()}" } }
+  let project = open_project("", tsconfig, false, Setup { tsconfig: tsconfig.clone(), config: "", is_whole: false })
+  TypedProject { tsconfig: tsconfig.clone(), text, converter: Converter { options: project.options } }
+}
+
+/// The tsconfig with more files. A `files` of its own would take the place of what it finds by default.
+pub fn TypedProject.config_with(p: TypedProject, files: [str]) -> str fails { Refusal } {
+  try {
+    let config = std.json.Cursor.new(p.text)
+    let has_include = config.get_field("include")? is .Some(_)
+    let has_files = config.get_field("files")? is .Some(_)
+    let extends = config.get_field("extends")? is .Some(_)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let fields = config
+    while fields.next_field()? is .Some(field) {
+      let name = std.text.from_utf8_lossy(field.key_raw)
+      if name != "files" { w.field_raw(name, std.text.from_utf8_lossy(field.value.raw()?))? }
+    }
+    w.key("files")
+    w.begin_array()
+    if config.get_field("files")? is .Some(own) {
+      let list = own
+      while list.next_elem()? is .Some(item) { w.str(item.as_str()?) }
+    }
+    for file in files { w.str(file) }
+    w.end_array()
+    if !has_include && !has_files && !extends {
+      w.key("include")
+      w.begin_array()
+      w.str("**/*")
+      w.end_array()
+    }
+    w.end_object()
+    w.finish()
+  } catch { std.json.Bad { .. } => fail Refusal { message: "${p.tsconfig} isn't valid" } }
+}
+
+/// The component as TypeScript, or nothing if it has mistakes that `runes check` reports.
+pub fn Converter.convert(c: Converter, path: str, source: [u8]) -> Option<runes.tsx.Output> {
+  if runes.blood.is_blood(source) { return .None }
+  try { .Some(runes.tsx.convert(source, options_for(c.options, path, false))?) } catch {
+    runes.diagnostics.Diagnostic { .. } | runes.draft.Broken { .. } => .None
+  }
+}
+
+/// Whether there is a file, for the names of those in memory.
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } { exists(path) }

@@ -11,7 +11,10 @@ pub struct Report {
 
 /// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
 /// the config.
-pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> {
+pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> { lint_with(source, path, config, project, []) }
+
+/// The same with what rules about types found in this source.
+fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [Finding]) -> Vec<Finding> {
   let a = try { read(source, path, project.with_settings(config.shared))? } catch {
     runes.diagnostics.Diagnostic { message, start, end, .. } => {
       return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
@@ -38,6 +41,7 @@ pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Fi
     run_rule(mut l)
     if l.rule == .CommentDirective && l.flag("reportUnusedDisableDirectives", false) { reports_unused = .Some(l.is_error) }
   }
+  for finding in typed { l.findings.push(finding.clone()) }
   let out: Vec<Finding> = []
   let ignored = l.ignored_warnings()
   for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }

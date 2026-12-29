@@ -11,6 +11,10 @@ const { all } = createRequire(require.resolve('eslint-plugin-svelte'))('known-cs
 
 const { SHORTHAND_PROPERTIES } = await import(pathToFileURL(join(dirname(require.resolve('eslint-plugin-svelte')), 'utils/css-utils/resource.js')));
 
+const typed = require('typescript-eslint').plugin.rules;
+const TYPED = ['await-thenable', 'no-floating-promises', 'no-misused-promises', 'no-unnecessary-condition'];
+const messages = TYPED.flatMap((rule) => Object.entries(typed[rule].meta.messages).filter(([, text]) => !text.includes('{{')).map(([id, text]) => `${rule}/${id} ${text}`));
+
 const sorted = (names) => [...new Set(names)].sort((a, b) => (a < b ? -1 : 1));
 // In lines, so that a change upstream is easy to see.
 function list(comment, name, names) {
@@ -37,6 +41,7 @@ ${list('What browsers and Node have.', 'BROWSER_AND_NODE', browser.filter((name)
 ${list('What Node has and browsers have not.', 'ONLY_NODE', node.filter((name) => !browser.includes(name)))}
 ${list('The properties of CSS.', 'CSS_PROPERTIES', all)}
 ${list('Properties that set others, each with those.', 'SHORTHANDS', [...SHORTHAND_PROPERTIES].map(([name, others]) => [name, ...others].join(' ')))}
+${list('What typescript-eslint says for each id of a message.', 'TYPED_MESSAGES', messages)}
 /// Whether a sorted list has a name.
 priv fn is_in(names: [str], name: str) -> bool {
   let _ = std.slice.binary_search_by(names, { other => other.cmp(name) }) catch { std.NotFound { .. } => return false }
