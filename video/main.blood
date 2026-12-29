@@ -1,0 +1,131 @@
+/// The film of Blood Runes: 38 seconds on a grid of 128 beats a minute. Each frame is a function of its time.
+namespace bloodshot.runes
+
+priv const SPLASH_FRAMES: u64 = 225
+
+pub struct Rig {
+    pub bold: Face
+    pub cond: Face
+    pub stone: bloodshot.MeshId
+    pub pebble: bloodshot.MeshId
+    pub pebble_drop: bloodshot.MeshId
+    pub pillar: bloodshot.MeshId
+    pub lake: bloodshot.MeshId
+    pub card: bloodshot.MeshId
+    pub rune: Rune
+    pub wait: Wait
+    pub race: Race
+    pub keys: Keys
+    pub splash: Splash
+    pub sorting: Sorting
+    pub dots: bloodshot.gpu.ShaderId
+    pub wipe: bloodshot.gpu.ShaderId
+}
+
+priv const SCENES: [u64; 9] = [0, AT_SPLASH, AT_STONE, AT_RACE, AT_FIELD, AT_KEYS, AT_SORT, AT_END, AT_LAST]
+
+/// The scene at `t` and the seconds since it began.
+priv fn scene_at(t: f32) -> (u64, f32) {
+    let k: u64 = 0
+    for i in 1..8 { if t >= SCENES[i].to_f32() * BEAT - 0.0005 { k = i } }
+    (k, std.f32.max(0.0, t - SCENES[k].to_f32() * BEAT))
+}
+
+/// How much of the frame the red dots of a cut cover.
+priv fn wipe_at(t: f32) -> f32 {
+    let most: f32 = 0.0
+    // the fall to the splash is a hard cut
+    for i in 2..8 {
+        let cut = SCENES[i].to_f32() * BEAT
+        let a = if t < cut { along(t, cut - 0.13, 0.13) } else { 1.0 - along(t, cut, 0.24) }
+        most = std.f32.max(most, a * a)
+    }
+    most
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+        view.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut view =>
+            let now = bloodshot.secs(sample.t_ns)
+            let (k, t) = scene_at(now)
+            match k {
+                0 => wait_scene(r, t, mut stage)
+                1 => splash_scene(r, t, mut stage)
+                2 => stone_scene(r, t, mut stage)
+                3 => race_scene(r, t, mut stage)
+                4 => field_scene(r, t, mut stage)
+                5 => keys_scene(r, t, mut stage)
+                6 => sort_scene(r, t, mut stage)
+                _ => end_scene(r, t, mut stage)
+            }
+            let dark = if k == 7 { glide(along(t, 12.4 * BEAT, 1.4 * BEAT)) } else { 0.0 }
+            stage.set_cinema_grade(grade())
+            let dots = if k == 2 {
+                Dots { grown: along(t, 7.6 * BEAT, 1.5 * BEAT), from_middle: true, x: 0.30, light: 3.0, red: 2.3 }
+            } else if k == 7 {
+                Dots { grown: 1.0, light: 2.6 * (1.0 - dark), red: 2.3 * (1.0 - dark) }
+            } else { Dots {} }
+            if dots.grown > 0.0 { stage.shader(stage.canvas, dots.stamp(r.dots), now, 1.0) }
+
+            stage.layer_begin(view, bloodshot.gpu.LayerTransform { opacity: 1.0 - dark })
+            match k {
+                0 => wait_type(r, t, mut stage, mut view)
+                1 => splash_type(r, t, mut stage, mut view)
+                2 => stone_type(r, t, mut stage, mut view)
+                3 => race_type(r, t, mut stage, mut view)
+                4 => field_type(r, t, mut stage, mut view)
+                5 => keys_type(r, t, mut stage, mut view)
+                6 => sort_type(r, t, mut stage, mut view)
+                _ => end_type(r, t, mut stage, mut view)
+            }
+            stage.layer_end(view)
+            let wipe = wipe_at(now)
+            if wipe > 0.002 {
+                stage.layer_begin(view, bloodshot.gpu.LayerTransform {})
+                stage.shader(stage.canvas, r.wipe.stamp(bloodshot.gpu.CustomParams.zero().set(0, 10.0).set(1, wipe)), now, 1.0)
+                stage.layer_end(view)
+            }
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Rig> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Env, bloodshot.TextHost } fails { bloodshot.Error } {
+    load_fonts()?
+    // a draft takes the frames that are there
+    let draft = std.sys.Env.var("RUNES_DRAFT") is .Some(_)
+    if !draft { splash_bake(SPLASH_FRAMES)? }
+    let frames = splash_ready(SPLASH_FRAMES)
+    let sound = "target/runes_data/runes.wav"
+    write_sound(sound)?
+    let g = bloodshot.Geometry3D {}
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let rig = Rig {
+        bold: bold_face(), cond: cond_face()
+        stone: g.add(stone_mesh(0.008)?)
+        pebble: g.add(stone_mesh(0.055)?), pebble_drop: g.add(pool_mesh(FACE - 0.03, 0.04)?)
+        pillar: g.add(bloodshot.Mesh3D.slab_segs(v(0.115, 1.0, 0.115), 0.012, 2))
+        lake: g.add(lake_mesh()), card: g.add(bloodshot.Mesh3D.panel())
+        rune: rune_meshes(mut g)?, wait: wait_meshes(mut g), race: race_meshes(mut g)?, keys: key_meshes(mut g)?
+        splash: splash_load(mut g, frames)?, sorting: sorting()
+        dots: shaders.add(dots_shader())?, wipe: shaders.add(wipe_shader())?
+    }
+    let seq = bloodshot.Seq.new()
+    let names: [str; 8] = ["Wait", "Splash", "Stone", "Race", "Field", "Keys", "Sort", "End"]
+    let cuts: Vec<u64> = []
+    for i in 0..8 {
+        seq.seek(grid().beat_ns(SCENES[i]))
+        let _ = seq.beat(names[i])
+        if i > 0 { cuts.push(grid().beat_ns(SCENES[i])) }
+    }
+    seq.seek(grid().beat_ns(AT_LAST))
+    bloodshot.Scene<Rig> {
+        title: "Blood Runes", duration_ns: grid().beat_ns(AT_LAST), rig: move rig, geometry: move g, shaders: move shaders
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: [bloodshot.AudioClip.single(sound)], cuts, fonts: font_specs(), auto_glide: true
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        try { bloodshot.run_cli(film()?) } catch { e => { std.sys.Stdio.eprintln("runes: ${e.detail}"); 1u8 } }
+    }
+}

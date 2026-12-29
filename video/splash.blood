@@ -1,0 +1,162 @@
+/// The drop that hits the pool, simulated: 5 cm of blood, 60 ms of it, kept on disk after the first run.
+namespace bloodshot.runes
+
+/// Metres to units of the scene.
+pub const SPLASH_SCALE: f32 = 40.0
+priv const CELL: f32 = 0.0008
+priv const NX: u32 = 68u32
+priv const NY: u32 = 48u32
+priv const POOL: f32 = 0.0032
+priv const DROP_R: f32 = 0.0036
+priv const DROP_V: f32 = 2.5
+/// Simulated seconds in a frame of the film.
+priv const SPLASH_DT: f32 = 0.0002
+
+pub struct Splash {
+    pub meshes: Vec<bloodshot.MeshId>
+    pub clouds: Vec<bloodshot.SphereCloud3D>
+}
+
+priv fn put(mut out: std.bytes.Bytes, p: bloodshot.V3) {
+    out.push_u32_le(p.x.to_bits())
+    out.push_u32_le(p.y.to_bits())
+    out.push_u32_le(p.z.to_bits())
+}
+
+priv fn take(data: [u8], at: u64) -> bloodshot.V3 {
+    v(std.f32.from_bits(std.bytes.load_u32_le(data, at)), std.f32.from_bits(std.bytes.load_u32_le(data, at + 4)), std.f32.from_bits(std.bytes.load_u32_le(data, at + 8)))
+}
+
+/// In the scene, the pool at rest is at height 0 and the drop hits it at the origin.
+priv fn place(p: bloodshot.V3) -> bloodshot.V3 {
+    let half = NX.to_f32() * CELL * 0.5
+    v((p.x - half) * SPLASH_SCALE, (p.y - POOL) * SPLASH_SCALE, (p.z - half) * SPLASH_SCALE)
+}
+
+priv fn splash_cache() -> bloodshot.SimCache {
+    bloodshot.SimCache.new("target/runes_data/splash", b"splash 3: 68x48 cells of 0.8 mm, drop 3.6 mm at 2.5 m/s, pool 3.2 mm, 0.2 ms, 0.05 N/m")
+}
+
+/// Runs the solver for `count` frames and writes each surface, if they are not there yet.
+pub fn splash_bake(count: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bloodshot.Error } {
+    let cache = splash_cache()
+    let last = cache.frame_path(count - 1)
+    let bucket = std.path.parent(last) ?? "target"
+    if std.sys.Fs.exists(last) ?? false { return () }
+    try { std.sys.Fs.make_dir_all(bucket)? } catch { _ => fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot make $bucket") }
+    let half = NX.to_f32() * CELL * 0.5
+    let blood = bloodshot.LiquidPreset.blood()
+    let config = bloodshot.LiquidConfig {
+        nx: NX, ny: NY, nz: NX, dx: CELL, density: blood.density, surface_tension: 0.050, viscosity: 0.0
+        flip_blend: 0.0, narrow_band_cells: 0.0, max_particles: 1_400_000, seed: 11
+        pressure_tol: 0.001, max_pressure_iters: 80u32
+    }
+    let world = bloodshot.LiquidWorld.new(config)
+    world.push_box(v(0.0, 0.0, 0.0), v(2.0 * half, POOL, 2.0 * half), v(0.0, 0.0, 0.0))
+    world.push_sphere(v(half, POOL + DROP_R + 1.2 * CELL, half), DROP_R, v(0.05, -DROP_V, 0.03))
+    for f in 0..count {
+        let stats = world.step(SPLASH_DT)
+        let options = bloodshot.LiquidSurfaceOptions { voxel_size: CELL * 0.6, smooth_radius: CELL * 1.6, smooth_iters: 4u32, isolated_neighbors: 5u32 }
+        let surface = bloodshot.surface_liquid_par(world.to_surface_particles(0.0).view_of(), options, 0u32)?
+        let out = std.bytes.Bytes.with_capacity(64)
+        out.push_u32_le(surface.mesh.positions.len().to_u32())
+        out.push_u32_le(surface.mesh.indices.len().to_u32())
+        out.push_u32_le(surface.droplets.len().to_u32())
+        for p in surface.mesh.positions { put(mut out, place(p)) }
+        for n in surface.mesh.normals { put(mut out, n) }
+        for i in surface.mesh.indices { out.push_u32_le(i) }
+        for d in surface.droplets { put(mut out, place(d.position)); out.push_u32_le((d.radius * SPLASH_SCALE).to_bits()) }
+        cache.write_frame(f, out.view_of())?
+        std.sys.Stdio.eprintln("splash ${f + 1}/${count}: ${stats.particle_count} particles, ${surface.mesh.indices.len() / 3} triangles, ${surface.droplets.len()} drops, ${stats.substeps} steps, ${stats.pressure_iters} iterations")
+    }
+}
+
+/// How many of the first `count` frames are on disk.
+pub fn splash_ready(count: u64) -> u64 needs { std.sys.Fs } {
+    let cache = splash_cache()
+    let n: u64 = 0
+    while n < count && (std.sys.Fs.exists(cache.frame_path(n)) ?? false) { n += 1 }
+    n
+}
+
+pub fn splash_load(mut g: bloodshot.Geometry3D, count: u64) -> Splash needs { std.sys.Fs } fails { bloodshot.Error } {
+    let cache = splash_cache()
+    let out = Splash { meshes: [], clouds: [] }
+    for f in 0..count {
+        let .Some(bytes) = cache.read_frame(f)? else { fail bloodshot.err(bloodshot.ErrorKind.Io, "frame $f of the splash is missing") }
+        let data = bytes.view_of()
+        let (np, ni, nd) = (std.bytes.load_u32_le(data, 0).to_u64(), std.bytes.load_u32_le(data, 4).to_u64(), std.bytes.load_u32_le(data, 8).to_u64())
+        let m = bloodshot.Mesh3D {}
+        for i in 0..np {
+            // near the walls of the box the pool goes over into the flat one around it
+            let p = take(data, 12 + i * 12)
+            let edge = NX.to_f32() * CELL * 0.5 * SPLASH_SCALE - std.f32.max(std.f32.abs(p.x), std.f32.abs(p.z))
+            let keep = if p.y < -0.07 { 1.0 } else { std.f32.smoothstep(0.03, 0.22, edge) }
+            m.positions.push(v(p.x, p.y * keep, p.z))
+            m.normals.push(v(0.0, 1.0, 0.0).lerp(take(data, 12 + (np + i) * 12), keep).unit())
+            m.uvs.push(bloodshot.UV3D { u: 0.0, v: 0.0 })
+        }
+        let at = 12 + np * 24
+        for i in 0..ni { m.indices.push(std.bytes.load_u32_le(data, at + i * 4)) }
+        let cloud = bloodshot.SphereCloud3D {}
+        for i in 0..nd {
+            let o = at + ni * 4 + i * 16
+            cloud.push(take(data, o), std.f32.from_bits(std.bytes.load_u32_le(data, o + 12)))
+        }
+        out.meshes.push(g.add(move m))
+        out.clouds.push(move cloud)
+    }
+    out
+}
+
+pub fn splash_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    let u = t / (8.0 * BEAT)
+    let turn = 0.20 + 0.42 * glide(u) + 0.10 * u
+    let far = mix(3.0, 3.7, glide(u))
+    // the drop is right of the middle, the type left of it
+    let aim = v(-0.62 * std.f32.cos(turn), mix(0.22, 0.34, glide(u)), 0.62 * std.f32.sin(turn))
+    let eye = v(far * std.f32.sin(turn), mix(0.85, 1.05, u), far * std.f32.cos(turn)).add(v(aim.x, 0.0, aim.z))
+    let cam = bloodshot.Camera3D.photograph(eye, aim, far - 0.05, 0.24, 0.42, 4.0)
+    stage.scene3d.begin(cam, trace(10u32, 5u32))
+    let f = std.num.min(((t * 60.0) + 0.01).to_u64(), r.splash.meshes.len() - 1)
+    let blood = bloodshot.Material3D { albedo: v(0.17, 0.0016, 0.0045), ..blood_matter() }
+    stage.scene3d.instance(r.splash.meshes[f], bloodshot.Transform3D {}, blood.clone())
+    if r.splash.clouds[f].data.len() > 0 { stage.scene3d.sphere_cloud(r.splash.clouds[f], bloodshot.Transform3D {}, blood.clone()) }
+    stage.scene3d.instance(r.lake, bloodshot.Transform3D {}, blood)
+    let mid = v(0.0, 0.3, 0.0)
+    // the hit lights the room
+    let second = if t >= 4.0 * BEAT { std.f32.exp(-(t - 4.0 * BEAT) * 6.0) } else { 0.0 }
+    let flash = 1.0 + 1.6 * std.f32.exp(-t * 6.0) + 0.9 * second
+    // soft at their edges, as the pool shows them
+    stage.scene3d.aimed_silk(r.card, bloodshot.AimedSilk { position: v(1.2, 1.35, -8.0), target: mid, width: 7.0, height: 1.6, flux: v(28.0, 27.2, 26.2).mul(flash) })
+    stage.scene3d.aimed_silk(r.card, bloodshot.AimedSilk { position: v(3.9, 2.2, 0.8), target: mid, width: 1.2, height: 3.0, flux: v(105.0, 108.0, 116.0).mul(flash) })
+}
+
+pub fn splash_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    let two = 4.0 * BEAT
+    if t < two {
+        prompt(mut view, mut stage, "npx runes check", 1.0, 60.0, 48.0, 24.0, 0.5)
+        let b = Big { x: 50.0, y: 330.0, size: 300.0, pivot: .Some(300.0) }.slam(t, 0.0, 0.32)
+        r.cond.write(mut view, mut stage, "3.6", b)
+        r.cond.write(mut view, mut stage, "s", Big { x: 50.0 + r.cond.width("3.6", 300.0, 0.0) + 14.0, size: 130.0, ..b })
+        if t > 2.0 * BEAT { small(mut view, mut stage, "same", "same app, same machine.", 62.0, 378.0, 25.0, BONE) }
+    } else {
+        r.bold.write(mut view, mut stage, "47*", Big { x: 44.0, y: 330.0, size: 292.0, track: -0.04, pivot: .Some(130.0) }.slam(t, two, 0.30))
+        if t > two + BEAT { r.cond.write(mut view, mut stage, "FASTER THAN SVELTE-CHECK", Big { x: 58.0, y: 398.0, size: 40.0 }) }
+    }
+    small(mut view, mut stage, "note", "Windmill, 2,239 components, medians on 4 threads, with tsrs", 62.0, 486.0, 17.0, DIM)
+}
+
+/// The pool goes on around the simulated part.
+pub fn lake_mesh() -> bloodshot.Mesh3D {
+    let half = NX.to_f32() * CELL * 0.5 * SPLASH_SCALE - 0.03
+    let m = bloodshot.Mesh3D {}
+    let far: f32 = 14.0
+    let y: f32 = 0.0
+    let up = bloodshot.V3 { x: 0.0, y: 1.0, z: 0.0 }
+    for q in [[-far, -far, far, -half], [-far, half, far, far], [-far, -half, -half, half], [half, -half, far, half]] {
+        let uv: [bloodshot.UV3D; 4] = [bloodshot.UV3D { u: 0.0, v: 0.0 }; 4]
+        m.push_quad_uv([v(q[0], y, q[3]), v(q[2], y, q[3]), v(q[2], y, q[1]), v(q[0], y, q[1])], uv, up)
+    }
+    m
+}

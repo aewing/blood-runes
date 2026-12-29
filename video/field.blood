@@ -1,0 +1,61 @@
+/// One stone for each of 3,225 packages. A wave turns them over, and what is left burning is a zero.
+namespace bloodshot.runes
+
+priv const COLUMNS: u64 = 75
+priv const ROWS: u64 = 43
+
+/// 1 on the ring of the zero.
+priv fn zero_at(q: f32, w: f32) -> f32 {
+    let ring = std.f32.abs(std.f32.sqrt(q * q / 182.25 + w * w / 289.0) - 0.8) * 13.0
+    ui.clamp01(1.6 - ring / 2.5)
+}
+
+priv fn field_camera(s: f32) -> bloodshot.Camera3D {
+    let u = glide(along(s, 0.0, 7.0 * BEAT))
+    let low = v(-26.0, 3.4, 17.0)
+    let high = v(-10.5, 76.0, 20.0)
+    let eye = v(mix(low.x, high.x, u), mix(low.y, high.y, std.f32.pow(u, 1.25)), mix(low.z, high.z, u))
+    let aim = v(mix(-13.0, -12.0, u), 0.0, 1.0)
+    let far = aim.sub(eye).length()
+    bloodshot.Camera3D.photograph(eye, aim, mix(far * 0.62, far, u), 0.24, mix(0.30, 0.365, u), mix(0.9, 5.6, u))
+}
+
+pub fn field_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
+    stage.scene3d.begin_shutter(field_camera(t), field_camera(t + stage.shutter_s), trace(8u32, 3u32))
+    let hit = 5.0 * BEAT
+    let burn = arrive(along(t, hit - 0.05, 0.35))
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            let q = column.to_f32() - 37.0
+            let w = row.to_f32() - 21.0
+            let odd = bloodshot.Noise { seed: 3u32 }.hash2(column.to_i32(), row.to_i32())
+            // the wave runs from the near left corner
+            let at = 0.12 + 0.017 * (q + 37.0) + 0.010 * (21.0 - w) + 0.18 * odd
+            let turned = arrive(along(t, at, 0.45))
+            let zero = zero_at(q, w)
+            let hop = 1.3 * std.f32.sin(std.f32.PI * turned) * (1.0 - turned)
+            let pose = bloodshot.Transform3D {}.yaw(6.28 * odd).pitch(-std.f32.PI * 0.5 + std.f32.PI * (1.0 - turned))
+            let place = bloodshot.Transform3D { origin: v(q, 0.12 + hop + 0.25 * zero * burn, w), ..pose.scaled(0.43, 0.43, 0.43) }
+            let ring = zero * burn
+            stage.scene3d.instance(r.pebble, place, bloodshot.Material3D {
+                albedo: v(0.10, 0.10, 0.108).mul((0.75 + 0.5 * odd) * (1.0 - 0.55 * burn)), roughness: 0.5
+                emission: if ring > 0.05 { v(0.62, 0.006, 0.018).mul(ring * (0.8 + 0.4 * odd)) } else { v(0.0, 0.0, 0.0) }
+            })
+            let lit = turned * (0.9 * (1.0 - burn) + burn * (0.03 + 1.6 * zero))
+            stage.scene3d.instance(r.pebble_drop, place, glow_matter(lit, bloodshot.Map3D {}))
+        }
+    }
+    let up = v(0.0, 0.0, -1.0)
+    stage.scene3d.area_light(r.card, v(-50.0, 46.0, -40.0), v(0.0, 0.0, 0.0), up, 26.0, 26.0, v(52000.0, 50500.0, 48000.0).mul(1.0 - 0.45 * burn))
+    stage.scene3d.area_light(r.card, v(58.0, 22.0, -30.0), v(0.0, 0.0, 0.0), up, 12.0, 40.0, v(26000.0, 28000.0, 32000.0).mul(1.0 - 0.45 * burn))
+}
+
+pub fn field_type(r: Rig, t: f32, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+    let n = (191944.0 * arrive(along(t, 0.1, 2.1)) + 0.5).to_u64()
+    r.cond.write(mut view, mut stage, thousands(n), Big { x: 54.0, y: 122.0, size: 108.0 })
+    small(mut view, mut stage, "what", "components compiled,", 60.0, 148.0, 24.0, BONE)
+    small(mut view, mut stage, "from", "from 3,225 npm packages.", 60.0, 180.0, 24.0, BONE)
+    let hit = 5.0 * BEAT
+    r.cond.write(mut view, mut stage, "ZERO", Big { x: 54.0, y: 424.0, size: 156.0, ink: RED, pivot: .Some(110.0) }.slam(t, hit, 0.5))
+    if t > hit + BEAT { r.cond.write(mut view, mut stage, "DIFFERENCES", Big { x: 58.0, y: 480.0, size: 57.0 }) }
+}

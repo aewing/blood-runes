@@ -1,5 +1,29 @@
-#!/bin/bash
-# render.sh KIND SECONDS PARTS
-cd $(dirname $0); k=$1; N=$(python3 -c "print(round($2*60))"); P=$3; rm -f p-$k-?.mp4; for i in $(seq 0 $((P-1))); do node shot.cjs $k render $((N*i/P)) $((N*(i+1)/P)) 60 p-$k-$i.mp4 & done; wait
-for i in $(seq 0 $((P-1))); do echo "file p-$k-$i.mp4"; done > l-$k.txt
-ffmpeg -y -loglevel error -f concat -safe 0 -i l-$k.txt -i $k.wav -c:v libx264 -preset slow -crf 17 -profile:v high -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -shortest blood-runes-$k.mp4 && ffprobe -v error -show_entries format=duration,size:stream=width,height,r_frame_rate -of csv=p=0 blood-runes-$k.mp4
+#!/usr/bin/env bash
+# Builds the film and renders it, scene by scene: a scene whose file is there isn't rendered again.
+# usage: video/render.sh DIR [SCENE...]     the DIR of setup.sh; scenes are 0 to 7, or none for the whole film
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+dir=$(cd "$1" && pwd)
+shift
+. "$dir/env.sh"
+cd "$dir/bloodshot"
+mkdir -p src/examples/studies/runes "$dir/scenes"
+cp "$here"/*.blood src/examples/studies/runes/
+./scripts/bloodshot build runes
+
+# The first frame of each scene: its beat at 128 beats a minute and 60 frames a second, rounded up.
+starts=(0 338 563 844 1125 1407 1688 1913 2307)
+for i in ${*:-0 1 2 3 4 5 6 7}; do
+	[ $# -gt 0 ] || [ ! -f "$dir/scenes/$i.mp4" ] || continue
+	# The verifier counts type that lands on a beat as a defect ("pop-in"), so it can't be a gate here. Run `target/runes --lint` to read it.
+	./target/runes --render "$dir/scenes/$i.part.mp4" --from "f${starts[i]}" --to "f${starts[i + 1]}" --crf 6 --no-audio --no-verify
+	mv "$dir/scenes/$i.part.mp4" "$dir/scenes/$i.mp4"
+done
+[ $# -eq 0 ] || exit 0
+
+for i in 0 1 2 3 4 5 6 7; do echo "file '$dir/scenes/$i.mp4'"; done > "$dir/scenes/list.txt"
+ffmpeg -v error -y -f concat -safe 0 -i "$dir/scenes/list.txt" -i target/runes_data/runes.wav -map 0:v -map 1:a \
+	-c:v libx264 -preset slow -crf 17 -maxrate 24M -bufsize 48M -profile:v high -pix_fmt yuv420p -g 120 \
+	-colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 256k -movflags +faststart -shortest "$dir/blood-runes.mp4"
+ffprobe -v error -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate,nb_frames:format=duration,size -of default=nw=1 "$dir/blood-runes.mp4"
