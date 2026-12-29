@@ -1,6 +1,6 @@
 # Linting
 
-`runes lint` finds in components what [`eslint-plugin-svelte`](https://sveltejs.github.io/eslint-plugin-svelte/) finds, with the same rules, messages, positions and repairs. It also has the recommended rules of [ESLint](https://eslint.org) and [typescript-eslint](https://typescript-eslint.io), and rules that need the types in components. It is **experimental**: options can change.
+`runes lint` finds in components what [`eslint-plugin-svelte`](https://sveltejs.github.io/eslint-plugin-svelte/) finds, with the same rules and messages. [The differences](#differences-from-eslint) are on record. It also has the recommended rules of [ESLint](https://eslint.org) and [typescript-eslint](https://typescript-eslint.io), and rules that need the types in components. It is **experimental**: options can change.
 
 ```bash
 npx runes lint src
@@ -19,13 +19,13 @@ It ends with 0 if there are no errors, with 1 if there are errors or more warnin
 npx runes lint --init src
 ```
 
-This asks the ESLint in your project which rules apply to each file, and writes a `runes-lint.json` that does the same. It names each rule of yours that doesn't exist here, by plugin. In Immich that takes two seconds and takes over 127 rules.
+This asks the ESLint in your project which rules apply to each file, and writes a `runes-lint.json` with those that exist here. It names each rule of yours that doesn't exist here, by plugin. In Immich that takes two seconds and takes over 127 rules.
 
 [What is missing](#what-is-missing) says what to do about those. Without ESLint in the project, `--init` writes a config with the recommended rules. It never overwrites one.
 
 ## Configure it
 
-Put a `runes-lint.json` into the folder of your project. Rules have the names and options they have in ESLint:
+Put a `runes-lint.json` into the folder of your project. Each file has the one that is nearest to it, in its folder or above, and only that one. Rules have the names and options they have in ESLint:
 
 ```json
 {
@@ -44,14 +44,15 @@ Put a `runes-lint.json` into the folder of your project. Rules have the names an
 |---|---|
 | `extends` | `"recommended"` for the rules of `eslint-plugin-svelte`, `"eslint:recommended"`, `"typescript-eslint:recommended"`, or a list of them. The order doesn't matter |
 | `rules` | `"off"`, `"warn"` or `"error"`, or a list with that and the options |
-| `overrides` | A list with `files`, and the `rules` and `globals` for them |
+| `overrides` | A list with `files`, maybe `ignores`, and the `rules` and `globals` for them |
 | `ignores` | Files and folders to leave out |
 | `env` | Whose globals exist: `["browser", "node"]`, which is also what applies without it |
 | `globals` | More of them, such as `{ "gtag": "readonly" }`. Also `"writable"` and `"off"` |
 | `settings` | What the rules for Svelte read from ESLint's `settings.svelte` |
+| `noInlineConfig` | `true` if comments in scripts may not change what the rules do |
 | `reportUnusedDisableDirectives` | What an `eslint-disable` without a use is, `"warn"` if you don't say |
 
-It names the rules in your config that it doesn't have, so you know what nothing checks. The comments of ESLint work: `eslint-disable` and its relatives in scripts and in HTML comments, and `/* eslint no-empty: "off" */`, `/* global gtag */` and `/* exported name */` in scripts.
+It names the rules in your config that it doesn't have, so you know what nothing checks. A key, an option or a value that it doesn't know is an error. The comments of ESLint work: `eslint-disable` and its relatives in scripts and in HTML comments, and `/* eslint no-empty: "off" */`, `/* global gtag */` and `/* exported name */` in scripts.
 
 ## Rules that need types
 
@@ -128,6 +129,10 @@ ESLint has four processes here, each with a quarter of the files. In an editor, 
 - **What the compiler says.** `svelte/valid-compile` compiles the component as it is. It says nothing about components with an `enum` and the like, because they need a preprocessor first. `warningFilter` of your Svelte config counts if it only compares codes, and `onwarn` doesn't.
 - **Safer repairs.** `svelte/prefer-style-directive` keeps the parentheses of a condition, and leaves a property alone that is there twice or has `!important` in an expression. `svelte/html-self-closing` doesn't take `<Cell>&nbsp;</Cell>` for empty. `svelte/html-closing-bracket-new-line` doesn't delete a comment before the bracket.
 - **Imports and stores.** ESLint takes `export type { Props }` in a component for an assignment to an import, and a store that only has `$count++` for an unused variable. We don't.
+- **Repairs are checked.** `--fix` compiles what comes of a repair, and leaves out one that causes an error. ESLint writes it: `svelte/prefer-class-directive` can add a second `class:on`, and `svelte/no-at-const-tags` makes `$derived(a, b)` of `{@const x = (a, b)}`.
+- **Repairs that change what the code does.** `svelte/require-store-reactive-access` turns `$a === b` into `$a === $b`, which is what it asks for, but not what the code did. It is a quick fix in the editor, and never part of `--fix`. `svelte/no-useless-mustaches` leaves `{"&amp;"}` alone, because without the braces it is another text. `svelte/html-quotes` puts no quotes around a `class` that can be a list.
+- **Writes through types.** ESLint overlooks `(a satisfies T) = 1` and `bind:this={el as HTMLElement}`, and takes `a` for a constant and `el` for a variable without a value. We don't.
+- **Globals that are off.** In components, ESLint knows the names of JavaScript itself even if `globals` turns them off.
 - **Names in the template.** `no-unused-vars` reports the name in `{#each items as item}`, but doesn't suggest to remove it, because that breaks the block.
 - **Comments without a use.** We only call an `eslint-disable` unused if it names a rule that is on. A comment for all rules can be for one that only your ESLint has.
 - **What Svelte can't read.** ESLint knows syntax such as `using` that Svelte refuses in components. That is an error here.

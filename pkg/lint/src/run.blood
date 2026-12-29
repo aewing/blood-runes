@@ -241,8 +241,7 @@ priv fn fix_file(job: Target, config: Config, quiet: bool) -> str needs { std.sy
     ""
   } catch {
     std.sys.IoError { kind, .. } => "${job.file} can't be read or written: ${kind.message()}"
-    // The report says so.
-    std.Malformed { .. } => ""
+    std.Malformed { .. } => "${job.file} is not UTF-8"
   }
 }
 

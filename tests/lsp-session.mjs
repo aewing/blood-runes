@@ -479,9 +479,16 @@ async function linter() {
 	check('comments around an element, as there can be none in its tag', around, { 'Fix svelte/no-useless-mustaches': text.replace('{"b"}', '"b"'), 'Disable svelte/no-useless-mustaches for this element': text.replace('<div', '<!-- eslint-disable svelte/no-useless-mustaches -->\n<div').replace('</div>', '</div>\n<!-- eslint-enable svelte/no-useless-mustaches -->') });
 	check('all fixes at once', await actions('src/L.svelte', '', text, ['source.fixAll']), { 'Fix all problems of runes lint': cast.replace('{"b"}', '"b"') });
 	check('a fix in a module', (await actions('src/m.svelte.ts', 'no-var', module))['Fix no-var'], module.replace('var', 'let'));
-	config({ rules: { 'no-debugger': 'off', 'no-empty': 'warn' } });
+	config({ rules: { 'no-debugger': 'off', 'no-empty': 'warn', nope: 'error' } });
 	const left = codes.filter((code) => code !== 'no-debugger');
 	check('a config that changed', [await settle('src/L.svelte', left), found('src/L.svelte').map((item) => item.severity)], [left, [1, 2, 1, 1, 1]]);
+	check('a rule that does not exist here is named', client.log.filter((message) => /don't exist here.*nope/.test(message)).length, 1);
+	// The quotes and the directive together would be a mistake, so that repair isn't offered.
+	const twice = text.replace('class={"b"}', 'class="{html ? \'on\' : \'\'}" class:on={items}');
+	config({ rules: { 'svelte/prefer-class-directive': 'error' } });
+	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(folder, 'src/L.svelte')), version: 2 }, contentChanges: [{ text: twice }] });
+	await settle('src/L.svelte', [...codes.filter((code) => !code.includes('mustaches')).toSpliced(3, 0, 'svelte/prefer-class-directive')]);
+	check('a repair that breaks the component is not offered', Object.keys(await actions('src/L.svelte', 'svelte/prefer-class-directive', twice)), ['Disable svelte/prefer-class-directive for this element']);
 	write('runes-lint.json', '{ "rules": 1 }');
 	client.notify('workspace/didChangeWatchedFiles', { changes: [] });
 	check('a broken config', [await settle('src/L.svelte', []), client.log.filter((message) => message.includes('runes-lint.json')).length], [[], 1]);

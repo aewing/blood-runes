@@ -129,6 +129,8 @@ jobs:
       - run: node tests/lint-core.mjs
       - run: node tests/lint-unused.mjs
       - run: node tests/lint-init.mjs
+      - run: node tests/lint-command.mjs
+      - run: node tests/lint-repairs.mjs
 
   # `runes format` next to Prettier, on its own tests, two projects and the published libraries.
   format:
