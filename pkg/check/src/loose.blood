@@ -80,7 +80,7 @@ priv fn left_over(components: [Loose], programs: [Program], reports: [TypeReport
 }
 
 /// The program for components without a tsconfig.
-priv fn loose_program(workspace: str, paths: [str]) -> Program needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+priv fn loose_program(workspace: str, paths: [str]) -> Program needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
   let home = home_of(workspace)
   let w = std.json.Writer.new()
   w.object { mut w =>
@@ -95,10 +95,33 @@ priv fn loose_program(workspace: str, paths: [str]) -> Program needs { std.sys.F
       w.field_str("moduleResolution", "bundler")
     }
   }
-  let hash = std.hash.xxh64(std.bytes.of_str(workspace), 0)
-  let path = std.path.join(home, "loose.$hash.json")
-  if !place_mapper(home)? || !keep_file(path, w.finish()) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
+  let text = w.finish()
+  let start = "loose.${std.hash.xxh64(std.bytes.of_str(workspace), 0)}."
+  // Each list has a file of its own. Another check can have other components, and TypeScript reads this later.
+  let name = "$start${std.hash.xxh64(std.bytes.of_str(text), 0)}.json"
+  let path = std.path.join(home, name)
+  remove_old_lists(home, start, name)
+  // A list in use has to look new, or another check takes it away.
+  let is_new = stamp_of(path).modified + DAY > std.sys.Clock.wall().ns
+  if !place_mapper(home)? || !(if is_new { keep_file(path, text) } else { write_file(path, text) }) { fail Refusal { message: "$home can't be written, and TypeScript needs a tsconfig there." } }
   Program { tsconfig: path.clone(), info: "$path.tsbuildinfo", overlay: path, is_loose: true }
+}
+
+/// In nanoseconds
+priv const DAY: i64 = 86400000000000
+priv const MONTH: i64 = 30 * DAY
+
+/// Takes away what is left of lists from a month ago. No check still runs with those.
+priv fn remove_old_lists(home: str, start: str, name: str) needs { std.sys.Fs, std.sys.Clock } {
+  let entries = try { std.sys.Fs.list(home)? } catch { std.sys.IoError { .. } => return }
+  let own: Vec<(str, i64)> = []
+  for entry in entries {
+    if !entry.name.starts_with(start) || entry.name.starts_with(name) { continue }
+    let path = std.path.join(home, entry.name)
+    own.push((path.clone(), stamp_of(path).modified))
+  }
+  let now = std.sys.Clock.wall().ns
+  for (path, modified) in own { if modified + MONTH < now { remove(path) } }
 }
 
 /// Whether there are other components or tsconfigs than when TypeScript started.

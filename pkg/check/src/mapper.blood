@@ -190,9 +190,11 @@ priv fn place_shims(folder: str) -> Vec<str> needs { std.sys.Fs } {
   paths
 }
 
-/// Writes a file if it has another content. It appears as a whole, as several checks can run at once.
-priv fn keep_file(path: str, text: str) -> bool needs { std.sys.Fs } {
-  if has_content(path, text) { return true }
+/// Writes a file if it has another content.
+priv fn keep_file(path: str, text: str) -> bool needs { std.sys.Fs } { has_content(path, text) || write_file(path, text) }
+
+/// Writes a file. It appears as a whole, as several checks can run at once.
+priv fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
   try {
     std.sys.Fs.make_dir_all(folder_of(path) ?? ".")?
     std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?

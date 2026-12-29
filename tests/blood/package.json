@@ -3,13 +3,13 @@
 	"type": "module",
 	"description": "An app with components in Blood and in JavaScript, for the tests in test.js",
 	"scripts": {
-		"test": "node --test --test-force-exit \"*.test.js\""
+		"test": "node --no-concurrent-sparkplug --test --test-force-exit \"*.test.js\""
 	},
 	"dependencies": {
 		"@sveltejs/vite-plugin-svelte": "7.4.0",
 		"blood-runes": "file:../../npm",
 		"svelte": "5.63.0",
-		"vite": "8.4.5",
+		"vite": "8.4.6",
 		"playwright": "1.63.0"
 	}
 }
