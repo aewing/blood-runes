@@ -11,10 +11,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(fileURLToPath(import.meta.url), '../..');
-/** Named as Node names them. */
+/** Named as Node names them. Those for musl also run without it, and are for Alpine. */
 const PLATFORMS = {
 	'linux-x64': { os: ['linux'], cpu: ['x64'], libc: ['glibc'] },
 	'linux-arm64': { os: ['linux'], cpu: ['arm64'], libc: ['glibc'] },
+	'linux-x64-musl': { os: ['linux'], cpu: ['x64'], libc: ['musl'] },
+	'linux-arm64-musl': { os: ['linux'], cpu: ['arm64'], libc: ['musl'] },
 	'darwin-arm64': { os: ['darwin'], cpu: ['arm64'] },
 	'darwin-x64': { os: ['darwin'], cpu: ['x64'] },
 	'win32-x64': { os: ['win32'], cpu: ['x64'] }

@@ -3,10 +3,23 @@
 'use strict';
 const fs = require('node:fs');
 
-const platform = `${process.platform}-${process.arch}`;
+/** What starts programs that need glibc, and those that need musl. */
+const LOADERS = {
+	x64: ['/lib64/ld-linux-x86-64.so.2', '/lib/ld-musl-x86_64.so.1'],
+	arm64: ['/lib/ld-linux-aarch64.so.1', '/lib/ld-musl-aarch64.so.1']
+};
+
+/** Whether this is a Linux without glibc, such as Alpine, which has a program of its own. */
+function has_musl() {
+	const [glibc, musl] = (process.platform === 'linux' && LOADERS[process.arch]) || [];
+	if (!glibc) return false;
+	if (!fs.existsSync(glibc)) return true;
+	// Both can be there, and then the one of Node counts.
+	return fs.existsSync(musl) && !process.report.getReport().header.glibcVersionRuntime;
+}
+
+const platform = `${process.platform}-${process.arch}${has_musl() ? '-musl' : ''}`;
 const name = `@blood-runes/cli-${platform}`;
-/** What starts programs that need glibc. Without it the system only says that the program doesn't exist. */
-const LOADERS = { 'linux-x64': '/lib64/ld-linux-x86-64.so.2', 'linux-arm64': '/lib/ld-linux-aarch64.so.1' };
 
 function fail(message) {
 	console.error(`runes: ${message}`);
@@ -18,7 +31,6 @@ function find() {
 	if (!packages.includes(name)) {
 		fail(`there is no build for ${platform}, only for ${packages.map((other) => other.replace('@blood-runes/cli-', '')).join(', ')}.`);
 	}
-	if (LOADERS[platform] && !fs.existsSync(LOADERS[platform])) fail('this needs a Linux with glibc 2.28 or newer, so not Alpine.');
 	try {
 		return require.resolve(`${name}/runes${process.platform === 'win32' ? '.exe' : ''}`);
 	} catch {

@@ -11,8 +11,9 @@ import { descendants, isWindows, left_of, press_ctrl_c } from './processes.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const from = path.resolve(process.argv[2]);
-const platform = `${process.platform}-${process.arch}`;
-const packages = fs.readdirSync(from).filter((name) => /^blood-runes-cli-\d/.test(name) || name.startsWith(`blood-runes-cli-${platform}-`));
+const is_musl = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime;
+const platform = `${process.platform}-${process.arch}${is_musl ? '-musl' : ''}`;
+const packages = fs.readdirSync(from).filter((name) => /^blood-runes-cli-\d/.test(name) || new RegExp(`^blood-runes-cli-${platform}-\\d`).test(name));
 if (packages.length !== 2) throw new Error(`${from} should have two packages for ${platform}, and has ${packages.join(', ') || 'none'}`);
 
 const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runes-cli-')));
