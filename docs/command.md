@@ -9,7 +9,7 @@ npm install --save-dev "@blood-runes/cli"
 npx runes --version
 ```
 
-This gets the program for Linux on x64 and arm64, Windows on x64, or Macs with Apple silicon or Intel. PowerShell needs the quotes. On Linux you need glibc 2.28 or newer, which rules out Alpine, and on a Mac macOS 15. It is a package of its own, because it works with any version of Svelte 5, while `blood-runes` needs an exact one.
+This gets the program for Linux on x64 and arm64, Windows on x64, or Macs with Apple silicon or Intel. PowerShell needs the quotes. It runs on any Linux, also Alpine, and on a Mac from macOS 15. It is a package of its own, because it works with any version of Svelte 5, while `blood-runes` needs an exact one.
 
 ## Download it
 
@@ -20,7 +20,7 @@ curl -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-l
 tar -xzf runes-linux-x64.tar.gz runes
 ```
 
-The others are called `runes-linux-arm64.tar.gz`, `runes-macos-arm64.tar.gz` for Apple silicon and `runes-macos-x64.tar.gz` for Intel. On Windows 10 or 11, run this in PowerShell:
+The others are called `runes-linux-arm64.tar.gz`, `runes-macos-arm64.tar.gz` for Apple silicon and `runes-macos-x64.tar.gz` for Intel. Those for Alpine are `runes-linux-x64-musl.tar.gz` and `runes-linux-arm64-musl.tar.gz`. They need no C library, so they also run on a Linux with a glibc older than 2.28, but take 1.2 to 1.3 times as long to compile a folder. On Windows 10 or 11, run this in PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/aewing/blood-runes/releases/latest/download/runes-windows-x64.zip
@@ -39,6 +39,8 @@ You can also build the command yourself, once you have [Blood and Clang](https:/
 ```bash
 blood build runes.cli.main --release -o runes
 ```
+
+On Alpine, `runes lsp` doesn't check types in the scripts of [components with Blood](blood-components.md), because Blood itself doesn't run there.
 
 ## Compile a folder
 
