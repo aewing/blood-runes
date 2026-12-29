@@ -177,7 +177,7 @@ The peer range stays one exact version, even when the output didn't change, beca
 
 ## Releasing
 
-Change `version` in `npm/package.json` and in `pkg/cli/src/arguments.blood`, and run `npm install` in `site`. Once that is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm packages and the `runes` command for every platform, makes a GitHub release with them, and publishes the packages on npm. It does nothing when the version has a release already.
+Run `node tools/version.mjs X`, which changes every place that names the version, and give "Unreleased" in `CHANGELOG.md` that version as its heading. Without `X` it fails when a place differs, and CI runs that. Once the version is on `master`, [`release.yml`](.github/workflows/release.yml) builds and tests the npm packages and the `runes` command for every platform, makes a GitHub release with them, and publishes the packages on npm. It does nothing when the version has a release already.
 
 A release that stopped before npm had every package finishes on its own: the workflow looks once an hour, and publishes what is missing from the files of the GitHub release.
 

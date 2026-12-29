@@ -1,6 +1,7 @@
 /// The compiler as one call: source and options in, code, source maps, CSS and warnings out.
 Package {
     name: "runes.compiler"
+    version: "0.11.0"
     src: "src"
     caps: []
     deps: [

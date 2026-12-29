@@ -1,7 +1,7 @@
 namespace runes.lsp
 
-// Windows has no sockets that a program can take as its input. There we make pipes. A program that starts gets
-// the standard input of ours, which is the pipe for it at that moment.
+// A program that starts gets the standard input of ours, which is the one for it at that moment. Windows has no
+// sockets that a program can take as its input. There we make pipes.
 
 /// A handle of Windows, which never has more than 32 bits that count.
 @derive(Copy)
@@ -22,15 +22,21 @@ priv const STANDARD_INPUT: i32 = -10
 
 priv fn handle_of(number: i32) -> Option<Handle> { .Some(Handle { raw: number.to_i64().cast_unsigned() }) }
 
-/// What TypeScript and Blood read on Windows. Only one program starts at a time.
+/// Puts one open file in the place of another, in one step.
+pub shareable extern service Places {
+  fn replace(from: i32, to: i32) -> i32 = "dup2";
+}
+
+/// What TypeScript and Blood read. Only one program starts at a time.
 @derive(Copy)
 struct Inputs { typescript: i32, blood: i32 }
 
-fn Inputs.start(i: Inputs, command: std.sys.RawCommand, options: std.sys.SpawnOptions, is_blood: bool) -> std.sys.ReadPipeChild needs { std.sys.Process, Handles } fails { std.sys.IoError } {
-  if std.os.target() is .Windows { let _ = Handles.set_standard(STANDARD_INPUT, handle_of(if is_blood { i.blood } else { i.typescript })) }
+fn Inputs.start(i: Inputs, command: std.sys.RawCommand, options: std.sys.SpawnOptions, is_blood: bool) -> std.sys.ReadPipeChild needs { std.sys.Process, Handles, Places } fails { std.sys.IoError } {
+  let input = if is_blood { i.blood } else { i.typescript }
+  if std.os.target() is .Windows { let _ = Handles.set_standard(STANDARD_INPUT, handle_of(input)) } else if Places.replace(input, 0) < 0 { fail std.sys.io_of(std.os.EBADF, command.cwd) }
   let child = std.sys.spawn_stdout_raw(command, options)?
   // The program has the end to read for itself now, so writing fails once it is gone.
-  if std.os.target() is .Windows { let _ = Handles.close((if is_blood { i.blood } else { i.typescript }).to_i64().cast_unsigned()) }
+  if std.os.target() is .Windows { let _ = Handles.close(input.to_i64().cast_unsigned()) }
   child
 }
 

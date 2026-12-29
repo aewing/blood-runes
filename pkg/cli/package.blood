@@ -1,6 +1,7 @@
 /// `runes`, the compiler as a native command for whole projects.
 Package {
     name: "runes.cli"
+    version: "0.11.0"
     src: "src"
     entry: "runes.cli.main"
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
