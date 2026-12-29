@@ -58,6 +58,7 @@ You can also try it in the playground on [runes.vibes.dev](https://runes.vibes.d
 - [Getting started](docs/getting-started.md)
 - [Blood components](docs/blood-components.md), with `<script lang="blood">` (experimental)
 - [Type checking](docs/type-checking.md), in the place of `svelte-check`
+- [Linting](docs/linting.md), with the rules of `eslint-plugin-svelte` (experimental)
 - [Editors](docs/editors.md): VS Code, Neovim and others
 - [The `runes` command](docs/command.md) and the [API](docs/api.md)
 - [Questions](docs/questions.md), such as whether your build gets faster and how it compares with the Rust ports
