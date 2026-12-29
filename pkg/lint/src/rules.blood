@@ -41,6 +41,24 @@ pub enum Rule {
   System
   ValidEachKey
   ValidPropNamesInKitPages
+  ButtonHasType
+  ExperimentalRequireStrictEvents
+  ExperimentalRequireSlotTypes
+  NoAddEventListener
+  NoAtConstTags
+  NoBindValueOnCheckableInputs
+  NoDynamicSlotName
+  NoExtraReactiveCurlies
+  NoIgnoredUnsubscribe
+  NoInlineStyles
+  NoNestedStyleTag
+  NoRestrictedHtmlElements
+  NoSpacesAroundEqualSignsInAttribute
+  NoTargetBlank
+  RequireStoresInit
+  ShorthandAttribute
+  ShorthandDirective
+  SpacedHtmlComment
   // These need types.
   AwaitThenable
   NoFloatingPromises
@@ -87,6 +105,24 @@ pub fn Rule.name(rule: Rule) -> str {
     .System => "svelte/system"
     .ValidEachKey => "svelte/valid-each-key"
     .ValidPropNamesInKitPages => "svelte/valid-prop-names-in-kit-pages"
+    .ButtonHasType => "svelte/button-has-type"
+    .ExperimentalRequireStrictEvents => "svelte/experimental-require-strict-events"
+    .ExperimentalRequireSlotTypes => "svelte/experimental-require-slot-types"
+    .NoAddEventListener => "svelte/no-add-event-listener"
+    .NoAtConstTags => "svelte/no-at-const-tags"
+    .NoBindValueOnCheckableInputs => "svelte/no-bind-value-on-checkable-inputs"
+    .NoDynamicSlotName => "svelte/no-dynamic-slot-name"
+    .NoExtraReactiveCurlies => "svelte/no-extra-reactive-curlies"
+    .NoIgnoredUnsubscribe => "svelte/no-ignored-unsubscribe"
+    .NoInlineStyles => "svelte/no-inline-styles"
+    .NoNestedStyleTag => "svelte/no-nested-style-tag"
+    .NoRestrictedHtmlElements => "svelte/no-restricted-html-elements"
+    .NoSpacesAroundEqualSignsInAttribute => "svelte/no-spaces-around-equal-signs-in-attribute"
+    .NoTargetBlank => "svelte/no-target-blank"
+    .RequireStoresInit => "svelte/require-stores-init"
+    .ShorthandAttribute => "svelte/shorthand-attribute"
+    .ShorthandDirective => "svelte/shorthand-directive"
+    .SpacedHtmlComment => "svelte/spaced-html-comment"
     .AwaitThenable => "@typescript-eslint/await-thenable"
     .NoFloatingPromises => "@typescript-eslint/no-floating-promises"
     .NoMisusedPromises => "@typescript-eslint/no-misused-promises"
@@ -109,6 +145,8 @@ fn Rule.named(name: str) -> Option<Rule> {
 pub fn Rule.recommended(rule: Rule) -> Level {
   match rule {
     .NoAtDebugTags | .NoInspect => .Warn
+    // Not recommended.
+    .ButtonHasType | .ExperimentalRequireStrictEvents | .ExperimentalRequireSlotTypes | .NoAddEventListener | .NoAtConstTags | .NoBindValueOnCheckableInputs | .NoDynamicSlotName | .NoExtraReactiveCurlies | .NoIgnoredUnsubscribe | .NoInlineStyles | .NoNestedStyleTag | .NoRestrictedHtmlElements | .NoSpacesAroundEqualSignsInAttribute | .NoTargetBlank | .RequireStoresInit | .ShorthandAttribute | .ShorthandDirective | .SpacedHtmlComment => .Off
     // They need another program, so they have to be asked for.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => .Off
     _ => .Error
@@ -157,6 +195,24 @@ priv fn run_rule(mut l: Linter) {
     .RequireStoreReactiveAccess => require_store_reactive_access(mut l)
     .ValidEachKey => valid_each_key(mut l)
     .ValidPropNamesInKitPages => valid_prop_names_in_kit_pages(mut l)
+    .ButtonHasType => button_has_type(mut l)
+    .ExperimentalRequireStrictEvents => {}
+    .ExperimentalRequireSlotTypes => experimental_require_slot_types(mut l)
+    .NoAddEventListener => no_add_event_listener(mut l)
+    .NoAtConstTags => no_at_const_tags(mut l)
+    .NoBindValueOnCheckableInputs => no_bind_value_on_checkable_inputs(mut l)
+    .NoDynamicSlotName => no_dynamic_slot_name(mut l)
+    .NoExtraReactiveCurlies => no_extra_reactive_curlies(mut l)
+    .NoIgnoredUnsubscribe => no_ignored_unsubscribe(mut l)
+    .NoInlineStyles => no_inline_styles(mut l)
+    .NoNestedStyleTag => no_nested_style_tag(mut l)
+    .NoRestrictedHtmlElements => no_restricted_html_elements(mut l)
+    .NoSpacesAroundEqualSignsInAttribute => no_spaces_around_equal_signs_in_attribute(mut l)
+    .NoTargetBlank => no_target_blank(mut l)
+    .RequireStoresInit => require_stores_init(mut l)
+    .ShorthandAttribute => shorthand_attribute(mut l)
+    .ShorthandDirective => shorthand_directive(mut l)
+    .SpacedHtmlComment => spaced_html_comment(mut l)
     // `typed.blood` has run them already.
     .AwaitThenable | .NoFloatingPromises | .NoMisusedPromises | .NoUnnecessaryCondition => {}
   }

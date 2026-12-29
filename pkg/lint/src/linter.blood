@@ -81,6 +81,8 @@ pub struct Finding {
   /// The changes that repair it, in order and apart from each other.
   pub fix: Vec<Edit> = []
   pub suggestions: Vec<Suggestion> = []
+  /// Only the start is known, as ESLint has it for some.
+  pub is_point: bool = false
 }
 
 pub struct Linter {
@@ -184,12 +186,14 @@ fn Linter.attributes(l: Linter, element: u32) -> Vec<u32> {
   }
 }
 
-/// The parts of a value, which are texts and expressions.
+/// The parts of a value, which are texts and expressions. `""` has none.
 fn Linter.parts(l: Linter, value: runes.template.Value) -> Vec<u32> {
-  match value {
+  let out = match value {
     .True => []
     .Expression(first) | .Parts(first) => l.a.component.siblings(first)
   }
+  out.retain { id => l.a.component.node(id).end > l.a.component.node(id).start }
+  out
 }
 
 /// The scope that a node is in.

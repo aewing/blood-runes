@@ -193,3 +193,16 @@ priv fn no_reactive_reassign(mut l: Linter) {
     }
   }
 }
+
+priv fn no_extra_reactive_curlies(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let block = l.a.js(l.a.js(id).b)
+    if block.kind != .Block || l.a.component.js.list(block.a).len != 1 { continue }
+    // Comments stay with the statement.
+    let start = l.white_space_end(block.span.start + 1)
+    let end = block.span.end - 1
+    while std.text.is_ascii_space(l.source()[end.to_u64() - 1]) { end -= 1 }
+    let edits: Vec<Edit> = [removal(runes.js.Span { start: block.span.start, end: start }), removal(runes.js.Span { start: end, end: block.span.end })]
+    l.report_with(block.span, "Do not wrap reactive statements in curly braces unless necessary.", [], [Suggestion { description: "Remove the unnecessary curly braces.", edits }])
+  }
+}

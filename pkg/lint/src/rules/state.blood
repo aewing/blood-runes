@@ -126,3 +126,33 @@ priv fn no_dom_manipulating(mut l: Linter) {
 
 /// An element of HTML, or `<svelte:element>`.
 fn is_html(kind: runes.template.ElementKind) -> bool { kind is .Regular | .SvelteElement | .Slot | .Title }
+
+priv fn no_ignored_unsubscribe(mut l: Linter) {
+  for id in l.all(.ExpressionStatement).to_vec() {
+    let call = l.a.js(l.a.js(id).a)
+    if call.kind != .Call { continue }
+    let callee = l.a.js(call.a)
+    if callee.kind == .Member && l.is_name(callee.b, "subscribe") { l.report(l.a.js(callee.b).span, "Ignoring returned value of the subscribe method is forbidden.") }
+  }
+}
+
+priv fn require_stores_init(mut l: Linter) {
+  for use_ in l.calls_of("svelte/store", ["writable", "readable", "derived"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b).to_vec()
+    let least: u64 = if use_.name == 2 { 3 } else { 1 }
+    if arguments.len() >= least || arguments.any({ id => l.a.js(id).kind == .Spread }) { continue }
+    l.report(l.a.js(use_.call).span, "Always set a default value for svelte stores.")
+  }
+}
+
+priv fn no_add_event_listener(mut l: Linter) {
+  for id in l.all(.Call).to_vec() {
+    let call = l.a.js(id)
+    let callee = l.a.js(call.a)
+    let target = if callee.kind == .Member && l.is_name(callee.b, "addEventListener") { l.text(l.a.js(callee.a).span) }
+      else if l.is_name(call.a, "addEventListener") { "window" } else { continue }
+    let open = l.skip_space(callee.span.end) + 1
+    let edits: Vec<Edit> = [Edit { span: callee.span, text: "on" }, Edit { span: runes.js.Span { start: open, end: open }, text: "$target, " }]
+    l.report_with(call.span, "Do not use `addEventListener`. Use the `on` function from `svelte/events` instead.", [], [Suggestion { description: "Use `on` from `svelte/events` instead", edits }])
+  }
+}

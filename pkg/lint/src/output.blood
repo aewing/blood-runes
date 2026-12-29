@@ -58,7 +58,7 @@ priv fn write_json(mut w: std.json.Writer, path: str, report: Report) {
     w.field_str("message", finding.message)
     w.field_u64("line", start.line.to_u64())
     w.field_u64("column", start.column.to_u64() + 1)
-    if finding.rule != "" {
+    if finding.rule != "" && !finding.is_point {
       w.field_u64("endLine", end.line.to_u64())
       w.field_u64("endColumn", end.column.to_u64() + 1)
     }

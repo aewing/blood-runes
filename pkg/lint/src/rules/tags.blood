@@ -55,3 +55,74 @@ priv fn no_useless_children_snippet(mut l: Linter) {
     if l.a.data(around) is .Element(_) { l.report_at(id, "Found an unnecessary children snippet.") }
   }
 }
+
+priv fn no_at_const_tags(mut l: Linter) {
+  // Outside of runes mode there is no `$derived` to take its place.
+  if !l.has_runes { return }
+  for id in l.every(.ConstTag).to_vec() {
+    let .ConstTag { declaration } = l.a.data(id) else { continue }
+    let span = l.a.component.span(id)
+    let at = l.white_space_end(span.start + 1)
+    let fix: Vec<Edit> = [removal(runes.js.Span { start: at, end: at + 1 })]
+    let value = l.a.js(l.a.component.js.list(l.a.js(declaration).a)[0]).b
+    if value != 0 && !(l.a.js(value).kind == .Call && l.is_name(l.a.js(value).a, "$$derived")) {
+      let place = l.a.js(value).span
+      fix.push(Edit { span: runes.js.Span { start: place.start, end: place.start }, text: "$$derived(" })
+      fix.push(Edit { span: runes.js.Span { start: place.end, end: place.end }, text: ")" })
+    }
+    l.report_with(span, "Use `{const ...}` declaration tag instead of legacy `{@const ...}`.", fix, [])
+  }
+}
+
+priv fn no_nested_style_tag(mut l: Linter) {
+  for id in l.elements("style") { l.report_at(id, "Nested `<style>` elements are not scoped and may lead to unintended styles being applied.") }
+}
+
+priv fn no_restricted_html_elements(mut l: Linter) {
+  let limits: Vec<(Vec<str>, str)> = []
+  let i: u64 = 0
+  while l.option_at(i) is .Some(option) {
+    i += 1
+    if json_text(option) is .Some(name) { limits.push(([name], "")) } else {
+      let message = json_text(json_at(option, ["message"]) ?? "") ?? ""
+      limits.push((json_words(json_at(option, ["elements"]) ?? "[]"), message))
+    }
+  }
+  for id in l.every(.Element).to_vec() {
+    let .Element(element) = l.a.data(id) else { continue }
+    if !is_html(element.kind) || element.kind == .SvelteElement { continue }
+    let name = l.text(element.name)
+    for (names, message) in limits { if names.contains(name) { l.report(l.start_tag(id), if message == "" { "Unexpected use of forbidden HTML element $name." } else { message.clone() }) } }
+  }
+}
+
+priv fn spaced_html_comment(mut l: Linter) {
+  let never = l.option_at(0) == .Some("\"never\"")
+  for id in l.every(.Comment).to_vec() {
+    let .Comment(inner) = l.a.data(id) else { continue }
+    let source = l.source()
+    let start = l.white_space_end(inner.start)
+    if start >= inner.end { continue }
+    let end = inner.end
+    while end > start && std.text.is_ascii_space(source[end.to_u64() - 1]) { end -= 1 }
+    let first = source[inner.start.to_u64()]
+    let last = source[inner.end.to_u64() - 1]
+    let span = l.a.component.span(id)
+    if !never {
+      if start == inner.start { l.report_with(span, "Expected space or tab after '<!--' in comment.", [Edit { span: runes.js.Span { start, end: start }, text: " " }], []) }
+      if end == inner.end { l.report_with(span, "Expected space or tab before '-->' in comment.", [Edit { span: runes.js.Span { start: end, end }, text: " " }], []) }
+      continue
+    }
+    if start > inner.start && !(first is '\n' | '\r') {
+      l.report_with(span, "Unexpected space or tab after '<!--' in comment.", [removal(runes.js.Span { start: inner.start, end: inner.start + 1 })], [])
+    }
+    if inner.end - end == 1 && !(last is '\n' | '\r') { l.report_with(span, "Unexpected space or tab before '-->' in comment.", [removal(runes.js.Span { start: end, end: inner.end })], []) }
+  }
+}
+
+priv fn experimental_require_slot_types(mut l: Linter) {
+  if l.has_runes || l.elements("slot").is_empty() { return }
+  if !l.every(.Script).to_vec().any({ id => l.language_of(id).lower() is "ts" | "typescript" }) { return }
+  for kind in [runes.js.NodeKind.InterfaceDeclaration, .TypeAlias] { for id in l.all(kind) { if l.is_name(l.a.js(id).a, "$$$$Slots") { return } } }
+  l.findings.push(Finding { rule: l.rule.name(), message: "The component must define the $$$$Slots interface.", is_error: l.is_error, span: runes.js.Span { start: 1, end: 1 }, is_point: true })
+}
