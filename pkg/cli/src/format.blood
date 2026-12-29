@@ -85,13 +85,14 @@ priv fn find_components(a: FormatArguments) -> Vec<Component> needs { std.sys.Fs
   found
 }
 
-/// The components in a folder, in a fixed order. Prettier also looks into hidden folders.
+/// The components in a folder, in a fixed order. Prettier also looks into hidden folders, and shows paths with
+/// `/` on every system.
 priv fn search_components(folder: str, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
   let entries = std.sys.Fs.list(folder)?
   entries.sort_by_key { entry => entry.name.clone() }
   for entry in entries {
     if entry.name is "node_modules" | ".git" | ".sl" | ".svn" | ".hg" | ".jj" { continue }
-    let path = if folder == "." { entry.name.clone() } else { std.path.join_in(HOST, folder, entry.name) }
+    let path = if folder == "." { entry.name.clone() } else if folder.ends_with("/") { "$folder${entry.name}" } else { "$folder/${entry.name}" }
     if entry.kind == .Dir { search_components(path, mut found)? } else if entry.kind == .File && is_component(entry.name) { found.push(path) }
   }
 }
