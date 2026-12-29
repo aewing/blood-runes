@@ -136,6 +136,8 @@ function make(seed) {
 	files.set('src/lib/tools.ts', tools.flatMap((tool) => tool.parts));
 
 	const components = [];
+	/** What a component can import. The paths of the project don't exist in the package. */
+	const known = (component) => components.filter((other) => !component.in_package || other.in_package);
 	const connect = (a, b) => {
 		link(a.number, b.number);
 		link(a.string, b.string);
@@ -238,7 +240,7 @@ function make(seed) {
 
 	function children(component, tag_of, values, ways) {
 		const list = [];
-		for (const other of components) {
+		for (const other of known(component)) {
 			if (!maybe(0.6)) continue;
 			const passed = other.props.map((prop) => [prop, pass(prop, values, ways)]).filter(([, value]) => value);
 			// Without a prop that has to be there, this would be an error.
@@ -369,7 +371,7 @@ function make(seed) {
 			})
 		);
 		// The same through names that the template gives
-		for (const other of components) {
+		for (const other of known(component)) {
 			const prop = other.props.find((prop) => prop.kind === 'shape' && prop.shape === shape);
 			if (!prop || other.props.length > 1 || !maybe(0.7)) continue;
 			connect(other.own.get(shape), own(shape));
@@ -441,7 +443,7 @@ function make(seed) {
 			})
 		);
 		// Props in an object, which TypeScript doesn't connect. For components without Blood that is how it is.
-		const other = components.find((other) => other.is_blood && other.props.every((prop) => prop.kind === 'number'));
+		const other = known(component).find((other) => other.is_blood && other.props.every((prop) => prop.kind === 'number'));
 		if (other && maybe(0.5)) {
 			const props = thing(name(), 'variable');
 			body.push(text`const ${props} = { ${join(other.props.map((prop) => text`${prop.key}: 1`), ', ')} };`);
@@ -573,6 +575,7 @@ async function try_project(seed, blood) {
 		if (verbose) console.log(wrong.at(-1));
 	};
 	const problems = await check(folder);
+	if (own) problems.push(...(await check(path.join(folder, 'packages/ui'))));
 	for (const [file, source] of texts) if (is_blood(source)) problems.push(...(await blood.check(source)).map((problem) => `${file}:${problem}`));
 	if (problems.length) report(`the project isn't right to begin with: ${problems.join('; ')}`);
 	counts.projects++;
