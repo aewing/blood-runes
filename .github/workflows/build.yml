@@ -42,11 +42,62 @@ jobs:
             npm/*.vsix
           if-no-files-found: error
 
+  # The second program for Linux, which has all of the C library in it. The tests run in Alpine, where actions of
+  # GitHub don't work on arm64, so everything else happens outside. `runes lsp` isn't among them, because Blood has
+  # no compiler for Alpine, and the tests need it.
+  musl:
+    name: command for ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-musl
+            package: linux-x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - name: linux-arm64-musl
+            package: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-dev
+      - run: tools/setup.sh "$PWD/out/svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: BLOOD_CPU=generic blood build runes.cli.main --release --target ${{ matrix.target }} -o out/runes
+      - run: |
+          mkdir -p out/pack out/release
+          cp out/runes LICENSE THIRD_PARTY_NOTICES.md out/pack
+          tar -czf "out/release/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
+          # The package has a program for glibc too, which the job below builds. Here nothing may take it.
+          node tools/cli-packages.mjs out/install && node tools/cli-packages.mjs out/install ${{ matrix.package }} out/runes out/runes
+      - run: |
+          cat > out/test.sh <<'END'
+          set -eu
+          apk add --no-cache procps-ng
+          npm ci --prefix tests/check --ignore-scripts
+          node tests/cli-package.mjs out/install
+          node tests/check.mjs
+          cd out/svelte/packages/svelte/tests
+          node /repo/tests/command.mjs /repo/out/svelte/packages/svelte runtime-* snapshot css validator hydration server-side-rendering sourcemaps
+          END
+          docker run --rm -v "$PWD:/repo" -w /repo node:24-alpine sh out/test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: out/release/*
+          if-no-files-found: error
+
   # The native command. Linux and macOS also build the npm package's compiler again, which has to give the
   # same bytes: otherwise nobody could check a release.
   command:
     name: command for ${{ matrix.name }}
-    needs: package
+    needs: [package, musl]
     runs-on: ${{ matrix.runner }}
     # A program needs at least the glibc of the system that it was built on. This one has 2.28, from 2018,
     # and the runner's own would leave out most servers.
@@ -115,7 +166,14 @@ jobs:
             tar -czf "out/runes-${{ matrix.name }}.tar.gz" -C out/pack runes LICENSE THIRD_PARTY_NOTICES.md
           fi
       # The package of this platform, and a test of it with the one that everybody installs.
-      - run: node tools/cli-packages.mjs out/npm ${{ matrix.package }} out/runes${{ runner.os == 'Windows' && '.exe' || '' }}
+      - if: runner.os == 'Linux'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-${{ matrix.name }}-musl
+          path: out/musl
+      - if: runner.os == 'Linux'
+        run: tar -xzf out/musl/*.tar.gz -C out/musl runes
+      - run: node tools/cli-packages.mjs out/npm ${{ matrix.package }} out/runes${{ runner.os == 'Windows' && '.exe' || '' }} ${{ runner.os == 'Linux' && 'out/musl/runes' || '' }}
       # The one in the release can lack a platform that npm doesn't know yet.
       - run: node tools/cli-packages.mjs out/install
       - run: npm ci --prefix tests/check --ignore-scripts
@@ -160,7 +218,7 @@ jobs:
   # The release job gets the files in the same way, and has to find each where it looks.
   files:
     name: files of a release
-    needs: [package, command]
+    needs: [package, command, musl]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -175,7 +233,7 @@ jobs:
       - run: |
           version=$(node -p "require('./source/npm/package.json').version")
           for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do echo "$name-$version.tgz"; done > expected
-          for name in linux-x64 linux-arm64 macos-arm64 macos-x64; do echo "runes-$name.tar.gz"; done >> expected
+          for name in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl macos-arm64 macos-x64; do echo "runes-$name.tar.gz"; done >> expected
           echo runes-windows-x64.zip >> expected
           echo blood-runes-vscode.vsix >> expected
           diff <(sort expected) <(cd files && find . -type f | sed 's|^\./||' | sort)

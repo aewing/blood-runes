@@ -214,3 +214,16 @@ test "relative entries in compilerOptions.types are resolved in the overlay tsco
     assert types_of(std.json.Cursor.new(std.bytes.of_str(without_rel)))? is .None
   }
 }
+
+test "the program of TypeScript is the one for this machine" {
+  let alpine = Machine { system: "linux", cpu: "x64" }
+  assert fit_of("linux-x64-gnu", alpine) == 0
+  assert fit_of("linux-x64-musl", alpine) > fit_of("linux-arm64-musl", alpine)
+  // the one of `typescript` needs no C library
+  assert fit_of("linux-x64", alpine) > 0
+  let debian = Machine { system: "linux", cpu: "x64", has_glibc: true }
+  assert fit_of("linux-x64-gnu", debian) > fit_of("linux-x64-musl", debian)
+  assert fit_of("linux-x64-musl", debian) > 0
+  assert fit_of("darwin-x64", debian) == 0
+  assert fit_of("win32-arm64", Machine { system: "win32", cpu: "x64" }) > 0
+}

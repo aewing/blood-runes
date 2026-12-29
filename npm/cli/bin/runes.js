@@ -5,8 +5,31 @@ const fs = require('node:fs');
 
 const platform = `${process.platform}-${process.arch}`;
 const name = `@blood-runes/cli-${platform}`;
-/** What starts programs that need glibc. Without it the system only says that the program doesn't exist. */
-const LOADERS = { 'linux-x64': '/lib64/ld-linux-x86-64.so.2', 'linux-arm64': '/lib/ld-linux-aarch64.so.1' };
+/** What starts programs that need glibc, and those that need musl. */
+const LOADERS = {
+	x64: ['/lib64/ld-linux-x86-64.so.2', '/lib/ld-musl-x86_64.so.1'],
+	arm64: ['/lib/ld-linux-aarch64.so.1', '/lib/ld-musl-aarch64.so.1']
+};
+
+/**
+ * The file in the package. Those for Linux have two: `runes` is faster and needs glibc 2.28, and `runes-musl` needs
+ * no C library. The system can't tell why the wrong one doesn't start, so this looks first, without a process.
+ */
+function file_name() {
+	if (process.platform === 'win32') return 'runes.exe';
+	if (process.platform !== 'linux') return 'runes';
+	const [glibc, musl] = LOADERS[process.arch] ?? [];
+	if (!glibc || !fs.existsSync(glibc)) return 'runes-musl';
+	let minor;
+	try {
+		// Before 2.34 this was a link to a file with the version in its name, such as `ld-2.17.so`.
+		minor = /ld-2\.(\d+)\.so$/.exec(fs.readlinkSync(glibc))?.[1];
+	} catch {}
+	if (minor && Number(minor) < 28) return 'runes-musl';
+	// A system can have both, and Alpine an imitation of glibc. Then the one of Node counts.
+	if (fs.existsSync(musl) && !process.report.getReport().header.glibcVersionRuntime) return 'runes-musl';
+	return 'runes';
+}
 
 function fail(message) {
 	console.error(`runes: ${message}`);
@@ -18,9 +41,8 @@ function find() {
 	if (!packages.includes(name)) {
 		fail(`there is no build for ${platform}, only for ${packages.map((other) => other.replace('@blood-runes/cli-', '')).join(', ')}.`);
 	}
-	if (LOADERS[platform] && !fs.existsSync(LOADERS[platform])) fail('this needs a Linux with glibc 2.28 or newer, so not Alpine.');
 	try {
-		return require.resolve(`${name}/runes${process.platform === 'win32' ? '.exe' : ''}`);
+		return require.resolve(`${name}/${file_name()}`);
 	} catch {
 		fail(`the package ${name} is missing. Install again without \`--omit=optional\`, and on this kind of machine if node_modules comes from another one.`);
 	}

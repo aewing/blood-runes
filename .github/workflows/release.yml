@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
     paths: [npm/package.json, .github/workflows/release.yml]
+  # Finishes a release that stopped before npm had everything.
+  schedule:
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -20,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       new: ${{ steps.version.outputs.new }}
+      unfinished: ${{ steps.version.outputs.unfinished }}
     steps:
       - uses: actions/checkout@v4
       - id: version
@@ -27,14 +31,23 @@ jobs:
           version=$(node -p "require('./npm/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           tag=$(git ls-remote --tags origin "refs/tags/v$version")
-          if [ -z "$tag" ]; then echo "new=true" >> "$GITHUB_OUTPUT"; else echo "v$version is released already"; fi
+          # npm gets `@blood-runes/cli` last.
+          npm=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@blood-runes/cli/$version")
+          if [ -z "$tag" ]; then
+            # Only a push starts a release. The schedule finishes one.
+            if [ "$GITHUB_EVENT_NAME" != schedule ]; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+          elif [ "$npm" = 404 ]; then
+            echo "unfinished=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "v$version is released already (npm answers $npm)"
+          fi
 
   build:
     needs: version
     if: needs.version.outputs.new
     uses: ./.github/workflows/build.yml
 
-  # Only this job may write, and it runs nothing from the repository.
+  # Only this job and the next may write, and they run nothing from the repository.
   release:
     needs: [version, build]
     runs-on: ubuntu-latest
@@ -56,7 +69,7 @@ jobs:
       # Nothing is published if something is missing.
       - run: |
           for name in blood-runes blood-runes-cli blood-runes-cli-linux-x64 blood-runes-cli-linux-arm64 blood-runes-cli-darwin-arm64 blood-runes-cli-darwin-x64 blood-runes-cli-win32-x64; do test -f "$name-$VERSION.tgz"; done
-          for name in linux-x64 linux-arm64 macos-arm64 macos-x64; do test -f "runes-$name.tar.gz"; done
+          for name in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl macos-arm64 macos-x64; do test -f "runes-$name.tar.gz"; done
           test -f runes-windows-x64.zip
           test -f blood-runes-vscode.vsix
       - run: sha256sum blood-runes-*.tgz runes-*.tar.gz runes-*.zip *.vsix | tee SHA256SUMS.txt
@@ -64,7 +77,7 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: SHA256SUMS.txt
-      # This step and the next can run again after one of them failed.
+      # This step can run again after it failed.
       - run: |
           gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" ||
             gh release create "v$VERSION" blood-runes-*.tgz runes-*.tar.gz runes-*.zip *.vsix SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes || {
@@ -73,6 +86,30 @@ jobs:
             }
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Takes the files from the GitHub release, so that it can also finish one from an earlier run.
+  npm:
+    needs: [version, release]
+    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.version.outputs.unfinished) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern '*.tgz'
+      # Only files that this workflow made on `master`.
+      - run: |
+          for file in *.tgz; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/master
+          done
       # npm trusts this workflow, so there is no token. It can only do so once a package exists: see CONTRIBUTING.md.
       # With `--provenance` it fails if it can't state where a package comes from. `@blood-runes/cli` needs those
       # of the platforms, so it comes last, once npm has them.
@@ -84,9 +121,16 @@ jobs:
             case "$package $version" in
               "200 404") npm publish "./$2-$VERSION.tgz" --provenance --access public ;;
               "200 200") echo "npm has $1 $VERSION already" ;;
-              "404 404") echo "::error::npm has no $1 yet. CONTRIBUTING.md says how to add it. Then run this job again"; return 1 ;;
+              "404 404") echo "::error::npm has no $1 yet. CONTRIBUTING.md says how to add it. The next run finishes the release"; return 1 ;;
               *) echo "::error::npm answered $package and $version for $1"; return 1 ;;
             esac
+          }
+          shown() {
+            for try in $(seq 1 30); do
+              [ "$(status "$1/$VERSION")" = 200 ] && return
+              sleep 10
+            done
+            echo "::error::npm still doesn't show $1 $VERSION"; return 1
           }
           # Those that npm knew when `@blood-runes/cli` was packed. Another one waits for the next release.
           platforms=$(tar -xOf "blood-runes-cli-$VERSION.tgz" package/package.json | node -p 'Object.keys(JSON.parse(fs.readFileSync(0)).optionalDependencies).map((name) => name.replace("@blood-runes/cli-", "")).join(" ")')
@@ -94,11 +138,6 @@ jobs:
           for platform in $platforms; do
             publish "@blood-runes/cli-$platform" "blood-runes-cli-$platform"
           done
-          for platform in $platforms; do
-            for try in $(seq 1 30); do
-              [ "$(status "@blood-runes/cli-$platform/$VERSION")" = 200 ] && continue 2
-              sleep 10
-            done
-            echo "::error::npm still doesn't show @blood-runes/cli-$platform $VERSION"; exit 1
-          done
+          for platform in $platforms; do shown "@blood-runes/cli-$platform"; done
           publish @blood-runes/cli blood-runes-cli
+          shown @blood-runes/cli
