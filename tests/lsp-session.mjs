@@ -2,6 +2,7 @@
 // without a tsconfig or TypeScript, and editors that can do less.
 // usage: node tests/lsp-session.mjs. Needs out/runes, `npm ci --prefix tests/lsp --ignore-scripts` and the same
 // for tests/check.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -671,6 +672,10 @@ async function lost() {
 	check('and one that gets another', (await rename(client, 'src/Own.svelte', 'next(item'))[0].endsWith('src/Own.svelte 2'), true);
 	check('programs older than a day are gone', [old, recent].map((file) => fs.existsSync(file)), [false, true]);
 	fs.rmSync(recent);
+	const twice = '<script lang="blood">\n\tstruct A { name: str }\n\tstruct B { name: str }\n\tlet a: A = $state(A { name: "x" })\n\tlet b: B = $state(B { name: "y" })\n</script>\n\n<input bind:value={a.name} /><input bind:value={b.name} />{a.name}{b.name}\n';
+	client.text = () => twice;
+	client.open('src/Twice.svelte');
+	check('a field that another type has, both in `bind:value`', (await rename(client, 'src/Twice.svelte', 'name: str'))[0].endsWith('src/Twice.svelte 4'), true);
 	await client.stop();
 	// Words in the text of a component that can't be read
 	write({ 'only/src/Text.svelte': '<p>the size of the cart {#if</p>\n' });
@@ -694,6 +699,17 @@ async function lost() {
 		const stopping = performance.now();
 		await late.stop();
 		check('and the server still ends', performance.now() - stopping < 3000, true);
+		// The same for a TypeScript that stops in the middle
+		const frozen = await open(folder, ['only/src/Child.svelte']);
+		await rename(frozen, 'only/src/Child.svelte', 'size: i64');
+		const [typescript] = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' }).split('\n').map((line) => /^ *(\d+) +(\d+) (.*)/.exec(line)).filter((found) => Number(found?.[2]) === frozen.child.pid && !found[3].includes('blood lsp')).map((found) => Number(found[1]));
+		process.kill(typescript, 'SIGSTOP');
+		const asked = performance.now();
+		const nothing = await rename(frozen, 'only/src/Child.svelte', 'size: i64');
+		check('a TypeScript that never answers', [nothing, performance.now() - asked < 20000], ['TypeScript takes too long to say what uses this name.', true]);
+		process.kill(typescript, 'SIGCONT');
+		check('and later there are answers again', await rename(frozen, 'only/src/Child.svelte', 'size: i64'), 'Text.svelte has a syntax error, so not every use of this name can be found. Correct that first.');
+		await frozen.stop();
 	}
 	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 }
@@ -727,10 +743,13 @@ async function border() {
 		'import() with a name made up': [{ 'late.js': 'export const late = (name) => import(`./${name}.svelte`);\n' }, 'Child.svelte', 'size: i64', 'late.js'],
 		'import.meta.glob': [{ 'late.ts': "export const all = (import.meta as any).glob('./*.svelte');\n" }, 'Child.svelte', 'size: i64', 'late.ts:1'],
 		'an index.ts as a value': [{ 'index.ts': "export { default as One } from './Child.svelte';\n", 'P.svelte': "<script lang=\"ts\">\n\timport * as all from './index';\n\tconst list = Object.values(all) as any[];\n</script>\n\n{#each list as It}<It size={3} />{/each}\n" }, 'Child.svelte', 'size: i64', 'P.svelte:3'],
+		'a page of another tool': [{ 'post.svx': "<script>\n\timport Child from './Child.svelte';\n</script>\n\n<Child size={3} />\n" }, 'Child.svelte', 'size: i64', 'post.svx:2'],
+		'a README': [{ 'README.md': '# Child\n\n`<Child size={3} />` in a page.\n' }, 'Child.svelte', 'size: i64', ['Child.svelte 2']],
 		'svelte:component': [{ 'P.svelte': typed('', '<svelte:component this={Child} size={3} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
 		'a name that is there already': [{ 'P.svelte': typed('', '<Child size={3} {...{}} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
 		// Components without Blood that take anything, from a page with Blood
 		'all props as one': [{ 'Child.svelte': '<script lang="ts">\n\tlet props: Record<string, unknown> = $props();\n</script>\n\n{props.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
+		'all props as one, from a page without Blood': [{ 'Child.svelte': '<script lang="ts">\n\tlet props: Record<string, unknown> = $props();\n</script>\n\n{props.size}\n', 'Page.svelte': page, 'P.svelte': typed('', '<Child size={3} />') }, 'P.svelte', 'size', 'by hand'],
 		'all props without types': [{ 'Child.svelte': '<script>\n\tlet props = $props();\n</script>\n\n{props.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
 		'a rest with any name': [{ 'Child.svelte': '<script lang="ts">\n\tlet { on, ...rest }: { on?: boolean; [key: string]: unknown } = $props();\n</script>\n\n{on}{rest.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
 		'a prop next to such a rest': [{ 'Child.svelte': '<script lang="ts">\n\tlet { size, ...rest }: { size?: number; [key: string]: unknown } = $props();\n</script>\n\n{size}{rest.on}\n', 'Page.svelte': page }, 'Page.svelte', 'size', ['Child.svelte 2', 'Page.svelte 2']],

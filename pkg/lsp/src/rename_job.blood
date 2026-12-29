@@ -40,8 +40,8 @@ enum AskKind {
   Name
 }
 
-/// How long TypeScript can take for a rename. The first one can have to wait until the project is read.
-priv const JOB_TIME: u64 = 30 * 1000000000
+/// How long TypeScript can take for a rename.
+priv const JOB_TIME: u64 = 10 * 1000000000
 
 /// Asks TypeScript for the edits of a rename, with every project that has the name.
 fn Server.begin_job(mut s: Server, move q: Question, params: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
@@ -67,6 +67,7 @@ fn Server.open_projects(mut s: Server, start: str, name: str) -> Vec<str> needs 
   let found = std.Map<str, str>.new()
   for path in s.documents.keys_view() { known.push(s.tsconfig_of(path)) }
   for path in s.files_around([start.clone()], true) {
+    if runes.check.is_document(path) { continue }
     if s.documents.contains(path) || name != "" && !has_word(s.text_at(path), name) { continue }
     let folder = runes.check.folder_of(path) ?? "/"
     let tsconfig = found.lookup(folder) ?? s.tsconfig_of(path)
@@ -172,11 +173,11 @@ fn Server.plan(mut s: Server, mut job: RenameJob) -> bool needs { std.sys.Fs, st
       if is_in_exported(text, changed) { fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has this prop in `export let { … }`, where TypeScript can't change it everywhere. Give it an `export let` of its own first." } }
       job.components.push((path.clone(), true))
     }
-    if runes.check.is_blood(text) && std.slice.any(given_names(text, e.names), { item => changed.contains(item.0.start) }) { is_given = true }
+    if std.slice.any(given_names(text, e.names), { item => changed.contains(item.0.start) }) { is_given = true }
   }
-  if is_component(q.path) && runes.check.is_blood(source) {
+  if is_component(q.path) {
     let start = offset_of(source, params.field("position")?)?
-    if std.slice.any(given_names(source, e.names), { item => item.0.start <= start && start <= item.0.end }) { is_given = true }
+    if std.slice.any(given_names(source, e.names), { item => item.0.start <= start && start <= item.0.end && !std.slice.any(inner, { other => other.0 == q.path && other.1 == item.0.start }) }) { is_given = true }
   }
   if is_given && job.components.is_empty() { fail runes.check.Refusal { message: "The component that gets this doesn't name such a prop, so it isn't certain what else has to change. Change it by hand." } }
   if !job.components.is_empty() && (e.new == "children" || std.slice.any(e.names, { name => name == "children" })) { fail runes.check.Refusal { message: CHILDREN } }
@@ -199,8 +200,26 @@ fn Server.plan(mut s: Server, mut job: RenameJob) -> bool needs { std.sys.Fs, st
       }
     }
   }
+  // Between scripts, TypeScript doesn't look whether the new name is free. With Blood in it, nobody else does.
+  if std.slice.any(e.places, { item => around.contains(item.0) }) { for path in paths { check_free(s.code_of(path), e, inner)? } }
   job.edited = e
   job.waiting.is_empty()
+}
+
+/// Fails if a variable of a script gets a name that something else there has.
+priv fn check_free(code: Code, e: Edited, inner: [(str, u64)]) fails { runes.check.Refusal } {
+  let .Some(js) = code.js else { return }
+  if code.is_blood { return }
+  let is_variable = std.slice.any(e.places, { item => item.0 == code.path && !std.slice.any(inner, { other => other.0 == item.0 && other.1 == item.1.start }) && is_variable_at(js, item.1.start) })
+  if !is_variable { return }
+  for node in js.nodes {
+    if node.kind != .Identifier || node.span.start == runes.js.NOWHERE { continue }
+    let at = node.span.start.to_u64()
+    let end = at + e.new.len()
+    // The type of a parameter is a part of its name.
+    if end > code.text.len() || !std.bytes.of_str(e.new).view_of().eq(code.text[at..end]) || end < code.text.len() && is_word(code.text[end]) || !is_variable_at(js, at) { continue }
+    fail runes.check.Refusal { message: "${spot(code.path, code.text, at)} already has the name `${e.new}`." }
+  }
 }
 
 priv fn list_is_only_props(job: RenameJob) -> bool { std.slice.any(job.components, { item => item.1 }) }

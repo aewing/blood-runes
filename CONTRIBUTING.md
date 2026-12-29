@@ -58,7 +58,7 @@ node tests/app.mjs                      # a whole SvelteKit app with each compil
 (cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
 (cd site && npm ci && node --test --test-force-exit dev.test.js)  # the same with SvelteKit's development server
 node tests/blood-names.mjs [WORD]       # another name for every name in components with Blood, alone and in the project tests/check/names. Blood and `runes check` say whether all of it still fits
-node tests/rename-random.mjs --seed 1 --rounds 10  # renames in random projects, whose components use each other in random ways. The test knows what each name stands for, so it sees a use that is missed. With `--keep`, a project with a mistake stays in tests/check/.random-N
+node tests/rename-random.mjs --seed 1 --rounds 10  # renames in random projects, whose components use each other in random ways. The test knows what each name stands for, so it sees a use that is missed. With `--render`, it also compares the pages before and after, for which it needs `tools/build-wasm.sh`, `npm ci --prefix tests/blood` and Clang 21. With `--keep`, a project with a mistake stays in tests/check/.random-N
 node tests/blood-damage.mjs --seed 1    # broken components with Blood
 node tools/methods.mjs                  # after an upgrade of Blood: which of its methods change something
 node --test npm/test/*.test.js          # the npm package, and tests/types.sh its type definitions

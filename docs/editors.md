@@ -91,15 +91,29 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 
 An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types.
 
-A rename changes every use, or nothing. It is refused, with the reason, where a use could be missed:
+### What a rename changes
 
-- a field or variant of a type that goes to JavaScript or comes from there, for example in a prop. There it is the name of a property or a text, and nothing ties the two together. The same holds for a field in TypeScript, if a component with Blood nearby has one with that name in such a type.
-- a prop that a TypeScript file passes in an object, as in `{...props}` or `mount(App, { props })`
+Inside a component with Blood, everything that it defines can have another name.
+
+Between Blood and other files, a rename goes through only if every use is certain. Otherwise it is refused, and the message names the file and line.
+
+| Name | It changes with a rename | It is refused |
+|---|---|---|
+| A prop | If all uses of the component are plain tags with written attributes, as in `<Child {size} />`. Imports can go through aliases, an `index.ts` and `import * as` | If the component gets `{...props}` anywhere, or is used as a value: in `mount`, a list, a function call, a story, `<svelte:component>` or a type |
+| A prop that Blood passes to a component without it | If that component names its props | If it takes them as a whole, as in `let props = $props()` |
+| What a script exports | In all files that TypeScript knows | If something can't be followed |
+| A field or variant | If its type stays in the component | If its values go to JavaScript or come from there. There it is only the name of a property, or a text |
+| A field in TypeScript or JavaScript | If no type in Blood nearby has one with that name | If one has, and its values can be the same |
+
+These are refused as well:
+
 - `children`, and the props of SvelteKit's `+page.svelte` and `+layout.svelte`, which nobody passes by name
-- while a component that has the name can't be read, or imports one that isn't there
-- for a field, while the Blood code has an error. Blood says which uses are meant, so it has to be there, and it needs about half a second. After ten seconds without an answer, there is no rename.
+- while a component that has the name can't be read, or while the Blood code has an error
+- if Blood or TypeScript needs more than ten seconds
 
-TypeScript finds the uses in other files, so they have to belong to a `tsconfig.json`. In a monorepo, a rename reaches every project in the folders that are open.
+A variant with `@derive(Show)` can be part of a text that you show. That text changes with the rename.
+
+TypeScript finds the uses in other files, so they have to belong to a `tsconfig.json`. In a monorepo, a rename reaches every project in the folders that are open. A name in Blood code takes a quarter of a second, and a field about half of one, because Blood checks the result.
 
 ## What it leaves out
 

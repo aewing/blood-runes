@@ -499,14 +499,16 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | Props and imports in other files | TypeScript. For the editor, the types of a component with Blood end with code that has its imports, and the props and snippets that it passes. So TypeScript follows aliases, `index.ts` and `export *` by itself. `runes check` doesn't get this code. |
 | Fields, variants and methods | Blood. The definition and all that could be a use get a name that is nowhere else, and an error marks each one that is of another type. That takes one check, and one more for each round of mistakes. Without the code that turns the type into an object of JavaScript, there is also an error if the type goes there. |
 
-None of the three says what it doesn't know. A project that nobody opened isn't there for TypeScript, and a component without types leads nowhere. So the server doesn't trust the list of uses alone:
+None of the three says what it doesn't know: a project that nobody opened isn't there for TypeScript, and a component without types leads nowhere. So a name that goes between Blood and other files needs proof that nothing is lost:
 
-1. It shows TypeScript a file of each project that has the name and isn't open.
-2. Every place that has the name of a prop or an import and would stay as it is gets asked for its definition. If that is one that changes, or if there is none, the rename is refused.
-3. Blood checks the component with its new name, before the editor gets the edits.
-4. What can't be asked, such as fields that cross to JavaScript, is compared by name, and refused if there is another one.
+1. TypeScript gets a file of every project in the open folders.
+2. For each component whose prop changes, it lists all uses, through every alias and `index.ts`. Each has to be an import, an export or a plain tag with written attributes, and each attribute with the name has to be among the edits. Anything else is a reason to refuse. That includes uses that TypeScript doesn't know and that only the text shows, such as `import()` in a script without types.
+3. A changed place in a script has to be a variable, a parameter, an import or a prop that a component names. Otherwise it counts as a field, which can be in any object. Then no component with Blood nearby may have such a field in a type that crosses, or take such a prop from an object.
+4. Blood checks the component with its new name, before the editor gets the edits.
 
-Two earlier versions passed the tests that we wrote for them, and reviews still found uses that were missed. The first one compared names and paths as text, and changed the wrong `Header.svelte`. The second one relied on the types of expressions, and on projects being open. Examples weren't enough, so `tests/rename-random.mjs` writes projects from a model that knows what each name stands for, renames the names, and compares the text with the model. In 4 of its projects, the first version makes 125 mistakes.
+Three earlier versions listed the uses that they couldn't follow, and each review found others. This one lists what it can follow. It refuses more, and what it doesn't know is no danger.
+
+Our own examples weren't enough to find that out, so `tests/rename-random.mjs` writes projects from a model that knows what each name stands for, also with uses that nobody can follow. It renames the names, compares the text with the model, and renders the pages before and after, because a lost optional prop is no error for anybody. It says how much was refused, too.
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 

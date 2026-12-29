@@ -117,7 +117,8 @@ pub fn Trial.judge(mut t: Trial, errors: [TrialError]) -> Verdict {
   for error in errors { if error.message.contains("runes.bridge.Put") || error.message.contains("runes.bridge.Take") { return .Refused("`${t.owner}` goes to or comes from JavaScript, where `${t.old}` is also the name of a property. Who uses that can't be found for certain.") } }
   t.rounds += 1
   if t.rounds > MAX_ROUNDS { return .Refused(t.doubt()) }
-  let has_learnt = false
+  // `bind:value` reads and writes the same place, so it can have two errors.
+  let learnt: Vec<u64> = []
   for error in errors {
     // Where the candidates are in the text of this trial
     let moved: u64 = 0
@@ -135,13 +136,13 @@ pub fn Trial.judge(mut t: Trial, errors: [TrialError]) -> Verdict {
       // `value.field` ends with it.
       if end == error.end { best = .Some(i) } else if best is .None { best = .Some(i) }
     }
-    if best is .Some(i) {
-      t.list[i].is_use = !t.list[i].is_use
-      t.list[i].changes += 1
-      has_learnt = true
-    }
+    if best is .Some(i) && !learnt.contains(i) { learnt.push(i) }
   }
-  if has_learnt { .Again } else { .Refused(t.doubt()) }
+  for i in learnt {
+    t.list[i].is_use = !t.list[i].is_use
+    t.list[i].changes += 1
+  }
+  if !learnt.is_empty() { .Again } else { .Refused(t.doubt()) }
 }
 
 priv fn Trial.doubt(t: Trial) -> str { "Blood can't tell for every `${t.old}` whether it is of `${t.owner}`." }

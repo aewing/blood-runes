@@ -204,12 +204,20 @@ fn Server.check_uses(s: Server, component: str, uses: [(str, Reach)], e: Edited,
   // What TypeScript doesn't know: files that it doesn't have, paths that it can't follow, and names without types
   for path in s.files_around([component.clone()], true) {
     let text = s.text_at(path)
-    let has_base = std.bytes.find(text, 0, text.len(), std.bytes.of_str(base)) < text.len()
+    let has_base = find_text(text, base) is .Some(_)
     let has_name = std.slice.any(exported, { name => has_word(text, name) })
     let has_glob = has_word(text, "glob") || has_word(text, "globEager")
-    let has_dynamic = std.bytes.find(text, 0, text.len(), b".svelte`") < text.len() || std.bytes.find(text, 0, text.len(), b"+ '.svelte'") < text.len() || std.bytes.find(text, 0, text.len(), b"+ \".svelte\"") < text.len()
-    let has_space = !exported.is_empty() && std.bytes.find(text, 0, text.len(), b"* as ") < text.len()
+    let has_dynamic = find_text(text, ".svelte`") is .Some(_) || find_text(text, "+ '.svelte'") is .Some(_) || find_text(text, "+ \".svelte\"") is .Some(_)
+    let has_space = !exported.is_empty() && find_text(text, "* as ") is .Some(_)
     if !has_base && !has_name && !has_glob && !has_dynamic && !has_space { continue }
+    if runes.check.is_document(path) {
+      // In a README, a tag without an import is an example.
+      if !has_word(text, "import") { continue }
+      let code = Code { path: path.clone(), text: text.clone(), is_blood: false }
+      for name in exported { if find_text(text, "<$name") is .Some(at) { fail refuse_use(code, at, component, "has a tag with the name `$name`, and only components and scripts are searched") } }
+      for quote in ["'", "\""] { if find_text(text, "/$base$quote") is .Some(at) { fail refuse_use(code, at, component, "imports this component, and only components and scripts are searched") } }
+      continue
+    }
     let code = s.code_of(path)
     if code.js is .None && code.component is .None { fail runes.check.Refusal { message: broken_message(path) } }
     let list = taken_by(code)
@@ -253,6 +261,11 @@ fn Server.check_uses(s: Server, component: str, uses: [(str, Reach)], e: Edited,
     }
   }
   (given, unclear)
+}
+
+priv fn find_text(text: [u8], wanted: str) -> Option<u64> {
+  let at = std.bytes.find(text, 0, text.len, std.bytes.of_str(wanted))
+  if at < text.len { .Some(at) } else { .None }
 }
 
 /// `<svelte:self>`, which has no import.
@@ -333,22 +346,24 @@ priv fn is_certain(code: Code, reach: Reach) -> bool {
     for node in c.nodes { if node.data is .Element(element) && element.kind == .Component && std.slice.any(names_given(code, element), { place => place == reach }) { return true } }
     if inline_props(code.text, js).contains(reach) || has_plain_props(code) && exported_names(code.text).contains(reach) || own_props(code.text, js).contains(reach) { return has_plain_props(code) }
   }
-  let found = false
   // The type of a parameter is a part of its name.
-  for node in js.nodes { if node.kind == .Identifier && node.span.start.to_u64() == reach.start && node.span.end.to_u64() >= reach.end { found = true } }
-  if !found { return false }
+  std.slice.any(js.nodes, { node => node.kind == .Identifier && node.span.start.to_u64() == reach.start && node.span.end.to_u64() >= reach.end }) && is_variable_at(js, reach.start)
+}
+
+/// Whether a name isn't one behind a dot, of a key, or of something in a type or class.
+priv fn is_variable_at(js: runes.js.Tree, at: u64) -> bool {
   for node in js.nodes {
     let key = match node.kind {
       .Property => if node.has(runes.js.FLAG_COMPUTED) || node.has(runes.js.FLAG_SHORTHAND) { continue } else { node.a }
       .PropertySignature | .MethodSignature | .Field | .Method | .EnumMember => node.a
       .Member => node.b
       .ParameterProperty => {
-        if node.span.start.to_u64() <= reach.start && reach.end <= node.span.end.to_u64() { return false }
+        if node.span.start.to_u64() <= at && at < node.span.end.to_u64() { return false }
         continue
       }
       _ => continue
     }
-    if key != runes.js.NONE && js.node(key).span.start.to_u64() == reach.start { return false }
+    if key != runes.js.NONE && js.node(key).span.start.to_u64() == at { return false }
   }
   true
 }

@@ -24,3 +24,4 @@ tests/check/.names-*
 tests/check/.random-*
 tests/check/.lost-*
 tests/check/.border-*
+tests/blood/.random-*

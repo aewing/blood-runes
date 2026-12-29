@@ -7,13 +7,18 @@
 // place, or changes a place too many, is wrong even if nothing reports an error. `runes check` and Blood confirm
 // that each project is right before, and that some of the results are.
 //
-// Few words are used for everything, so that different things often have the same name.
+// Few words are used for everything, so that different things often have the same name. Many projects also have uses that
+// nobody can follow: props in objects, wrappers with `...rest`, components in lists, classes, comments with types. Those
+// can only be refused. The test says how often that happens, because a server that refuses everything is never wrong.
 //
-// usage: node tests/rename-random.mjs [--seed 1] [--rounds 10] [--keep]. Needs out/runes, Blood, and `npm ci --prefix
+// With --render, some renames of each project are built with Vite, and the pages have to look the same before and after.
+//
+// usage: node tests/rename-random.mjs [--seed 1] [--rounds 10] [--render] [--keep] [--verbose] [--all]. Needs out/runes, Blood, and `npm ci --prefix
 // tests/check --ignore-scripts`. With --keep, a project with a wrong rename stays in tests/check/.random-N.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from './lsp-client.mjs';
 
@@ -22,6 +27,7 @@ const runes = process.env.RUNES ?? path.join(root, 'out/runes');
 const option = (name, fallback) => (process.argv.includes(name) ? Number(process.argv[process.argv.indexOf(name) + 1]) : fallback);
 const first = option('--seed', 1);
 const rounds = option('--rounds', 10);
+const renders = process.argv.includes('--render');
 const keep = process.argv.includes('--keep');
 const asks_all = process.argv.includes('--all');
 const verbose = process.argv.includes('--verbose');
@@ -70,11 +76,11 @@ const lines = (list) => list.filter(Boolean).flatMap((part) => ['\t', part, '\n'
 const write = ({ things, ways }) => (ways.length > 1 && things[0].name !== things[1].name ? ways[1] : ways[0])(...things.map((one) => one.name));
 
 /** The text of a file, and where its places are. */
-function render(parts) {
+function render(parts, ending) {
 	let source = '';
 	const places = [];
 	for (const part of parts.flat(9)) {
-		const written = typeof part === 'string' ? part : write(part);
+		const written = typeof part === 'string' ? part.replaceAll('\n', ending) : write(part);
 		if (typeof part !== 'string') places.push({ ...part, start: source.length, end: source.length + written.length });
 		source += written;
 	}
@@ -146,7 +152,7 @@ function make(seed) {
 	const has_star = maybe(0.6);
 	const total = 3 + below(4);
 	for (let index = 0; index < total; index++) {
-		const is_blood = mode === 'blood' || (mode === 'mixed' && maybe(0.55));
+		const is_blood = mode === 'blood' || (mode === 'mixed' && (index === 0 || maybe(0.55)));
 		const in_package = index < 2 && maybe(0.25);
 		const file = in_package ? `packages/ui/C${index}.svelte` : pick([`src/lib/C${index}.svelte`, `src/C${index}.svelte`, `src/lib/deep/C${index}.svelte`]);
 		const component = { index, is_blood, file, in_package, props: [], own: new Map() };
@@ -155,7 +161,9 @@ function make(seed) {
 		component.way = is_blood ? { up: thing(way.up.name, 'word'), down: thing(way.down.name, 'word') } : way;
 		const name = names(WORDS);
 		const kinds = ['number', 'string', 'shape', 'shape', 'list', 'callback', 'snippet', 'way'];
-		for (let i = 0, count = 1 + below(4); i < count; i++) component.props.push({ kind: pick(kinds), shape: pick(shapes), key: thing(name(), 'prop'), is_bindable: false });
+		// The first one takes only simple values, for the uses that nobody can follow.
+		component.is_simple = index === 0 || maybe(0.2);
+		for (let i = 0, count = 1 + below(4); i < count; i++) component.props.push({ kind: pick(component.is_simple ? ['number', 'string'] : kinds), shape: pick(shapes), key: thing(name(), 'prop'), is_bindable: false });
 		for (const prop of component.props) prop.is_bindable = prop.kind === 'number' && maybe(0.4);
 		files.set(file, compose(component));
 		components.push(component);
@@ -222,6 +230,11 @@ function make(seed) {
 		};
 	}
 
+	/** Shows the simple props, so that a page tells if one is lost, and something that isn't ASCII. */
+	function show(component, values) {
+		return ['<!-- é😀 --><i>', `${component.index}:`, values.slice(0, component.props.length).filter(({ kind }) => kind === 'number' || kind === 'string').map(({ one }) => text` {${one}}`), '</i>\n'];
+	}
+
 	function compose(component) {
 		return component.is_blood ? with_blood(component) : with_typescript(component);
 	}
@@ -241,7 +254,7 @@ function make(seed) {
 	function children(component, tag_of, values, ways) {
 		const list = [];
 		for (const other of known(component)) {
-			if (!maybe(0.6)) continue;
+			if (!component.is_app && !maybe(0.6)) continue;
 			const passed = other.props.map((prop) => [prop, pass(prop, values, ways)]).filter(([, value]) => value);
 			// Without a prop that has to be there, this would be an error.
 			if (passed.length < other.props.filter((prop) => prop.kind !== 'snippet').length) continue;
@@ -351,6 +364,7 @@ function make(seed) {
 			actions
 		];
 		// What it has from others
+		template.push(show(component, values));
 		for (const value of values) {
 			if (value.kind === 'way') template.push(text`{#if ${value.one} is .${component.way.up}}{${number}}{/if}\n`);
 			if (value.kind === 'shape') template.push(text`{${value.one}.${own(value.shape).string}}\n`);
@@ -430,6 +444,7 @@ function make(seed) {
 		const item = thing('got', 'variable');
 		const bind = (use) => use(thing('got', 'variable'));
 		const template = [text`<p title={${string}}>{${number}}{${kept}.${inner.a}}</p>\n{#each ${list} as ${item}}{${item}.${own(shape).string}}{/each}\n`, calls];
+		template.push(show(component, values));
 		for (const value of values.slice(0, component.props.length)) {
 			if (value.kind === 'shape') template.push(text`{${value.one}.${own(value.shape).string}}\n`);
 			if (value.kind === 'callback') template.push(text`<button onclick={() => ${value.one}(${literal(value.shape)})}>b</button>\n`);
@@ -457,16 +472,92 @@ function make(seed) {
 		return text`<script lang="ts">\n${lines([has_snippet && "import type { Snippet } from 'svelte';", ...imports.list, ...body])}</script>\n\n${template}`;
 	}
 
-	const other = components.find((other) => other.is_blood && !other.in_package && other.props.every((prop) => prop.kind === 'number'));
-	if (other && maybe(0.5)) files.set('src/main.ts', text`import { mount } from 'svelte';\nimport One from './${path.posix.relative('src', other.file)}';\nmount(One, { target: document.body, props: { ${join(other.props.map((prop) => text`${prop.key}: 1`), ', ')} } });\n`);
+	// Uses that nobody can follow, of a component with Blood that takes simple values
+	const target = components.find((one) => one.is_blood && one.is_simple);
+	const tags = [];
+	const extra = names(['Alpha', 'Beta', 'Gamma', 'Delta', 'Omega', 'Sigma', 'Kappa', 'Theta']);
+	const script = (lang, ...code) => text`<script${lang}>\n${lines(code)}</script>\n\n`;
+	const TS = ' lang="ts"';
+	if (target) {
+		const from_extra = `import X from '${path.posix.relative('src/extra', target.file).replace(/^(?!\.)/, './')}';`;
+		const from_src = `import X from '${path.posix.relative('src', target.file).replace(/^(?!\.)/, './')}';`;
+		const value = (prop) => (prop.kind === 'number' ? '7' : "'z'");
+		const object = () => text`{ ${join(target.props.map((prop) => text`${prop.key}: ${value(prop)}`), ', ')} }`;
+		const written = () => target.props.map((prop) => text` ${prop.key}={${value(prop)}}`);
+		const add = (file, parts) => files.set(`src/extra/${file}`, parts);
+		/** A component that the page shows, with what it gets. */
+		const page = (code, use, lang = TS, given = '') => {
+			const name = extra();
+			add(`${name}.svelte`, [script(lang, ...code), use]);
+			tags.push({ name, given });
+		};
+		const forms = [
+			() => (add('defaults.ts', text`export const defaults = ${object()};\n`), page([from_extra, "import { defaults } from './defaults';"], '<X {...defaults} />\n')),
+			() => (add('single.ts', target.props.map((prop) => text`export const ${prop.key} = ${value(prop)};\n`)), page([from_extra, "import * as single from './single';"], '<X {...single} />\n')),
+			() => page([from_extra, 'let { ...rest }: { [key: string]: any } = $props();'], '<X {...rest as any} />\n', TS, written()),
+			() => page([from_extra, 'let all = $props();'], '<X {...all} />\n', '', written()),
+			() => page([from_extra, 'export let first = 1;'], '{first}<X {...$$restProps} />\n', '', written()),
+			() => page([from_extra, text`const tabs: any[] = [{ view: X, props: ${object()} }];`], '{#each tabs as tab}<tab.view {...tab.props} />{/each}\n'),
+			() => page([from_extra, text`const all = ${object()};`, 'const Held = X;'], '<Held {...all} />\n'),
+			() => page([from_extra, "import type { Component } from 'svelte';", 'const Y: Component<any> = X;'], text`<Y${written()} />\n`),
+			() => page([from_extra, "import type { ComponentProps } from 'svelte';", text`const all: ComponentProps<typeof X> = ${object()};`], '<X {...all} />\n'),
+			() => page([from_extra, text`const all = $state(${object()});`], '<X {...all} />\n'),
+			() => (add('all.svelte.ts', text`export const all = $state(${object()});\n`), page([from_extra, "import { all } from './all.svelte';"], '<X {...all} />\n')),
+			() => add('open.ts', text`${from_extra}\nfunction open(what: any, props: Record<string, unknown>) {\n\treturn [what, props];\n}\nopen(X, ${object()});\n`),
+			() => add('X.stories.ts', text`${from_extra}\nexport default { component: X, args: ${object()} };\n`),
+			() => add('late.js', text`export const late = () => import('${path.posix.relative('src/extra', target.file).replace(/^(?!\.)/, './')}').then((it) => [it.default, ${object()}]);\n`),
+			() => add('glob.js', text`export const all = import.meta.glob('../**/*.svelte');\nexport const props = ${object()};\n`),
+			() => files.set('src/main.ts', text`import { mount as start } from 'svelte';\n${from_src}\nstart<any, any>(X, { target: document.body, props: ${object()} });\n`)
+		];
+		const share = mode === 'mixed' ? 0.5 : 0;
+		if (maybe(share)) for (let i = 0, count = 1 + below(3); i < count; i++) forms.splice(below(forms.length), 1)[0]();
+	}
+	// Uses that look like those above, but give no prop
+	if (mode === 'mixed' && target && maybe(0.3)) {
+		const field = thing(target.props[0].key.name, 'inner field');
+		const name = extra();
+		files.set(`src/extra/${name}.svelte`, [script(TS, `import X from '${path.posix.relative('src/extra', target.file).replace(/^(?!\.)/, './')}';`, text`const all = { ${field}: ${target.props[0].kind === 'number' ? '5' : "'y'"} };`), text`{all.${field}}<X${target.props.map((prop, i) => (i ? text` ${prop.key}={${prop.kind === 'number' ? '5' : "'y'"}}` : text` ${prop.key}={all.${field}}`))} />\n`]);
+		tags.push({ name, given: '' });
+	}
+	// A component without Blood that takes everything as it comes, with Blood around it
+	if (mode === 'mixed' && maybe(0.3)) {
+		const key = thing(pick(WORDS), 'prop');
+		const [open, user] = [extra(), extra()];
+		const [code, lang] = pick([['let props = $props();', ''], ['let props: Record<string, unknown> = $props();', TS], ['let { ...props }: { [key: string]: unknown } = $props();', TS]]);
+		files.set(`src/extra/${open}.svelte`, [script(lang, code), text`<b>{props.${key}}</b>\n`]);
+		files.set(`src/extra/${user}.svelte`, [script(' lang="blood"', `import Y from './${open}.svelte'`), text`<Y ${key}={3} /><Y ${key}={4} />\n`]);
+		tags.push({ name: user, given: '' });
+	}
+	// Values of a struct that JavaScript has as a class or as a type in a comment
+	if (mode === 'mixed' && maybe(0.4)) {
+		const shape = pick(shapes);
+		const own = { number: thing(shape.number.name, 'field'), string: thing(shape.string.name, 'field') };
+		connect(own, shape);
+		const [a, b] = [shape.number, shape.string];
+		const name = extra();
+		const code = pick([
+			text`export class Model {\n\tconstructor() {\n\t\tthis.${a} = 1;\n\t\tthis.${b} = 'a';\n\t}\n}\n/** @param {Model} model */\nexport const store = (model) => model.${a};\n`,
+			text`/**\n * @typedef {object} Model\n * @property {number} ${a}\n * @property {string} [${b}]\n */\n/** @param {Model} model */\nexport const store = (model) => model.${b};\n`
+		]);
+		files.set('src/extra/model.js', code);
+		files.set(`src/extra/${name}.svelte`, [script(' lang="blood"', "import { store } from './model.js'", text`struct Model { ${own.number}: i64, ${own.string}: str }`, text`let one: Model = $state(Model { ${own.number}: 1, ${own.string}: "q" })`), text`<button onclick={() => store(one)}>{one.${own.string}}</button>\n`]);
+		tags.push({ name, given: '' });
+	}
+	// The page with everything
+	const app = { index: total, is_blood: false, is_app: true, file: 'src/App.svelte', props: [], own: new Map(shapes.map((shape) => [shape, shape])), way };
+	const page = compose(app);
+	if (tags.length) page.unshift(`<script module lang="ts">\n${tags.map(({ name }) => `\timport ${name} from './extra/${name}.svelte';\n`).join('')}</script>\n\n`);
+	for (const { name, given } of tags) page.push(text`<${name}${given} />\n`);
+	files.set(app.file, page);
 
-	return { seed, mode, files: new Map([...files].map(([file, parts]) => [file, render(parts)])) };
+	const ending = maybe(0.15) ? '\r\n' : '\n';
+	return { seed, mode, components, files: new Map([...files].map(([file, parts]) => [file, render(parts, ending)])) };
 }
 
 // The judge
 
 const wrong = [];
-const counts = { projects: 0, renamed: 0, refused: 0, nothing: 0, confirmed: 0 };
+const counts = { rendered: 0, projects: 0, renamed: 0, refused: 0, nothing: 0, confirmed: 0 };
 const reasons = new Map();
 
 const position = (source, offset) => {
@@ -553,11 +644,50 @@ async function blood_judge() {
 	};
 }
 
+/**
+ * What the page of each version of a project looks like, on a server. All are one build, because Blood takes seconds
+ * for its library and little for a component.
+ */
+async function render_all(seed, versions) {
+	const app = path.join(root, 'tests/blood');
+	const require = createRequire(path.join(app, 'package.json'));
+	const load = (name) => import(pathToFileURL(require.resolve(name)).href);
+	const [{ build }, { svelte }, compiler, { blood }] = await Promise.all(['vite', '@sveltejs/vite-plugin-svelte', 'blood-runes', 'blood-runes/vite'].map(load));
+	const folder = path.join(app, `.random-${seed}-${process.pid}`);
+	fs.rmSync(folder, { recursive: true, force: true });
+	for (const [i, texts] of versions.entries()) lay(path.join(folder, `v${i}`), texts);
+	// The paths of the tsconfig.json, for each version
+	const resolveId = (id, importer) => {
+		if (id === 'virtual:entry') return id;
+		const own = importer && /^(.*[\\/]v\d+)[\\/]/.exec(importer)?.[1];
+		if (!own) return;
+		const relative = id === '$lib' ? 'src/lib/index.ts' : id.replace(/^(\$lib|parts)\//, 'src/lib/').replace(/^@acme\/ui\//, 'packages/ui/');
+		if (relative === id) return;
+		const file = path.join(own, relative);
+		return fs.existsSync(file) ? file : `${file}.ts`;
+	};
+	const entry = `import { render } from 'svelte/server';\n${versions.map((_, i) => `import V${i} from ${JSON.stringify(path.join(folder, `v${i}/src/App.svelte`))};`).join('\n')}\nexport const pages = [${versions.map((_, i) => `V${i}`)}].map((App) => { try { return render(App).body; } catch (error) { return 'failed: ' + error.message; } });\n`;
+	try {
+		await build({
+			root: app,
+			configFile: false,
+			logLevel: 'error',
+			build: { ssr: true, outDir: path.join(folder, 'out'), minify: false, rollupOptions: { input: 'virtual:entry', output: { entryFileNames: 'entry.mjs' }, onwarn() {} } },
+			ssr: { noExternal: true },
+			plugins: [{ name: 'random', enforce: 'pre', resolveId, load: (id) => (id === 'virtual:entry' ? entry : undefined) }, blood(), svelte({ compiler, configFile: false, onwarn() {} })]
+		});
+		const { pages } = await import(pathToFileURL(path.join(folder, 'out/entry.mjs')).href);
+		return pages.map((page) => page.replaceAll(/<!--.*?-->/g, ''));
+	} finally {
+		if (!keep) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+	}
+}
+
 const is_blood = (source) => source.includes('<script lang="blood">');
 
 async function try_project(seed, blood) {
 	const project = make(seed);
-	const { next, maybe } = chance(seed + 0.5);
+	const { next, maybe, pick } = chance(seed + 0.5);
 	const folder = path.join(root, `tests/check/.random-${seed}`);
 	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 	const options = { module: 'esnext', moduleResolution: 'bundler', target: 'esnext', strict: true, types: [], noEmit: true };
@@ -565,7 +695,7 @@ async function try_project(seed, blood) {
 	lay(folder, texts);
 	const own = [...project.files.keys()].some((file) => file.startsWith('packages/'));
 	lay(folder, [
-		['tsconfig.json', JSON.stringify({ compilerOptions: { ...options, paths: { $lib: ['./src/lib/index.ts'], '$lib/*': ['./src/lib/*'], 'parts/*': ['./src/lib/*'], '@acme/ui/*': ['./packages/ui/*'] } }, include: ['src'] })],
+		['tsconfig.json', JSON.stringify({ compilerOptions: { ...options, allowJs: seed % 2 === 0, paths: { $lib: ['./src/lib/index.ts'], '$lib/*': ['./src/lib/*'], 'parts/*': ['./src/lib/*'], '@acme/ui/*': ['./packages/ui/*'] } }, include: ['src'] })],
 		...(own ? [['packages/ui/tsconfig.json', JSON.stringify({ compilerOptions: options, include: ['.'] })]] : [])
 	]);
 	const before = wrong.length;
@@ -585,9 +715,14 @@ async function try_project(seed, blood) {
 	const open = (file) => client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(folder, file)), languageId: file.endsWith('.ts') ? 'typescript' : 'svelte', version: 1, text: texts.get(file) } });
 	const close = (file) => client.notify('textDocument/didClose', { textDocument: { uri: uri(path.join(folder, file)) } });
 	// With all files open there is less to find.
-	const all = maybe(0.3);
+	const all = maybe(0.4);
+	// What the editor has isn't always saved.
+	const saved = all && maybe(0.5) ? new Map([...texts].map(([file, text]) => [file, `\n\n${text}`])) : texts;
+	if (saved !== texts) lay(folder, saved);
 	if (all) for (const file of texts.keys()) open(file);
 	const seen = new Set();
+	/** Results to render, those that reach other files first. */
+	const samples = [];
 	// One use of each name in a file and two in a project, or all of them with --all
 	const asked = new Map();
 	for (const [, [file, { source, places }]] of [...project.files].map((entry) => [next(), entry]).sort((a, b) => a[0] - b[0])) {
@@ -604,12 +739,14 @@ async function try_project(seed, blood) {
 				if (!asks_all && (uses.length === 2 || uses.includes(file))) continue;
 				asked.set(asked_thing, [...uses, file]);
 				const upper = /^[A-Z]/.test(match[0]);
-				const name = upper ? 'Zed' : 'zed';
+				// Sometimes a name that something else has already
+				const name = upper ? 'Zed' : is_blood(source) && maybe(0.25) ? pick(WORDS) : 'zed';
+				if (name === match[0]) continue;
 				const answer = await client.request('textDocument/rename', { textDocument: { uri: uri(path.join(folder, file)) }, position: position(source, one.start + match.index), newName: name }).catch((error) => error.message.replace('textDocument/rename: ', ''));
 				const at = `${file}:${position(source, one.start).line + 1} ${written}, ${match[0]} (${one.things.map((item) => item.what).join(', ')})`;
 				if (typeof answer === 'string') {
 					counts.refused++;
-					const reason = answer.replace(/`[^`]*`/g, '`…`').replace(/\b\w+\.svelte/g, '….svelte');
+					const reason = answer.replace(/`[^`]*`/g, '`…`').replace(/\b[\w.]+\.(svelte|ts|js)(:\d+)?/g, '….$1');
 					reasons.set(reason, [...(reasons.get(reason) ?? []), `seed ${seed}: ${at}`]);
 					continue;
 				}
@@ -626,15 +763,16 @@ async function try_project(seed, blood) {
 					report(`${at}: ${problems.join('; ')}`);
 					continue;
 				}
+				samples.push({ at: `${at} to ${name}`, after, rank: (changes.size > 1 ? 1 : 0) + (name === 'zed' || upper ? 0 : 1) + next() });
 				// A look at some results by those who know the languages, in case the model is wrong
 				const key = JSON.stringify([...changes].sort());
-				if (seen.has(key) || next() > 0.06) continue;
+				if (seen.has(key) || next() > (name === 'zed' || upper ? 0.06 : 0.25)) continue;
 				seen.add(key);
 				counts.confirmed++;
 				lay(folder, [...after].filter(([other]) => changes.has(other)));
 				const doubts = await check(folder);
 				for (const other of changes.keys()) if (is_blood(after.get(other))) doubts.push(...(await blood.check(after.get(other))).map((problem) => `${other}:${problem}`));
-				lay(folder, [...texts].filter(([other]) => changes.has(other)));
+				lay(folder, [...saved].filter(([other]) => changes.has(other)));
 				if (doubts.length) report(`${at}: right for the model, but not for ${doubts.join('; ')}`);
 			}
 		}
@@ -647,6 +785,13 @@ async function try_project(seed, blood) {
 		if (!all) close(file);
 	}
 	await client.stop();
+	if (renders && !problems.length) {
+		const chosen = samples.sort((a, b) => b.rank - a.rank).slice(0, 12);
+		const [first, ...pages] = await render_all(seed, [texts, ...chosen.map(({ after }) => after)]).catch((error) => [`failed: ${error.message}`]);
+		if (first.startsWith('failed')) report(`the page ${first}`);
+		else for (const [i, { at }] of chosen.entries()) if (pages[i] !== first) report(`${at}: the page is another one afterwards\n${first}\n${pages[i]}`);
+		counts.rendered += pages.length;
+	}
 	if (verbose) console.log(`seed ${seed} (${project.mode}): ${project.files.size} files, ${(Date.now() - started) / 1000} s`);
 	if (!keep || !process.env.KEEP_ALL && wrong.length === before) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 }
@@ -661,5 +806,5 @@ await Promise.all(
 );
 for (const line of wrong.slice(0, 40)) console.log(`WRONG: ${line}`);
 for (const [reason, places] of [...reasons].sort((a, b) => b[1].length - a[1].length)) console.log(`${reason === 'nothing' ? 'no answer' : 'refused'} ${places.length} times: ${reason} (${places[0]})`);
-console.log(`${counts.projects} projects from seed ${first}: ${counts.renamed} renames, ${counts.confirmed} of them checked by the languages, ${counts.refused} refused, ${counts.nothing} without an answer, ${wrong.length} wrong`);
+console.log(`${counts.projects} projects from seed ${first}: ${counts.renamed} renames, ${counts.confirmed} of them checked by the languages and ${counts.rendered} rendered, ${counts.refused} refused (${Math.round((100 * counts.refused) / (counts.refused + counts.renamed))}%), ${counts.nothing} without an answer, ${wrong.length} wrong`);
 process.exit(wrong.length || !counts.renamed ? 1 : 0);
