@@ -48,6 +48,7 @@ fn Setup.project_of(s: Setup, file: str, path: str) -> Project needs { std.sys.F
 /// The page about a rule.
 pub fn Finding.address(f: Finding) -> str {
   let name = std.path.file_name(f.rule) ?? f.rule
+  if name == UNUSED { return "https://eslint.org/docs/latest/use/configure/rules#report-unused-eslint-disable-comments" }
   if f.rule.starts_with("svelte/") { return "https://sveltejs.github.io/eslint-plugin-svelte/rules/$name/" }
   if f.rule.starts_with("@typescript-eslint/") { return "https://typescript-eslint.io/rules/$name/" }
   "https://eslint.org/docs/latest/rules/$name"

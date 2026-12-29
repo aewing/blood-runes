@@ -26,9 +26,12 @@ const linter = new Linter();
 for (let i = Number(part); i < files.length; i += Number(parts)) {
   const messages = linter.verify(readFileSync(files[i], 'utf8'), [{
     files: ['**'], plugins: { svelte: plugin, '@typescript-eslint': tseslint.plugin }, processor: 'svelte/svelte',
-    linterOptions: { reportUnusedDisableDirectives: 'off' },
+    linterOptions: { reportUnusedDisableDirectives: 'warn' },
     languageOptions: { globals: { ...globals.browser, ...globals.node }, parser, ecmaVersion: 'latest', sourceType: 'module', parserOptions: { parser: ts, extraFileExtensions: ['.svelte'] } },
   }, ...bases, { files: ['**'], rules: wanted.rules ?? {} }], files[i]);
-  results.push([files[i], messages.filter((m) => !/^Definition for rule .* not found/.test(m.message)).map(plain)]);
+  // Of comments without a use, only those for rules that are on. The others can be for a rule that this config doesn't have.
+  const isOn = (name) => [...bases, { rules: wanted.rules ?? {} }].some(({ rules }) => rules[name] && ![rules[name]].flat().some((level) => level === 'off' || level === 0));
+  const isKnown = (m) => m.ruleId || !/^Unused eslint-disable/.test(m.message) || /'/.test(m.message) && [...m.message.matchAll(/'([^']+)'/g)].every(([, name]) => isOn(name));
+  results.push([files[i], messages.filter((m) => !/^Definition for rule .* not found/.test(m.message) && isKnown(m)).map(plain)]);
 }
 writeFileSync(out, JSON.stringify(results));

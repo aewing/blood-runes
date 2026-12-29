@@ -50,9 +50,9 @@ priv fn write_json(mut w: std.json.Writer, path: str, report: Report) {
     let start = lines.location(finding.span.start)
     let end = lines.location(finding.span.end)
     w.begin_object()
-    if finding.rule == "" {
+    if finding.rule == "" || finding.rule == UNUSED {
       w.field_null("ruleId")
-      w.field_bool("fatal", true)
+      if finding.rule == "" { w.field_bool("fatal", true) }
     } else { w.field_str("ruleId", finding.rule) }
     w.field_u64("severity", if finding.is_error { 2 } else { 1 })
     w.field_str("message", finding.message)
@@ -123,7 +123,7 @@ priv fn stylish(path: str, report: Report, has_colors: bool) -> str {
     let level = if finding.is_error { painted("error", "31", has_colors) } else { painted("warning", "33", has_colors) }
     let message = shown_message(finding.message)
     out.push("  ${spaces(widest_line - line.len())}${painted("$line:$column", "2", has_colors)}${spaces(widest_column - column.len())}  $level${spaces(level_width - if finding.is_error { 5 } else { 7 })}  $message")
-    if finding.rule != "" { out.push("${spaces(widest_message - width_of(message))}  ${painted(finding.rule, "2", has_colors)}") }
+    if finding.rule != "" && finding.rule != UNUSED { out.push("${spaces(widest_message - width_of(message))}  ${painted(finding.rule, "2", has_colors)}") }
     out.push("\n")
   }
   out

@@ -55,7 +55,7 @@ async function compare(rule) {
   mkdirSync(folder, { recursive: true });
   const file = (c, i) => `${i}.svelte.${c.ts ? 'ts' : 'js'}`;
   cases.forEach((c, i) => writeFileSync(join(folder, file(c, i)), c.code));
-  writeFileSync(join(folder, 'runes-lint.json'), JSON.stringify({ env: [], overrides: cases.map((c, i) => ({ files: [file(c, i)], globals: c.globals, rules: { [rule]: ['error', ...c.options] } })) }));
+  writeFileSync(join(folder, 'runes-lint.json'), JSON.stringify({ env: [], reportUnusedDisableDirectives: 'off', overrides: cases.map((c, i) => ({ files: [file(c, i)], globals: c.globals, rules: { [rule]: ['error', ...c.options] } })) }));
   const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--format', 'json', '.'], { cwd: folder, maxBuffer: 1e9 }).catch((error) => error);
   if (/don't exist here/.test(stderr)) { missing.push(rule); return; }
   if (!stdout) throw new Error(`${rule}: ${stderr}`);

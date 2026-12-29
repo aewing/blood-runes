@@ -11,10 +11,10 @@ pub struct Report {
 
 /// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
 /// the config.
-pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> { lint_with(source, path, config, project, [], []) }
+pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> { lint_with(source, path, config, project, [], [], false) }
 
-/// The same with what rules about types found in this source.
-fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [Finding], answers: [Question]) -> Vec<Finding> {
+/// The same with what rules about types found in this source. Without `has_types`, nobody asked them.
+fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [Finding], answers: [Question], has_types: bool) -> Vec<Finding> {
   let a = try { read(source, path, project.with_settings(config.shared))? } catch {
     runes.diagnostics.Diagnostic { message, start, end, .. } => {
       return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
@@ -48,6 +48,12 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   let out: Vec<Finding> = []
   let ignored = l.ignored_warnings()
   for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }
+  for span in directives.mistakes { out.push(Finding { rule: UNUSED, message: "eslint-disable-line comment should not span multiple lines.", is_error: true, span }) }
+  if config.reports_unused_directives != .Off {
+    let known: Vec<str> = []
+    for active in rules { if has_types || !(active.rule.needs_types() || active.rule.needs_answers()) { known.push(active.rule.name().clone()) } }
+    out.append_move(directives.unused_in_scripts(source, config.reports_unused_directives == .Error, known))
+  }
   if reports_unused is .Some(is_error) {
     let kept: Vec<Finding> = []
     for (span, message) in directives.unused() {

@@ -185,7 +185,7 @@ priv fn lint_file(file: str, folder: str, config: Config, projects: std.Map<str,
       let done = lint_and_fix(source, path, config, project)
       if done.is_changed { std.sys.Fs.write_atomic(file, done.source)? }
       done
-    } else { Report { path: file.clone(), findings: lint_with(source, path, config, project, typed, answers), source } }
+    } else { Report { path: file.clone(), findings: lint_with(source, path, config, project, typed, answers, true), source } }
   } catch {
     std.sys.IoError { kind, .. } => unread(file, "The file can't be read or written: ${kind.message()}")
     std.Malformed { .. } => unread(file, "The file is not UTF-8")

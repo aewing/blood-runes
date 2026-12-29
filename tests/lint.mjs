@@ -77,7 +77,7 @@ const starts = '@typescript-eslint/await-thenable';
 let unknown = new Set();
 await Promise.all([...groups].map(async ([settings, group], i) => {
   const config = join(fixtures, `runes-lint-${i}.json`);
-  writeFileSync(config, JSON.stringify({ settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { ...c.config.rules, [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])], ...(/^(require-store-reactive|no-navigation-without-resolve)/.test(c.rule) && { [starts]: 'error' }) } })) }));
+  writeFileSync(config, JSON.stringify({ reportUnusedDisableDirectives: 'off', settings: withKit(JSON.parse(settings)), overrides: group.map((c) => ({ files: [escape(c.name)], rules: { ...c.config.rules, [`svelte/${c.rule}`]: ['error', ...(c.config.options ?? [])], ...(/^(require-store-reactive|no-navigation-without-resolve)/.test(c.rule) && { [starts]: 'error' }) } })) }));
   const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--config', config, '--format', 'json', ...group.map((c) => c.file)], { maxBuffer: 1e9 }).catch((error) => error);
   rmSync(config);
   if (!stdout) throw new Error(stderr);

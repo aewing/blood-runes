@@ -47,7 +47,7 @@ pub struct Config {
   pub shared: str = "{}"
   /// Rules in the config that we don't have.
   pub unknown: Vec<str> = []
-  pub reports_unused_directives: Level = Level.Off
+  pub reports_unused_directives: Level = Level.Warn
   pub environment: Environment = Environment {}
 }
 

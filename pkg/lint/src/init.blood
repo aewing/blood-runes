@@ -98,6 +98,8 @@ if (main) {
   if (extra.length) result.globals = Object.fromEntries(extra);
   if (ignored.length) result.ignores = patterns(ignored);
   if (Object.keys(main.config.settings?.svelte ?? {}).length) result.settings = { svelte: main.config.settings.svelte };
+  const unused = main.config.linterOptions?.reportUnusedDisableDirectives ?? main.config.reportUnusedDisableDirectives ?? 1;
+  if (![1, 'warn', true].includes(unused)) result.reportUnusedDisableDirectives = [2, 'error'].includes(unused) ? 'error' : 'off';
   const own = changes(main);
   if (Object.keys(own).length) result.rules = own;
   sections.push({ rules: own });
