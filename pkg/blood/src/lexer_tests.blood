@@ -26,3 +26,14 @@ test "brackets have to match" {
   assert (try tokens_of("(a")) is .Err(_)
   assert (try tokens_of("\"a")) is .Err(_)
 }
+
+test "too many brackets are an error" {
+  let open = ""
+  let close = ""
+  for _ in 0..1000 {
+    open.push("(")
+    close.push(")")
+  }
+  assert (try tokens_of("${open}a$close")) is .Ok(_)
+  assert (try tokens_of("$open(a)$close")) is .Err(_)
+}
