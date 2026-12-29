@@ -66,6 +66,8 @@ struct Names {
   uses: Vec<Use> = []
   /// The use that an identifier is.
   of_node: Map<u32, u32> = Map.new()
+  /// The variable that a declared name stands for.
+  declared: Map<u32, u32> = Map.new()
   /// Names of the compiler such as `$x` for a store `x`, as their atoms.
   is_component: bool = false
   /// Where `infer T` declares its name.
@@ -96,81 +98,45 @@ priv struct NameReader {
   scope: u32
 }
 
+/// Gives each name that the parser keeps as a text a node of its own.
+fn Linter.add_loose_nodes(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let spans: Vec<runes.js.Span> = []
+  for id in l.every(.EachBlock) { if l.a.data(id) is .EachBlock(block) && block.index is .Some(span) { spans.push(span) } }
+  for id in l.every(.Element) { if l.a.data(id) is .Element(data) && data.kind == .Component { spans.push(first_part(l, data.name)) } }
+  for id in l.every(.StyleDirective) { if l.a.data(id) is .StyleDirective(directive) && directive.value is .True { spans.push(directive.name) } }
+  for id in l.every(.Directive) { if l.a.data(id) is .Directive(directive) && directive.kind is .Let | .Use | .Transition | .In | .Out | .Animate { spans.push(if directive.kind == .Let { directive.name } else { first_part(l, directive.name) }) } }
+  for span in spans {
+    let text = l.a.component.slice(span).to_vec()
+    let atom = l.a.component.js.atoms.intern(text)
+    l.loose.insert(span.start, l.a.component.js.nodes.len().to_u32())
+    l.a.component.js.nodes.push(runes.js.Node { kind: .Identifier, span, a: atom })
+    l.a.scopes.parents.push(.None)
+  }
+}
+
+/// `a` in `use:a.b`.
+priv fn first_part(l: Linter, name: runes.js.Span) -> runes.js.Span {
+  let text = l.a.component.slice(name)
+  let end: u64 = 0
+  while end < text.len() && text[end] != '.' { end += 1 }
+  runes.js.Span { start: name.start, end: name.start + end.to_u32() }
+}
+
 fn Linter.find_names(l: Linter) -> Names {
   let names = Names { is_component: l.path.ends_with(".svelte") }
   names.scopes.push(NameScope { kind: .Module, parent: 0, node: 0 })
   let component = l.a.component
   if names.is_component {
-    // Both scripts and the template share one scope at the top.
+    // Both scripts and the template share one scope at the top. `generics` is for all of it.
+    for part in [component.module, component.instance] { if part != 0 && l.a.data(part) is .Script(script) { read_types(l, mut names, 0, script.generics) } }
     for part in [component.module, component.instance] { if part != 0 && l.a.data(part) is .Script(script) { read_list(l, mut names, 0, component.js.list(l.a.js(script.program).a)) } }
     read_fragment(l, mut names, 0, component.fragment)
     for id in l.every(.Element) { if l.a.data(id) is .Element(data) && data.kind == .SvelteOptions { read_template(l, mut names, 0, id) } }
   } else { read_list(l, mut names, 0, component.js.list(l.a.js(component.js.root).a)) }
-  if names.is_component { read_generics(l, mut names) }
   resolve(l, mut names)
   if names.is_component { mark_props(l, mut names) }
   names
-}
-
-/// A word in `generics="T extends Item"` of a script.
-struct GenericWord {
-  text: str
-  span: runes.js.Span
-  /// It is the name of a type parameter, and not a type.
-  is_new: bool
-}
-
-fn Linter.generic_words(l: Linter) -> Vec<GenericWord> {
-  let out: Vec<GenericWord> = []
-  for script in l.every(.Script) {
-    let .Some((_, attribute)) = l.attribute(script, "generics") else { continue }
-    let parts = l.parts(attribute.value)
-    if parts.len() != 1 { continue }
-    let own = l.a.component.span(parts[0])
-    let bytes = l.a.component.slice(own)
-    let depth: u64 = 0
-    let is_new = true
-    let at: u64 = 0
-    while at < bytes.len {
-      let start = at
-      while at < bytes.len && is_word_byte(bytes[at]) { at += 1 }
-      if at == start {
-        if bytes[at] is '<' | '{' | '[' | '(' { depth += 1 }
-        if bytes[at] is '>' | '}' | ']' | ')' && !(at > 0 && bytes[at - 1] == '=') { depth = depth.saturating_sub(1) }
-        if bytes[at] == ',' && depth == 0 { is_new = true }
-        if bytes[at] is '"' | '\'' {
-          at += 1
-          while at < bytes.len && bytes[at] != bytes[start] { at += 1 }
-        }
-        at += 1
-        continue
-      }
-      let text = std.text.from_utf8_lossy(bytes[start..at])
-      if is_new && text is "const" | "in" | "out" { continue }
-      let next = at
-      while next < bytes.len && std.text.is_ascii_space(bytes[next]) { next += 1 }
-      // What names a property isn't a type.
-      let is_key = depth > 0 && next < bytes.len && (bytes[next] == ':' || bytes[next] == '?' && next + 1 < bytes.len && bytes[next + 1] == ':') || start > 0 && bytes[start - 1] == '.'
-      if is_new || !is_key { out.push(GenericWord { text, span: runes.js.Span { start: own.start + start.to_u32(), end: own.start + at.to_u32() }, is_new }) }
-      is_new = false
-    }
-  }
-  out
-}
-
-/// The type parameters of a component are types for all of it.
-priv fn read_generics(l: Linter, mut n: Names) {
-  for word in l.generic_words() {
-    let atom = l.a.component.js.atoms.find(word.text) ?? continue
-    if !word.is_new { n.uses.push(Use { id: 0, scope: 0, reads: true, writes: false, is_type: true, value: atom }) }
-    else if n.scopes[0].variables.lookup(atom) is .Some(index) {
-      n.variables[index.to_u64()].is_type = true
-      n.variables[index.to_u64()].is_seen = true
-    } else {
-      n.variables.push(Variable { name: atom, scope: 0, is_type: true })
-      n.scopes[0].variables.insert(atom, (n.variables.len() - 1).to_u32())
-    }
-  }
 }
 
 /// Marks what other components can read and write.
@@ -214,6 +180,7 @@ priv fn add_name(l: Linter, mut n: Names, scope: u32, id: u32, definition: Defin
   }
   let at = index.to_u64()
   n.variables[at].definitions.push(definition)
+  n.declared.insert(id, index)
   if is_type { n.variables[at].is_type = true }
   if is_value { n.variables[at].is_value = true }
 }
@@ -244,7 +211,8 @@ priv fn read_pattern(l: Linter, mut n: Names, scope: u32, pattern: u32, target: 
       if writes { add_use(mut n, Use { id: pattern, scope, reads: false, writes: true, is_first_value: true, value }) }
       read_types(l, mut n, scope, fact.annotation)
     }
-    .ObjectPattern | .ArrayPattern => {
+    // `let:item={{ a }}` is an expression for the parser.
+    .ObjectPattern | .ArrayPattern | .Object | .Array => {
       for part in l.a.component.js.list(node.a) { read_pattern(l, mut n, scope, part, target, definition, value, writes) }
       read_types(l, mut n, scope, fact.annotation)
     }
@@ -258,7 +226,7 @@ priv fn read_pattern(l: Linter, mut n: Names, scope: u32, pattern: u32, target: 
       read_types(l, mut n, scope, fact.annotation)
       read_node(l, mut n, scope, node.b)
     }
-    .Rest => {
+    .Rest | .Spread => {
       read_pattern(l, mut n, scope, node.a, target, definition, value, writes)
       read_types(l, mut n, scope, fact.annotation)
     }
@@ -658,32 +626,21 @@ priv fn read_attribute(l: Linter, mut n: Names, scope: u32, id: u32) {
   }
 }
 
-/// A name that has no node, as in `use:action`. Only its first part is a name in `use:a.b`.
+/// A name such as in `use:action`. Only its first part is a name in `use:a.b`.
 priv fn use_loose_name(l: Linter, mut n: Names, scope: u32, name: runes.js.Span) {
-  let text = l.a.component.slice(name)
-  let end: u64 = 0
-  while end < text.len() && text[end] != '.' { end += 1 }
-  let atom = l.a.component.js.atoms.find(text[0..end]) ?? return
-  let at = scope
-  loop {
-    if n.scopes[at.to_u64()].variables.lookup(atom) is .Some(_) { break }
-    if at == 0 { break }
-    at = n.scopes[at.to_u64()].parent
-  }
-  n.uses.push(Use { id: 0, scope: at, reads: true, writes: false, value: atom })
+  add_use(mut n, Use { id: l.loose.lookup(name.start) ?? return, scope, reads: true, writes: false })
 }
 
 priv fn add_loose_name(l: Linter, mut n: Names, scope: u32, name: runes.js.Span) {
-  let atom = l.a.component.js.atoms.find(l.a.component.slice(name)) ?? return
-  n.variables.push(Variable { name: atom, scope, is_value: true })
-  n.scopes[scope.to_u64()].variables.insert(atom, (n.variables.len() - 1).to_u32())
+  let node = l.loose.lookup(name.start) ?? return
+  add_name(l, mut n, scope, node, Definition { kind: .Template, name: node, node: 0 }, false, true)
 }
 
 /// Finds the variable of each use.
 priv fn resolve(l: Linter, mut n: Names) {
   for i in 0..n.uses.len() {
     let use_ = n.uses[i]
-    let atom = if use_.id == 0 { use_.value } else { l.a.js(use_.id).a }
+    let atom = l.a.js(use_.id).a
     let found = find_variable(n, use_, atom)
     if found == NO_VARIABLE && n.is_component {
       let text = l.a.text(atom)

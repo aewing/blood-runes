@@ -25,6 +25,7 @@ priv struct Parser {
   source: Vec<u8>
   index: u64 = 0
   typescript: bool
+  keeps_types: bool
   loose: bool
   nodes: Vec<Node>
   lists: Vec<u32>
@@ -88,6 +89,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut earl
     js: runes.js.Session.with_types(source[0..length], typescript, if options.keep_types { .Keep } else { .Erase }),
     source: source[0..length].to_vec(),
     typescript,
+    keeps_types: options.keep_types,
     loose: options.loose,
     nodes: [Node { start: 0, data: .None }],
     lists: [0],

@@ -112,7 +112,9 @@ pub struct Linter {
   /// The globals from the config, and what comments say about names.
   globals: Map<str, Global> = Map.new()
   noted: Vec<NotedName> = []
-  /// Only filled for the rules of ESLint itself.
+  /// Nodes for names that the tree has none for, as in `<Foo>` and `use:act`, by where they start.
+  loose: Map<u32, u32> = Map.new()
+  /// Only filled for rules that look at them.
   names: Names = Names {}
 }
 
@@ -143,6 +145,12 @@ fn Linter.new(move a: runes.analyze.Analysis, file: [u8], path: str) -> Linter {
 /// The compiler has no use for the parents of types.
 priv fn add_type_parents(mut l: Linter) {
   if !l.a.component.js.typescript { return }
+  for script in [l.a.component.module, l.a.component.instance] {
+    if script != 0 && l.a.data(script) is .Script(data) && data.generics != 0 {
+      while l.a.scopes.parents.len() <= data.generics.to_u64() { l.a.scopes.parents.push(.None) }
+      l.a.scopes.parents[data.generics.to_u64()] = .Template(script)
+    }
+  }
   let open: Vec<u32> = []
   for i in 1..l.a.scopes.parents.len() { if !(l.a.scopes.parents[i] is .None) || l.a.component.js.nodes[i].kind == .Program { open.push(i.to_u32()) } }
   let at: u64 = 0

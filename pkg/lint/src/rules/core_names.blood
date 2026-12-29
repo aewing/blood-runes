@@ -48,7 +48,7 @@ priv fn no_global_assign(mut l: Linter) {
   for use_ in l.names.uses.clone() {
     let is_repeated = use_.id == last
     last = use_.id
-    if is_repeated || !use_.writes || use_.is_first_value || use_.variable != runes.js.NOWHERE || use_.id == 0 { continue }
+    if is_repeated || !use_.writes || use_.is_first_value || use_.variable != runes.js.NOWHERE { continue }
     let name = l.name(use_.id)
     if l.global(name) == .Some(.ReadOnly) && !exceptions.contains(name) { l.report(l.span(use_.id), "Read-only global '$name' should not be modified.") }
   }
@@ -91,7 +91,7 @@ priv fn no_import_assign(mut l: Linter) {
     let last: u32 = 0
     for at in variable.uses {
       let use_ = l.names.uses[at.to_u64()]
-      if use_.id == last || use_.id == 0 { continue }
+      if use_.id == last { continue }
       last = use_.id
       if !use_.writes && !(has_members && changes_member(l, use_.id)) { continue }
       let place = l.up(use_.id)
@@ -233,7 +233,7 @@ priv fn no_unassigned_vars(mut l: Linter) {
 priv fn no_undef(mut l: Linter) {
   let also_typeof = l.flag("typeof", false)
   for use_ in l.names.uses.clone() {
-    if use_.variable != runes.js.NOWHERE || use_.id == 0 { continue }
+    if use_.variable != runes.js.NOWHERE { continue }
     let name = l.name(use_.id)
     let parent = l.up(use_.id)
     if !also_typeof && parent != 0 && l.kind(parent) == .Unary && l.a.js(parent).op == .Typeof { continue }
@@ -347,7 +347,9 @@ priv fn no_var(mut l: Linter) {
     let around = l.up(id)
     if around != 0 && l.kind(around) == .ModuleBlock && l.up(around) != 0 && l.a.js(l.up(around)).has(runes.js.FLAG_GLOBAL) { continue }
     let fix: Vec<Edit> = []
-    if can_be_let(l, id) {
+    // At the top of a component ESLint leaves them, as for a script that shares its variables.
+    let is_shared = l.names.is_component && around != 0 && (l.kind(around) == .Program || l.kind(around) == .ExportNamed)
+    if !is_shared && can_be_let(l, id) {
       let start = node.span.start
       while !l.source()[start.to_u64()..].starts_with(b"var") { start += 1 }
       fix = [insertion(node.span.start, ""), Edit { span: runes.js.Span { start, end: start + 3 }, text: "let" }, insertion(node.span.end, "")]

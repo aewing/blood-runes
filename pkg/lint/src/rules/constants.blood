@@ -67,10 +67,17 @@ priv fn find_candidates(l: Linter, declared: u32, has_value: bool, skips_early_r
   let uses = l.uses_of(declared)
   if has_value { uses.push(declared) }
   uses.sort_by_key { id => l.a.js(id).span.start }
-  for use_ in uses { if use_ == declared || l.usage(use_) != .Read { writes.push(use_) } else if writes.is_empty() { is_read_first = true } }
+  // Those through a cast, as in `(a as number) = 1` and `a!++`, only show in the names.
+  let written: Vec<u32> = []
+  let is_shared = false
+  if l.names.declared.lookup(declared) is .Some(index) {
+    let variable = l.names.variables[index.to_u64()]
+    // Another component can write to it.
+    is_shared = variable.is_prop
+    for at in variable.uses { if l.names.uses[at.to_u64()].writes && !l.names.uses[at.to_u64()].is_first_value { written.push(l.names.uses[at.to_u64()].id) } }
+  }
+  for use_ in uses { if use_ == declared || written.contains(use_) || l.usage(use_) != .Read { writes.push(use_) } else if writes.is_empty() { is_read_first = true } }
   let name: u32 = 0
-  // Another component can write to it.
-  let is_shared = l.names.variables.any({ variable => variable.is_prop && variable.definitions.any({ definition => definition.name == declared }) })
   if writes.len() == 1 && !is_shared && !(is_read_first && skips_early_reads) {
     let writer = writer_around(l, writes[0])
     let is_fine = can_declare(l, writer) && l.scope_of(.Js(writes[0])) == binding.scope && !(l.a.js(writer).kind == .Assign && writes_elsewhere(l, l.a.js(writer).a, binding.scope))

@@ -6,11 +6,14 @@ import Module, { createRequire, registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { plain } from './fixtures.mjs';
+import { templates } from './core-templates.mjs';
 
 const [eslint, typed, ...rules] = process.argv.slice(2);
 const require = createRequire(import.meta.url);
 const { Linter } = require('eslint');
 const tseslint = require('typescript-eslint');
+const svelteParser = await import('svelte-eslint-parser');
+const svelte = (await import('eslint-plugin-svelte')).default;
 const packages = join(import.meta.dirname, 'node_modules');
 
 // Stands in for the class that runs the cases, and keeps them.
@@ -48,13 +51,28 @@ registerHooks({
   },
 });
 
+function component(cases, linter, rule, code, options, globals, settings) {
+  // svelte-eslint-parser knows the names of the language itself, so turning one off changes nothing there. Here it does.
+  if (Object.values(globals).includes('off') || /\bglobals?\b.*: ?off/.test(code)) return;
+  let messages;
+  try {
+    messages = linter.verify(code, {
+      files: ['**'], plugins: { '@typescript-eslint': tseslint.plugin, svelte }, rules: { [rule]: ['error', ...options] }, settings, processor: 'svelte/svelte',
+      linterOptions: { reportUnusedDisableDirectives: 'off' },
+      languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals, parser: svelteParser, parserOptions: { parser: tseslint.parser } },
+    }, 'x.svelte');
+  } catch { return; }
+  if (messages.some((m) => m.fatal)) return;
+  cases.push({ kind: 'component', code, options, component: true, globals, messages: messages.filter((m) => m.ruleId === rule).map(plain) });
+}
+
 const result = {};
 for (const rule of rules) {
   found = [];
   const own = rule.match(/^@typescript-eslint\/(.*)/)?.[1];
   const folder = own ? join(typed, 'packages/eslint-plugin/tests/rules') : join(eslint, 'tests/lib/rules');
   const base = join(folder, own ?? rule);
-  const files = own ? [`${base}.test.ts`, ...(existsSync(base) ? readdirSync(base).filter((n) => n.endsWith('.test.ts')).map((n) => join(base, n)) : [])].filter(existsSync) : [`${base}.js`];
+  const files = rule.startsWith('svelte/') ? [] : own ? [`${base}.test.ts`, ...(existsSync(base) ? readdirSync(base).filter((n) => n.endsWith('.test.ts')).map((n) => join(base, n)) : [])].filter(existsSync) : [`${base}.js`];
   for (const file of files) { if (own) await import(pathToFileURL(file).href); else createRequire(join(folder, 'x.js'))(file); }
   const linter = new Linter();
   const cases = [], seen = new Set();
@@ -79,7 +97,10 @@ for (const rule of rules) {
     // Some turn on another rule in a comment.
     messages = messages.filter((m) => m.ruleId === rule);
     cases.push({ kind, code, options, ts, globals, messages: messages.map(plain) });
+    // The same in a component. Rules see other scopes there.
+    component(cases, linter, rule, `<script${ts ? ' lang="ts"' : ''}>\n${code}\n</script>`, options, globals, settings);
   }
+  for (const code of templates[rule] ?? []) component(cases, linter, rule, code, [], {}, {});
   result[rule] = cases;
 }
 process.stdout.write(JSON.stringify(result));

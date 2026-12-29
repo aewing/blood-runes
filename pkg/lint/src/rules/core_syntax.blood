@@ -442,7 +442,7 @@ priv fn can_remove_label(l: Linter, id: u32) -> bool {
   if l.has_comment(runes.js.Span { start: l.span(node.a).end, end: l.span(node.b).start }) { return false }
   let outer = l.up(id)
   while outer != 0 && l.kind(outer) == .Labeled { outer = l.up(outer) }
-  let is_body = outer != 0 && (l.kind(outer) == .Program || l.kind(outer) == .Block && is_function(l.kind(l.up(outer))))
+  let is_body = outer != 0 && (l.kind(outer) == .Program && !l.path.ends_with(".svelte") || l.kind(outer) == .Block && is_function(l.kind(l.up(outer))))
   let body = l.a.js(node.b)
   // It would become a directive.
   if is_body && body.kind == .ExpressionStatement && (l.kind(body.a) == .String || l.kind(body.a) == .Template && l.list(l.a.js(body.a).b).is_empty()) { return false }

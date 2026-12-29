@@ -305,16 +305,6 @@ priv fn is_rest_parameter(l: Linter, id: u32) -> bool { id != 0 && l.kind(id) ==
 priv fn ts_no_explicit_any(mut l: Linter) {
   let fixes = l.flag("fixToUnknown", false)
   let ignores_rest = l.flag("ignoreRestArgs", false)
-  if l.names.is_component {
-    for word in l.generic_words() {
-      if word.text != "any" || word.is_new { continue }
-      let unknown = Edit { span: word.span, text: "unknown" }
-      l.report_with(word.span, "Unexpected any. Specify a different type.", if fixes { [unknown.clone()] } else { [] }, [
-        Suggestion { description: USE_UNKNOWN, edits: [unknown] },
-        Suggestion { description: USE_NEVER, edits: [Edit { span: word.span, text: "never" }] },
-      ])
-    }
-  }
   for id in l.all(.KeywordType).to_vec() {
     if !l.a.text(l.a.js(id).a).eq("any") { continue }
     let parent = up_type(l, id)

@@ -285,13 +285,6 @@ priv fn find_unused(mut l: Linter, is_typed: bool) {
     if as_type && variable.definitions.any({ definition => definition.kind == .Import }) { continue }
     report_unused(mut l, o, i.to_u32(), variable, as_type, mut reported)
   }
-  if l.names.is_component {
-    for word in l.generic_words() {
-      let atom = if word.is_new { l.a.component.js.atoms.find(word.text) } else { continue }
-      let is_unused = if atom is .Some(name) && l.names.scopes[0].variables.lookup(name) is .Some(index) { let variable = l.names.variables[index.to_u64()]; variable.uses.is_empty() && !variable.is_seen } else { !l.generic_words().any({ other => !other.is_new && other.text == word.text }) }
-      if is_unused && !is_match(o.variables, word.text) { l.report(word.span, "'${word.text}' is defined but never used${if o.variables is .Some(_) { ". Allowed unused vars must match ${text_of(o.variables)}" } else { "" }}.") }
-    }
-  }
   if o.only_local && !is_typed { return }
   for i in 0..l.noted.len() {
     let noted = l.noted[i].clone()
@@ -356,7 +349,7 @@ priv fn report_unused(mut l: Linter, o: UnusedOptions, index: u32, variable: Var
   }
   let edits = unused_fix(l, first, writes)
   let suggestions: Vec<Suggestion> = if edits.is_empty() { [] } else { [Suggestion { description: "Remove unused variable '$name'.", edits }] }
-  l.report_with(l.span(place), "'$name' is $action but never used$additional.", [], suggestions)
+  l.report_with(if l.kind(place) == .TypeParameter { l.name_span(place) } else { l.span(place) }, "'$name' is $action but never used$additional.", [], suggestions)
 }
 
 /// The lines that something is on with their end, if nothing else is there.

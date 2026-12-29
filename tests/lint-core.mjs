@@ -27,11 +27,12 @@ const typed = checkout('typescript-eslint', versions['typescript-eslint'], `v${v
 const require = createRequire(join(import.meta.dirname, 'lint/x.js'));
 const isOn = (level) => ![level].flat().includes('off') && [level].flat()[0] !== 0;
 const recommended = [require('@eslint/js').configs.recommended, ...require('typescript-eslint').configs.recommended].flatMap((c) => Object.entries(c.rules ?? {}).filter(([, level]) => isOn(level)).map(([name]) => name));
-const rules = [...new Set(recommended)];
+// This one only runs here because it shares its code with a rule of ESLint.
+const rules = [...new Set(recommended), 'svelte/prefer-const'];
 
 // What ESLint says
 const script = join(import.meta.dirname, 'lint/core-cases.mjs');
-const key = createHash('sha256').update(readFileSync(script)).update(JSON.stringify([versions, rules])).digest('hex');
+const key = createHash('sha256').update(readFileSync(script)).update(readFileSync(join(import.meta.dirname, 'lint/core-templates.mjs'))).update(JSON.stringify([versions, rules])).digest('hex');
 const saved = join(out, 'core.json');
 let answers = existsSync(saved) ? JSON.parse(readFileSync(saved, 'utf8')) : {};
 if (answers.key !== key) {
@@ -43,7 +44,16 @@ if (answers.key !== key) {
 
 // Some cases are code that Svelte can't read, such as `using`. The error is right there.
 const { compile, compileModule } = require('svelte/compiler');
-const isRefused = ({ ts, code }) => { try { ts ? compile(`<script lang="ts">\n${code}\n</script>`, {}) : compileModule(code, { filename: 'x.svelte.js' }); return false; } catch (error) { return /^(js_parse_error|declaration_duplicate|dollar_\w+)$/.test(error.code); } };
+const isRefused = ({ ts, code, component }) => { try { component ? compile(code, {}) : ts ? compile(`<script lang="ts">\n${code}\n</script>`, {}) : compileModule(code, { filename: 'x.svelte.js' }); return false; } catch (error) { return /^(js_parse_error|declaration_duplicate|dollar_\w+)$/.test(error.code); } };
+
+// Differences on purpose in components
+const known = [
+  { rule: 'no-unused-vars', why: 'to take a name out of the template breaks it, so there is no suggestion', is: (missing, extra) => missing.every((m) => extra.includes(JSON.stringify({ ...JSON.parse(m), suggestions: [] }))) },
+  { rule: 'no-unused-vars', why: 'a type parameter without the rest of it', is: (_, __, c) => c.code.includes('[K in keyof Q]') },
+  { rule: /prefer-const$/, why: 'ESLint overlooks a write through `satisfies`, and its repair breaks the code', is: (_, extra, c) => !extra.length && c.code.includes('satisfies') },
+  { rule: 'no-unassigned-vars', why: 'ESLint overlooks `bind:this={el as HTMLElement}`', is: (_, extra, c) => !extra.length && / as HTMLElement\}/.test(c.code) },
+];
+let named = 0;
 
 // What we say
 const names = rules.filter((rule) => (wanted ? wanted.includes(rule) : true));
@@ -53,7 +63,7 @@ async function compare(rule) {
   const folder = join(out, 'core', rule.replace('/', '-'));
   rmSync(folder, { recursive: true, force: true });
   mkdirSync(folder, { recursive: true });
-  const file = (c, i) => `${i}.svelte.${c.ts ? 'ts' : 'js'}`;
+  const file = (c, i) => `${i}.svelte${c.component ? '' : c.ts ? '.ts' : '.js'}`;
   cases.forEach((c, i) => writeFileSync(join(folder, file(c, i)), c.code));
   writeFileSync(join(folder, 'runes-lint.json'), JSON.stringify({ env: [], reportUnusedDisableDirectives: 'off', overrides: cases.map((c, i) => ({ files: [file(c, i)], globals: c.globals, rules: { [rule]: ['error', ...c.options] } })) }));
   const { stdout, stderr } = await run(join(root, 'out/runes'), ['lint', '--format', 'json', '.'], { cwd: folder, maxBuffer: 1e9 }).catch((error) => error);
@@ -67,7 +77,11 @@ async function compare(rule) {
     const expected = sorted(c.messages), actual = sorted(ours.get(file(c, i)) ?? []);
     if (JSON.stringify(expected) === JSON.stringify(actual)) row.same++;
     else if (actual.length === 1 && JSON.parse(actual[0]).rule === null && isRefused(c)) row.refused++;
-    else row.wrong.push({ c, file: file(c, i), missing: expected.filter((m) => !actual.includes(m)), extra: actual.filter((m) => !expected.includes(m)) });
+    else {
+      const missing = expected.filter((m) => !actual.includes(m)), extra = actual.filter((m) => !expected.includes(m));
+      if (c.component && known.some((k) => (k.rule.test?.(rule) ?? k.rule === rule) && k.is(missing, extra, c))) named++;
+      else row.wrong.push({ c, file: file(c, i), missing, extra });
+    }
   });
 }
 const queue = [...names];
@@ -83,5 +97,5 @@ for (const { rule, wrong, same } of rows.sort((a, b) => a.rule.localeCompare(b.r
 }
 const sum = (pick) => rows.reduce((n, row) => n + pick(row), 0);
 if (missing.length) console.log(`missing: ${missing.join(' ')}`);
-console.log(`${rows.length} rules, ${sum((r) => r.same)} cases are the same, ${sum((r) => r.wrong.length)} differ. ${sum((r) => r.refused)} can't be read by Svelte. ${missing.length} rules are missing`);
+console.log(`${rows.length} rules, ${sum((r) => r.same)} cases are the same, ${sum((r) => r.wrong.length)} differ, and ${named} on purpose. ${sum((r) => r.refused)} can't be read by Svelte. ${missing.length} rules are missing`);
 if (sum((r) => r.wrong.length) || missing.length) process.exitCode = 1;

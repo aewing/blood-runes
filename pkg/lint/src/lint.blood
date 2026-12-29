@@ -31,7 +31,10 @@ fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [
   let rules = config.rules_for(path)
   let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }))
   for inline in directives.inline { set_inline(inline, mut rules) }
-  if rules.any({ active => !active.rule.name().starts_with("svelte/") }) { l.names = l.find_names() }
+  if rules.any({ active => !active.rule.name().starts_with("svelte/") || active.rule == .PreferConst }) {
+    l.add_loose_nodes()
+    l.names = l.find_names()
+  }
   let reports_unused: Option<bool> = .None
   for active in rules {
     l.rule = active.rule

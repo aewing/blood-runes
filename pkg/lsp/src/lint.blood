@@ -74,7 +74,7 @@ fn Server.lint_actions(s: Server, path: str, text: [u8], params: std.json.Cursor
       if kind is "source" | "source.fixAll" | "source.fixAll.runes" { wants_all = true }
     }
   }
-  if wants_all && setup.repair(path, text) is .Some(fixed) { result.push("{\"title\":\"Fix all problems of runes lint\",\"kind\":\"$FIX_ALL\",\"edit\":{\"changes\":{$uri:[${difference(text, fixed)}]}}}") }
+  if wants_all && setup.repair(path, text) is .Some(fixed) { result.push("{\"title\":\"Fix all problems of runes lint\",\"kind\":\"$FIX_ALL\",\"edit\":{\"changes\":{$uri:${difference(text, fixed)}}}}") }
   let list = context.opt_field("diagnostics")? ?? return result
   let findings: Vec<runes.lint.Finding> = []
   let disabled: Vec<(str, u32)> = []
@@ -93,7 +93,7 @@ fn Server.lint_actions(s: Server, path: str, text: [u8], params: std.json.Cursor
       let (line, _) = runes.check.position_of(text, place.start)
       if disabled.any({ known => known.0 == code && known.1 == line }) { break }
       disabled.push((code.clone(), line))
-      if s.way_to_disable(setup, path, text, findings, finding) is .Some(way) { result.push("{\"title\":\"Disable $code for this ${way.0}\",$about,\"edit\":{\"changes\":{$uri:[${difference(text, way.1)}]}}}") }
+      if s.way_to_disable(setup, path, text, findings, finding) is .Some(way) { result.push("{\"title\":\"Disable $code for this ${way.0}\",$about,\"edit\":{\"changes\":{$uri:${difference(text, way.1)}}}}") }
       break
     }
   }
@@ -104,19 +104,6 @@ priv fn write_edits(text: [u8], edits: [runes.lint.Edit]) -> str {
   // As one, because editors don't agree on what several at the same place do.
   let edit = runes.lint.whole_edit(text, edits) ?? return "[]"
   "[${edit_of(text, Reach { start: edit.span.start.to_u64(), end: edit.span.end.to_u64() }, edit.text)}]"
-}
-
-/// One edit that makes the new text of the old one, and leaves their same start and end alone.
-priv fn difference(old: [u8], new: [u8]) -> str {
-  let start: u64 = 0
-  let most = std.num.min(old.len, new.len)
-  while start < most && old[start] == new[start] { start += 1 }
-  let same: u64 = 0
-  while same < most - start && old[old.len - 1 - same] == new[new.len - 1 - same] { same += 1 }
-  // Not in the middle of a character, and not between the two bytes that end a line on Windows.
-  while start > 0 && (start < old.len && old[start] & 0xc0 == 0x80 || start < new.len && new[start] & 0xc0 == 0x80 || old[start - 1] == '\r') { start -= 1 }
-  while same > 0 && (old[old.len - same] & 0xc0 == 0x80 || old[old.len - same] == '\n') { same -= 1 }
-  edit_of(old, Reach { start, end: old.len - same }, text_of(new[start..new.len - same]))
 }
 
 /// A comment that turns a rule off for a finding, as "line" or "element" with the new text. Whether a comment
