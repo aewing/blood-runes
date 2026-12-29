@@ -99,6 +99,7 @@ priv fn foley(mut tr: audio.sfx.Track) {
         let late = 0.05 + 2.9 * a * a
         bubble(mut tr, after(AT_SPLASH, late), (330.0 + 1500.0 * n.hash1(k.to_u32() + 100u32)).to_f64(), -0.6 + 1.2 * n.hash1(k.to_u32() + 200u32), (0.20 * (1.0 - 0.75 * a)).to_f64())
     }
+    tr.sweep(grid().beat_ns(AT_SPLASH + 4), 380.0, 4800.0, 600.0, 0.8, 0.3, -0.2, 0.75)
     tr.stamp_thunk(grid().beat_ns(AT_SPLASH + 4), 0.0, 0.8)
     // the stone turns, and blood runs into it
     tr.friction(grid().beat_ns(AT_STONE), 1500.0, 160.0, 520.0, 0.3, -0.4, 0.55)

@@ -110,23 +110,27 @@ pub fn splash_load(mut g: bloodshot.Geometry3D, count: u64) -> Splash needs { st
 }
 
 pub fn splash_scene(r: Rig, t: f32, mut stage: bloodshot.Stage) {
-    let u = t / (8.0 * BEAT)
-    let turn = 0.20 + 0.42 * glide(u) + 0.10 * u
-    let far = mix(3.5, 4.3, glide(u))
+    // the drop falls twice, and the second time it's seen from above. After a bar the crown would reach the walls of its box
+    let again = t >= 4.0 * BEAT
+    let s = if again { t - 4.0 * BEAT } else { t }
+    let u = s / (4.0 * BEAT)
+    let turn = if again { 1.25 - 0.22 * u } else { 0.20 + 0.24 * glide(u) + 0.05 * u }
+    let far = if again { mix(4.3, 4.9, glide(u)) } else { mix(3.5, 4.0, glide(u)) }
+    let high = if again { 2.5 } else { mix(0.85, 0.95, u) }
     // the drop is right of the middle, the type left of it
-    let aim = v(-0.95 * std.f32.cos(turn), mix(0.20, 0.36, glide(u)), 0.95 * std.f32.sin(turn))
-    let eye = v(far * std.f32.sin(turn), mix(0.85, 1.05, u), far * std.f32.cos(turn)).add(v(aim.x, 0.0, aim.z))
-    let cam = bloodshot.Camera3D.photograph(eye, aim, far - 0.05, 0.24, 0.42, 4.0)
+    let side = if again { 1.15 } else { 0.95 }
+    let aim = v(-side * std.f32.cos(turn), if again { 0.05 } else { mix(0.20, 0.32, glide(u)) }, side * std.f32.sin(turn))
+    let eye = v(far * std.f32.sin(turn), high, far * std.f32.cos(turn)).add(v(aim.x, 0.0, aim.z))
+    let cam = bloodshot.Camera3D.photograph(eye, aim, eye.sub(aim).length() - 0.05, 0.24, 0.42, 4.0)
     stage.scene3d.begin(cam, trace(10u32, 5u32))
-    let f = std.num.min(((t * 60.0) + 0.01).to_u64(), r.splash.meshes.len() - 1)
+    let f = std.num.min(((s * 60.0) + 0.01).to_u64(), r.splash.meshes.len() - 1)
     let blood = bloodshot.Material3D { albedo: v(0.27, 0.0026, 0.0070), ..blood_matter() }
     stage.scene3d.instance(r.splash.meshes[f], bloodshot.Transform3D {}, blood.clone())
     if r.splash.clouds[f].data.len() > 0 { stage.scene3d.sphere_cloud(r.splash.clouds[f], bloodshot.Transform3D {}, blood.clone()) }
     stage.scene3d.instance(r.lake, bloodshot.Transform3D {}, blood)
     let mid = v(0.0, 0.3, 0.0)
     // the hit lights the room
-    let second = if t >= 4.0 * BEAT { std.f32.exp(-(t - 4.0 * BEAT) * 6.0) } else { 0.0 }
-    let flash = 1.0 + 1.6 * std.f32.exp(-t * 6.0) + 0.9 * second
+    let flash = 1.0 + 1.6 * std.f32.exp(-s * 6.0)
     // soft at their edges, as the pool shows them
     stage.scene3d.aimed_silk(r.card, bloodshot.AimedSilk { position: v(1.2, 1.35, -8.0), target: mid, width: 7.0, height: 1.6, flux: v(7.5, 7.3, 7.1).mul(flash) })
     stage.scene3d.aimed_silk(r.card, bloodshot.AimedSilk { position: v(3.9, 2.2, 0.8), target: mid, width: 1.2, height: 3.0, flux: v(170.0, 172.0, 182.0).mul(flash) })

@@ -12,7 +12,7 @@ video/render.sh ~/film     # ~/film/blood-runes.mp4
 video/render.sh ~/film 3   # only scene 3 again, then once more without a number to join them
 ```
 
-Everything goes into that folder, so the Blood 0.0.26 in `~/.blood` stays as it is. The first run also simulates the splash, about 20 minutes, and keeps it on disk.
+Everything goes into that folder, so the Blood 0.0.26 in `~/.blood` stays as it is. The first run also simulates the splash, about 10 minutes, and keeps it on disk.
 
 To look at frames without a render, from `~/film/bloodshot` after `. ~/film/env.sh`:
 

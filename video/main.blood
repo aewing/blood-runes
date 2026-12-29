@@ -1,7 +1,7 @@
 /// The film of Blood Runes: 38 seconds on a grid of 128 beats a minute. Each frame is a function of its time.
 namespace bloodshot.runes
 
-priv const SPLASH_FRAMES: u64 = 225
+priv const SPLASH_FRAMES: u64 = 114
 
 pub struct Rig {
     pub bold: Face
@@ -117,6 +117,9 @@ priv fn film() -> bloodshot.Scene<Rig> needs { std.tasks.Tasks, std.sys.Fs, std.
         let _ = seq.beat(names[i])
         if i > 0 { cuts.push(grid().beat_ns(SCENES[i])) }
     }
+    // the second view of the splash
+    cuts.push(grid().beat_ns(AT_SPLASH + 4))
+    cuts.sort()
     seq.seek(grid().beat_ns(AT_LAST))
     bloodshot.Scene<Rig> {
         title: "Blood Runes", duration_ns: grid().beat_ns(AT_LAST), rig: move rig, geometry: move g, shaders: move shaders
