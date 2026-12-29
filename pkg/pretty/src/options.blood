@@ -1,0 +1,48 @@
+namespace runes.pretty
+
+/// The options of Prettier and prettier-plugin-svelte that change components.
+@derive(Copy)
+pub struct Options {
+  /// Those that scripts have too.
+  pub js: runes.pretty_js.Options = runes.pretty_js.Options {}
+  pub sort_order: SortOrder = SortOrder { parts: [.Options, .Scripts, .Markup, .Styles] }
+  pub allow_shorthand: bool = true
+  pub indent_script_and_style: bool = true
+  pub whitespace: Whitespace = Whitespace.Css
+  pub single_attribute_per_line: bool = false
+  pub insert_pragma: bool = false
+  pub embedded: bool = true
+}
+
+/// `htmlWhitespaceSensitivity`
+@derive(Copy, Eq)
+pub enum Whitespace { Css, Strict, Ignore }
+
+@derive(Copy, Eq)
+pub enum Part { Options, Scripts, Markup, Styles }
+
+/// `svelteSortOrder`. With `none` everything stays where it is.
+@derive(Copy)
+pub struct SortOrder {
+  pub parts: [Part; 4]
+  pub none: bool = false
+}
+
+/// The order for a text such as `options-scripts-markup-styles`.
+pub fn SortOrder.parse(text: str) -> Option<SortOrder> {
+  let order = SortOrder { parts: [.Options, .Options, .Options, .Options] }
+  if text == "none" { return .Some(SortOrder { none: true, ..order }) }
+  let names = text.split("-")
+  if names.len() != 4 { return .None }
+  for i in 0..4u64 {
+    order.parts[i] = match names[i] {
+      "options" => .Options
+      "scripts" => .Scripts
+      "markup" => .Markup
+      "styles" => .Styles
+      _ => return .None
+    }
+    for k in 0..i { if order.parts[k] == order.parts[i] { return .None } }
+  }
+  .Some(order)
+}

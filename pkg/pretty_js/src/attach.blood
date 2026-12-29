@@ -1,0 +1,672 @@
+namespace runes.pretty_js
+
+// Finds the node that each comment belongs to, after Prettier's `src/main/comments/attach.js` and
+// `src/language-js/comments`.
+
+@derive(Copy, Eq)
+priv enum Placement { OwnLine, EndOfLine, Remaining }
+
+/// A comment and what is around it.
+@derive(Copy)
+priv struct Spot {
+  note: u64
+  start: u32
+  end: u32
+  block: bool
+  enclosing: u32
+  preceding: u32
+  following: u32
+  placement: Placement = Placement.Remaining
+}
+
+fn P.attach_comments(mut p: P) {
+  if p.notes.is_empty() { return }
+  let spots: Vec<Spot> = []
+  for i in 0..p.notes.len() { spots.push(p.spot(i)) }
+  let ties: Vec<Spot> = []
+  for i in 0..spots.len() {
+    spots[i].placement = if p.is_own_line(spots, i) { .OwnLine } else if p.is_end_of_line(spots, i) { .EndOfLine } else { .Remaining }
+    let c = spots[i]
+    if p.handle(c, i + 1 == spots.len()) { continue }
+    match c.placement {
+      .OwnLine => {
+        if c.following != NONE { p.lead(c.following, c) } else if c.preceding != NONE { p.trail(c.preceding, c) } else { p.dangle(c.enclosing, c) }
+      }
+      .EndOfLine => {
+        if c.preceding != NONE { p.trail(c.preceding, c) } else if c.following != NONE { p.lead(c.following, c) } else { p.dangle(c.enclosing, c) }
+      }
+      .Remaining => {
+        if c.preceding != NONE && c.following != NONE {
+          if !ties.is_empty() && ties[ties.len() - 1].following != c.following { p.break_ties(mut ties) }
+          ties.push(c)
+        } else if c.preceding != NONE { p.trail(c.preceding, c) } else if c.following != NONE { p.lead(c.following, c) } else { p.dangle(c.enclosing, c) }
+      }
+    }
+  }
+  p.break_ties(mut ties)
+}
+
+fn P.own(mut p: P, id: u32, c: Spot, place: Place, marker: Marker) {
+  p.notes[c.note].place = place
+  p.notes[c.note].marker = marker
+  let owner = if id == NONE { p.root } else { id }
+  let list = p.owned.lookup(owner) ?? []
+  list.push(c.note.to_u32())
+  p.owned.insert(owner, move list)
+}
+
+fn P.lead(mut p: P, id: u32, c: Spot) { p.own(id, c, .Leading, .None) }
+
+fn P.trail(mut p: P, id: u32, c: Spot) { p.own(id, c, .Trailing, .None) }
+
+fn P.dangle(mut p: P, id: u32, c: Spot) { p.own(id, c, .Dangling, .None) }
+
+/// The comments on the same line between two nodes belong to the second one as long as nothing but `(`
+/// follows them.
+fn P.break_ties(mut p: P, mut ties: Vec<Spot>) {
+  if ties.is_empty() { return }
+  let (preceding, following) = (ties[0].preceding, ties[0].following)
+  let gap_end = p.start(following)
+  let first = ties.len()
+  while first > 0 {
+    let c = ties[first - 1]
+    let is_gap = true
+    for byte in p.t.source[c.end.to_u64()..std.num.max(gap_end, c.end).to_u64()] { if !is_blank(byte) && byte != '(' { is_gap = false } }
+    if !is_gap { break }
+    gap_end = c.start
+    first -= 1
+  }
+  for i in 0..ties.len() {
+    if i < first { p.trail(preceding, ties[i]) } else { p.lead(following, ties[i]) }
+  }
+  for id in [preceding, following] {
+    let list = p.owned.lookup(id) ?? []
+    // Numbers of comments are in the order of the source.
+    list.sort()
+    p.owned.insert(id, move list)
+  }
+  ties.clear()
+}
+
+priv fn only_blanks(text: [u8]) -> bool {
+  for byte in text { if byte == '\n' || !is_blank(byte) { return false } }
+  true
+}
+
+fn P.is_own_line(p: P, spots: [Spot], index: u64) -> bool {
+  let start = spots[index].start
+  let preceding = spots[index].preceding
+  if preceding != NONE {
+    let i = index
+    while i > 0 {
+      i -= 1
+      if spots[i].preceding != preceding || !only_blanks(p.t.source[spots[i].end.to_u64()..start.to_u64()]) { break }
+      start = spots[i].start
+    }
+  }
+  has_newline_before(p.t.source, start)
+}
+
+fn P.is_end_of_line(p: P, spots: [Spot], index: u64) -> bool {
+  let end = spots[index].end
+  let following = spots[index].following
+  if following != NONE {
+    for i in index + 1..spots.len() {
+      if spots[i].following != following || !only_blanks(p.t.source[end.to_u64()..spots[i].start.to_u64()]) { break }
+      end = spots[i].end
+    }
+  }
+  has_newline(p.t.source, end)
+}
+
+// Where comments are
+
+/// The nodes in a node that can have comments, in the order of the source.
+fn P.kids_of(mut p: P, id: u32) -> (u32, u32) {
+  if p.kids.lookup(id) is .Some(known) { return known }
+  let found: Vec<(u32, u32, u32)> = []
+  p.add_kids(id, mut found)
+  found.sort_by({ (a: (u32, u32, u32), b: (u32, u32, u32)) -> Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } })
+  let start = p.kid_list.len().to_u32()
+  for kid in found { p.kid_list.push(kid.2) }
+  let result = (start, p.kid_list.len().to_u32())
+  p.kids.insert(id, result)
+  result
+}
+
+fn P.add_kids(p: P, id: u32, mut found: Vec<(u32, u32, u32)>) {
+  let children: Vec<u32> = []
+  if p.names.lookup(id) is .Some(name) { children.push(name) }
+  p.t.children(id, mut children)
+  let last = NONE
+  for child in children {
+    if child == last { continue }
+    last = child
+    if p.can_attach(child, id) { found.push((p.start(child), p.end(child), child)) } else { p.add_kids(child, mut found) }
+  }
+}
+
+fn P.can_attach(p: P, id: u32, parent: u32) -> bool {
+  let node = p.n(id)
+  let around = p.n(parent)
+  match node.kind {
+    .TemplateElement | .Chain => return false
+    .TypeParameter if around.kind == .MappedType => return false
+    .DeclareMethod => return around.kind != .Method
+    .FunctionExpression if around.kind == .Method => {
+      let fact = p.fact(id)
+      return p.count(node.b) > 0 || fact.annotation != NONE || fact.type_parameters != NONE || node.c == NONE
+    }
+    .Empty => return p.is_meaningful_empty(id)
+    .TypeReference if around.kind == .AsExpression && around.b == id => return !p.is_const_type(id)
+    .Identifier if around.kind == .TypeReference && p.parent(parent) != NONE => {
+      let outer = p.n(p.parent(parent))
+      if outer.kind == .AsExpression && outer.b == parent && p.is_const_type(parent) { return false }
+    }
+    .TypeAnnotation => return around.kind != .PropertySignature
+    _ => {}
+  }
+  match around.kind {
+    .Property if around.has(runes.js.FLAG_SHORTHAND) => around.a != id || around.b == id
+    .ImportSpecifier => around.b != id || around.a == id || !p.is_shorthand_specifier(parent)
+    .ExportSpecifier => around.b != id || around.a == id || !p.is_shorthand_specifier(parent)
+    _ => true
+  }
+}
+
+fn P.spot(mut p: P, note: u64) -> Spot {
+  let Note { start, end, block, .. } = p.notes[note]
+  let enclosing = NONE
+  let preceding = NONE
+  let following = NONE
+  let node = p.root
+  // The root of an expression can have comments itself.
+  if p.kind(p.root) != .Program {
+    if start >= p.start(p.root) && end <= p.end(p.root) { enclosing = p.root } else {
+      return if end <= p.start(p.root) { Spot { note, start, end, block, enclosing, preceding, following: p.root } } else { Spot { note, start, end, block, enclosing, preceding: p.root, following } }
+    }
+  }
+  while true {
+    let (first, last) = p.kids_of(node)
+    let (low, high) = (first.to_u64(), last.to_u64())
+    let inside = NONE
+    preceding = NONE
+    following = NONE
+    while low < high {
+      let middle = (low + high) / 2
+      let kid = p.kid_list[middle]
+      let (kid_start, kid_end) = (p.start(kid), p.end(kid))
+      if kid_start <= start && end <= kid_end {
+        inside = kid
+        break
+      }
+      if kid_end <= start {
+        preceding = kid
+        low = middle + 1
+      } else {
+        // Nodes and comments never overlap.
+        following = kid
+        high = middle
+      }
+    }
+    if inside == NONE { break }
+    enclosing = inside
+    node = inside
+  }
+  // Comments stay in their `${}`.
+  if enclosing != NONE && p.kind(enclosing) == .Template {
+    let index = p.quasi_index(enclosing, start)
+    if preceding != NONE && p.quasi_index(enclosing, p.start(preceding)) != index { preceding = NONE }
+    if following != NONE && p.quasi_index(enclosing, p.start(following)) != index { following = NONE }
+  }
+  if enclosing == NONE { enclosing = p.root }
+  if p.kind(enclosing) == .EnumDeclaration && preceding == p.n(enclosing).a {
+    // What is in the braces is a node of its own for Prettier.
+    p.need_bare()
+    if start > find(p.bare, "{", p.end(preceding)) { preceding = NONE }
+  }
+  Spot { note, start, end, block, enclosing, preceding, following }
+}
+
+fn P.quasi_index(p: P, template: u32, start: u32) -> u64 {
+  let quasis = p.t.list(p.n(template).a)
+  for i in 1..quasis.len() { if start < p.n(quasis[i]).span.start + 1 { return i - 1 } }
+  0
+}
+
+// The rules
+
+fn P.handle(mut p: P, c: Spot, is_last: bool) -> bool {
+  if p.in_empty_parens(c) { return true }
+  if c.placement != .EndOfLine && p.ignore_comment(c) { return true }
+  if p.type_cast_comment(c) { return true }
+  match c.placement {
+    .OwnLine => {
+      p.conditional_comment(c) || p.last_parameter_comment(c) || p.member_comment(c) || p.if_comment(c) || p.while_comment(c)
+        || p.switch_comment(c) || p.try_comment(c) || p.class_comment(c) || p.for_comment(c) || p.union_comment(c)
+        || p.only_comment(c, is_last) || p.specifier_comment(c) || p.assign_pattern_comment(c) || p.method_name_comment(c)
+        || p.labeled_comment(c) || p.nested_conditional_comment(c) || p.pattern_comment(c) || p.mapped_comment(c)
+        || p.cast_comment(c) || p.union_leading_comment(c) || p.sequence_comment(c)
+    }
+    .EndOfLine => {
+      p.last_parameter_comment(c) || p.conditional_comment(c) || p.specifier_comment(c) || p.if_comment(c) || p.while_comment(c)
+        || p.switch_comment(c) || p.try_comment(c) || p.class_comment(c) || p.for_comment(c) || p.labeled_comment(c)
+        || p.call_comment(c) || p.property_comment(c) || p.only_comment(c, is_last) || p.assignment_comment(c)
+        || p.default_case_comment(c) || p.last_union_comment(c) || p.last_operand_comment(c) || p.pattern_comment(c)
+        || p.mapped_comment(c) || p.arrow_comment(c) || p.parenthesized_comment(c) || p.signature_comment(c)
+        || p.cast_comment(c) || p.tagged_comment(c) || p.sequence_comment(c)
+    }
+    .Remaining => {
+      p.if_comment(c) || p.while_comment(c) || p.switch_comment(c) || p.for_comment(c) || p.method_name_comment(c)
+        || p.only_comment(c, is_last) || p.assignment_comment(c) || p.mapped_comment(c) || p.after_parameters_comment(c)
+        || p.function_name_comment(c) || p.function_trailing_comment(c) || p.parenthesized_comment(c) || p.signature_comment(c)
+        || p.cast_comment(c) || p.union_leading_comment(c) || p.sequence_comment(c)
+    }
+  }
+}
+
+fn P.kind_or_none(p: P, id: u32) -> runes.js.NodeKind { if id == NONE { runes.js.NodeKind.None } else { p.kind(id) } }
+
+fn P.leading(mut p: P, id: u32, c: Spot) -> bool {
+  p.lead(id, c)
+  true
+}
+
+fn P.trailing(mut p: P, id: u32, c: Spot) -> bool {
+  p.trail(id, c)
+  true
+}
+
+fn P.dangling(mut p: P, id: u32, c: Spot) -> bool {
+  p.dangle(id, c)
+  true
+}
+
+fn P.next_after(p: P, c: Spot) -> u8 { next_character(p.t.source, c.end) }
+
+fn P.is_single_line_block(p: P, c: Spot) -> bool { c.block && !has_newline_in(p.t.source, c.start, c.end) }
+
+fn P.is_single_line(p: P, c: Spot) -> bool { !c.block || p.is_single_line_block(c) }
+
+/// Puts the comment in front of the first statement or member, or into the empty block.
+fn P.first_in_block(mut p: P, id: u32, c: Spot) -> bool {
+  let node = p.n(id)
+  let list = if node.kind == .EnumDeclaration { node.b } else { node.a }
+  for child in p.items(list) {
+    if p.kind(child) == .Empty && node.kind is .Block | .ModuleBlock { continue }
+    return p.leading(child, c)
+  }
+  p.dangling(id, c)
+}
+
+fn P.maybe_block(mut p: P, id: u32, c: Spot) -> bool { if p.kind(id) == .Block { p.first_in_block(id, c) } else { p.leading(id, c) } }
+
+fn P.in_empty_parens(mut p: P, c: Spot) -> bool {
+  let id = c.enclosing
+  if id == NONE { return false }
+  let node = p.n(id)
+  if node.kind is .Call | .New && p.count(node.b) == 0 && p.is_in_parens(id, c) { return p.dangling(id, c) }
+  let function = match node.kind {
+    .Method => node.b
+    .Property if p.is_method(id) => node.b
+    _ => if p.is_function_like(id) { id } else { NONE }
+  }
+  function != NONE && p.count(p.n(function).b) == 0 && p.is_in_parens(function, c) && p.dangling(function, c)
+}
+
+fn P.is_in_parens(mut p: P, id: u32, c: Spot) -> bool {
+  if c.start >= p.end(id) || c.end <= p.start(id) { return false }
+  p.need_bare()
+  let before = trim_end(p.bare[..c.start.to_u64()])
+  let after = trim_start(p.bare[c.end.to_u64()..])
+  !before.is_empty() && before[before.len() - 1] == '(' && !after.is_empty() && after[0] == ')'
+}
+
+/// Functions, and types and signatures of functions.
+fn P.is_function_like(p: P, id: u32) -> bool {
+  p.kind_or_none(id) is .Arrow | .FunctionExpression | .FunctionDeclaration | .DeclareFunction | .CallSignature | .ConstructSignature
+    | .MethodSignature | .ConstructorType | .FunctionType
+}
+
+fn P.ignore_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .MappedType || !p.is_ignore(p.notes[c.note]) || Option.Some(c.following) != p.names.lookup(p.n(c.enclosing).a) { return false }
+  let _ = p.ignored.insert(c.enclosing)
+  p.notes[c.note].spent = true
+  p.notes[c.note].printed = true
+  true
+}
+
+fn P.type_cast_comment(mut p: P, c: Spot) -> bool {
+  if c.following == NONE || !p.is_type_cast(p.notes[c.note]) { return false }
+  let following = p.n(c.following)
+  let inside = p.kind_or_none(c.enclosing) == .Conditional && following.kind == .Logical && following.op == .Coalesce
+  p.leading(if inside { following.a } else { c.following }, c)
+}
+
+fn P.try_comment(mut p: P, c: Spot) -> bool {
+  let kind = p.kind_or_none(c.enclosing)
+  if !(kind is .Try | .CatchClause) || c.following == NONE { return false }
+  if kind == .CatchClause && c.preceding != NONE { return p.trailing(c.preceding, c) }
+  match p.kind(c.following) {
+    .Block => p.first_in_block(c.following, c)
+    .Try => p.maybe_block(p.n(c.following).c, c)
+    .CatchClause => p.maybe_block(p.n(c.following).b, c)
+    _ => false
+  }
+}
+
+fn P.member_comment(mut p: P, c: Spot) -> bool {
+  p.kind_or_none(c.enclosing) is .Member | .Index && p.kind_or_none(c.following) == .Identifier && p.leading(c.enclosing, c)
+}
+
+fn P.is_conditional(p: P, id: u32) -> bool { p.kind_or_none(id) is .Conditional | .ConditionalType }
+
+fn P.nested_conditional_comment(mut p: P, c: Spot) -> bool {
+  p.options.experimental_ternaries && p.is_conditional(c.enclosing) && p.is_conditional(c.following) && p.dangling(c.enclosing, c)
+}
+
+fn P.conditional_comment(mut p: P, c: Spot) -> bool {
+  let same_line = c.preceding != NONE && !has_newline_in(p.t.source, p.end(c.preceding), c.start)
+  if same_line || !p.is_conditional(c.enclosing) || c.following == NONE { return false }
+  if p.options.experimental_ternaries && p.n(c.enclosing).c == c.following && !p.is_single_line_block(c) { return p.dangling(c.enclosing, c) }
+  p.leading(c.following, c)
+}
+
+fn P.is_class_like(p: P, id: u32) -> bool { p.kind_or_none(id) is .ClassDeclaration | .ClassExpression | .InterfaceDeclaration }
+
+fn P.class_comment(mut p: P, c: Spot) -> bool {
+  let id = c.enclosing
+  if id == NONE { return false }
+  let node = p.n(id)
+  let body = match node.kind {
+    .ClassDeclaration | .ClassExpression => node.c
+    .InterfaceDeclaration | .ModuleDeclaration => node.b
+    _ => NONE
+  }
+  if c.following != NONE && c.following == body { return p.first_in_block(body, c) }
+  if node.kind == .EnumDeclaration && c.preceding == node.a { return p.first_in_block(id, c) }
+  if !p.is_class_like(id) { return false }
+  let fact = p.fact(id)
+  if p.count(fact.decorators) > 0 && p.kind_or_none(c.following) != .Decorator {
+    let decorators = p.items(fact.decorators)
+    return p.trailing(decorators[decorators.len() - 1], c)
+  }
+  if c.following == NONE || c.preceding == NONE { return false }
+  let superclass = if node.kind == .InterfaceDeclaration { NONE } else { node.b }
+  let after_name = c.preceding == node.a || c.preceding == fact.type_parameters
+  if superclass != NONE && c.following == superclass && after_name { return p.trailing(c.preceding, c) }
+  if p.count(fact.heritage) == 0 || c.following != p.items(fact.heritage)[0] { return false }
+  let word = if node.kind == .InterfaceDeclaration { "extends" } else { "implements" }
+  if after_name || c.preceding == superclass {
+    p.need_bare()
+    let between = trimmed(p.bare[c.end.to_u64()..p.start(c.following).to_u64()])
+    return between.eq(word) && p.trailing(c.preceding, c)
+  }
+  p.own(id, c, .Dangling, if node.kind == .InterfaceDeclaration { .Extends } else { .Implements })
+  true
+}
+
+fn P.method_name_comment(mut p: P, c: Spot) -> bool {
+  if c.enclosing == NONE { return false }
+  let node = p.n(c.enclosing)
+  let is_abstract = node.kind == .Method && p.fact(c.enclosing).marks.has(.Abstract)
+  if c.preceding != NONE && p.next_after(c) == '(' && (node.kind == .Property || is_abstract) && p.kind(c.preceding) == .Identifier
+    && node.a == c.preceding && next_character(p.t.source, p.end(c.preceding)) != ':' { return p.trailing(c.preceding, c) }
+  if !(node.kind is .Method | .Field | .ParameterProperty) { return false }
+  if c.following == NONE && c.placement == .Remaining {
+    return p.trailing(if p.next_after(c) == '(' && c.preceding != NONE { c.preceding } else { c.enclosing }, c)
+  }
+  p.kind_or_none(c.preceding) == .Decorator && (!c.block || c.placement == .OwnLine) && p.trailing(c.preceding, c)
+}
+
+fn P.function_name_comment(mut p: P, c: Spot) -> bool {
+  p.next_after(c) == '(' && c.preceding != NONE && p.kind_or_none(c.enclosing) is .FunctionDeclaration | .FunctionExpression | .Method
+    && p.trailing(c.preceding, c)
+}
+
+fn P.after_parameters_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .Arrow { return false }
+  let i = next_character_index(p.t.source, c.end)
+  if at(p.t.source, i) != '=' || at(p.t.source, i + 1) != '>' { return false }
+  p.own(c.enclosing, c, .Dangling, .BeforeArrow)
+  true
+}
+
+fn P.last_parameter_comment(mut p: P, c: Spot) -> bool {
+  let kind = p.kind_or_none(c.enclosing)
+  if p.kind_or_none(c.preceding) is .Identifier | .AssignPattern | .ObjectPattern | .ArrayPattern | .Rest | .ParameterProperty
+    && (p.is_function_like(c.enclosing) || (kind == .Method && p.kind(p.n(c.enclosing).b) == .DeclareMethod)) && p.next_after(c) == ')' {
+    return p.trailing(c.preceding, c)
+  }
+  if c.block || p.kind_or_none(c.following) != .Block || !(kind is .FunctionDeclaration | .FunctionExpression | .Method) { return false }
+  let node = p.n(c.enclosing)
+  let body = if kind == .Method { p.n(node.b).c } else { node.c }
+  body == c.following && next_character_index(p.t.source, c.end) == p.start(c.following).to_i64() && p.first_in_block(c.following, c)
+}
+
+fn P.labeled_comment(mut p: P, c: Spot) -> bool { p.kind_or_none(c.enclosing) == .Labeled && p.leading(c.enclosing, c) }
+
+fn P.call_comment(mut p: P, c: Spot) -> bool {
+  if !(p.kind_or_none(c.enclosing) is .Call | .New) { return false }
+  let node = p.n(c.enclosing)
+  if node.a != c.preceding || p.count(node.b) == 0 || !p.is_in_call_parens(c.enclosing, c) { return false }
+  p.leading(p.items(node.b)[0], c)
+}
+
+fn P.is_in_call_parens(mut p: P, id: u32, c: Spot) -> bool {
+  let node = p.n(id)
+  let close = node.span.end - 1
+  if p.t.source[close.to_u64()] != ')' || c.end > close { return false }
+  p.need_bare()
+  let types = p.fact(id).type_arguments
+  c.start > find(p.bare, "(", p.end(if types != NONE { types } else { node.a }))
+}
+
+fn P.union_comment(mut p: P, c: Spot) -> bool {
+  let ignores = p.is_ignore(p.notes[c.note])
+  if p.kind_or_none(c.enclosing) == .UnionType {
+    if ignores && c.following != NONE {
+      let _ = p.ignored.insert(c.following)
+      p.notes[c.note].spent = true
+    }
+    return c.preceding != NONE && p.trailing(c.preceding, c)
+  }
+  if ignores && p.kind_or_none(c.following) == .UnionType {
+    let _ = p.ignored.insert(p.items(p.n(c.following).a)[0])
+    p.notes[c.note].spent = true
+  }
+  false
+}
+
+fn P.property_comment(mut p: P, c: Spot) -> bool {
+  p.kind_or_none(c.enclosing) == .Property && !p.is_method(c.enclosing) && p.leading(c.enclosing, c)
+}
+
+fn P.only_comment(mut p: P, c: Spot, is_last: bool) -> bool {
+  if p.kind(p.root) != .Program || p.count(p.n(p.root).a) > 0 { return false }
+  if is_last { p.dangling(p.root, c) } else { p.leading(p.root, c) }
+}
+
+fn P.specifier_comment(mut p: P, c: Spot) -> bool {
+  let kind = p.kind_or_none(c.enclosing)
+  if kind is .ImportSpecifier | .ExportSpecifier { return p.leading(c.enclosing, c) }
+  let preceding = p.kind_or_none(c.preceding)
+  ((preceding == .ImportSpecifier && kind == .Import) || (preceding == .ExportSpecifier && kind == .ExportNamed))
+    && has_newline(p.t.source, c.end) && p.trailing(c.preceding, c)
+}
+
+fn P.assign_pattern_comment(mut p: P, c: Spot) -> bool { p.kind_or_none(c.enclosing) == .AssignPattern && p.leading(c.enclosing, c) }
+
+fn P.assignment_comment(mut p: P, c: Spot) -> bool {
+  let kind = p.kind_or_none(c.enclosing)
+  if c.following == NONE { return false }
+  if kind is .Declarator | .Assign | .TypeAlias && c.placement == .EndOfLine
+    && (c.block || p.kind(c.following) is .Object | .Array | .Template | .TaggedTemplate | .TypeLiteral) { return p.lead_union(c.following, c) }
+  if kind != .TypeAlias { return false }
+  p.need_bare()
+  c.start >= find(p.bare, "=", p.end(p.n(c.enclosing).a)) && p.lead_union(c.following, c)
+}
+
+/// Whether the comment stands right in front of the first type of a union.
+fn P.is_before_union(mut p: P, id: u32, c: Spot) -> bool {
+  if p.kind_or_none(id) != .UnionType || !p.is_single_line_block(c) || p.is_ignore(p.notes[c.note]) { return false }
+  p.need_bare()
+  only_blanks(p.bare[c.end.to_u64()..std.num.max(p.start(id), c.end).to_u64()])
+}
+
+fn P.lead_union(mut p: P, id: u32, c: Spot) -> bool { p.leading(if p.is_before_union(id, c) { p.items(p.n(id).a)[0] } else { id }, c) }
+
+fn P.union_leading_comment(mut p: P, c: Spot) -> bool { p.is_before_union(c.following, c) && p.lead_union(c.following, c) }
+
+fn P.tagged_comment(mut p: P, c: Spot) -> bool {
+  p.kind_or_none(c.enclosing) == .TaggedTemplate && c.following != NONE && c.following == p.n(c.enclosing).b && p.leading(c.following, c)
+}
+
+fn P.function_trailing_comment(mut p: P, c: Spot) -> bool {
+  if c.following != NONE || c.enclosing == NONE { return false }
+  let kind = p.kind(c.enclosing)
+  let fits = kind is .MethodSignature | .DeclareFunction || (kind == .Method && p.fact(c.enclosing).marks.has(.Abstract))
+  fits && (c.preceding == NONE || c.preceding != p.return_type(c.enclosing)) && p.next_after(c) == ';' && p.trailing(c.enclosing, c)
+}
+
+fn P.mapped_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .MappedType { return false }
+  p.need_bare()
+  c.end < find(p.bare, "[", p.start(c.enclosing)) && p.dangling(c.enclosing, c)
+}
+
+fn P.default_case_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .SwitchCase || c.following == NONE { return false }
+  let node = p.n(c.enclosing)
+  if node.a != NONE || c.following != p.items(node.b)[0] { return false }
+  if p.kind(c.following) == .Block && !c.block { return p.first_in_block(c.following, c) }
+  p.dangling(c.enclosing, c)
+}
+
+fn P.last_union_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.preceding) != .UnionType { return false }
+  let kind = p.kind_or_none(c.enclosing)
+  if !(kind == .ArrayType && c.following == NONE) && !(kind is .IntersectionType | .UnionType) { return false }
+  let types = p.items(p.n(c.preceding).a)
+  p.trailing(types[types.len() - 1], c)
+}
+
+fn P.pattern_comment(mut p: P, c: Spot) -> bool {
+  let kind = p.kind_or_none(c.enclosing)
+  if !(kind is .ObjectPattern | .ArrayPattern) || c.following == NONE || p.fact(c.enclosing).annotation != c.following { return false }
+  if p.next_after(c) != (if kind == .ObjectPattern { '}' } else { ']' }) { return p.leading(c.following, c) }
+  if c.preceding != NONE { p.trailing(c.preceding, c) } else { p.dangling(c.enclosing, c) }
+}
+
+fn P.last_operand_comment(mut p: P, c: Spot) -> bool {
+  if c.following != NONE || p.kind_or_none(c.enclosing) != .Unary || !(p.kind_or_none(c.preceding) is .Logical | .Binary) { return false }
+  let right = p.n(c.preceding).b
+  has_newline_in(p.t.source, p.start(p.n(c.enclosing).a), p.start(right)) && p.is_single_line(c)
+    && !has_newline_in(p.t.source, p.start(right), c.start) && p.trailing(right, c)
+}
+
+fn P.signature_comment(mut p: P, c: Spot) -> bool {
+  if c.following == NONE || c.enclosing == NONE { return false }
+  let node = p.n(c.enclosing)
+  let key = NONE
+  let value = NONE
+  match node.kind {
+    .PropertySignature => {
+      key = node.a
+      value = p.fact(c.enclosing).annotation
+    }
+    .MappedType => {
+      key = if node.b != NONE { node.b } else { p.n(node.a).b }
+      value = node.c
+    }
+    _ => return false
+  }
+  if c.placement == .EndOfLine && p.kind(c.following) is .UnionType | .IntersectionType { return p.leading(c.following, c) }
+  if value == NONE || !c.block { return false }
+  p.need_bare()
+  find(p.bare, ":", p.end(key)) < c.start && p.lead_union(c.following, c)
+}
+
+fn P.cast_comment(mut p: P, c: Spot) -> bool {
+  if !(p.kind_or_none(c.enclosing) is .AsExpression | .SatisfiesExpression) || c.preceding != p.n(c.enclosing).a || p.is_single_line(c) { return false }
+  if c.following != NONE { p.leading(c.following, c) } else { p.trailing(c.enclosing, c) }
+}
+
+fn P.arrow_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .Arrow || c.following == NONE || c.preceding == NONE { return false }
+  p.need_bare()
+  if c.end < find_last(p.bare, "=>", p.start(p.n(c.enclosing).c)) { return false }
+  p.maybe_block(c.following, c)
+}
+
+fn P.sequence_comment(mut p: P, c: Spot) -> bool {
+  c.preceding == NONE && p.kind_or_none(c.enclosing) == .Sequence && c.following != NONE && c.following == p.items(p.n(c.enclosing).a)[0]
+    && p.leading(c.enclosing, c)
+}
+
+fn P.parenthesized_comment(mut p: P, c: Spot) -> bool {
+  if c.following != NONE || c.enclosing == NONE || c.preceding == NONE { return false }
+  let outer = p.n(c.enclosing)
+  let inner = p.n(c.preceding)
+  if outer.kind == .ExpressionStatement && outer.a == c.preceding { return p.trailing(c.enclosing, c) }
+  if (inner.kind == .Assign && outer.kind == .Assign && outer.b == c.preceding) || (inner.kind == .Arrow && outer.kind == .Arrow && outer.c == c.preceding) {
+    let child = c.enclosing
+    let i = p.parent(child)
+    while i != NONE {
+      let node = p.n(i)
+      if !((node.kind == .Assign && node.b == child) || (node.kind == .Arrow && node.c == child)) { break }
+      child = i
+      i = p.parent(i)
+    }
+    if i != NONE && p.kind(i) == .ExpressionStatement && p.n(i).a == child { return p.trailing(i, c) }
+  }
+  if !(inner.kind is .Sequence | .Assign) { return false }
+  let fits = match outer.kind {
+    .Arrow => outer.c == c.preceding
+    .Declarator | .Assign => outer.b == c.preceding
+    .Return => outer.a == c.preceding
+    _ => false
+  }
+  if !fits { return false }
+  if inner.kind == .Assign { return p.trailing(inner.b, c) }
+  let parts = p.items(inner.a)
+  p.trailing(parts[parts.len() - 1], c)
+}
+
+fn P.for_comment(mut p: P, c: Spot) -> bool {
+  if c.enclosing == NONE || c.following == NONE { return false }
+  let node = p.n(c.enclosing)
+  if !(node.kind is .ForIn | .ForOf | .For) { return false }
+  if node.kind != .For && c.preceding == node.a && c.following == node.b {
+    p.need_bare()
+    let word = find(p.bare, if node.kind == .ForIn { "in" } else { "of" }, p.end(c.preceding))
+    return if c.start > word { p.leading(c.following, c) } else { p.trailing(c.preceding, c) }
+  }
+  if c.following != node.c { return false }
+  p.need_bare()
+  c.start > find_last(p.bare, ")", p.start(c.following)) && p.leading(c.following, c)
+}
+
+fn P.if_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .If || c.following == NONE { return false }
+  let node = p.n(c.enclosing)
+  if p.next_after(c) == ')' { return p.trailing(c.preceding, c) }
+  if c.following == node.b { return p.leading(c.following, c) }
+  if c.preceding != node.b || c.following != node.c { return false }
+  p.need_bare()
+  if c.start >= find(p.bare, "else", p.end(node.b)) { return p.leading(c.following, c) }
+  if p.kind(c.preceding) != .Block && p.is_single_line(c) && !has_newline_in(p.t.source, p.end(c.preceding), c.start) { return p.trailing(c.preceding, c) }
+  p.dangling(c.enclosing, c)
+}
+
+fn P.while_comment(mut p: P, c: Spot) -> bool {
+  if !(p.kind_or_none(c.enclosing) is .While | .With) || c.following == NONE { return false }
+  if p.next_after(c) == ')' { return p.trailing(c.preceding, c) }
+  p.n(c.enclosing).b == c.following && p.leading(c.following, c)
+}
+
+fn P.switch_comment(mut p: P, c: Spot) -> bool {
+  if p.kind_or_none(c.enclosing) != .Switch || c.following != NONE { return false }
+  let node = p.n(c.enclosing)
+  p.count(node.b) == 0 && c.preceding == node.a && p.next_after(c) == '}' && p.dangling(c.enclosing, c)
+}

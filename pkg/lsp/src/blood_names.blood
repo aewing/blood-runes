@@ -1,7 +1,8 @@
 namespace runes.lsp
 
-// References and renames for names in components with Blood. `runes.blood` finds the names of a component, TypeScript
-// finds what other files use of it, and Blood itself says to which type a field belongs.
+// References and renames for names in components with Blood. `runes.blood` finds the names of a component, and Blood
+// itself says to which type a field belongs. References also have what TypeScript finds in other files. Renames stay
+// inside of the component.
 
 /// A rename or search for a field, while Blood checks which uses it has.
 /// `last` has the edits once they are known: then the component gets checked with them, because Blood has more
@@ -89,7 +90,6 @@ fn Server.answer_name(mut s: Server, id: str, method: str, params: std.json.Curs
           // Without Blood, the compiler has to be enough. With errors that are there already, Blood can't say more.
           if s.blood.phase is .Starting | .Ready && document.blood_findings.is_empty() && !document.is_unreadable && document.program is .Some(_) { s.begin_trial(one) } else { s.tell_edits(one) }
         }
-        .Some(.Known { at, is_own }) => if is_own && is_route(document.path) { s.refuse(id, method, ROUTE_PROPS) } else if s.phase is .Starting | .Ready { s.ask_at(id, method, params, document.path, text, at.to_u64(), [])? } else { s.refuse(id, method, "Other components can use this name, and without TypeScript they can't be found.") }
         .Some(.Trial(trial)) => s.start_trial(id, method, name, document, trial)
         .None => s.tell_editor(answer(id, "null"))
       }
@@ -116,7 +116,7 @@ priv fn edits_of(text: [u8], edits: [runes.blood.NameEdit]) -> Vec<str> { [edit_
 
 /// Asks TypeScript the same about the place where a component has the name for others. `earlier` are lists of
 /// answers that are known already.
-fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.os.Libc, Handles } fails { std.json.Bad } {
+fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, path: str, text: [u8], at: u64, earlier: Vec<str>) needs { std.os.Libc, Handles } fails { std.json.Bad } {
   let (line, column) = runes.check.position_of(text, at)
   let w = std.json.Writer.new()
   w.begin_object()
@@ -126,28 +126,7 @@ fn Server.ask_at(mut s: Server, id: str, method: str, params: std.json.Cursor, p
   while fields.next_field()? is .Some(field) { if !field.key_eq("position") && !field.key_eq("textDocument") { w.field_raw(field.key_str()?, text_of(field.value.raw()?))? } }
   w.end_object()
   let wanted = w.finish()
-  let kind: Kind = if method == "textDocument/rename" { .Rename } else { .Places }
-  let question = Question { id: id.clone(), kind, path: path.clone(), store: .None, only_components: false, method: method.clone(), params: wanted.clone(), earlier: earlier.clone(), known: true }
-  if kind == .Rename { return s.begin_job(move question, wanted)? }
-  let _ = s.ask_typescript(method, wanted, .Editor(move question))
-}
-
-/// The edits for a component with Blood, out of those that TypeScript has for it.
-priv fn blood_edits(path: str, text: [u8], change: Change, name: str) -> Vec<str> fails { std.json.Bad, runes.check.Refusal } {
-  let found: Vec<runes.blood.NameEdit> = []
-  for edits in change.edits {
-    let items = std.json.Cursor.new(std.bytes.of_str(edits))
-    while items.next_elem()? is .Some(edit) {
-      let reach = reach_of(text, edit.field("range")?)?
-      if std.slice.any(found, { known => known.start.to_u64() == reach.start }) { continue }
-      found.push(runes.blood.NameEdit { start: reach.start.to_u32(), end: reach.end.to_u32(), text: edit.str_or("newText", "")? })
-    }
-  }
-  let edits = try { runes.blood.rename_outer(text, found, name)? } catch {
-    runes.blood.Unclear { message } => fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path}: $message" }
-    runes.diagnostics.Diagnostic { .. } => fail runes.check.Refusal { message: broken_message(path) }
-  }
-  edits_of(text, edits)
+  let _ = s.ask_typescript(method, wanted, .Editor(Question { id: id.clone(), kind: .Places, path: path.clone(), store: .None, only_components: false, method: method.clone(), params: wanted.clone(), earlier: earlier.clone() }))
 }
 
 // Trials

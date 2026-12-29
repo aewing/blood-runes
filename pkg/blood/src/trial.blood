@@ -60,6 +60,9 @@ priv fn trial_at(f: Finder, source: [u8], offset: u32) -> Option<Trial> fails { 
   }
   // JavaScript never sees a method.
   let is_data = std.slice.any(f.script.types, { item => item.name == owner && (std.slice.any(item.fields, { field => field.name == old }) || std.slice.any(item.variant_tokens, { token => f.code.text(token) == old })) })
+  // The type behind `$props()` has the names of the props.
+  let is_prop = std.slice.any(f.keys, { key => key.name == old && std.slice.any(key.places, { place => place.owner == owner }) })
+  if is_data && (is_prop || shows_names(f, owner)) { fail Unclear { message: CROSSING } }
   if is_data && std.slice.any(f.script.functions, { function => function.name == "$owner.$old" }) { fail Unclear { message: "`$owner` has both a field and a function with the name `$old`, so it isn't clear which one this is." } }
   for item in f.script.types { if item.name == owner && item.is_generic { fail Unclear { message: "`$owner` is generic, and what JavaScript gets of it can't be checked." } } }
   let list: Vec<Candidate> = []
@@ -114,7 +117,7 @@ pub fn Trial.program(t: Trial, code: [u8]) -> Vec<u8> {
 /// Learns from what Blood says about the last text.
 pub fn Trial.judge(mut t: Trial, errors: [TrialError]) -> Verdict {
   if errors.is_empty() { return .Right }
-  for error in errors { if error.message.contains("runes.bridge.Put") || error.message.contains("runes.bridge.Take") { return .Refused("`${t.owner}` goes to or comes from JavaScript, where `${t.old}` is also the name of a property. Who uses that can't be found for certain.") } }
+  for error in errors { if error.message.contains("runes.bridge.Put") || error.message.contains("runes.bridge.Take") { return .Refused(CROSSING) } }
   t.rounds += 1
   if t.rounds > MAX_ROUNDS { return .Refused(t.doubt()) }
   // `bind:value` reads and writes the same place, so it can have two errors.

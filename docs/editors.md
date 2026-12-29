@@ -76,6 +76,7 @@ After the start, the first types appear in 0.6 seconds with `tsrs`, and in 10.5 
 - **Explanations** of elements, attributes, selectors, properties and Svelte's own blocks, with a link to MDN or Svelte's docs. A hover over a selector shows its specificity, and one over a variable of CSS its values.
 - **Colours** in styles, with the editor's colour picker.
 - **Tags** that change together, an outline, and folding.
+- **Formatting** like Prettier, with the settings of your project. It is [experimental](formatting.md).
 - In VS Code also Emmet, and the end of a tag when you type its `>`.
 
 ## Components with Blood
@@ -85,42 +86,36 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 - You see type errors in Blood code while you type, next to what the compiler finds. `runes check` leaves these to the build.
 - Hovers show the types of props, state, functions and Blood's own library. "Go to definition" leads to what the script defines.
 - Completions know the names around, and after a dot the fields and methods of the value.
-- References and renames work for everything that a component defines, in its script and its template. A prop changes in parents too, whether they have TypeScript or Blood.
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
 An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types.
 
-### What a rename changes
+### References and renames
 
-Inside a component with Blood, everything that it defines can have another name.
+"Find references" works for everything that a component defines, and lists its uses in other files too. That part can be incomplete: what is in an object, in `import.meta.glob` or in the files of another tool isn't found.
 
-Between Blood and other files, a rename goes through only if every use is certain. Otherwise it is refused, and the message names the file and line.
+A rename changes every use, or nothing. So only names that stay inside of the component's Blood code can have another one:
 
-| Name | It changes with a rename | It is refused |
-|---|---|---|
-| A prop | If all uses of the component are plain tags with written attributes, as in `<Child {size} />`. Imports can go through aliases, an `index.ts` and `import * as` | If the component gets `{...props}` anywhere, or is used as a value: in `mount`, a list, a function call, a story, `<svelte:component>` or a type |
-| A prop that Blood passes to a component without it | If that component names its props | If it takes them as a whole, as in `let props = $props()` |
-| What a script exports | In all files that TypeScript knows | If something can't be followed |
-| A field or variant | If its type stays in the component | If its values go to JavaScript or come from there. There it is only the name of a property, or a text |
-| A field in TypeScript or JavaScript | If no type in Blood nearby has one with that name | If one has, and its values can be the same |
+| Renamed | Refused |
+|---|---|
+| Variables, functions, parameters, and names from the template such as those of `{#each}` | The name of a prop for others. The variable that it has inside can be renamed: `{ size }` becomes `{ size: width }` |
+| Snippets of the component's own | Snippets that a component gets between its tags |
+| The local name of an import: `{ save }` becomes `{ save as store }` | What another file exports |
+| Types with their fields, variants and functions | Fields and variants of a type whose values go to JavaScript or come from there, as in a prop or a call of an imported function |
+| | Types that derive anything besides `Copy`, `Eq`, `Ord` and `Hash`, because `Show`, `std.Json` and others put their names in texts |
 
-These are refused as well:
+For a refused name, use "Find references", and change the uses by hand.
 
-- `children`, and the props of SvelteKit's `+page.svelte` and `+layout.svelte`, which nobody passes by name
-- while a component that has the name can't be read, or while the Blood code has an error
-- if Blood or TypeScript needs more than ten seconds
+A field also needs a component without errors in its Blood code. Blood checks each result before you get it, which takes 130 to 170 ms for a variable and about 320 ms for a field. If Blood doesn't answer for ten seconds, there is no rename.
 
-A variant with `@derive(Show)` can be part of a text that you show. That text changes with the rename.
-
-TypeScript finds the uses in other files, so they have to belong to a `tsconfig.json`. In a monorepo, a rename reaches every project in the folders that are open. A name in Blood code takes a quarter of a second, and a field about half of one, because Blood checks the result.
+A rename that starts in TypeScript or JavaScript works as in any project. It is refused if TypeScript finds the name in a component with Blood. TypeScript doesn't know that a field in one of its types and one in a Blood struct are the same, so change the struct by hand.
 
 ## What it leaves out
 
 The official extension has these and `runes lsp` doesn't:
 
 - **Sass and Less.** Their names are not known. Properties and colours in them are.
-- **Formatting.** Use Prettier with `prettier-plugin-svelte`, or [oxfmt](https://oxc.rs/docs/guide/usage/formatter), which is much faster and breaks some lines differently.
 - **Some quick fixes and refactorings.** TypeScript 7 can't write a missing function yet, and `runes lsp` offers no refactorings.
 - **Code lenses, and the calls and types above and below.**
 - **Your preprocessors**, as [in `runes check`](type-checking.md#what-it-leaves-out).

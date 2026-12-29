@@ -9,10 +9,6 @@ priv enum Purpose {
   /// The problems of a document.
   Problems { path: str }
   Editor(Question)
-  /// The edits for a rename, and where a name leads that they leave alone.
-  Job(u64)
-  /// What TypeScript says about a place, for a rename.
-  Answer(u64)
   End
 }
 
@@ -32,8 +28,6 @@ priv struct Question {
   words: Vec<Word> = []
   method: str
   params: str
-  /// The place is not the one of the editor, but where a component has the name for others.
-  known: bool = false
   /// Answers that this one belongs to, as JSON.
   earlier: Vec<str> = []
 }
@@ -70,7 +64,6 @@ struct Server {
   /// `processId` and the folders, as the editor sent them.
   folders: Vec<str> = []
   documents: std.Map<str, Document>
-  jobs: std.Map<u64, RenameJob>
   /// For each folder with an open document.
   sites: std.Map<str, runes.check.Site>
   configs: std.Map<str, Config>
@@ -106,7 +99,7 @@ pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Std
   let starts = Starts { typescript: std.sync.Channel.unbounded<Launch>(), blood: std.sync.Channel.unbounded<Launch>(), library: std.sync.Channel.unbounded<Launch>(), to_typescript: std.sync.Channel.unbounded<str>(), to_blood: std.sync.Channel.unbounded<str>() }
   let server = std.sync.Mutex.new(Server {
     preferences: runes.check.Preferences { typescript: a.typescript ?? "", compiler_warnings: a.compiler_warnings ?? "" }, answers_for_scripts: a.scripts,
-    documents: std.Map.new(), jobs: std.Map.new(), sites: std.Map.new(), configs: std.Map.new(), purposes: std.Map.new(),
+    documents: std.Map.new(), sites: std.Map.new(), configs: std.Map.new(), purposes: std.Map.new(),
     blood: BloodSide { program: find_blood(a.blood ?? ""), purposes: std.Map.new() },
   })
   let inputs = std.sync.Mutex.new(Inputs { typescript: wires.typescript_input, blood: wires.blood_input })
@@ -173,7 +166,6 @@ fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) 
       continue
     }
     s.end_late_trial()
-    s.end_late_jobs()
     if s.refresh_at is .Some(time) && std.sys.Clock.now() >= time {
       s.refresh_at = .None
       for path in s.documents.keys_view().to_vec() { s.check(path) }
@@ -183,10 +175,8 @@ fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) 
 
 /// When there is something to do without news.
 fn Server.next_time(s: Server) -> Option<u64> {
-  let next = s.refresh_at ?? std.u64.MAX
-  if s.blood.trial is .Some(_) { next = std.num.min(next, s.blood.trial_until) }
-  for entry in s.jobs.entries() { next = std.num.min(next, entry.1.until) }
-  if next == std.u64.MAX { .None } else { .Some(next) }
+  if s.blood.trial is .None { return s.refresh_at }
+  .Some(std.num.min(s.refresh_at ?? std.u64.MAX, s.blood.trial_until))
 }
 
 priv fn write_frame(text: str) -> str { "Content-Length: ${text.len()}\r\n\r\n$text" }
@@ -299,6 +289,10 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
       s.tell_editor(answer(id, folds(text)))
       return true
     }
+    "textDocument/formatting" => {
+      s.format(id, document)
+      return true
+    }
     "textDocument/documentColor" => {
       s.tell_editor(answer(id, write_colors(text)))
       return true
@@ -384,7 +378,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     "completionItem/resolve" => .Details
     "textDocument/codeAction" => .Actions
     "textDocument/hover" | "textDocument/signatureHelp" | "textDocument/documentSymbol" | "textDocument/foldingRange" => .Other
-    "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/documentColor" | "textDocument/colorPresentation" => .Name
+    "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/formatting" | "textDocument/documentColor" | "textDocument/colorPresentation" => .Name
     _ => return s.tell_editor(refusal(id, -32601, "$method is not supported"))
   }
   if method == "completionItem/resolve" && params.opt_field("data")? is .Some(data) && data.opt_str("about")? is .Some(key) { return s.tell_editor(answer(id, with_explanation(params, key)?)) }
@@ -393,7 +387,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   let path = if kind == .Details { if params.opt_field("data")? is .Some(data) { known_path(data.str_or("fileName", "")?) } else { "" } } else { s.path_in(params)? ?? "" }
   let is_script = kind != .Details && path != "" && !is_component(path)
   if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
-  if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/documentColor" | "textDocument/colorPresentation" { return s.tell_editor(answer(id, "null")) }
+  if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/formatting" | "textDocument/documentColor" | "textDocument/colorPresentation" { return s.tell_editor(answer(id, "null")) }
   // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
   if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
   let wanted = text_of(params.raw()?)
@@ -411,17 +405,18 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
     }
   }
   let only_components = is_script && kind == .Places && !s.answers_for_scripts
-  let question = Question { id: id.clone(), kind, path, store, only_components, is_short, method: method.clone(), params: wanted.clone() }
-  if kind == .Rename { return s.begin_job(move question, wanted)? }
-  let _ = s.ask_typescript(method, wanted, .Editor(move question))
+  let _ = s.ask_typescript(method, wanted, .Editor(Question { id: id.clone(), kind, path, store, only_components, is_short, method: method.clone(), params: wanted.clone() }))
 }
 
 /// Puts an answer of TypeScript into the terms of components.
-fn Server.fix_answer(s: Server, q: Question, result: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+fn Server.fix_answer(s: Server, q: Question, result: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
   match q.kind {
     .Places => s.fix_places(q.earlier, result, q.only_components)?
-    // A rename is a job of its own.
-    .Rename => "null"
+    .Rename => {
+      let results = q.earlier.clone()
+      results.push(text_of(result.raw()?))
+      s.fix_rename(results, q)?
+    }
     .Name => if q.store is .Some(name) && result.kind()? is .Object { name.clone() } else { text_of(result.raw()?) }
     .Highlights => if is_component(q.path) { fix_highlights(s.text_at(q.path), result)? } else { text_of(result.raw()?) }
     .Completion => if q.aim is .Some(aim) {
@@ -648,18 +643,17 @@ fn Server.take_from_typescript(mut s: Server, body: [u8]) needs { std.sys.Fs, st
         if question.method != "textDocument/hover" { return s.tell_editor(answer(question.id, "null")) }
         std.json.Cursor.new(b"null")
       }
-      if question.earlier.is_empty() && question.method == "textDocument/references" && s.next_question(question, result)? is .Some(params) {
+      if question.earlier.is_empty() && question.method is "textDocument/references" | "textDocument/rename" && s.next_question(question, result)? is .Some(params) {
         let method = question.method.clone()
         question.earlier.push(text_of(result.raw()?))
         let _ = s.ask_typescript(method, params, .Editor(move question))
         return
       }
       s.tell_editor(try { answer(question.id, s.fix_answer(question, result)?) } catch {
+        runes.check.Refusal { message: reason } => refusal(question.id, -32803, reason)
         std.json.Bad { .. } => answer(question.id, "null")
       })
     }
-    .Job(number) => s.take_edits(number, message)?
-    .Answer(number) => s.take_places(number, message)?
     .End => {}
   }
 }
@@ -719,7 +713,6 @@ fn Server.lose_typescript(mut s: Server, reason: str) needs { std.sys.Stdio, std
     s.documents.insert(path.clone(), move document)
   }
   for number in s.purposes.keys_view().to_vec() { if s.purposes.remove(number) is .Some(.Editor(question)) { s.tell_editor(refusal(question.id, -32803, reason)) } }
-  for number in s.jobs.keys_view().to_vec() { if s.jobs.remove(number) is .Some(job) { s.tell_editor(refusal(job.question.id, -32803, reason)) } }
   s.refresh_at = .Some(std.sys.Clock.now())
 }
 

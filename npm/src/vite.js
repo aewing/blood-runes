@@ -91,7 +91,7 @@ export function blood(options = {}) {
 
 		async load(id, { ssr } = {}) {
 			if (!id.startsWith(`\0${PREFIX}`)) return;
-			if (id === SHARED) return `import { embedded_shared } from 'blood-runes/component';\nexport default embedded_shared(\n"${mark('t', 'shared')}");\n`;
+			if (id === SHARED) return `import { decode } from 'blood-runes/component';\nconst text =\n"${mark('t', 'shared')}";\nexport default text ? decode(text) : undefined;\n`;
 			const unit = units.list.get(id.slice(PREFIX.length + 1));
 			if (!unit) this.error('The Svelte plugin has to use the compiler of blood-runes: `svelte({ compiler })`');
 			const name = JSON.stringify(basename(unit.filename ?? 'the component'));

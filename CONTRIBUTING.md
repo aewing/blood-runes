@@ -48,6 +48,8 @@ node tests/lsp-session.mjs                      # configs that change, scripts, 
 node tests/typing.mjs DIR... [--every N]        # every text that is there while someone types these components, converted and compiled. Nothing may stop
 node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
+node tests/format.mjs FOLDER [PART...] [--safe] # `runes format` against Prettier: its fixtures, two projects and the libraries. `npm ci --prefix tests/format --ignore-scripts` first, and build runes.pretty_phase.main into out/pretty_phase. --safe compiles components before and after, and compares comments and words. --comments SEED puts a comment into each file, and --damage SEED changes something
+node tests/format-settings.mjs RUNES            # the config files that `runes format` reads, against Prettier
 node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
 node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs
 node tests/incremental.mjs                      # `runes check --incremental` against a new check, after changes and with a damaged cache. With a PROJECT it makes random changes to that one
@@ -57,7 +59,7 @@ node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/com
 node tests/app.mjs                      # a whole SvelteKit app with each compiler. `npm ci --prefix tests/app --ignore-scripts` first
 (cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
 (cd site && npm ci && node --test --test-force-exit dev.test.js)  # the same with SvelteKit's development server
-node tests/blood-names.mjs [WORD]       # another name for every name in components with Blood, alone and in the project tests/check/names. Blood and `runes check` say whether all of it still fits
+node tests/blood-names.mjs [WORD]       # another name for every name in components with Blood. Blood says whether all of it still fits
 node tests/rename-random.mjs --seed 1 --rounds 10  # renames in random projects, whose components use each other in random ways. The test knows what each name stands for, so it sees a use that is missed. With `--render`, it also compares the pages before and after, for which it needs `tools/build-wasm.sh`, `npm ci --prefix tests/blood` and Clang 21. With `--keep`, a project with a mistake stays in tests/check/.random-N
 node tests/blood-damage.mjs --seed 1    # broken components with Blood
 node tools/methods.mjs                  # after an upgrade of Blood: which of its methods change something
@@ -69,6 +71,7 @@ node bench/build.mjs                    # the same for a whole Vite build
 node bench/others/run.mjs               # and next to the ports in Rust. `npm ci --prefix bench/others --ignore-scripts` first
 node tools/shims.mjs tests/check        # type definitions of svelte2tsx, and `node tools/since.mjs FOLDER` which version brought each warning
 node tools/names.mjs SVELTE             # generate the lists of names again, and tools/aria.mjs the ARIA tables
+node tools/widths.mjs                   # how wide Prettier thinks each character is
 node tools/web-names.mjs                # the names and texts of HTML and CSS for `runes lsp`, and tools/bridge.mjs its copy of pkg/bridge
 ```
 

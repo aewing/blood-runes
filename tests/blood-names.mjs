@@ -1,12 +1,5 @@
-// Gives every name in the components with Blood of the tests another one, and checks what comes of it.
-//
-// Alone: each component by itself. Blood checks the result, so a use that keeps the old name, or one that means
-// something else, is an error.
-//
-// Together: each name in the project tests/check/names, where components with Blood and TypeScript use each other
-// through aliases, `index.ts` and `import * as`. Blood checks the components that changed. For what they pass to
-// each other, each one with Blood gets a twin in TypeScript with the same imports and the same props, made here and
-// not by `runes`, and `runes check` has to find all of them.
+// Gives every name in the components with Blood of the tests another one, each component by itself. Blood checks the
+// result, so a use that keeps the old name, or one that means something else, is an error.
 //
 // usage: node tests/blood-names.mjs [WORD]. Needs out/runes, Blood, and `npm ci --prefix tests/check --ignore-scripts`.
 import { spawn } from 'node:child_process';
@@ -20,7 +13,8 @@ const runes = path.join(root, 'out/runes');
 const only = process.argv[2];
 const uri = (file) => pathToFileURL(file).href;
 const wrong = [];
-const counts = { alone: 0, together: 0 };
+let changed = 0;
+const is_blood = (text) => text.includes('<script lang="blood">');
 const reasons = new Map();
 
 const place = (text, offset) => {
@@ -88,7 +82,7 @@ async function alone(queue) {
 			const key = JSON.stringify(changes);
 			if (!changes?.[here] || seen.has(key)) continue;
 			seen.add(key);
-			counts.alone++;
+			changed++;
 			const after = apply(text, changes[here]);
 			const problems = await blood.check(after);
 			if (JSON.stringify(problems) !== JSON.stringify(before) || events(after) !== events(text)) wrong.push(`${name}, ${match[0]} at ${place(text, match.index).line + 1}: ${problems.join('; ') || 'an event has another name'}`);
@@ -98,105 +92,11 @@ async function alone(queue) {
 	await Promise.all([client.stop(), blood.stop()]);
 }
 
-/** A component in TypeScript with the imports of one with Blood, that uses the same components with the same props. */
-function twin(text) {
-	const script = /<script lang="blood">([^]*?)<\/script>/.exec(text)[1];
-	const imports = script.match(/^\s*import .*$/gm) ?? [];
-	const template = text.replace(/<script[^]*?<\/script>/, '');
-	const spaces = imports.flatMap((line) => /\* as (\w+)/.exec(line)?.[1] ?? []);
-	const members = [...text.matchAll(new RegExp(`(?<![\\w.</])(${spaces.join('|') || '$^'})(\\.\\w+)+`, 'g'))].map((match) => match[0]);
-	const open = [];
-	const uses = [];
-	for (let at = 0; at < template.length; at++) {
-		const rest = template.slice(at);
-		const snippet = /^\{#snippet (\w+)/.exec(rest);
-		if (snippet) open.at(-1)?.props.push(snippet[1]);
-		if (/^<\/[A-Z\w]*[A-Z]/.test(rest) && /^<\/([A-Z][\w.]*|\w+\.[\w.]+)/.test(rest)) open.pop();
-		const tag = /^<([A-Z][\w.]*|\w+\.[\w.]+)/.exec(rest);
-		if (!tag) continue;
-		const use = { name: tag[1], props: [] };
-		uses.push(use);
-		at += tag[0].length;
-		for (; template[at] !== '>'; at++) {
-			if (template[at] === '/' || /\s/.test(template[at])) continue;
-			const attribute = /^(?:bind:)?([\w-]+)|^\{(\w+)\}/.exec(template.slice(at));
-			use.props.push(attribute[1] ?? attribute[2]);
-			at += attribute[0].length;
-			if (template[at] === '=') at++;
-			if (template[at] === '"') at = template.indexOf('"', at + 1) + 1;
-			for (let depth = 0; template[at] === '{' || depth; at++) depth += { '{': 1, '}': -1 }[template[at]] ?? 0;
-			at--;
-		}
-		if (template[at - 1] !== '/') open.push(use);
-	}
-	return `<script lang="ts">\n${imports.join('\n')}\n\tconst any = null as any;\n\tvoid [${members.join(', ')}];\n</script>\n${uses.map(({ name, props }) => `<${name} ${props.map((prop) => `${prop}={any}`).join(' ')} />\n`).join('')}`;
-}
-
-const project = path.join(root, 'tests/check/names');
-const files = fs.readdirSync(path.join(project, 'src'), { recursive: true }).map((name) => name.replaceAll('\\', '/')).filter((name) => /\.(svelte|ts)$/.test(name)).sort();
-const texts = new Map(files.map((name) => [name, fs.readFileSync(path.join(project, 'src', name), 'utf8')]));
-const is_blood = (text) => text.includes('<script lang="blood">');
-
-/** What `runes check` says about the project with other texts, and with the twins. */
-async function consider(folder, changed) {
-	for (const [name, text] of changed) {
-		fs.mkdirSync(path.dirname(path.join(folder, 'src', name)), { recursive: true });
-		fs.writeFileSync(path.join(folder, 'src', name), text);
-		if (is_blood(text)) fs.writeFileSync(path.join(folder, 'src', name.replace('.svelte', 'Twin.svelte')), twin(text));
-	}
-	const child = spawn(runes, ['check', '--typescript', 'tsrs', '--output', 'machine', '--threshold', 'error'], { cwd: folder });
-	let output = '';
-	for (const stream of [child.stdout, child.stderr]) stream.on('data', (part) => (output += part));
-	await new Promise((resolve) => child.on('close', resolve));
-	return output.split('\n').filter((line) => / ERROR /.test(line) || !/^\d+ /.test(line)).filter(Boolean).map((line) => line.replace(/^\d+ /, ''));
-}
-
-async function together(queue, number) {
-	const folder = path.join(root, `tests/check/.names-${number}`);
-	fs.mkdirSync(folder, { recursive: true });
-	fs.copyFileSync(path.join(project, 'tsconfig.json'), path.join(folder, 'tsconfig.json'));
-	const client = new Client(runes, ['lsp'], { cwd: project });
-	await client.start();
-	for (const [name, text] of texts) client.notify('textDocument/didOpen', { textDocument: { uri: uri(path.join(project, 'src', name)), languageId: name.endsWith('.ts') ? 'typescript' : 'svelte', version: 1, text } });
-	const blood = await judge(path.join(root, 'tests/check/blood'));
-	const before = await consider(folder, texts);
-	if (before.length) wrong.push(`the project has errors before anything changes: ${before.join('; ')}`);
-	for (let job; (job = queue.shift()); ) {
-		const [name, match] = job;
-		const changes = await rename(client, uri(path.join(project, 'src', name)), texts.get(name), match, name);
-		const key = JSON.stringify(Object.entries(changes ?? {}).sort());
-		if (!changes || seen.has(key)) continue;
-		seen.add(key);
-		counts.together++;
-		const at = `${name}, ${match[0]} at ${place(texts.get(name), match.index).line + 1}`;
-		const changed = Object.entries(changes).map(([address, edits]) => {
-			const file = path.relative(path.join(project, 'src'), fileURLToPath(address)).replaceAll('\\', '/');
-			return [file, apply(texts.get(file), edits)];
-		});
-		const problems = await consider(folder, changed);
-		for (const [file, text] of changed) {
-			if (!is_blood(text)) continue;
-			problems.push(...(await blood.check(text)).map((problem) => `${file} ${problem}`));
-			if (events(text) !== events(texts.get(file))) problems.push(`${file}: an event has another name`);
-		}
-		if (problems.length) wrong.push(`${at}, in ${changed.map(([file]) => file).join(', ')}: ${problems.join('; ')}`);
-		for (const [file] of changed) changed.find(([other]) => other === file)[1] = texts.get(file);
-		for (const [file, text] of changed) {
-			fs.writeFileSync(path.join(folder, 'src', file), text);
-			if (is_blood(text)) fs.writeFileSync(path.join(folder, 'src', file.replace('.svelte', 'Twin.svelte')), twin(text));
-		}
-	}
-	await Promise.all([client.stop(), blood.stop()]);
-}
-
-const seen = new Set();
-const components = ['tests/blood/src', 'tests/check/blood/src', 'docs/examples'].flatMap((folder) => fs.readdirSync(path.join(root, folder)).map((name) => path.join(root, folder, name))).filter((file) => file.endsWith('.svelte') && is_blood(fs.readFileSync(file, 'utf8')));
+const components = ['tests/blood/src', 'tests/check/blood/src', 'tests/check/names', 'docs/examples'].flatMap((folder) => fs.readdirSync(path.join(root, folder)).map((name) => path.join(root, folder, name))).filter((file) => file.endsWith('.svelte') && is_blood(fs.readFileSync(file, 'utf8')));
 const queue = [...components];
 await Promise.all([1, 2, 3].map(() => alone(queue)));
-const jobs = [...texts].flatMap(([name, text]) => names(text).map((match) => [name, match]));
-await Promise.all([1, 2, 3].map((number) => together(jobs, number)));
 
 for (const line of wrong) console.log(`WRONG: ${line}`);
 for (const [reason, names] of reasons) console.log(`refused ${names.length} times: ${reason} (${[...new Set(names)].slice(0, 6).join(', ')})`);
-console.log(`${components.length} components alone: ${counts.alone} names changed. ${files.length} files together: ${counts.together} names changed. ${wrong.length} wrong`);
-process.exit(wrong.length || (!only && (!counts.alone || !counts.together)) ? 1 : 0);
+console.log(`${components.length} components: ${changed} names changed. ${wrong.length} wrong`);
+process.exit(wrong.length || (!only && !changed) ? 1 : 0);

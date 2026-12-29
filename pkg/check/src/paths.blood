@@ -8,9 +8,6 @@ pub const HOST: std.path.PathFlavor = std.path.host_flavor()
 /// A path of the system in our form.
 priv fn slashed(path: str, system: std.path.PathFlavor) -> str { if system is .Windows { path.replace("\\", "/") } else { path.clone() } }
 
-/// The file that a path in another file means, if it is a relative one.
-pub fn beside(path: str, relative: str) -> str { placed(folder_of(path) ?? "/", relative, HOST) }
-
 /// A path that can be relative to a folder, without `.` and `..` in it.
 priv fn placed(folder: str, path: str, system: std.path.PathFlavor) -> str { slashed(std.path.normalize_in(system, std.path.join_in(system, folder, path)), system) }
 

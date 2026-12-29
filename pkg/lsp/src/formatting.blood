@@ -1,0 +1,35 @@
+namespace runes.lsp
+
+/// Answers `textDocument/formatting` with the settings of the project, as `runes format` does. The settings of
+/// the editor don't count, so that both give the same.
+fn Server.format(s: Server, id: str, document: Document) needs { std.sys.Fs, std.sys.Stdio } {
+  let edits = try {
+    let ignored = runes.pretty_config.Ignored.near(document.path)?
+    if ignored.has(document.path) { return s.tell_editor(answer(id, "[]")) }
+    let finder = runes.pretty_config.Finder.new([])
+    let result = runes.pretty_config.format(document.text, finder.settings(document.path)?)?
+    difference(document.text, result.text)
+  } catch {
+    std.sys.IoError { kind, path } => return s.tell_editor(refusal(id, -32803, "$path: ${kind.message()}"))
+    runes.pretty_config.Refused { message } => return s.tell_editor(refusal(id, -32803, message))
+    // The problem is in the list of problems already.
+    runes.diagnostics.Diagnostic { .. } => "[]"
+  }
+  s.tell_editor(answer(id, edits))
+}
+
+/// One edit from the first line that changes to the last one, as JSON.
+priv fn difference(before: [u8], after: [u8]) -> str {
+  let shorter = std.num.min(before.len(), after.len())
+  let start = 0u64
+  while start < shorter && before[start] == after[start] { start += 1 }
+  if start == before.len() && start == after.len() { return "[]" }
+  while start > 0 && before[start - 1] != '\n' { start -= 1 }
+  let end = 0u64
+  while end < shorter - start && before[before.len() - 1 - end] == after[after.len() - 1 - end] { end += 1 }
+  while end > 0 && !(before.len() - end == start || before[before.len() - end - 1] == '\n') { end -= 1 }
+  let (first_line, first_column) = runes.check.position_of(before, start)
+  let (last_line, last_column) = runes.check.position_of(before, before.len() - end)
+  let text = std.json.encode(text_of(after[start..after.len() - end]))
+  "[{\"range\":{\"start\":{\"line\":$first_line,\"character\":$first_column},\"end\":{\"line\":$last_line,\"character\":$last_column}},\"newText\":$text}]"
+}

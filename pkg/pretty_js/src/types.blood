@@ -1,0 +1,328 @@
+namespace runes.pretty_js
+
+// TypeScript, after `print/typescript.js` and the files it uses.
+
+/// The type of something with the `:` or `=>` in front of it.
+fn P.print_annotation(mut p: P, id: u32) -> u32 {
+  if id == NONE { return NONE }
+  if p.kind(id) != .TypeAnnotation { return p.print(id) }
+  let up = p.kind(p.parent(id))
+  let doc = p.print(id)
+  let needs_space = up is .FunctionType | .ConstructorType || (up != .TypePredicate && p.has_comment_at(id, .Leading))
+  if needs_space { p.cat([SPACE, doc]) } else { doc }
+}
+
+fn P.print_typescript(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let fact = p.fact(id)
+  match node.kind {
+    .KeywordType => {
+      let word = p.source_of(id).to_vec()
+      p.d.bytes(word)
+    }
+    .ThisType => p.text("this")
+    .LiteralType => p.print(node.a)
+    .TypeAnnotation => {
+      let doc = p.print(node.a)
+      match p.kind(p.parent(id)) {
+        .FunctionType | .ConstructorType => p.cat([p.text("=> "), doc])
+        .TypePredicate => doc
+        _ => p.cat([p.text(": "), doc])
+      }
+    }
+    .AsExpression | .SatisfiesExpression => p.print_cast(id)
+    .TypeAssertion => p.print_type_assertion(id)
+    .NonNull => p.cat([p.print(node.a), ch('!')])
+    .Instantiation | .Heritage | .TypeReference => p.cat([p.print(node.a), p.print(node.b)])
+    .TypeQuery => p.cat([p.text("typeof "), p.print(node.a), p.print(node.b)])
+    .QualifiedName => p.cat([p.print(node.a), ch('.'), p.print(node.b)])
+    .ParameterProperty => {
+      let parts: Vec<u32> = []
+      p.add_marks(id, [.Public, .Private, .Protected, .Static, .Override, .Readonly], mut parts)
+      parts.push(p.print(node.a))
+      p.cat(parts)
+    }
+    .InterfaceDeclaration => p.print_class(id)
+    .TypeAlias => {
+      let left = p.cat([if fact.marks.has(.Declare) { p.text("declare type ") } else { p.text("type ") }, p.print(node.a), p.print(fact.type_parameters)])
+      p.cat([p.print_assignment(id, left, p.text(" ="), node.b), p.semicolon()])
+    }
+    .EnumDeclaration => {
+      let parts: Vec<u32> = []
+      p.add_marks(id, [.Declare, .Const], mut parts)
+      parts.push(p.text("enum "))
+      parts.push(p.print(node.a))
+      parts.push(SPACE)
+      if p.count(node.b) == 0 {
+        parts.push(p.d.broken_group(p.group([ch('{'), p.dangling_in_list(id), ch('}')])))
+      } else {
+        parts.push(p.print_braces(id, node.b, true, true, NONE))
+      }
+      p.cat(parts)
+    }
+    .EnumMember => {
+      let key = p.print_key(id)
+      if node.b == NONE { key } else { p.cat([key, p.text(" = "), p.print(node.b)]) }
+    }
+    .ModuleDeclaration => p.print_module(id)
+    .ImportEquals => {
+      p.cat([
+        p.text(if node.has(runes.js.FLAG_EXPORTED) { "export import " } else { "import " }), if node.has(runes.js.FLAG_TYPE_ONLY) { p.text("type ") } else { NONE },
+        p.print(node.a), p.text(" = "), p.print(node.b), p.semicolon(),
+      ])
+    }
+    .ExportAssignment => p.cat([p.text("export = "), p.print(node.a), p.semicolon()])
+    .NamespaceExport => p.cat([p.text("export as namespace "), p.print(node.a), p.semicolon()])
+    .TypeParameters | .TypeArguments => p.print_type_list(id)
+    .TypeParameter => p.print_type_parameter(id)
+    .PropertySignature => {
+      let doc = p.group([
+        if fact.marks.has(.Readonly) { p.text("readonly ") } else { NONE }, p.print_key(id), if fact.marks.has(.Optional) { ch('?') } else { NONE },
+        p.print_annotation(fact.annotation),
+      ])
+      p.cat([doc, p.member_semicolon(id)])
+    }
+    .MethodSignature => {
+      let word = if node.op == .Get { p.text("get ") } else if node.op == .Set { p.text("set ") } else { NONE }
+      let key = p.print_key(id)
+      let parameters = p.print_parameters(id, false, true)
+      let result = p.print_annotation(node.c)
+      if p.groups_parameters(id, result) { parameters = p.d.group(parameters) }
+      p.cat([p.group([word, key, if fact.marks.has(.Optional) { ch('?') } else { NONE }, parameters, p.d.group(result)]), p.member_semicolon(id)])
+    }
+    .CallSignature | .ConstructSignature | .FunctionType | .ConstructorType => {
+      let word = match node.kind {
+        .ConstructorType => p.text(if fact.marks.has(.Abstract) { "abstract new " } else { "new " })
+        .ConstructSignature => p.text("new ")
+        _ => NONE
+      }
+      let parameters = p.print_parameters(id, false, true)
+      let result = p.print_annotation(node.c)
+      if p.groups_parameters(id, result) { parameters = p.d.group(parameters) }
+      let doc = p.group([word, parameters, result])
+      if node.kind is .CallSignature | .ConstructSignature { p.cat([doc, p.member_semicolon(id)]) } else { doc }
+    }
+    .IndexSignature => {
+      let parts: Vec<u32> = []
+      if p.kind(p.parent(id)) == .ClassBody && (node.has(runes.js.FLAG_STATIC) || fact.marks.has(.Static)) { parts.push(p.text("static ")) }
+      if fact.marks.has(.Readonly) { parts.push(p.text("readonly ")) }
+      parts.push(ch('['))
+      parts.push(p.group([p.indent([SOFTLINE, p.print(node.a)]), SOFTLINE]))
+      parts.push(ch(']'))
+      parts.push(p.print_annotation(fact.annotation))
+      p.cat([p.group(parts), p.member_semicolon(id)])
+    }
+    .ArrayType => p.cat([p.print(node.a), p.text("[]")])
+    .NamedTupleMember => p.cat([p.print(node.a), p.text(if node.has(runes.js.FLAG_OPTIONAL) { "?: " } else { ": " }), p.print(node.b)])
+    .OptionalType => p.cat([p.print(node.a), ch('?')])
+    .IntersectionType => p.print_intersection(id)
+    .TypeOperator => {
+      let word = p.t.text(node.b).to_vec()
+      p.cat([p.d.bytes(word), SPACE, p.print(node.a)])
+    }
+    .IndexedAccessType => p.cat([p.print(node.a), ch('['), p.print(node.b), ch(']')])
+    .InferType => p.cat([p.text("infer "), p.print(node.a)])
+    .MappedType => p.print_mapped(id)
+    .TypePredicate => {
+      let result = if node.b == NONE { NONE } else { p.cat([p.text(" is "), p.print_annotation(node.b)]) }
+      p.cat([if node.has(runes.js.FLAG_ASSERTS) { p.text("asserts ") } else { NONE }, p.print(node.a), result])
+    }
+    _ => NONE
+  }
+}
+
+fn P.print_cast(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let word = p.text(if node.kind == .SatisfiesExpression { " satisfies" } else { " as" })
+  let expression = p.print(node.a)
+  let type_ = p.print(node.b)
+  let right = if p.kind(node.b) != .UnionType && p.has_own_line_comment(node.b) { p.indent([HARDLINE, type_]) } else { p.cat([SPACE, type_]) }
+  let doc = p.cat([expression, word, right])
+  let up = p.parent(id)
+  if up != NONE && p.n(up).a == id && p.kind(up) is .Call | .New | .Member | .Index { return p.group([p.indent([SOFTLINE, doc]), SOFTLINE]) }
+  doc
+}
+
+fn P.print_type_assertion(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let cast = p.group([ch('<'), p.indent([SOFTLINE, p.print(node.b)]), SOFTLINE, ch('>')])
+  let expression = p.print(node.a)
+  let flat = p.cat([cast, expression])
+  if p.kind(node.a) is .Array | .Object { return p.d.group(flat) }
+  let broken = p.d.broken_group(p.cat([p.d.if_break(ch('('), NONE), p.indent([SOFTLINE, expression]), SOFTLINE, p.d.if_break(ch(')'), NONE)]))
+  p.d.conditional_group([flat, p.cat([cast, broken]), flat])
+}
+
+fn P.print_module(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let word = NONE
+  if !node.has(runes.js.FLAG_GLOBAL) {
+    // `module A {}` and `namespace A {}` are the same, and stay what they are.
+    p.need_bare()
+    let head = p.bare[node.span.start.to_u64()..p.start(node.a).to_u64()]
+    word = p.text(if find(head, "module", 0).to_u64() < head.len() { "module " } else { "namespace " })
+  }
+  let up = p.parent(id)
+  let is_nested = up != NONE && p.kind(up) == .ModuleDeclaration
+  let declare = if p.fact(id).marks.has(.Declare) { p.text("declare ") } else { NONE }
+  if is_nested { return p.cat([p.print(node.a), p.print_module_body(node.b)]) }
+  p.cat([declare, word, p.print(node.a), p.print_module_body(node.b)])
+}
+
+fn P.print_module_body(mut p: P, body: u32) -> u32 {
+  if body == NONE { return p.semicolon() }
+  // `namespace a.b {}` is one inside the other here.
+  if p.kind(body) == .ModuleDeclaration { return p.cat([ch('.'), p.print(body)]) }
+  p.cat([SPACE, p.group([p.print(body)])])
+}
+
+/// `<A, B>` of a declaration or a use.
+fn P.print_type_list(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let list = p.items(node.a)
+  let up = p.parent(id)
+  let outer = if up == NONE { NONE } else { p.parent(up) }
+  let docs = p.print_all(node.a)
+  // The type of a variable with an arrow function breaks in other places.
+  let is_variable_type = !(list.len() == 1 && is_object_type(p.kind(list[0]))) && p.is_type_of_arrow_variable(id)
+  let inlines = list.is_empty() || (!is_variable_type && (p.is_test_call(outer, NONE) || (list.len() == 1 && p.should_hug_type(list[0]))))
+  if inlines {
+    for item in list {
+      if !p.has_comment(item) { continue }
+      let notes = p.notes_of(item)
+      notes.retain { note => note.place != .Dangling }
+      if !notes.is_empty() && (notes.any({ note => !note.block }) || has_newline(p.t.source, notes[notes.len() - 1].end)) { inlines = false }
+    }
+  }
+  if inlines {
+    let dangling = p.dangling_doc(id)
+    if dangling != NONE && p.has_line_comment(id, .Dangling) { dangling = p.cat([p.indent([HARDLINE, dangling]), HARDLINE]) }
+    return p.cat([ch('<'), p.d.join(p.text(", "), docs), dangling, ch('>')])
+  }
+  let comma = if node.kind == .TypeArguments { NONE } else if list.len() == 1 && p.n(list[0]).b == NONE && p.kind(up) == .Arrow && !p.options.is_ts_file { ch(',') } else { p.trailing_comma(false) }
+  let all = p.d.join(p.cat([ch(','), LINE]), docs)
+  p.group([ch('<'), p.indent([SOFTLINE, all]), comma, SOFTLINE, ch('>')])
+}
+
+/// Whether these are the arguments of `A` in `const a: A<B> = () => {}`.
+fn P.is_type_of_arrow_variable(p: P, id: u32) -> bool {
+  let reference = p.parent(id)
+  if reference == NONE { return false }
+  let annotation = p.parent(reference)
+  if annotation == NONE || p.kind(annotation) != .TypeAnnotation { return false }
+  let name = p.parent(annotation)
+  if name == NONE || p.kind(name) != .Identifier || p.parent(name) == NONE { return false }
+  let declarator = p.n(p.parent(name))
+  declarator.kind == .Declarator && declarator.b != NONE && p.kind(declarator.b) == .Arrow
+}
+
+fn P.print_type_parameter(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let name = if p.names.lookup(id) is .Some(name) { p.print(name) } else { p.d.bytes(p.t.text(node.a).to_vec()) }
+  if p.kind(p.parent(id)) == .MappedType { return p.cat([name, p.text(" in "), p.print(node.b)]) }
+  let parts: Vec<u32> = []
+  p.add_marks(id, [.Const, .In, .Out], mut parts)
+  parts.push(name)
+  for (word, part) in [(" extends", node.b), (" =", node.c)] {
+    if part == NONE { continue }
+    let group_id = p.d.new_id()
+    parts.push(p.text(word))
+    parts.push(p.d.group_with(p.d.indent(LINE), group_id, false))
+    parts.push(BOUNDARY)
+    parts.push(p.d.indent_if_break(p.print(part), group_id))
+  }
+  p.group(parts)
+}
+
+fn P.is_tuple_element(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  up != NONE && p.kind(up) == .TupleType && p.count(p.n(up).a) > 1
+}
+
+/// `is_indented` says that the lines are indented already by what is around the type.
+fn P.print_union(mut p: P, id: u32, is_indented: bool) -> u32 {
+  let list = p.items(p.n(id).a)
+  if p.should_hug_union(id) { return p.print_joined(p.n(id).a, p.text(" | ")) }
+  let parts: Vec<u32> = []
+  for i in 0..list.len() {
+    parts.push(if i == 0 { p.d.if_break(p.text("| "), NONE) } else { p.cat([LINE, p.text("| ")]) })
+    let doc = p.print(list[i])
+    parts.push(if p.has_comment_at(list[i], .Leading) { p.d.align(2, p.with_comments(list[i], doc)) } else { p.with_comments(list[i], p.d.align(2, doc)) })
+  }
+  let printed = p.group(parts)
+  if p.prints_own_comments(id) && !p.is_ignored(id) && !(p.parent(id) != NONE && p.kind(p.parent(id)) == .UnionType) { printed = p.with_comments(id, printed) }
+  if p.needs_parens(id) { return p.group([p.indent([SOFTLINE, printed]), SOFTLINE]) }
+  if p.is_tuple_element(id) {
+    return p.group([p.indent([p.d.if_break(p.cat([ch('('), SOFTLINE]), NONE), printed]), SOFTLINE, p.d.if_break(ch(')'), NONE)])
+  }
+  let up = p.parent(id)
+  let parent = if up == NONE { p.nothing() } else { p.n(up) }
+  let stays = match parent.kind {
+    .TypeAssertion => parent.b == id
+    .TupleType | .TypeArguments => true
+    .ConditionalType => parent.a != id && parent.b != id
+    _ => false
+  }
+  if is_indented || stays { return printed }
+  p.group([p.indent([SOFTLINE, printed])])
+}
+
+fn P.print_intersection(mut p: P, id: u32) -> u32 {
+  let list = p.items(p.n(id).a)
+  let parts: Vec<u32> = [p.print(list[0])]
+  let was_indented = false
+  for i in 1..list.len() {
+    let doc = p.print(list[i])
+    let is_object = is_object_type(p.kind(list[i]))
+    let was_object = is_object_type(p.kind(list[i - 1]))
+    if is_object && was_object {
+      parts.push(p.cat([p.text(" & "), if was_indented { p.d.indent(doc) } else { doc }]))
+    } else if (!is_object && !was_object) || p.has_own_line_comment(list[i]) {
+      parts.push(if p.options.operators_at_start { p.indent([LINE, p.text("& "), doc]) } else { p.indent([p.text(" &"), LINE, doc]) })
+    } else {
+      if i > 1 { was_indented = true }
+      parts.push(p.cat([p.text(" & "), if i > 1 { p.d.indent(doc) } else { doc }]))
+    }
+  }
+  p.group(parts)
+}
+
+priv fn mapped_modifier(change: u16, word: str) -> str {
+  match change {
+    1 => word.clone()
+    2 => "+$word"
+    3 => "-$word"
+    _ => ""
+  }
+}
+
+fn P.print_mapped(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let start = node.span.start + 1
+  let breaks = false
+  if p.options.preserve_objects {
+    p.need_bare()
+    let next = start.to_u64()
+    while next < p.bare.len() && is_blank(p.bare[next]) { next += 1 }
+    breaks = has_newline_in(p.t.source, start, next.to_u32())
+  }
+  let spacing = if p.options.bracket_spacing { LINE } else { SOFTLINE }
+  // The last comment can share its line with what follows.
+  let comments = p.dangling_docs(id, .None, false)
+  let dangling = NONE
+  if !comments.is_empty() {
+    let ends_line = false
+    for note in p.notes_of(id) { if note.place == .Dangling { ends_line = !note.block || has_newline(p.t.source, note.end) } }
+    let last = comments.len() - 1
+    comments[last] = p.group([comments[last], if ends_line { HARDLINE } else { LINE }])
+    dangling = p.cat(comments)
+  }
+  let readonly = mapped_modifier(node.flags & 3, "readonly")
+  let optional = mapped_modifier(node.flags >> 2 & 3, "?")
+  let name = if node.b == NONE { NONE } else { p.cat([p.text(" as "), p.print(node.b)]) }
+  let key = p.group([ch('['), p.indent([SOFTLINE, p.print(node.a), name]), SOFTLINE, ch(']')])
+  let value = if node.c == NONE { NONE } else { p.cat([p.text(": "), p.print(node.c)]) }
+  let content = p.group([p.text(readonly), if readonly.is_empty() { NONE } else { SPACE }, key, p.text(optional), value])
+  let all = p.cat([ch('{'), p.indent([spacing, dangling, content, if p.options.semi { p.d.if_break(ch(';'), NONE) } else { NONE }]), spacing, ch('}')])
+  p.d.group_with(all, 0, breaks)
+}

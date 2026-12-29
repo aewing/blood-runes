@@ -491,32 +491,45 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
 | A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
 
-**Renames in Blood** are our own, because `blood lsp` has none. A use that is missed does the same damage as a wrong one, so three programs that know for certain share the work, and the rest is refused:
+**Renames in Blood** are our own, because `blood lsp` has none. A use that is missed does the same damage as a wrong one, so they stay inside of the Blood code of one component, where every use is known:
 
 | Which uses | Who knows them |
 |---|---|
 | Names in a component | The compiler's own walk over the code. Afterwards the component is read again: every use has to lead to the same definition as before, and the compiler has to accept it. |
-| Props and imports in other files | TypeScript. For the editor, the types of a component with Blood end with code that has its imports, and the props and snippets that it passes. So TypeScript follows aliases, `index.ts` and `export *` by itself. `runes check` doesn't get this code. |
 | Fields, variants and methods | Blood. The definition and all that could be a use get a name that is nowhere else, and an error marks each one that is of another type. That takes one check, and one more for each round of mistakes. Without the code that turns the type into an object of JavaScript, there is also an error if the type goes there. |
 
-None of the three says what it doesn't know: a project that nobody opened isn't there for TypeScript, and a component without types leads nowhere. So a name that goes between Blood and other files needs proof that nothing is lost:
+At the end, Blood checks the component with its new name.
 
-1. TypeScript gets a file of every project in the open folders.
-2. For each component whose prop changes, it lists all uses, through every alias and `index.ts`. Each has to be an import, an export or a plain tag with written attributes, and each attribute with the name has to be among the edits. Anything else is a reason to refuse. That includes uses that TypeScript doesn't know and that only the text shows, such as `import()` in a script without types.
-3. A changed place in a script has to be a variable, a parameter, an import or a prop that a component names. Otherwise it counts as a field, which can be in any object. Then no component with Blood nearby may have such a field in a type that crosses, or take such a prop from an object.
-4. Blood checks the component with its new name, before the editor gets the edits.
+We tried four times to rename across the border between Blood and JavaScript as well. First we compared names and paths as text, then we let TypeScript find the uses, then we asked it about each use that would stay, and last we allowed only uses of a known kind. Each review found names that were lost without an error: props in objects, `...rest` in a wrapper, paths with a query, saved JSON. JavaScript can use a name in more ways than a program can list, so these names are refused now. "Find references" still crosses the border, because a list that isn't complete does no damage.
 
-Three earlier versions listed the uses that they couldn't follow, and each review found others. This one lists what it can follow. It refuses more, and what it doesn't know is no danger.
-
-Our own examples weren't enough to find that out, so `tests/rename-random.mjs` writes projects from a model that knows what each name stands for, also with uses that nobody can follow. It renames the names, compares the text with the model, and renders the pages before and after, because a lost optional prop is no error for anybody. It says how much was refused, too.
+`tests/rename-random.mjs` writes projects from a model that knows what each name stands for, renames the names, compares the text with the model, and renders the pages before and after. The last is for names in texts, whose loss is no error for anybody.
 
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## A formatter and a linter
 
-**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at Prettier's output, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until they are ready, the docs name native tools that work today.
+**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at the output of Prettier 3.10 with version 4.2 of its plugin for Svelte, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until the linter is ready and the formatter isn't experimental any more, the docs name native tools that work today.
 
 `prettier-plugin-svelte` and `eslint-plugin-svelte` are the two tools for Svelte that nothing here replaces. We measured both in Immich (412 components) and Windmill (2,240), and tried what exists in native code. The numbers alone speak against it, as the end of this section shows, so they are also the bar: what we build has to be better than what exists.
+
+### How the formatter works
+
+It is a port of Prettier's algorithm and not another layout that comes close, because only that gives the same bytes in the cases that nobody thought of.
+
+| Package | What it has |
+|---|---|
+| `pkg/doc` | Prettier's document printer: groups, fills, indents, and where lines break |
+| `pkg/pretty_js` | JavaScript and TypeScript, and where comments go |
+| `pkg/pretty_css` | CSS, with the parsers of PostCSS that Prettier uses, because it prints what isn't quite CSS by the trees of those |
+| `pkg/pretty` | The markup, after the plugin. Like the plugin it gives each expression to the printer for JavaScript as a text of its own |
+| `pkg/pretty_config` | The settings of a project |
+
+- **Our parsers read JavaScript and templates.** Prettier has three parsers for scripts, which differ in details that show. So the printer knows which of them a piece would have.
+- **Expressions are parsed again, one by one.** Prettier does the same, and their positions and comments mean something else within a component. It costs little next to the layout.
+- **Blood is masked** with names of the same length, as in the compiler. The text of Blood code never goes through a printer, since `'a'` and `"a"` are two things there.
+- **What isn't ported is refused or stays as it is**, and [the docs list it](docs/formatting.md#what-differs-from-prettier). A plugin that could change components is an error, because output that is almost right shows up as a diff in somebody's pull request.
+- **Where Prettier breaks code, we don't follow it.** The same bytes are worth less than a component that still works. [The docs list each case](docs/formatting.md#what-differs-from-prettier).
+- **Every result is compared with its source.** `verify.blood` reads both, and writes them as lists of words in which layout, quotes and optional parentheses don't show. It shares the parsers with the printers, but none of their decisions, so a bug in a printer or in Prettier's algorithm ends as an error and not in somebody's code. Files that don't change skip it.
 
 ### Where the time goes
 
@@ -553,6 +566,8 @@ Each formatted the same copies with the options of the project, and we compared 
 | dprint 0.67.2 with its markup plugin | 0.16 s | 67.5% | 1.1 s | 40.2% |
 
 oxfmt formats `.svelte` files without any setting. The differences we looked at were line breaks, mostly around long expressions in attributes and blocks. The repositories of SvelteKit and Skeleton format with it already. Biome and dprint also gave up on some files with an error. dprint has options of its own, so its share depends on how close we got to Prettier's.
+
+`runes format` came later. It takes 0.06 s and 0.44 s here, with the same bytes for all files. oxfmt is faster in Windmill, and we use less memory: 10 to 24 MB, where oxfmt was measured with 82 to 101 MB.
 
 ### Linters in native code
 
@@ -597,13 +612,14 @@ This is version 0.11.0, in December 2026.
 | The compiler, with runes and the Svelte 4 syntax | Complete for Svelte 5.63.0, without known failures. A daily job looks for new versions of Svelte |
 | `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
 | `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
+| `runes format` | Experimental. The same bytes as Prettier 3.10.3 with its plugin 4.2.0 for [the components that we compare](docs/formatting.md#how-close-it-is) |
 | Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
 | Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon and Intel |
 
 What comes next, roughly in this order:
 
 1. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-2. [A formatter and a linter](#a-formatter-and-a-linter), the two tools for Svelte that nothing here replaces.
+2. [The linter](#a-formatter-and-a-linter), the one tool for Svelte that nothing here replaces, and a formatter that isn't experimental any more.
 3. [Template languages](#stage-3-template-languages).
 
 ## Build order

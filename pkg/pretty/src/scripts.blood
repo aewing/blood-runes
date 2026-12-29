@@ -1,0 +1,369 @@
+namespace runes.pretty
+
+// Scripts, styles and the expressions of the markup. The plugin hands each to Prettier as text of its own.
+
+/// What a piece of JavaScript in the markup is.
+@derive(Copy, Eq)
+enum JsPiece {
+  Expression
+  /// Never breaks.
+  FlatExpression
+  /// Inside of an attribute with quotes.
+  QuotedExpression
+  /// The value of `bind:`, which can be a getter and a setter.
+  Binding
+  /// `name = value` of a `{@const}`.
+  Declarator
+  Statement
+}
+
+/// The source of an expression with the comments in front of it.
+fn Printer.js_text(t: Printer, id: u32) -> Vec<u8> {
+  let node = t.c.js.node(id)
+  let comments = t.c.js.leading_comments(id)
+  if comments.is_empty() { return unsnip(t.slice(node.span.start, node.span.end), t.contents) }
+  let start = t.c.js.comments[comments[0].to_u64()].span.start
+  let text = t.slice(start, node.span.end).to_vec()
+  // Parentheses that open between the comments close behind the expression.
+  let open = 0u64
+  for i in 0..comments.len() {
+    let from = t.c.js.comments[comments[i].to_u64()].span.end
+    let to = if i + 1 < comments.len() { t.c.js.comments[comments[i + 1].to_u64()].span.start } else { node.span.start }
+    for byte in t.slice(from, std.num.max(from, to)) { if byte == '(' { open += 1 } }
+  }
+  let end = node.span.end
+  while open > 0 && t.closing_parenthesis(end) is .Some(next) {
+    text.push(')')
+    end = next
+    open -= 1
+  }
+  unsnip(text, t.contents)
+}
+
+/// Where a `)` ends that is the next thing behind a position.
+priv fn Printer.closing_parenthesis(t: Printer, from: u32) -> Option<u32> {
+  let next = runes.pretty_js.next_code(t.source(), from)
+  if next.to_u64() < t.length && t.c.js.source[next.to_u64()] == ')' { .Some(next + 1) } else { .None }
+}
+
+fn Printer.has_js_comments(t: Printer, id: u32) -> bool { !t.is_blood && (!t.c.js.leading_comments(id).is_empty() || !t.comments_behind(id).is_empty()) }
+
+/// The comments behind an expression, up to the end of the tag. The plugin forgets them.
+priv fn Printer.comments_behind(t: Printer, id: u32) -> Vec<u8> {
+  let at = t.c.js.node(id).span.end
+  let out: Vec<u8> = []
+  loop {
+    let next = runes.pretty_js.next_code(t.source(), at)
+    let between = t.slice(at, next)
+    if !is_only_space(between) { out.push_bytes(between) }
+    if next.to_u64() >= t.length || t.c.js.source[next.to_u64()] != ')' { return out }
+    at = next + 1
+  }
+}
+
+fn Printer.print_js(mut t: Printer, id: u32, piece: JsPiece) -> u32 {
+  let text = t.js_text(id)
+  if !t.is_blood {
+    let comments = t.comments_behind(id)
+    if !comments.is_empty() {
+      let all = text.clone()
+      all.push_bytes(comments)
+      let doc = t.js_doc(all, id, piece)
+      if doc != NONE { return t.within_tag(t.lay_out(doc, piece)) }
+    }
+  }
+  let doc = t.js_doc(text, id, piece)
+  // In front of `as` of an each block, the last parentheses aren't a part of the expression.
+  let end = t.c.js.node(id).span.end
+  let longer = text.clone()
+  while doc == NONE && t.closing_parenthesis(end) is .Some(next) {
+    longer.push(')')
+    end = next
+    doc = t.js_doc(longer, id, piece)
+  }
+  if doc == NONE { return t.d.bytes(text) }
+  t.within_tag(t.lay_out(doc, piece))
+}
+
+/// Ends the line of a line comment in the tag. It would go behind the `}` otherwise, where it is text on the page.
+priv fn Printer.within_tag(mut t: Printer, doc: u32) -> u32 { if t.d.has_line_suffix(doc) { t.cat([doc, runes.doc.LINE_SUFFIX_BOUNDARY]) } else { doc } }
+
+priv fn Printer.lay_out(mut t: Printer, doc: u32, piece: JsPiece) -> u32 {
+  match piece {
+    .FlatExpression => t.d.remove_lines(doc)
+    .Statement => trim_right(mut t.d, doc, .Semicolon)
+    .Binding => t.group([t.indent([SOFTLINE, t.d.group(doc), t.d.dedent(SOFTLINE)])])
+    _ => doc
+  }
+}
+
+priv fn Printer.js_doc(mut t: Printer, text: [u8], id: u32, piece: JsPiece) -> u32 {
+  if t.is_blood { return NONE }
+  let options = t.options.js
+  if piece == .QuotedExpression { options.single_quote = true }
+  let is_sequence = t.c.js.node(id).kind == .Sequence
+  let kind: runes.pretty_js.Piece = match piece {
+    .Statement => .Statement
+    .Declarator => .Bare
+    .Binding if is_sequence => .Bare
+    _ => .Expression
+  }
+  let source: Vec<u8> = []
+  if kind == .Statement { source.push_bytes(text) } else {
+    // A comment could be the last thing, so the parenthesis is on a line of its own.
+    source.push('(')
+    source.push_bytes(text)
+    source.push_bytes("\n)")
+  }
+  let parser: runes.pretty_js.Parser = if t.typescript { .BabelTs } else { .Babel }
+  try { runes.pretty_js.doc_of(mut t.d, source, kind, parser, options)? } catch { runes.js.Error { .. } => NONE }
+}
+
+/// The name and the parameters of a snippet.
+fn Printer.print_signature(mut t: Printer, block: runes.template.SnippetBlock) -> u32 {
+  let start = t.c.js.node(block.name).span.start
+  let from = t.c.js.node(block.name).span.end
+  if t.is_blood { return t.d.bytes(t.slice(start, t.blood_parameters_end(from)).to_vec()) }
+  let parameters = t.c.js.list(block.parameters)
+  if !parameters.is_empty() {
+    let last = parameters[parameters.len() - 1]
+    let annotation = t.c.js.fact(last).annotation
+    from = t.c.js.node(if annotation != NONE { annotation } else { last }).span.end
+  }
+  let end = std.bytes.find_byte(t.source(), from.to_u64(), t.length, ')')
+  let text = t.slice(start, std.num.min(end + 1, t.length).to_u32()).to_vec()
+  let source = b"function ".to_vec()
+  source.push_bytes(text)
+  source.push_bytes(" {}")
+  let doc = try { runes.pretty_js.doc_of(mut t.d, source, .Signature, if t.typescript { .BabelTs } else { .Babel }, t.options.js)? } catch { runes.js.Error { .. } => t.d.bytes(text) }
+  t.within_tag(doc)
+}
+
+/// Where the parentheses behind a name end. The types in them can have some too.
+priv fn Printer.blood_parameters_end(t: Printer, from: u32) -> u32 {
+  let depth = 0i64
+  for i in from.to_u64()..t.length {
+    let byte = t.c.js.source[i]
+    if byte == '(' { depth += 1 }
+    if byte == ')' { depth -= 1 }
+    if byte == ')' && depth == 0 { return i.to_u32() + 1 }
+    if byte == '}' && depth == 0 { break }
+  }
+  from
+}
+
+/// A pattern such as the one behind `as`, with a space in front of it. The plugin writes these itself, on one line.
+fn Printer.print_pattern(mut t: Printer, id: u32) -> u32 {
+  if id == NONE { return NONE }
+  let out: Vec<u8> = []
+  t.push_pattern(id, false, mut out)
+  let annotation = t.c.js.fact(id).annotation
+  if annotation != NONE {
+    out.push_bytes(": ")
+    let inner = t.c.js.node(annotation)
+    out.push_bytes(t.c.js.slice(t.c.js.node(if inner.kind == .TypeAnnotation { inner.a } else { annotation }).span))
+  }
+  t.d.bytes(out)
+}
+
+fn Printer.push_pattern(t: Printer, id: u32, in_object: bool, mut out: Vec<u8>) {
+  let node = t.c.js.node(id)
+  match node.kind {
+    .Array | .ArrayPattern => {
+      let items = t.c.js.list(node.a)
+      let inner: Vec<u8> = []
+      for i in 0..items.len() {
+        if i > 0 { inner.push(',') }
+        if items[i] == NONE { inner.push(' ') } else { t.push_pattern(items[i], false, mut inner) }
+      }
+      out.push_bytes(" [")
+      if !inner.is_empty() { out.push_bytes(inner[1..]) }
+      out.push(']')
+    }
+    .AssignPattern => {
+      t.push_pattern(node.a, false, mut out)
+      out.push_bytes(" =")
+      t.push_pattern(node.b, false, mut out)
+    }
+    .Identifier => {
+      out.push(' ')
+      out.push_bytes(t.js_name(id))
+    }
+    .Object | .ObjectPattern => {
+      out.push_bytes(" {")
+      let items = t.c.js.list(node.a)
+      for i in 0..items.len() {
+        if i > 0 { out.push(',') }
+        t.push_pattern(items[i], node.kind == .Object, mut out)
+      }
+      out.push_bytes(" }")
+    }
+    .Property => {
+      let value = t.c.js.node(node.b)
+      let is_renamed = value.kind == .Identifier && !(t.c.js.node(node.a).kind == .Identifier && std.bytes.eq(t.js_name(node.a), t.js_name(node.b)))
+      if value.kind is .ObjectPattern | .ArrayPattern || is_renamed || in_object {
+        if node.has(runes.js.FLAG_COMPUTED) {
+          out.push_bytes(" [")
+          out.push_bytes(t.c.js.slice(t.c.js.node(node.a).span))
+          out.push(']')
+        } else {
+          t.push_pattern(node.a, false, mut out)
+        }
+        out.push(':')
+      }
+      t.push_pattern(node.b, false, mut out)
+    }
+    .Rest | .Spread => {
+      out.push_bytes(" ...")
+      let inner: Vec<u8> = []
+      t.push_pattern(node.a, false, mut inner)
+      out.push_bytes(inner[1..])
+    }
+    _ => {
+      out.push(' ')
+      out.push_bytes(t.c.js.slice(node.span))
+    }
+  }
+}
+
+// Scripts and styles
+
+fn Printer.print_script_or_style(mut t: Printer, id: u32, is_top: bool) -> u32 {
+  let (first, tag): (u32, str) = match t.c.node(id).data {
+    .Script(script) => (script.attributes, "script")
+    .Style(style) => (style.attributes, "style")
+    .Element(element) => (element.attributes, std.text.from_utf8_lossy(t.c.slice(element.name)))
+    _ => return NONE
+  }
+  let content: Vec<u8> = []
+  let is_snipped = false
+  for attribute in t.c.siblings(first) {
+    if t.snipped_content(attribute) is .Some(i) {
+      content = t.contents[i].clone()
+      is_snipped = true
+    }
+  }
+  if !is_snipped { content = t.content_in_place(id, first, tag) }
+  if tag == "template" && t.element(id) is .Some(element) { content = t.raw_children(t.children(element.fragment), false) }
+  let comments = t.moved.lookup(id) ?? []
+  let last = if is_top { if comments.is_empty() { NONE } else { comments[comments.len() - 1].node } } else { t.leading_comment(id) }
+  let language = t.language(first)
+  let can_format = is_supported(language) && tag != "template" && t.options.embedded && !t.is_directive(last, "prettier-ignore")
+  let body = if content.is_empty() { NONE } else if !can_format { t.print_as_it_is(content) } else if is_all_space(content) { HARDLINE } else {
+    let doc = t.print_content(content, tag, language)
+    if doc == NONE { t.print_as_it_is(content) } else { doc }
+  }
+  let list = t.attributes(first)
+  let line = t.attribute_line(list.len(), false)
+  let attributes = t.print_attributes(list, line)
+  let name = t.d.text(tag)
+  let last_line = if t.options.js.bracket_same_line { NONE } else { t.d.dedent(SOFTLINE) }
+  let opening = t.group([ch('<'), name, t.indent([t.group([t.d.concat(attributes), last_line])]), ch('>')])
+  let result = t.group([opening, body, t.text("</"), name, ch('>')])
+  if !is_top { return result }
+  let parts: Vec<u32> = []
+  for comment in comments {
+    parts.push(t.comment_doc(comment.node))
+    parts.push(HARDLINE)
+    if comment.blank_line_after { parts.push(HARDLINE) }
+  }
+  parts.push(result)
+  if !t.options.sort_order.none { parts.push(HARDLINE) }
+  t.d.concat(parts)
+}
+
+/// The content of a tag that is written so oddly that nothing was taken out of it, like `<script a="b"c="d">`.
+priv fn Printer.content_in_place(t: Printer, id: u32, first: u32, tag: str) -> Vec<u8> {
+  let node = t.c.node(id)
+  let from = node.start + 1 + tag.len().to_u32()
+  for attribute in t.c.siblings(first) { from = std.num.max(from, t.c.node(attribute).end) }
+  let start = std.bytes.find_byte(t.c.js.source, from.to_u64(), node.end.to_u64(), '>') + 1
+  let end = node.end.to_u64() - 1
+  while end > start && !starts_at(t.c.js.source, end, "</") { end -= 1 }
+  if start >= end { return [] }
+  unsnip(t.slice(start.to_u32(), end.to_u32()), t.contents)
+}
+
+priv fn is_all_space(text: [u8]) -> bool {
+  for byte in text { if !is_space(byte) { return false } }
+  true
+}
+
+/// The comment above a script or style in the markup.
+fn Printer.leading_comment(t: Printer, id: u32) -> u32 {
+  let siblings = t.children(t.c.node(id).parent)
+  let found = NONE
+  for sibling in siblings {
+    if sibling == id { break }
+    if t.is_empty_text(sibling) { continue }
+    found = if t.comment_text(sibling) is .Some(_) && !t.is_range_directive(sibling) { sibling } else { NONE }
+  }
+  found
+}
+
+fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str) -> u32 {
+  let doc = NONE
+  if tag == "script" && language == "blood" { return NONE }
+  if tag == "script" {
+    let parser: runes.pretty_js.Parser = if language == "ts" || language == "typescript" { .TypeScript } else { .BabelTs }
+    let is_json = language.ends_with("json") || language.ends_with("importmap")
+    doc = try {
+      if is_json {
+        let source = b"(".to_vec()
+        source.push_bytes(content)
+        source.push_bytes("\n)")
+        runes.pretty_js.doc_of(mut t.d, source, .Json, .Babel, t.options.js)?
+      } else { runes.pretty_js.doc_of(mut t.d, content, .Program, parser, t.options.js)? }
+    } catch {
+      runes.js.Error { span, message } => {
+        t.leave_alone(content, span.start.to_u64(), message, true)
+        return NONE
+      }
+    }
+  } else if language == "scss" || language == "less" {
+    t.leave_alone(content, 0, "${if language == "scss" { "Sass" } else { "Less" }} isn't supported", false)
+    return NONE
+  } else {
+    doc = try { runes.pretty_css.doc_of(mut t.d, content, runes.pretty_css.Options { single_quote: t.options.js.single_quote, is_embedded: true })? } catch {
+      runes.js.Error { span, message } => {
+        t.leave_alone(content, span.start.to_u64(), message, true)
+        return NONE
+      }
+    }
+  }
+  let body = trim_right(mut t.d, t.d.strip_trailing_hardline(doc), .Lines)
+  let inner = t.cat([HARDLINE, body])
+  t.cat([if t.options.indent_script_and_style { t.d.indent(inner) } else { inner }, HARDLINE])
+}
+
+/// Notes why a content stays as it is. Its number stands for where it is, until everything is printed.
+priv fn Printer.leave_alone(mut t: Printer, content: [u8], at: u64, message: str, is_error: bool) {
+  for i in 0..t.contents.len() {
+    if std.bytes.eq(t.contents[i], content) {
+      t.left_alone.push(LeftAlone { at: at + i * CONTENT, message: message.clone(), is_error })
+      return ()
+    }
+  }
+}
+
+/// More than any content has bytes.
+const CONTENT: u64 = 1 << 32
+
+/// The place in the source for one in a content.
+fn place_of(source: [u8], contents: [Vec<u8>], at: u64) -> u64 {
+  let i = at / CONTENT
+  if i >= contents.len() { return 0 }
+  std.num.min(std.bytes.find(source, 0, source.len(), contents[i]) + at % CONTENT, source.len())
+}
+
+/// The content on the lines that it was on.
+fn Printer.print_as_it_is(mut t: Printer, content: [u8]) -> u32 {
+  let start = 0u64
+  let end = content.len()
+  while start < end && content[start] is ' ' | '\t' | '\r' | 0x0c { start += 1 }
+  if start < end && content[start] == '\n' { start += 1 } else { start = 0 }
+  let last = end
+  while last > start && content[last - 1] is ' ' | '\t' | '\r' | 0x0c { last -= 1 }
+  if last > start && content[last - 1] == '\n' { end = last - 1 }
+  t.cat([LITERALLINE, t.d.bytes(content[start..end]), HARDLINE])
+}

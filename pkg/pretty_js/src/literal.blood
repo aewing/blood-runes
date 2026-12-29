@@ -1,0 +1,132 @@
+namespace runes.pretty_js
+
+// Strings and numbers, after `print/literal.js` and the helpers for them in `src/utilities`.
+
+/// The quote that needs fewer escapes, or the one that is wanted.
+pub fn preferred_quote(text: [u8], single: bool) -> u8 {
+  let (preferred, other): (u8, u8) = if single { ('\'', '"') } else { ('"', '\'') }
+  let preferred_count = 0u64
+  let other_count = 0u64
+  for byte in text {
+    if byte == preferred { preferred_count += 1 } else if byte == other { other_count += 1 }
+  }
+  if preferred_count > other_count { other } else { preferred }
+}
+
+/// A string with its quotes, with the quotes that Prettier wants.
+pub fn quoted(raw: [u8], single: bool) -> Vec<u8> {
+  let content = raw[1..raw.len() - 1]
+  let quote = preferred_quote(content, single)
+  if raw[0] == quote { return raw.to_vec() }
+  with_quotes(content, quote)
+}
+
+/// Text in other quotes. Escapes that aren't needed any more go away.
+pub fn with_quotes(content: [u8], quote: u8) -> Vec<u8> {
+  let out: Vec<u8> = [quote]
+  let i = 0u64
+  while i < content.len() {
+    let byte = content[i]
+    if byte == '\\' && i + 1 < content.len() {
+      let next = content[i + 1]
+      if (next == '"' || next == '\'') && next != quote { out.push(next) } else {
+        out.push(byte)
+        out.push(next)
+      }
+      i += 2
+      continue
+    }
+    if byte == quote { out.push('\\') }
+    out.push(byte)
+    i += 1
+  }
+  out.push(quote)
+  out
+}
+
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// A number in lower case without what it doesn't need, such as in `+1.50E+05`.
+pub fn number(raw: [u8]) -> Vec<u8> {
+  if raw.len() < 2 { return raw.to_vec() }
+  let text: Vec<u8> = []
+  for byte in raw { text.push(std.text.ascii_lower(byte)) }
+  let sign: u64 = if text[0] == '+' || text[0] == '-' { 1 } else { 0 }
+  // Where digits and dots end.
+  let end = sign
+  while end < text.len() && (is_digit(text[end]) || text[end] == '.') { end += 1 }
+  let exponent: Vec<u8> = []
+  let rest = text[end..].to_vec()
+  if end > sign && !rest.is_empty() && rest[0] == 'e' {
+    let i = 1u64
+    let negative = false
+    if i < rest.len() && (rest[i] == '+' || rest[i] == '-') {
+      negative = rest[i] == '-'
+      i += 1
+    }
+    while i + 1 < rest.len() && rest[i] == '0' && is_digit(rest[i + 1]) { i += 1 }
+    if i < rest.len() && is_digit(rest[i]) {
+      let digits = rest[i..]
+      if !digits.eq("0") {
+        exponent.push('e')
+        if negative { exponent.push('-') }
+        exponent.push_bytes(digits)
+      }
+      rest.clear()
+    }
+  }
+  let out = text[..sign].to_vec()
+  let mantissa = text[sign..end]
+  if !mantissa.is_empty() && mantissa[0] == '.' { out.push('0') }
+  let dot = std.bytes.find_byte(mantissa, 0, mantissa.len(), '.')
+  let last = mantissa.len()
+  if dot < mantissa.len() && (rest.is_empty() || rest[0] == 'e') {
+    // One digit always stays.
+    while last > dot + 2 && mantissa[last - 1] == '0' { last -= 1 }
+    if last == dot + 1 { last = dot }
+  }
+  out.push_bytes(mantissa[..last])
+  out.push_bytes(exponent)
+  out.push_bytes(rest)
+  out
+}
+
+fn P.print_literal(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let raw = p.source_of(id).to_vec()
+  match node.kind {
+    .Null => p.d.text("null")
+    .Boolean => p.d.text(if node.has(runes.js.FLAG_TRUE) { "true" } else { "false" })
+    .BigInt => {
+      for i in 0..raw.len() { raw[i] = std.text.ascii_lower(raw[i]) }
+      p.d.bytes(raw)
+    }
+    .Number => p.d.bytes(number(raw))
+    .Regex => {
+      let flags = p.t.text(node.b).to_vec()
+      flags.sort()
+      let out: Vec<u8> = ['/']
+      out.push_bytes(p.t.text(node.a))
+      out.push('/')
+      out.push_bytes(flags)
+      p.d.bytes(out)
+    }
+    _ => {
+      let parent = p.parent(id)
+      if parent != NONE && p.kind(parent) == .ExpressionStatement && p.n(parent).has(runes.js.FLAG_DIRECTIVE) { return p.print_directive(raw) }
+      if p.is_json { return p.d.bytes(if raw[0] == '"' { raw } else { with_quotes(raw[1..raw.len() - 1], '"') }) }
+      p.d.lines(quoted(raw, p.options.single_quote), runes.doc.LITERALLINE)
+    }
+  }
+}
+
+/// Directives mean what is written, so nothing in them may change but the quotes around them.
+fn P.print_directive(mut p: P, raw: [u8]) -> u32 {
+  let content = raw[1..raw.len() - 1]
+  if contains_byte(content, '"') || contains_byte(content, '\'') { return p.d.bytes(raw) }
+  let quote: u8 = if p.options.single_quote { '\'' } else { '"' }
+  let out: Vec<u8> = [quote]
+  out.push_bytes(content)
+  out.push(quote)
+  p.d.bytes(out)
+}

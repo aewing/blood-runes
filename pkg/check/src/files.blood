@@ -155,25 +155,6 @@ priv fn add_folder(mut print: u64, folder: str) needs { std.sys.Fs } {
   }
 }
 
-/// The components in a folder and those in it, without installed ones, and with `has_scripts` also the scripts and
-/// everything else that can import a component.
-pub fn components_in(folder: str, has_scripts: bool) -> Vec<str> needs { std.sys.Fs } {
-  let found: Vec<str> = []
-  let folders = [folder.clone()].to_vec()
-  while !folders.is_empty() {
-    let next = folders.pop() ?? break
-    let entries = try { std.sys.Fs.list(next)? } catch { std.sys.IoError { .. } => continue }
-    for entry in entries {
-      let path = std.path.join(next, entry.name)
-      if entry.kind == .Dir { if entry.name != "node_modules" && !entry.name.starts_with(".") { folders.push(path) } } else if entry.name.ends_with(".svelte") || has_scripts && (can_matter(entry.name) || is_document(entry.name)) && !entry.name.ends_with(".json") { found.push(path) }
-    }
-  }
-  found
-}
-
-/// Files of other tools that can have components in them.
-pub fn is_document(name: str) -> bool { std.slice.any([".svx", ".mdx", ".md", ".astro", ".html", ".vue"], { ending => name.ends_with(ending) }) }
-
 priv fn can_matter(name: str) -> bool {
   for ending in [".svelte", ".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"] { if name.ends_with(ending) { return true } }
   false

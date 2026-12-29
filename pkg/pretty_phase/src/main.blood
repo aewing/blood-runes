@@ -1,0 +1,110 @@
+namespace runes.pretty_phase
+
+/// `pretty_phase LIST` formats the files of LIST. Each line has the language, the options, the file and
+/// where the result goes, with tabs between them. What can't be formatted gives a file with `.error` at its end.
+pub fn main() -> u8 {
+  provide { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() != 1 {
+      std.sys.Stdio.eprintln("usage: pretty_phase LIST")
+      return 64
+    }
+    try {
+      for line in std.sys.Fs.read_text(args[0])?.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        run(parts[0], options(parts[1]), parts[1].contains("requirePragma=true"), std.sys.Fs.read(parts[2])?, parts[3])?
+      }
+      0
+    } catch {
+      std.sys.IoError { path, .. } => {
+        std.sys.Stdio.eprintln("pretty_phase: $path could not be read or written")
+        1
+      }
+      std.Malformed { .. } => 1
+    }
+  }
+}
+
+priv fn run(language: str, all: runes.pretty.Options, needs_pragma: bool, source: [u8], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+  let opts = all.js
+  if language == "svelte" {
+    let text = without_returns(source)
+    if needs_pragma && !runes.pretty.has_pragma(text) {
+      std.sys.Fs.write(out, source.to_vec())?
+      return ()
+    }
+    let result = try { runes.pretty.format(text, all)? } catch {
+      runes.diagnostics.Diagnostic { message, start, .. } => {
+        std.sys.write_text("$out.error", "$start: $message")?
+        return ()
+      }
+    }
+    if !std.bytes.eq(text, result.text) {
+      try { runes.pretty.verify(text, result.text, all)? } catch { runes.diagnostics.Diagnostic { message, start, .. } => std.sys.write_text("$out.changed", "$start: $message")? }
+    }
+    if !result.left_alone.is_empty() { std.sys.write_text("$out.left", "${result.left_alone[0].at}: ${result.left_alone[0].message}")? }
+    std.sys.Fs.write(out, result.text)?
+    return ()
+  }
+  let parser: runes.pretty_js.Parser = if language == "ts" { .TypeScript } else if language == "babel-ts" { .BabelTs } else { .Babel }
+  let d = runes.doc.Docs.new()
+  let has_mark = std.bytes.starts_with(source, b"\xef\xbb\xbf")
+  let source = if has_mark { source[3..] } else { source }
+  let doc = try {
+    if language == "css" { runes.pretty_css.doc_of(mut d, source, runes.pretty_css.Options { single_quote: opts.single_quote })? } else { runes.pretty_js.doc_of(mut d, source, .Program, parser, opts)? }
+  } catch {
+    runes.js.Error { span, message } => {
+      std.sys.write_text("$out.error", "${span.start}: $message")?
+      return ()
+    }
+  }
+  let result: Vec<u8> = if has_mark { b"\xef\xbb\xbf".to_vec() } else { [] }
+  result.push_bytes(d.print(doc, opts.style))
+  std.sys.Fs.write(out, result)?
+}
+
+/// Options as `printWidth=100,semi=false`.
+priv fn options(text: str) -> runes.pretty.Options {
+  let all = runes.pretty.Options {}
+  let o = all.js
+  for part in text.split(",") {
+    let pair = part.split("=")
+    if pair.len() != 2 { continue }
+    let value = pair[1]
+    let yes = value == "true"
+    let count = (std.num.parse_u64(value) ?? 0).to_u32()
+    match pair[0] {
+      "printWidth" => o.style.print_width = count
+      "tabWidth" => o.style.tab_width = count
+      "useTabs" => o.style.use_tabs = yes
+      "semi" => o.semi = yes
+      "singleQuote" => o.single_quote = yes
+      "bracketSpacing" => o.bracket_spacing = yes
+      "bracketSameLine" => o.bracket_same_line = yes
+      "experimentalTernaries" => o.experimental_ternaries = yes
+      "arrowParens" => o.arrow_parens = value != "avoid"
+      "objectWrap" => o.preserve_objects = value == "preserve"
+      "experimentalOperatorPosition" => o.operators_at_start = value == "start"
+      "quoteProps" => o.quote_props = if value == "consistent" { .Consistent } else if value == "preserve" { .Preserve } else { .AsNeeded }
+      "tsFile" => o.is_ts_file = yes
+      "trailingComma" => o.trailing_comma = if value == "none" { .None } else if value == "es5" { .Es5 } else { .All }
+      "svelteSortOrder" => all.sort_order = runes.pretty.SortOrder.parse(value) ?? all.sort_order
+      "svelteAllowShorthand" => all.allow_shorthand = yes
+      "svelteIndentScriptAndStyle" => all.indent_script_and_style = yes
+      "singleAttributePerLine" => all.single_attribute_per_line = yes
+      "insertPragma" => all.insert_pragma = yes
+      "htmlWhitespaceSensitivity" => all.whitespace = if value == "strict" { .Strict } else if value == "ignore" { .Ignore } else { .Css }
+      _ => {}
+    }
+  }
+  all.js = o
+  all
+}
+
+/// Lines end in `\n` for the formatter.
+priv fn without_returns(source: [u8]) -> Vec<u8> {
+  let out: Vec<u8> = Vec.with_capacity(source.len())
+  for i in 0..source.len() { if source[i] != '\r' { out.push(source[i]) } else if !(i + 1 < source.len() && source[i + 1] == '\n') { out.push('\n') } }
+  out
+}

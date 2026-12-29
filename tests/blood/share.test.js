@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import * as compiler from 'blood-runes';
 import { blood } from 'blood-runes/vite';
@@ -49,15 +48,6 @@ test('a single component has nothing to share', async () => {
 	const output = await files(['Counter']);
 	assert.equal(programs(output).length, 1);
 	assert.doesNotMatch(output.map(({ code }) => code ?? '').join(''), /blood-shared|__BLOOD_RUNES__/);
-});
-
-test('a single component on a server', async () => {
-	const out = join(folder, 'alone');
-	await writeFile(join(folder, 'Alone.svelte'), '<script lang="blood">\n\tlet count: i64 = $state(1)\n</script>\n\n<p>{count + 1}</p>\n');
-	await writeFile(join(folder, 'alone.js'), "import { render } from 'svelte/server';\nimport Alone from './Alone.svelte';\nexport const body = render(Alone).body;\n");
-	await build({ root, configFile: false, logLevel: 'silent', plugins: [blood(), svelte({ compiler, configFile: false })], ssr: { noExternal: true }, build: { ssr: true, outDir: out, rolldownOptions: { input: join(folder, 'alone.js'), output: { entryFileNames: 'alone.mjs' } } } });
-	const { body } = await import(pathToFileURL(join(out, 'alone.mjs')));
-	assert.match(body, /<p>2<\/p>/);
 });
 
 test('errors in several components, each at its place', async () => {

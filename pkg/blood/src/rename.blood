@@ -1,7 +1,9 @@
 namespace runes.blood
 
-// Other names for what a component with Blood defines, for editors. Where not every use can be found for certain,
-// there is no rename.
+// Other names for what a component with Blood defines, for editors. Only names that provably stay inside of its Blood
+// code can change. Nobody can say for certain who uses the others, because JavaScript has them in objects and texts.
+
+pub const CROSSING: str = "JavaScript or another file can use this name, and it isn't certain that all its uses can be found. \"Find references\" lists those that are known. Change them by hand."
 
 pub struct NameEdit { pub start: u32, pub end: u32, pub text: str }
 
@@ -11,9 +13,6 @@ pub struct Unclear { pub message: str }
 
 pub enum Renaming {
   Edits(Vec<NameEdit>)
-  /// Others use the name as well, and TypeScript has to find them. This is where it is: a prop of the component, or
-  /// a snippet that is one of another component.
-  Known { at: u32, is_own: bool }
   /// Only the types of Blood can tell which uses are meant.
   Trial(Trial)
 }
@@ -72,16 +71,9 @@ priv fn is_both(key: Key, offset: u32) -> bool { key.places[0].is_shorthand && k
 /// What has to change so that the name at `offset` is another one. Gives nothing where there is no such name.
 pub fn rename(source: [u8], offset: u32, name: str) -> Option<Renaming> fails { runes.diagnostics.Diagnostic, Unclear } {
   let f = read_bindings(source)?
-  if key_at(f, offset) is .Some(key) && !is_both(key, offset) {
-    check_key(f, key, name)?
-    return .Some(.Known { at: key.places[0].start, is_own: true })
-  }
+  if key_at(f, offset) is .Some(key) && !is_both(key, offset) { fail Unclear { message: CROSSING } }
   if definition_at(f, offset) is .Some(found) {
-    if given_at(f, found.definition) is .Some(given) && given.form == .Field {
-      if name == "children" { fail Unclear { message: "`children` is what stands between the tags of a component, so no snippet can have this name." } }
-      check_inner(name)?
-      return .Some(.Known { at: found.definition, is_own: false })
-    }
+    if given_at(f, found.definition) is .Some(given) && given.form == .Field || shows_names(f, name_of(f, found.start, found.end)) { fail Unclear { message: CROSSING } }
     if f.passed.contains(found.definition) { fail Unclear { message: "This snippet belongs to the element around it, which decides what it is called." } }
     check_inner(name)?
     let old = name_of(f, found.start, found.end)
@@ -110,83 +102,32 @@ priv fn edit_of(f: Finder, place: Bound, name: str) -> NameEdit {
   }
 }
 
-priv fn check_key(f: Finder, key: Key, name: str) fails { Unclear } {
-  if key.name == "children" || name == "children" { fail Unclear { message: "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name." } }
-  if std.slice.any(f.keys, { other => other.name == name }) { fail Unclear { message: "The component already has the prop `$name`." } }
-  if !is_name(name) { fail Unclear { message: "`$name` can't be the name of a prop." } }
-  let owner = key.places[key.places.len() - 1].owner.clone()
-  if owner == "" { return }
-  // Values of the type can be made elsewhere.
-  let .Some(places) = f.script.names.places else { return }
-  let definition = places.lookup(owner) ?? return
-  let uses: u64 = 0
-  for place in f.places { if place.definition == definition { uses += 1 } }
-  if uses > 2 { fail Unclear { message: "`$owner` is the type of the props and has other uses, so it isn't clear which of its values are props. Write the type behind the props to change their names." } }
-}
-
-/// The edits in a component for those that TypeScript has for it. `found` has places with their new text.
-pub fn rename_outer(source: [u8], found: [NameEdit], name: str) -> Vec<NameEdit> fails { runes.diagnostics.Diagnostic, Unclear } {
-  let f = read_bindings(source)?
-  let edits: Vec<NameEdit> = []
-  // Definitions with the new name afterwards
-  let renamed: Vec<u32> = []
-  for item in found {
-    if key_at(f, item.start) is .Some(key) && key.places[0].start == item.start {
-      check_key(f, key, name)?
-      for place in key.places { edits.push(NameEdit { start: place.start, end: place.end, text: if place.is_shorthand { "$name: ${key.name}" } else { name.clone() } }) }
+/// Whether a type of the component has an attribute that can put its names in texts, such as `@derive(Show)` or
+/// `@derive(std.Json)`. Only those that don't are known here.
+priv fn shows_names(f: Finder, name: str) -> bool {
+  let end = f.code.tokens.len().to_u32()
+  let is_shown = false
+  let at: u32 = 0
+  while at < end {
+    if f.code.is(at, end, "@") {
+      let open = find(f.code, at, end, ["("])
+      if open >= end { return true }
+      let close = f.code.token(open).pair
+      for i in at + 1..close { if f.code.kind(i, close) == .Word && !(f.code.text(i) is "derive" | "std" | "Copy" | "Eq" | "Ord" | "Hash") { is_shown = true } }
+      at = close + 1
       continue
     }
-    for member in f.members {
-      if member.start != item.start { continue }
-      fail Unclear { message: "`${member.owner}` in the Blood script has the field `${name_of(f, member.start, member.end)}` for the same values. Change both by hand." }
-    }
-    if given_at(f, item.start) is .Some(given) {
-      let old = name_of(f, given.start, given.end)
-      if old == "children" || name == "children" { fail Unclear { message: "`children` is what stands between the tags of a component, so it can't have another name." } }
-      match given.form {
-        .Attribute { start, end } => edits.push(NameEdit { start, end, text: "$name={$old}" })
-        .Directive(end) => {
-          edits.push(NameEdit { start: given.start, end: given.end, text: name.clone() })
-          edits.push(NameEdit { start: end, end, text: "={$old}" })
-        }
-        // A snippet between the tags is a prop and a name in one.
-        .Field => {
-          check_inner(name)?
-          renamed.push(given.start)
-          for place in f.places { if place.definition == given.start { edits.push(edit_of(f, place, name)) } }
-        }
-        _ => edits.push(NameEdit { start: given.start, end: given.end, text: name.clone() })
-      }
-      continue
-    }
-    if bound_at(f, item.start) is .Some(place) && is_imported(f, place.definition) {
-      // TypeScript only saw the uses that are JavaScript as well.
-      if place.start != place.definition { continue }
-      edits.push(item.clone())
-      if item.text != name { continue }
-      check_inner(name)?
-      renamed.push(place.definition)
-      for other in f.places { if other.definition == place.definition && other.start != other.definition { edits.push(edit_of(f, other, name)) } }
-      continue
-    }
-    if module_exports(f, source).contains(name_of(f, item.start, item.end)) { fail Unclear { message: "The `<script module>` exports this name, and who imports it isn't known." } }
-    edits.push(NameEdit { start: item.start, end: item.end, text: item.text.clone() })
+    if (f.code.is(at, end, "struct") || f.code.is(at, end, "enum")) && f.code.is(at + 1, end, name) { return is_shown }
+    // Attributes stand in front of what they are about.
+    if f.code.kind(at, end) != .Line && !f.code.is(at, end, "pub") { is_shown = false }
+    at += 1
   }
-  check_edits(f, source, edits, name, renamed)?
-  edits
+  false
 }
 
 priv fn given_at(f: Finder, start: u32) -> Option<Given> {
   for child in f.children { for item in child.given { if item.start == start { return .Some(item) } } }
   .None
-}
-
-/// Whether a component can be read, so that nothing in it is missed.
-pub fn is_readable(source: [u8]) -> bool {
-  try {
-    let _ = read_bindings(source)?
-    true
-  } catch { runes.diagnostics.Diagnostic { .. } => false }
 }
 
 pub fn apply_edits(source: [u8], edits: [NameEdit]) -> Vec<u8> {

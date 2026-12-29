@@ -1,0 +1,328 @@
+namespace runes.pretty_css
+
+// Rules, declarations and at-rules, after `lib/parser.js` of PostCSS. What isn't quite CSS gives the same
+// tree as there, since Prettier prints it by that.
+
+const NO: u32 = 0xffffffff
+
+@derive(Copy, Eq)
+enum NodeKind {
+  Root
+  Rule
+  Declaration
+  AtRule
+  Comment
+}
+
+@derive(Copy)
+struct Range {
+  start: u64 = 0
+  end: u64 = 0
+}
+
+@derive(Copy)
+struct Node {
+  kind: NodeKind
+  start: u64
+  end: u64 = 0
+  parent: u32 = NO
+  first: u32 = NO
+  last: u32 = NO
+  next: u32 = NO
+  previous: u32 = NO
+  /// Whether it has `{}`.
+  has_block: bool = false
+  /// What is in front of it that isn't a node, with the hack of `*zoom`.
+  before: Range = Range {}
+  /// The property, or the name of an at-rule without `@`.
+  name: Range = Range {}
+  /// The selector or what is behind the name of an at-rule, with comments but without space around it.
+  header: Range = Range {}
+  /// From the property to the value, with the colon.
+  between: Range = Range {}
+  value: Range = Range {}
+  has_important: bool = false
+  important: Range = Range {}
+}
+
+struct Tree {
+  css: Vec<u8>
+  nodes: Vec<Node>
+  /// What is left behind the last node of the root.
+  after: Range
+}
+
+priv struct Parser {
+  tokens: Vec<Token>
+  at: u64
+  tree: Tree
+  current: u32
+  /// Where the space in front of the next node starts.
+  spaces: u64
+}
+
+fn Tree.node(t: Tree, id: u32) -> Node { t.nodes[id.to_u64()] }
+
+fn Tree.text(t: Tree, range: Range) -> [u8] { t.css[range.start..range.end] }
+
+fn parse(css: [u8], from: u64, end: u64) -> Tree fails { runes.js.Error } {
+  let p = Parser { tokens: tokenize(css, from, end)?, at: 0, tree: Tree { css: css.to_vec(), nodes: [Node { kind: .Root, start: from, has_block: true }], after: Range { start: end, end } }, current: 0, spaces: from }
+  while p.at < p.tokens.len() {
+    let token = p.tokens[p.at]
+    p.at += 1
+    match token.kind {
+      .Space => {}
+      .Semicolon => p.free_semicolon(token)
+      .CloseCurly => p.close(token)?
+      .Comment => {
+        let id = p.add(.Comment, token.start)
+        p.tree.nodes[id.to_u64()].end = token.end
+        p.spaces = token.end
+      }
+      .AtWord => p.at_rule(token)?
+      .OpenCurly => {
+        let id = p.add(.Rule, token.start)
+        p.open(id, token.end)
+      }
+      _ => p.other(token)?
+    }
+  }
+  if p.current != 0 { fail css_error(p.tree.node(p.current).start, "Unclosed block") }
+  p.tree.after = Range { start: p.spaces, end }
+  p.tree.nodes[0].end = end
+  p.tree
+}
+
+priv fn Parser.add(mut p: Parser, kind: NodeKind, start: u64) -> u32 {
+  let id = p.tree.nodes.len().to_u32()
+  let parent = p.current.to_u64()
+  let previous = p.tree.nodes[parent].last
+  p.tree.nodes.push(Node { kind, start, parent: p.current, previous, before: Range { start: p.spaces, end: start } })
+  if previous == NO { p.tree.nodes[parent].first = id } else { p.tree.nodes[previous.to_u64()].next = id }
+  p.tree.nodes[parent].last = id
+  id
+}
+
+priv fn Parser.open(mut p: Parser, id: u32, inside: u64) {
+  p.tree.nodes[id.to_u64()].has_block = true
+  p.current = id
+  p.spaces = inside
+}
+
+priv fn Parser.close(mut p: Parser, token: Token) fails { runes.js.Error } {
+  if p.current == 0 { fail css_error(token.start, "Unexpected }") }
+  let id = p.current.to_u64()
+  p.tree.nodes[id].end = token.end
+  p.current = p.tree.nodes[id].parent
+  p.spaces = token.end
+}
+
+/// A `;` that ends nothing belongs to the rule before it.
+priv fn Parser.free_semicolon(mut p: Parser, token: Token) {
+  let previous = p.tree.node(p.current).last
+  if previous == NO { return () }
+  let node = p.tree.node(previous)
+  if node.kind == .Rule && p.tree.css[node.end - 1] == '}' {
+    p.tree.nodes[previous.to_u64()].end = token.end
+    p.spaces = token.end
+  }
+}
+
+priv fn closing(kind: TokenKind) -> TokenKind { if kind == .Open { .Close } else if kind == .OpenSquare { .CloseSquare } else { .CloseCurly } }
+
+priv fn is_filler(kind: TokenKind) -> bool { kind == .Space || kind == .Comment }
+
+priv fn Parser.at_rule(mut p: Parser, name: Token) fails { runes.js.Error } {
+  if name.end == name.start + 1 { fail css_error(name.start, "At-rule without name") }
+  let id = p.add(.AtRule, name.start)
+  let brackets: Vec<TokenKind> = []
+  let first = p.at
+  let last = p.at
+  let node = p.tree.node(id)
+  node.name = Range { start: name.start + 1, end: name.end }
+  node.end = name.end
+  let opens = false
+  let inside = name.end
+  let is_at_end = true
+  while p.at < p.tokens.len() {
+    let token = p.tokens[p.at]
+    p.at += 1
+    if token.kind == .Open || token.kind == .OpenSquare { brackets.push(closing(token.kind)) } else if token.kind == .OpenCurly && !brackets.is_empty() { brackets.push(.CloseCurly) } else if !brackets.is_empty() && token.kind == brackets[brackets.len() - 1] { let _ = brackets.try_pop() }
+    if brackets.is_empty() {
+      if token.kind == .Semicolon {
+        node.end = token.end
+        inside = token.end
+        is_at_end = false
+        break
+      }
+      if token.kind == .OpenCurly {
+        opens = true
+        is_at_end = false
+        inside = token.end
+        break
+      }
+      if token.kind == .CloseCurly {
+        // The block around this ends.
+        p.at -= 1
+        is_at_end = false
+        let end = last
+        while end > first && p.tokens[end - 1].kind == .Space { end -= 1 }
+        if end > first { node.end = p.tokens[end - 1].end }
+        inside = node.end
+        break
+      }
+    }
+    last = p.at
+  }
+  let end = last
+  if is_at_end {
+    while end > first && is_filler(p.tokens[end - 1].kind) { end -= 1 }
+    if end > first { node.end = p.tokens[end - 1].end }
+    inside = node.end
+  }
+  let header = Range { start: name.end, end: if end > first { p.tokens[end - 1].end } else { name.end } }
+  while header.start < header.end && is_blank(p.tree.css[header.start]) { header.start += 1 }
+  while header.end > header.start && is_blank(p.tree.css[header.end - 1]) { header.end -= 1 }
+  node.header = header
+  p.tree.nodes[id.to_u64()] = node
+  if opens { p.open(id, inside) } else { p.spaces = inside }
+}
+
+/// A rule or a declaration.
+priv fn Parser.other(mut p: Parser, start: Token) fails { runes.js.Error } {
+  let first = p.at - 1
+  let is_custom = starts_at(p.tree.css, start.start, "--")
+  let brackets: Vec<TokenKind> = []
+  let bracket = start.start
+  let has_colon = false
+  let ends = false
+  let i = first
+  while i < p.tokens.len() {
+    let token = p.tokens[i]
+    i += 1
+    if token.kind == .Open || token.kind == .OpenSquare || (is_custom && has_colon && token.kind == .OpenCurly) {
+      if brackets.is_empty() { bracket = token.start }
+      brackets.push(closing(token.kind))
+    } else if brackets.is_empty() {
+      if token.kind == .Semicolon {
+        if !has_colon { fail css_error(start.start, "Unknown word") }
+        p.at = i
+        p.declaration(first, i, is_custom)?
+        return ()
+      }
+      if token.kind == .OpenCurly {
+        p.at = i
+        p.rule(first, i - 1, token.end)
+        return ()
+      }
+      if token.kind == .CloseCurly {
+        i -= 1
+        ends = true
+        break
+      }
+      if token.kind == .Colon { has_colon = true }
+    } else if token.kind == brackets[brackets.len() - 1] { let _ = brackets.try_pop() }
+  }
+  if i == p.tokens.len() { ends = true }
+  if !brackets.is_empty() { fail css_error(bracket, "Unclosed bracket") }
+  if !ends || !has_colon { fail css_error(start.start, "Unknown word") }
+  if !is_custom { while i > first && is_filler(p.tokens[i - 1].kind) { i -= 1 } }
+  p.at = i
+  p.declaration(first, i, is_custom)?
+}
+
+priv fn Parser.rule(mut p: Parser, first: u64, last: u64, inside: u64) {
+  let id = p.add(.Rule, p.tokens[first].start)
+  let header = Range { start: p.tokens[first].start, end: p.tokens[last - 1].end }
+  while header.end > header.start && is_blank(p.tree.css[header.end - 1]) { header.end -= 1 }
+  p.tree.nodes[id.to_u64()].header = header
+  p.open(id, inside)
+}
+
+priv fn Parser.declaration(mut p: Parser, first: u64, last: u64, is_custom: bool) fails { runes.js.Error } {
+  let end = last
+  let node_end = p.tokens[last - 1].end
+  if p.tokens[last - 1].kind == .Semicolon { end -= 1 } else if p.tokens[last - 1].kind == .Space && last - 1 > first { node_end = p.tokens[last - 2].end }
+  let i = first
+  while p.tokens[i].kind != .Word {
+    if i + 1 == end { fail css_error(p.tokens[i].start, "Unknown word") }
+    i += 1
+  }
+  let id = p.add(.Declaration, p.tokens[i].start)
+  let node = p.tree.node(id)
+  node.end = node_end
+  let name = Range { start: p.tokens[i].start, end: p.tokens[i].start }
+  while i < end && !(p.tokens[i].kind is .Colon | .Space | .Comment) {
+    name.end = p.tokens[i].end
+    i += 1
+  }
+  if p.tree.css[name.start] is '_' | '*' { name.start += 1 }
+  node.name = name
+  node.before = Range { start: node.before.start, end: name.start }
+  node.between = Range { start: name.end, end: name.end }
+  while i < end {
+    let token = p.tokens[i]
+    i += 1
+    node.between.end = token.end
+    if token.kind == .Colon { break }
+    if token.kind == .Word {
+      for byte in p.tree.css[token.start..token.end] { if byte == '_' || is_digit(byte) || is_letter(byte) { fail css_error(token.start, "Unknown word") } }
+    }
+  }
+  let after_colon = i
+  while i < end && is_filler(p.tokens[i].kind) { i += 1 }
+  // `!important`, which can have space and comments around it.
+  let value_end = end
+  let at = end
+  while at > i {
+    at -= 1
+    let token = p.tokens[at]
+    let text = p.tree.css[token.start..token.end]
+    if is_word(text, "!important") {
+      node.has_important = true
+      while at > i && p.tokens[at - 1].kind == .Space { at -= 1 }
+      node.important = Range { start: p.tokens[at].start, end: p.tokens[value_end - 1].end }
+      value_end = at
+      break
+    }
+    if is_word(text, "important") {
+      let from = at
+      while from > i && !starts_at(p.tree.css, p.tokens[from].start, "!") { from -= 1 }
+      if starts_at(p.tree.css, p.tokens[from].start, "!") {
+        while from > i + 1 && p.tokens[from - 1].kind == .Space { from -= 1 }
+        node.has_important = true
+        node.important = Range { start: p.tokens[from].start, end: p.tokens[value_end - 1].end }
+        value_end = from
+        at = from
+      }
+    }
+    if !is_filler(token.kind) { break }
+  }
+  let from = after_colon
+  if i < value_end {
+    from = i
+    node.between.end = p.tokens[i].start
+  }
+  let value_start = node.between.end
+  node.value = Range { start: value_start, end: if value_end > from { p.tokens[value_end - 1].end } else { value_start } }
+  if !is_custom {
+    if value_end > from && p.tokens[value_end - 1].kind == .Space { node.value.end = p.tokens[value_end - 1].start }
+    p.check_semicolon(from, value_end)?
+  }
+  p.tree.nodes[id.to_u64()] = node
+  p.spaces = p.tokens[last - 1].end
+}
+
+/// A colon in a value means that a `;` is missing.
+priv fn Parser.check_semicolon(p: Parser, first: u64, last: u64) fails { runes.js.Error } {
+  let depth = 0i64
+  for i in first..last {
+    let token = p.tokens[i]
+    if token.kind == .Open { depth += 1 }
+    if token.kind == .Close { depth -= 1 }
+    if depth == 0 && token.kind == .Colon {
+      if i > first && p.tokens[i - 1].kind == .Word && p.tree.css[p.tokens[i - 1].start..p.tokens[i - 1].end].eq("progid") { continue }
+      fail css_error(token.start, if i == first { "Double colon" } else { "Missed semicolon" })
+    }
+  }
+}

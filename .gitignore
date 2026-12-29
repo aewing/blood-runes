@@ -22,6 +22,5 @@ editors/vscode/.vscode-test/
 editors/vscode/THIRD_PARTY_NOTICES.md
 tests/check/.names-*
 tests/check/.random-*
-tests/check/.lost-*
-tests/check/.border-*
+tests/check/.crossing-*
 tests/blood/.random-*

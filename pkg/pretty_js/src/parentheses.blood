@@ -1,0 +1,291 @@
+namespace runes.pretty_js
+
+// Which expressions and types need parentheses, after `src/language-js/parentheses`.
+
+fn P.needs_parens(p: P, id: u32) -> bool {
+  if p.parent(id) == NONE && p.kind(p.root) != .Program && id == p.root {
+    // Around it is the file.
+    return p.root_needs_parens(id)
+  }
+  if p.parent(id) == NONE { return false }
+  let node = p.n(id)
+  let up = p.parent(id)
+  let parent = p.n(up)
+  if is_statement(node.kind) { return false }
+  if node.kind == .Identifier { return p.identifier_needs_parens(id) }
+  if node.kind is .Object | .FunctionExpression | .ClassExpression {
+    let statement = p.ancestor(id, { kind => kind == .ExpressionStatement })
+    if statement != NONE && p.first_node(p.n(statement).a) == id { return true }
+  }
+  if node.kind == .Object {
+    let arrow = p.ancestor(id, { kind => kind == .Arrow })
+    if arrow != NONE {
+      let body = p.n(arrow).c
+      if !(p.kind(body) is .Sequence | .Assign) && p.first_node(body) == id { return true }
+    }
+  }
+  match p.parent_needs_parens(id) {
+    .Yes => return true
+    .No => return false
+    .Unknown => {}
+  }
+  let is_first = parent.a == id
+  match node.kind {
+    .Update | .Unary => {
+      if node.kind == .Update && parent.kind == .Unary {
+        return node.has(runes.js.FLAG_PREFIX) && ((node.op == .Increment && parent.op == .Plus) || (node.op == .Decrement && parent.op == .Minus))
+      }
+      match parent.kind {
+        .Unary => node.op == parent.op && node.op is .Plus | .Minus
+        .Member | .Index | .New | .Call => is_first
+        .TaggedTemplate | .NonNull | .Instantiation => true
+        .Binary => is_first && ((node.kind == .Unary && parent.op is .In | .Instanceof) || parent.op == .Exponent)
+        _ => false
+      }
+    }
+    .Binary | .TypeAssertion | .AsExpression | .SatisfiesExpression | .Logical => {
+      if node.kind == .Binary {
+        if parent.kind == .Update || (node.op == .In && p.is_in_for_start(id)) { return true }
+      }
+      match parent.kind {
+        .AsExpression | .SatisfiesExpression => !is_cast(node.kind)
+        .Conditional => is_cast(node.kind) || p.is_coalesce(id)
+        .Call | .New => is_first
+        .ClassExpression | .ClassDeclaration => parent.b == id
+        .TypeAssertion | .TaggedTemplate | .Spread | .Await | .NonNull | .Instantiation | .Update => true
+        .Unary => !p.has_comment(id)
+        .Member | .Index => is_first
+        .Assign | .AssignPattern => is_first && (node.kind == .TypeAssertion || is_cast(node.kind))
+        .Logical | .Binary => {
+          if parent.kind == .Logical && node.kind == .Logical { return parent.op != node.op }
+          if is_cast(node.kind) { return true }
+          // Prettier has no precedence for a type assertion, which compares as false.
+          if node.kind == .TypeAssertion { return is_bitwise(parent.op) }
+          let own = precedence(node.op)
+          let outer = precedence(parent.op)
+          outer > own || (outer == own && (parent.b == id || !should_flatten(parent.op, node.op)))
+            || (outer < own && node.op == .Remainder && parent.op is .Add | .Subtract) || is_bitwise(parent.op)
+        }
+        _ => false
+      }
+    }
+    .Sequence => parent.kind != .For
+    .Yield | .Await => {
+      if node.kind == .Yield && parent.kind is .Await | .TypeAssertion { return true }
+      match parent.kind {
+        .TaggedTemplate | .Unary | .Logical | .Spread | .AsExpression | .SatisfiesExpression | .NonNull | .Binary => true
+        .Member | .Index | .New | .Call | .Conditional => is_first
+        _ => false
+      }
+    }
+    .FunctionType | .ConditionalType | .ConstructorType | .UnionType | .IntersectionType | .InferType | .TypeOperator => p.type_needs_parens(id)
+    .TypeQuery => is_first && parent.kind is .IndexedAccessType | .ArrayType
+    .String => {
+      if parent.kind != .ExpressionStatement || parent.has(runes.js.FLAG_DIRECTIVE) { return false }
+      // It would become a directive.
+      p.kind(p.parent(up)) is .Program | .Block
+    }
+    .Number => is_first && is_member(parent.kind)
+    .Assign => {
+      match parent.kind {
+        .ExpressionStatement => p.kind(node.a) == .ObjectPattern
+        .PropertySignature | .Assign => false
+        .For => p.t.list(parent.a)[1] == id
+        .Sequence => {
+          let outer = p.n(p.parent(up))
+          outer.kind != .For || p.t.list(outer.a)[1] == up
+        }
+        .Property => p.kind(p.parent(up)) != .ObjectPattern
+        _ => true
+      }
+    }
+    .Conditional => {
+      match parent.kind {
+        .TaggedTemplate | .Unary | .Spread | .Binary | .Logical | .Await | .TypeAssertion | .AsExpression | .SatisfiesExpression | .NonNull
+          | .Instantiation => true
+        .New | .Call | .Member | .Index => is_first
+        .Conditional => !p.options.experimental_ternaries && is_first
+        _ => false
+      }
+    }
+    .FunctionExpression => {
+      match parent.kind {
+        .New | .Call => is_first
+        .TaggedTemplate | .ExportDefault => true
+        _ => false
+      }
+    }
+    .Arrow => {
+      match parent.kind {
+        .New | .Call | .Member | .Index | .Conditional | .Instantiation => is_first
+        .Binary | .AsExpression | .SatisfiesExpression | .NonNull | .TaggedTemplate | .Unary | .Logical | .Await | .TypeAssertion => true
+        _ => false
+      }
+    }
+    .ClassExpression => parent.kind is .New | .ExportDefault && is_first
+    .Chain | .NonNull | .Call | .Member | .Index | .TaggedTemplate | .ImportCall => {
+      if node.kind is .Chain | .NonNull && p.chain_needs_parens(id) { return true }
+      if parent.kind != .New || !is_first { return false }
+      let i = id
+      while true {
+        let object = p.n(i)
+        match object.kind {
+          .Call | .ImportCall => return true
+          .Member | .Index | .TaggedTemplate | .NonNull => i = object.a
+          _ => return false
+        }
+      }
+      false
+    }
+    .Instantiation => {
+      (is_first && parent.kind is .Member | .Index | .Call | .New | .TaggedTemplate | .NonNull | .Instantiation) || (is_class(parent.kind) && parent.b == id)
+    }
+    _ => false
+  }
+}
+
+/// The root of an expression has no node around it, but Prettier treats it as part of a file.
+fn P.root_needs_parens(p: P, id: u32) -> bool { !p.is_bare && p.kind(id) is .Sequence | .Assign }
+
+priv fn is_statement(kind: runes.js.NodeKind) -> bool {
+  kind is .Block | .Break | .ClassBody | .ClassDeclaration | .Field | .Continue | .Debugger | .DoWhile | .ExportAll | .ExportDefault | .ExportNamed
+    | .ExpressionStatement | .ForIn | .ForOf | .For | .FunctionDeclaration | .If | .Import | .Labeled | .Method | .Return | .Switch | .Throw
+    | .Try | .DeclareFunction | .EnumDeclaration | .ImportEquals | .InterfaceDeclaration | .ModuleDeclaration | .NamespaceExport
+    | .VariableDeclaration | .While | .With
+}
+
+@derive(Copy, Eq)
+priv enum Answer { Yes, No, Unknown }
+
+/// What the node around it says already.
+fn P.parent_needs_parens(p: P, id: u32) -> Answer {
+  let node = p.n(id)
+  let up = p.parent(id)
+  let parent = p.n(up)
+  match parent.kind {
+    // Parentheses come with the line breaks there.
+    .Return | .Throw | .Yield => if node.kind is .Sequence | .Assign && p.argument_has_leading_comment(id) { .No } else { .Unknown }
+    .Parenthesized => .No
+    .ClassDeclaration | .ClassExpression => {
+      if parent.b != id { return .Unknown }
+      let inner = p.strip_chain(id)
+      let kind = p.kind(inner)
+      let needs = kind is .Arrow | .Assign | .Await | .Binary | .Conditional | .Logical | .New | .Object | .Sequence | .TaggedTemplate
+        | .Unary | .Update | .Yield || (kind == .ClassExpression && p.count(p.fact(inner).decorators) > 0)
+      if needs { .Yes } else { .Unknown }
+    }
+    .ExportDefault => if p.starts_like_declaration(id, true) { .Yes } else { .Unknown }
+    .Decorator => if p.is_plain_decorator(id) { .Unknown } else { .Yes }
+    .Declarator => {
+      let list = p.parent(up)
+      if parent.b == id && list != NONE && p.parent(list) != NONE && p.kind(p.parent(list)) == .ForIn && p.n(p.parent(list)).a == list { .Yes } else { .Unknown }
+    }
+    .Binary => {
+      let i = id
+      while p.kind(i) is .Unary | .Await | .Yield | .TypeAssertion && p.n(i).a != NONE { i = p.n(i).a }
+      let is_right = parent.b == id && node.kind == .Instantiation && parent.op is .Instanceof | .In
+      if p.kind(i) == .Instantiation && !is_right { .Yes } else { .Unknown }
+    }
+    .Instantiation => if parent.a == id && node.kind is .Await | .Yield { .Yes } else { .Unknown }
+    _ => .Unknown
+  }
+}
+
+/// `export default (function () {}).name` would be a declaration without its parentheses.
+fn P.starts_like_declaration(p: P, id: u32, is_top: bool) -> bool {
+  if p.kind(id) is .FunctionExpression | .ClassExpression { return is_top || !p.needs_parens(id) }
+  if !p.has_naked_left_side(id) || (!is_top && p.needs_parens(id)) { return false }
+  p.starts_like_declaration(p.left_side(id), false)
+}
+
+fn P.is_plain_decorator(p: P, id: u32) -> bool {
+  let i = if p.kind(id) == .Chain { p.n(id).a } else { id }
+  let node = p.n(i)
+  p.is_plain_path(i) || (node.kind == .Call && !node.has(runes.js.FLAG_OPTIONAL) && p.is_plain_path(node.a))
+}
+
+fn P.is_plain_path(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .Identifier || (node.kind == .Member && !node.has(runes.js.FLAG_OPTIONAL) && p.kind(node.b) == .Identifier && p.is_plain_path(node.a))
+}
+
+fn P.is_in_for_start(p: P, id: u32) -> bool {
+  let i = id
+  while p.parent(i) != NONE {
+    let parent = p.n(p.parent(i))
+    if parent.kind == .For && p.t.list(parent.a)[0] == i { return true }
+    i = p.parent(i)
+  }
+  false
+}
+
+fn P.chain_needs_parens(p: P, id: u32) -> bool {
+  if p.kind(id) != .Chain { return false }
+  let parent = p.n(p.parent(id))
+  if parent.a != id { return false }
+  match parent.kind {
+    .Member | .Index | .Call => !parent.has(runes.js.FLAG_OPTIONAL)
+    .New | .TaggedTemplate | .NonNull => true
+    _ => false
+  }
+}
+
+fn P.identifier_needs_parens(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  let parent = p.n(up)
+  let name = p.name(id)
+  let is_let = name.eq("let")
+  if parent.kind == .ForOf && parent.a == id && (is_let || (name.eq("async") && !parent.has(runes.js.FLAG_AWAIT))) { return true }
+  if is_let {
+    let statement = p.ancestor(id, { kind => kind is .ForOf | .ForIn })
+    if statement != NONE && p.first_node(p.n(statement).a) == id { return true }
+    if parent.kind == .Index && parent.a == id && !parent.has(runes.js.FLAG_OPTIONAL) {
+      let statement = p.ancestor(id, { kind => kind is .ExpressionStatement | .For | .ForIn })
+      if statement != NONE {
+        let node = p.n(statement)
+        let first = if node.kind == .For { p.t.list(node.a)[0] } else { node.a }
+        if first != NONE && p.first_node(first) == id { return true }
+      }
+    }
+  }
+  if name.eq("await") {
+    let statement = p.ancestor(id, { kind => kind == .ExpressionStatement })
+    if statement != NONE && p.first_node(p.n(statement).a) == id { return true }
+  }
+  if is_cast(parent.kind) && parent.a == id {
+    let is_word = false
+    for word in ["await", "interface", "module", "using", "yield", "let", "component", "hook", "type"] { if name.eq(word) { is_word = true } }
+    if is_word {
+      let outer = p.ancestor(id, { kind => !is_cast(kind) })
+      return outer != NONE && p.kind(outer) == .ExpressionStatement
+    }
+  }
+  false
+}
+
+fn P.type_needs_parens(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  let up = p.parent(id)
+  let parent = p.n(up)
+  if node.kind == .FunctionType && parent.kind == .TypeAnnotation && p.parent(up) != NONE {
+    let outer = p.parent(up)
+    if p.kind(outer) == .Arrow && p.fact(outer).annotation == up { return true }
+  }
+  if node.kind is .FunctionType | .ConditionalType | .ConstructorType {
+    let is_extends = parent.kind == .ConditionalType && parent.b == id
+    if is_extends && node.kind == .ConditionalType { return true }
+    if node.kind == .ConditionalType && parent.kind == .TypeParameter && parent.b == id && p.kind(p.parent(up)) != .MappedType { return true }
+    if parent.kind == .ConditionalType && parent.a == id { return true }
+    if is_extends {
+      let result = p.bare_type(p.return_type(id))
+      if p.kind(result) == .TypePredicate && p.n(result).b != NONE { result = p.bare_type(p.n(result).b) }
+      if p.kind(result) == .InferType && p.n(p.n(result).a).b != NONE { return true }
+    }
+  }
+  if !(node.kind is .InferType | .TypeOperator) && parent.kind is .UnionType | .IntersectionType { return true }
+  if node.kind == .InferType {
+    if parent.kind == .RestType { return false }
+    if parent.kind is .UnionType | .IntersectionType && p.n(node.a).b != NONE { return true }
+  }
+  parent.kind is .ArrayType | .OptionalType | .RestType | .TypeOperator || (parent.kind == .IndexedAccessType && parent.a == id)
+}

@@ -36,10 +36,8 @@ struct Change {
 }
 
 priv fn add_change(mut list: Vec<Change>, uri: str, document: str, edits: str) {
-  // The same address can be written in several ways, and the edits of a file have to be in one list.
-  let path = path_of(uri)
   for i in 0..list.len() {
-    if list[i].uri == uri || path is .Some(_) && path_of(list[i].uri) == path {
+    if list[i].uri == uri {
       list[i].edits.push(edits.clone())
       return
     }
@@ -47,8 +45,9 @@ priv fn add_change(mut list: Vec<Change>, uri: str, document: str, edits: str) {
   list.push(Change { uri: uri.clone(), document: document.clone(), edits: [edits.clone()] })
 }
 
-/// The edits in some answers of TypeScript, by file, and whether they have the versions of documents.
-priv fn changes_of(results: [str]) -> (Vec<Change>, bool) fails { std.json.Bad } {
+/// Turns the edits of a rename into ones that are right for components. Fails with a message if it would
+/// change a package. `results` has an answer for each symbol that shares the name.
+fn Server.fix_rename(s: Server, results: [str], q: Question) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
   let list: Vec<Change> = []
   let has_documents = false
   for text in results {
@@ -67,65 +66,33 @@ priv fn changes_of(results: [str]) -> (Vec<Change>, bool) fails { std.json.Bad }
       while fields.next_field()? is .Some(field) { add_change(mut list, field.key_str()?, "", text_of(field.value.raw()?)) }
     }
   }
-  (list, has_documents)
-}
-
-/// Turns the edits of a rename into ones that are right for components. Fails with a message if it would
-/// change a package. `results` has an answer for each symbol that shares the name.
-fn Server.fix_rename(s: Server, results: [str], q: Question) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
-  let (list, has_documents) = changes_of(results)?
-  let new = std.json.Cursor.new(std.bytes.of_str(q.params)).str_or("newName", "")?
-  if q.known && runes.check.is_blood(s.text_at(q.path)) {
-    // Without a use elsewhere, TypeScript has nothing to say.
-    let uri = uri_of(q.path)
-    let text = s.text_at(q.path)
-    let place = word_at(text, offset_of(text, std.json.Cursor.new(std.bytes.of_str(q.params)).field("position")?)?)
-    add_change(mut list, uri, "{\"uri\":${std.json.encode(uri)},\"version\":null}", "[${edit_of(text, place, new)}]")
-  }
   if list.is_empty() { return "null" }
   s.check_readable(list, q)?
-  s.check_shared(list)?
   let parts: Vec<str> = []
   for change in list {
-    let edits = s.fix_edits(change, new)?
+    let edits = s.fix_edits(change)?
     parts.push(if has_documents { "{\"textDocument\":${change.document},\"edits\":$edits}" } else { "${std.json.encode(change.uri)}:$edits" })
   }
   if has_documents { "{\"documentChanges\":[${std.text.join(parts, ",")}]}" } else { "{\"changes\":{${std.text.join(parts, ",")}}}" }
 }
 
-fn Server.fix_edits(s: Server, change: Change, new: str) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
+fn Server.fix_edits(s: Server, change: Change) -> str needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
   let path = path_of(change.uri) ?? ""
   if path.contains("/node_modules/") { fail runes.check.Refusal { message: "This name belongs to a package, so it can't be changed." } }
   let is_known = is_component(path)
   let text = if is_known { s.text_at(path) } else { [] }
-  if is_known && runes.check.is_blood(text) {
-    return "[${std.text.join(blood_edits(path, text, change, new)?, ",")}]"
-  }
+  if is_known && runes.check.is_blood(text) { fail runes.check.Refusal { message: runes.blood.CROSSING } }
   let shorts = if is_known { shorts_of(text) } else { [] }
-  let props = if is_known { prop_names(text) } else { [] }
   let kept: Vec<str> = []
   for edits in change.edits {
     let list = std.json.Cursor.new(std.bytes.of_str(edits))
     while list.next_elem()? is .Some(edit) {
-      if is_known {
-        let reach = reach_of(text, edit.field("range")?)?
-        let written = edit.str_or("newText", "")?
-        // What stands between the tags of the component in its parents has no name there.
-        if (new == "children" || text[reach.start..reach.end].eq("children")) && !written.starts_with("${text_of(text[reach.start..reach.end])}: ") && props.contains(reach) { fail runes.check.Refusal { message: CHILDREN } }
-        if is_route(path) && !written.starts_with("${text_of(text[reach.start..reach.end])}: ") && props.contains(reach) { fail runes.check.Refusal { message: ROUTE_PROPS } }
-        fix_edit(mut kept, text, shorts, edit)?
-      } else { add_once(mut kept, text_of(edit.raw()?)) }
+      if is_known { fix_edit(mut kept, text, shorts, edit)? } else { add_once(mut kept, text_of(edit.raw()?)) }
     }
   }
   if is_known { add_specifiers(mut kept, text)? }
   "[${std.text.join(kept, ",")}]"
 }
-
-priv const CHILDREN: str = "`children` is what stands between the tags of a component, so this prop can't have another name, and no other one can have this name."
-priv const ROUTE_PROPS: str = "SvelteKit gives this component its props, so they can't have other names."
-
-/// `+page.svelte` and `+layout.svelte`, whose props no component passes.
-priv fn is_route(path: str) -> bool { (std.path.file_name(path) ?? "").starts_with("+") }
 
 /// Fails if a component can't be read that has the name, or can have it. TypeScript gets only its script then, so
 /// the uses in the template would keep the old name.
@@ -135,121 +102,14 @@ fn Server.check_readable(s: Server, list: [Change], q: Question) needs { std.sys
   let name = without_dollar(text_of(source[word.start..word.end]))
   let paths = [q.path.clone()].to_vec()
   for change in list { paths.push(path_of(change.uri) ?? "") }
-  let is_local = is_component(q.path) && !runes.check.is_blood(source) && !is_known_outside(source, name) && std.slice.all(list, { change => (path_of(change.uri) ?? "") == q.path })
-  for path in if is_local { paths } else { s.files_around(paths, false) } {
+  let is_local = is_component(q.path) && !is_known_outside(source, name) && std.slice.all(list, { change => (path_of(change.uri) ?? "") == q.path })
+  if !is_local { for path in s.documents.keys_view() { if s.documents.get_view(path) is .Some(document) && has_word(document.text, name) { paths.push(path.clone()) } } }
+  for path in paths {
     if !is_component(path) { continue }
     let text = s.text_at(path)
-    if !paths.contains(path) && !has_word(text, name) { continue }
-    if !paths.contains(path) && !can_use(text, name) { continue }
-    if !(if runes.check.is_blood(text) { runes.blood.is_readable(text) } else { is_readable(text) }) { fail runes.check.Refusal { message: broken_message(path) } }
-    if !is_local && runes.check.has_declaration(path) { fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has its types in a file next to it, so what it uses of other files can't be found." } }
+    if runes.check.is_blood(text) || is_readable(text) { continue }
+    fail runes.check.Refusal { message: "${std.path.file_name(path) ?? path} has a syntax error, so not every use of this name can be found. Correct that first." }
   }
-}
-
-/// Whether a name in a component that can't be read can be more than a word that people read. It is only that if it
-/// stands behind a simple tag, with nothing in between that means something.
-priv fn can_use(text: [u8], name: str) -> bool {
-  let hidden = runes.tsx.find_tags(text)
-  let wanted = std.bytes.of_str(name)
-  let at: u64 = 0
-  loop {
-    at = std.bytes.find(text, at, text.len, wanted)
-    if at >= text.len { return false }
-    let end = at + wanted.len()
-    let is_whole = (at == 0 || !is_word(text[at - 1]) || text[at - 1] == '$') && (end == text.len || !is_word(text[end]))
-    if is_whole && (std.slice.any(hidden, { tag => tag.start <= at && at <= tag.end }) || !is_read(text, at)) { return true }
-    at = end
-  }
-}
-
-priv fn is_read(text: [u8], place: u64) -> bool {
-  let at = place
-  while at > 0 && !(text[at - 1] is '<' | '>' | '{' | '}' | '"' | '\'' | '`') { at -= 1 }
-  if at == 0 || text[at - 1] != '>' { return false }
-  // `<p class="a">` or `</p>`
-  at -= 1
-  while at > 0 && !(text[at - 1] is '<' | '>' | '{' | '}' | '\'' | '`' | '(' | ')' | '=' | '"') { at -= 1 }
-  at > 0 && text[at - 1] == '<' && at < text.len && (std.text.is_ascii_lower(text[at]) || text[at] == '/' && at + 1 < text.len && std.text.is_ascii_alpha(text[at + 1]))
-}
-
-/// Fails if a rename changes something that can be a field, and a type in Blood has one of the same name whose values
-/// can be the same. Nothing ties the two together, neither for TypeScript nor for Blood.
-fn Server.check_shared(s: Server, list: [Change]) needs { std.sys.Fs } fails { std.json.Bad, runes.check.Refusal } {
-  let fields: Vec<(str, str)> = []
-  let paths: Vec<str> = []
-  for change in list {
-    let path = path_of(change.uri) ?? continue
-    if path.contains("/node_modules/") { continue }
-    paths.push(path.clone())
-    let text = s.text_at(path)
-    if is_component(path) && runes.check.is_blood(text) { continue }
-    let code: Option<Code> = .None
-    for edits in change.edits {
-      let items = std.json.Cursor.new(std.bytes.of_str(edits))
-      while items.next_elem()? is .Some(edit) {
-        let reach = reach_of(text, edit.field("range")?)?
-        let old = text_of(text[reach.start..reach.end])
-        // In `{ old: new }`, the field stays.
-        if edit.str_or("newText", "")?.starts_with("$old: ") || std.slice.any(fields, { item => item.0 == old }) { continue }
-        if code is .None { code = .Some(s.code_of(path)) }
-        if code is .Some(known) && !is_certain(known, reach) { fields.push((old, spot(path, text, reach.start))) }
-      }
-    }
-  }
-  if fields.is_empty() { return }
-  for path in s.files_around(paths, false) {
-    let text = s.text_at(path)
-    if !runes.check.is_blood(text) { continue }
-    for (name, place) in fields {
-      if !has_word(text, name) { continue }
-      let owner = (runes.blood.shared_member(text, name) ?? .None) ?? continue
-      fail runes.check.Refusal { message: "`$name` at $place can be a field, and `$owner` in ${std.path.file_name(path) ?? path} also has one with that name, whose values go to JavaScript or come from there. Nothing shows whether they are the same, so change both by hand." }
-    }
-  }
-}
-
-/// The names in `let { a }: { a: string } = $$props()`.
-priv fn inline_props(text: [u8], js: runes.js.Tree) -> Vec<Reach> {
-  let result: Vec<Reach> = []
-  for node in js.nodes {
-    if node.kind != .Declarator || node.b == runes.js.NONE || js.node(node.b).kind != .Call || !js.slice(js.node(js.node(node.b).a).span).eq("$$props") { continue }
-    let end = js.node(node.b).span.start
-    // Those of the pattern and of the type, but not what is deeper
-    let holders: Vec<runes.js.Span> = [other.span for other in js.nodes if other.kind is .ObjectPattern | .TypeLiteral && other.span.start >= node.span.start && other.span.end <= end]
-    for other in js.nodes {
-      if !(other.kind is .Property | .PropertySignature | .MethodSignature) || other.a == runes.js.NONE { continue }
-      let around: u64 = 0
-      for span in holders { if span.start <= other.span.start && other.span.end <= span.end { around += 1 } }
-      if around == 1 && known_reach(text, js.node(other.a).span.start, js.node(other.a).span.end) is .Some(reach) { result.push(reach) }
-    }
-  }
-  result
-}
-
-/// Some files, and every component of their projects and of the open folders, saved or not. With `has_scripts` also
-/// the scripts.
-fn Server.files_around(s: Server, paths: [str], has_scripts: bool) -> Vec<str> needs { std.sys.Fs } {
-  let folders: Vec<str> = []
-  for uri in s.folders { if path_of(uri) is .Some(folder) { folders.push(folder) } }
-  for path in paths {
-    let folder = runes.check.folder_of(path) ?? continue
-    let tsconfig = if s.sites.get_view(folder) is .Some(site) { site.tsconfig.clone() } else { runes.check.site_of(folder, s.preferences).tsconfig.clone() }
-    folders.push(if tsconfig == "" { folder } else { runes.check.folder_of(tsconfig) ?? folder })
-  }
-  let known = std.Set<str>.new()
-  let result: Vec<str> = []
-  let searched: Vec<str> = []
-  for path in paths { if known.insert(path.clone()) { result.push(path.clone()) } }
-  for path in s.documents.keys_view() { if known.insert(path.clone()) { result.push(path.clone()) } }
-  folders.sort_by { (a: str, b: str) -> Ordering => a.len().cmp(b.len()) }
-  for folder in folders {
-    if std.slice.any(searched, { other => folder == other || folder.starts_with("$other/") }) { continue }
-    searched.push(folder.clone())
-    for path in runes.check.components_in(folder, has_scripts) { if known.insert(path.clone()) { result.push(path.clone()) } }
-  }
-  // A refusal names the first file with a reason, and that should always be the same one.
-  result.sort()
-  result
 }
 
 /// Whether other components can use a name: a prop, a member of a type, an export or a value of a slot.
@@ -413,43 +273,21 @@ priv fn store_name(text: [u8], params: std.json.Cursor) -> Option<str> fails { s
   .Some(w.finish())
 }
 
-/// The names that the scripts of a component export: props in legacy mode, and methods. TypeScript sees two
+/// Whether a name is one that the script exports: a prop in legacy mode, or a method. TypeScript sees two
 /// symbols there, the variable and what the component has for others, and only follows one of them from outside.
-priv fn exported_names(text: [u8]) -> Vec<Reach> {
-  let result: Vec<Reach> = []
-  let c = shape_of(text).component ?? return result
-  for node in c.js.nodes {
-    if node.kind != .ExportNamed || node.a == runes.js.NONE { continue }
-    let declared: Vec<Symbol> = []
-    add_statement(mut declared, text, c.js, node.a)
-    for symbol in declared { if symbol.kind is VARIABLE | CONSTANT | FUNCTION | CLASS { result.push(symbol.choice) } }
+priv fn is_exported(text: [u8], at: u64) -> bool {
+  let words: Vec<str> = []
+  let end = at
+  while words.len() < 3 {
+    while end > 0 && std.text.is_ascii_space(text[end - 1]) { end -= 1 }
+    let start = end
+    while start > 0 && is_word(text[start - 1]) { start -= 1 }
+    if start == end { break }
+    words.push(text_of(text[start..end]))
+    end = start
   }
-  result
-}
-
-/// Where a component names its props for others: in the pattern of `$$props()`, and in the types that it has there.
-priv fn prop_names(text: [u8]) -> Vec<Reach> {
-  let result: Vec<Reach> = []
-  let c = shape_of(text).component ?? return result
-  let js = c.js
-  for node in js.nodes {
-    if node.kind != .Declarator || node.b == runes.js.NONE || js.node(node.b).kind != .Call || !js.slice(js.node(js.node(node.b).a).span).eq("$$props") { continue }
-    let whole = Reach { start: node.span.start.to_u64(), end: js.node(node.b).span.start.to_u64() }
-    let types: Vec<runes.js.Span> = [runes.js.Span { start: node.span.start, end: js.node(node.b).span.start }]
-    // `interface Props`, if the pattern has that type
-    for other in js.nodes {
-      if !(other.kind is .InterfaceDeclaration | .TypeAlias) || other.a == runes.js.NONE { continue }
-      let name = js.slice(js.node(other.a).span)
-      if std.slice.any(js.nodes, { used => used.kind == .Identifier && used.span.start.to_u64() >= whole.start && used.span.end.to_u64() <= whole.end && js.slice(used.span).eq(name) }) { types.push(other.span) }
-    }
-    for other in js.nodes {
-      let key = if other.kind is .PropertySignature | .MethodSignature | .Property { other.a } else { continue }
-      if key == runes.js.NONE || !std.slice.any(types, { span => span.start <= other.span.start && other.span.end <= span.end }) { continue }
-      if known_reach(text, js.node(key).span.start, js.node(key).span.end) is .Some(reach) { result.push(reach) }
-    }
-  }
-  for reach in exported_names(text) { result.push(reach) }
-  result
+  if words.is_empty() || !(words[0] is "let" | "const" | "var" | "function" | "class") { return false }
+  words.len() > 1 && words[1] == "export" || words.len() > 2 && words[1] == "async" && words[2] == "export"
 }
 
 /// The first place of an exported name in an answer, other than where the question was, as parameters for the
@@ -475,7 +313,7 @@ fn Server.next_question(s: Server, q: Question, result: std.json.Cursor) -> Opti
     let text = s.text_at(path)
     let reach = reach_of(text, std.json.Cursor.new(std.bytes.of_str(range)))?
     let params = std.json.Cursor.new(std.bytes.of_str(q.params))
-    if !std.slice.any(exported_names(text), { name => name.start == reach.start }) || path == q.path && offset_of(text, params.field("position")?)? == reach.start { continue }
+    if !is_exported(text, reach.start) || path == q.path && offset_of(text, params.field("position")?)? == reach.start { continue }
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_raw("textDocument", "{\"uri\":${std.json.encode(uri)}}")?

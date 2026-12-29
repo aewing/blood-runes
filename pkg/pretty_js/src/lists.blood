@@ -1,0 +1,246 @@
+namespace runes.pretty_js
+
+// Objects, arrays, imports and exports, after `print/object.js`, `print/array.js` and `print/module.js`.
+
+/// The braces with what is in them. `list` holds the properties, members or attributes of the node.
+fn P.print_braces(mut p: P, id: u32, list: u32, is_broken: bool, can_have_comma: bool, after: u32) -> u32 {
+  let items = p.items(list)
+  if items.is_empty() { return p.group([ch('{'), p.dangling_in_list(id), ch('}'), after]) }
+  let parts: Vec<u32> = []
+  for i in 0..items.len() {
+    parts.push(p.print(items[i]))
+    if i + 1 == items.len() { break }
+    parts.push(ch(','))
+    parts.push(LINE)
+    if p.is_next_line_empty(items[i]) { parts.push(HARDLINE) }
+  }
+  let spacing = if p.options.bracket_spacing { LINE } else { SOFTLINE }
+  let comma = if can_have_comma { p.trailing_comma(false) } else { NONE }
+  let content = p.cat([ch('{'), p.indent([spacing, p.cat(parts)]), comma, spacing, ch('}'), after])
+  if is_broken { return p.d.broken_group(content) }
+  content
+}
+
+fn P.print_object(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let up = p.parent(id)
+  let parent = if up == NONE { runes.js.NodeKind.None } else { p.kind(up) }
+  let items = p.items(node.a)
+  let is_pattern = node.kind == .ObjectPattern
+  let breaks = if is_pattern {
+    !(parent is .FunctionDeclaration | .FunctionExpression | .Arrow | .AssignPattern | .CatchClause) && items.any({ item => p.has_pattern_value(item) })
+  } else {
+    p.options.preserve_objects && !items.is_empty() && has_newline_in(p.t.source, node.span.start, p.start(items[0]))
+  }
+  let fact = p.fact(id)
+  let after = p.cat([if fact.marks.has(.Optional) { ch('?') } else { NONE }, p.print_annotation(fact.annotation)])
+  let ends_with_rest = !items.is_empty() && p.kind(items[items.len() - 1]) == .Rest
+  let content = p.print_braces(id, node.a, breaks, !ends_with_rest, after)
+  if breaks {
+    // A pattern in the parentheses of a function breaks together with them.
+    if is_pattern && p.count(fact.decorators) == 0 && p.is_only_parameter(id) { return p.d.contents(content) }
+    return content
+  }
+  if is_pattern && ((p.count(fact.decorators) == 0 && p.is_only_parameter(id)) || parent is .Assign | .Declarator) { return content }
+  p.d.group(content)
+}
+
+fn P.has_pattern_value(p: P, id: u32) -> bool { p.kind(id) == .Property && p.kind(p.n(id).b) is .ObjectPattern | .ArrayPattern }
+
+// Arrays
+
+/// Whether the array has only numbers, which fill the lines.
+fn P.is_concise_array(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if node.kind != .Array || p.count(node.a) == 0 { return false }
+  for item in p.items(node.a) {
+    if item == NONE || !(p.kind(item) == .Number || (p.is_signed_number(item) && !p.has_comment(p.n(item).a))) { return false }
+    if p.has_comment(item) && p.notes_of(item).any({ note => note.place == .Trailing && !note.block && !has_newline_before(p.t.source, note.start) }) { return false }
+  }
+  true
+}
+
+/// Whether the array holds objects or arrays that all have more than one thing in them.
+fn P.holds_only_big_lists(p: P, items: [u32]) -> bool {
+  if items.len() < 2 { return false }
+  for item in items {
+    if item == NONE || !(p.kind(item) is .Array | .Object) || p.kind(item) != p.kind(items[0]) || p.count(p.n(item).a) < 2 { return false }
+  }
+  true
+}
+
+fn P.print_array(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let items = p.items(node.a)
+  let fact = p.fact(id)
+  let after = p.cat([if fact.marks.has(.Optional) { ch('?') } else { NONE }, p.print_annotation(fact.annotation)])
+  if items.is_empty() { return p.cat([p.group([ch('['), p.dangling_in_list(id), ch(']')]), after]) }
+  let last = items[items.len() - 1]
+  let breaks = (!p.in_jest_each && p.holds_only_big_lists(items)) || p.has_line_comment(id, .Dangling)
+  let concise = p.is_concise_array(id)
+  let group_id = p.d.new_id()
+  let wants_comma = p.options.trailing_comma != .None
+  let comma = if last != NONE && p.kind(last) == .Rest { NONE } else if last == NONE { ch(',') } else if !wants_comma { NONE } else {
+    p.d.if_group_breaks(ch(','), NONE, if concise { group_id } else { 0 })
+  }
+  let content = if concise { p.print_concisely(items, comma) } else {
+    let parts: Vec<u32> = []
+    for i in 0..items.len() {
+      let doc = p.print(items[i])
+      parts.push(p.d.group(doc))
+      if i + 1 == items.len() { break }
+      parts.push(ch(','))
+      parts.push(LINE)
+      if items[i] != NONE && p.is_line_after_element_empty(items[i]) { parts.push(SOFTLINE) }
+    }
+    parts.push(comma)
+    p.cat(parts)
+  }
+  let all = p.cat([ch('['), p.indent([SOFTLINE, content, p.dangling_doc(id)]), SOFTLINE, ch(']')])
+  p.cat([p.d.group_with(all, group_id, breaks), after])
+}
+
+fn P.is_line_after_element_empty(p: P, id: u32) -> bool {
+  let source: [u8] = p.t.source
+  let i = p.end(id).to_i64()
+  while i < source.len().to_i64() && at(source, i) != ',' { i = skip_inline_comment(source, skip_trailing_comment(source, i + 1)) }
+  is_next_line_empty(source, i.to_u32())
+}
+
+fn P.print_concisely(mut p: P, items: [u32], comma: u32) -> u32 {
+  let parts: Vec<u32> = []
+  for i in 0..items.len() {
+    let is_last = i + 1 == items.len()
+    parts.push(p.cat([p.print(items[i]), if is_last { comma } else { ch(',') }]))
+    if is_last { break }
+    parts.push(if p.is_line_after_element_empty(items[i]) { runes.doc.BLANK_LINE } else if p.has_line_comment(items[i + 1], .Leading) { HARDLINE } else { LINE })
+  }
+  p.d.fill(parts)
+}
+
+// Imports and exports
+
+fn P.print_import(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  p.cat([
+    p.text(if node.has(runes.js.FLAG_TYPE_ONLY) { "import type" } else { "import" }), p.print_specifiers(id, node.a), p.print_source(id, node.b),
+    p.print_attributes(id, node.b, node.c), p.semicolon(),
+  ])
+}
+
+fn P.print_export(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let parts: Vec<u32> = []
+  if p.has_decorators_before_export(id) {
+    parts.push(p.print_joined(p.fact(node.a).decorators, HARDLINE))
+    parts.push(HARDLINE)
+  }
+  parts.push(p.text(if node.kind == .ExportDefault { "export default" } else { "export" }))
+  let dangling = p.dangling_doc(id)
+  if dangling != NONE {
+    parts.push(SPACE)
+    parts.push(dangling)
+    if p.needs_hardline(id) { parts.push(HARDLINE) }
+  }
+  if node.kind != .ExportAll && node.a != NONE {
+    parts.push(SPACE)
+    parts.push(p.print(node.a))
+    let declares = p.kind(node.a) is .ClassDeclaration | .FunctionDeclaration | .DeclareFunction | .InterfaceDeclaration | .EnumDeclaration
+    if node.kind == .ExportDefault && !declares { parts.push(p.semicolon()) }
+    return p.cat(parts)
+  }
+  if node.has(runes.js.FLAG_TYPE_ONLY) { parts.push(p.text(" type")) }
+  if node.kind == .ExportAll {
+    parts.push(p.text(" *"))
+    if node.a != NONE {
+      parts.push(p.text(" as "))
+      parts.push(p.print(node.a))
+    }
+    parts.push(p.print_source(id, node.b))
+    parts.push(p.print_attributes(id, node.b, node.c))
+  } else {
+    parts.push(p.print_specifiers(id, node.b))
+    if node.c != NONE {
+      let from = p.items(node.c)
+      parts.push(p.print_source(id, from[0]))
+      parts.push(p.print_attributes(id, from[0], from[1]))
+    }
+  }
+  parts.push(p.semicolon())
+  p.cat(parts)
+}
+
+/// Whether there are braces, even if nothing is in them.
+fn P.has_specifiers(mut p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if node.kind != .Import || p.count(node.a) > 0 || node.has(runes.js.FLAG_TYPE_ONLY) { return true }
+  p.need_bare()
+  ends_with(trim_end(p.bare[p.start(id).to_u64()..p.start(node.b).to_u64()]), "from")
+}
+
+fn P.print_source(mut p: P, id: u32, source: u32) -> u32 {
+  if source == NONE { return NONE }
+  p.cat([p.text(if p.has_specifiers(id) { " from " } else { " " }), p.print(source)])
+}
+
+fn P.print_specifiers(mut p: P, id: u32, list: u32) -> u32 {
+  if !p.has_specifiers(id) { return NONE }
+  let items = p.items(list)
+  if items.is_empty() { return p.text(" {}") }
+  let alone: Vec<u32> = []
+  let grouped: Vec<u32> = []
+  let has_comment = false
+  for item in items {
+    if p.has_comment(item) { has_comment = true }
+    let doc = p.print(item)
+    if p.kind(item) is .ImportDefault | .ImportNamespace { alone.push(doc) } else { grouped.push(doc) }
+  }
+  let separator = p.text(", ")
+  let parts: Vec<u32> = [SPACE, p.d.join(separator, alone)]
+  if grouped.is_empty() { return p.cat(parts) }
+  if !alone.is_empty() { parts.push(separator) }
+  if grouped.len() > 1 || !alone.is_empty() || has_comment {
+    let spacing = if p.options.bracket_spacing { LINE } else { SOFTLINE }
+    let all = p.d.join(p.cat([ch(','), LINE]), grouped)
+    parts.push(p.group([ch('{'), p.indent([spacing, all]), p.trailing_comma(false), spacing, ch('}')]))
+  } else {
+    let spacing = if p.options.bracket_spacing { SPACE } else { NONE }
+    parts.push(p.cat([ch('{'), spacing, grouped[0], spacing, ch('}')]))
+  }
+  p.cat(parts)
+}
+
+fn P.print_specifier(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let kind = if node.has(runes.js.FLAG_TYPE_ONLY) { p.text("type ") } else { NONE }
+  match node.kind {
+    .ImportDefault => p.print(node.a)
+    .ImportNamespace => p.cat([p.text("* as "), p.print(node.a)])
+    _ => {
+      if p.is_shorthand_specifier(id) { return p.cat([kind, p.print(node.a)]) }
+      p.cat([kind, p.print(node.a), p.text(" as "), p.print(node.b)])
+    }
+  }
+}
+
+fn P.print_attributes(mut p: P, id: u32, source: u32, list: u32) -> u32 {
+  if source == NONE { return NONE }
+  let items = p.items(list)
+  p.need_bare()
+  let end = if items.is_empty() { p.end(id) } else { p.start(items[0]) }
+  let between = trim_start(p.bare[p.end(source).to_u64()..std.num.max(end, p.end(source)).to_u64()]).to_vec()
+  let word = if std.bytes.starts_with(between, b"assert") { " assert " } else if std.bytes.starts_with(between, b"with") || !items.is_empty() { " with " } else { return NONE }
+  let breaks = false
+  if !items.is_empty() && p.options.preserve_objects {
+    let brace = find_last(p.bare, "{", p.start(items[0]))
+    breaks = has_newline_in(p.t.source, brace, p.start(items[0]))
+  }
+  let doc = p.print_braces(id, list, breaks, true, NONE)
+  if !breaks { doc = p.d.group(doc) }
+  if items.len() == 1 {
+    let item = p.n(items[0])
+    let is_type = p.is_name(item.a, "type") || (p.kind(item.a) == .String && p.t.text(p.n(item.a).a).eq("type"))
+    if is_type && p.kind(item.b) == .String && !p.has_comment(items[0]) && !p.has_comment(item.a) && !p.has_comment(item.b) { doc = p.d.remove_lines(doc) }
+  }
+  p.cat([p.text(word), doc])
+}

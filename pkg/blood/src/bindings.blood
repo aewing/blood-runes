@@ -31,7 +31,7 @@ priv struct Member {
 
 /// A name that a component gives to one of its children: an attribute or a snippet.
 @derive(Copy)
-priv struct Given { start: u32, end: u32, form: Form, value: Range }
+priv struct Given { start: u32, end: u32, form: Form }
 
 /// `<Row size={1}>`: the name of the component, also in the end tag, and what it gets.
 priv struct Child {
@@ -55,10 +55,6 @@ priv struct Finder {
   /// Snippets whose name isn't only that of the component: props of another one, or those of a boundary.
   passed: Vec<u32> = []
   children: Vec<Child> = []
-  /// The types of names, by where they are defined, as far as they are written.
-  types: Map<u32, str> = Map.new<u32, str>()
-  /// The types of what JavaScript gives to the template: parameters of handlers, callbacks and snippets.
-  open_types: Vec<str> = []
   /// Events and other names of JavaScript, by where they are defined. What is behind their dots isn't ours.
   foreign: Vec<u32> = []
 }
@@ -138,8 +134,6 @@ priv fn find_definitions(mut f: Finder) {
       f.places.push(Bound { start, end, definition: start, form: if is_short { .Import } else { .Plain } })
     }
   }
-  for root in f.script.roots { f.types.insert(root.span.start, root.ty.clone()) }
-  for item in f.script.deriveds { f.types.insert(item.span.start, item.ty.clone()) }
   let .Some(places) = std.mem.take(mut f.script.names.places) else { return }
   for item in f.script.outsides { if places.lookup(item.name) is .Some(at) { f.foreign.push(at) } }
   for name in places.keys_view() {
@@ -238,7 +232,7 @@ priv fn find_in_function(mut f: Finder, at: u32, end: u32) {
     let next = find(f.code, i, close, [","])
     let colon = find(f.code, i, next, [":"])
     if colon < next {
-      add_parameter(mut f, mut locals, colon - 1, false)
+      add_parameter(mut f, mut locals, colon - 1)
       let equals = find(f.code, colon, next, ["="])
       if equals < next { find_in_value(mut f, Range { from: equals + 1, to: next }, []) }
     }
@@ -247,17 +241,9 @@ priv fn find_in_function(mut f: Finder, at: u32, end: u32) {
   find_in_block(mut f, Range { from: brace + 1, to: f.code.token(brace).pair }, locals)
 }
 
-/// `is_open` is for those that JavaScript gives.
-priv fn add_parameter(mut f: Finder, mut locals: Vec<Local>, token: u32, is_open: bool) {
+priv fn add_parameter(mut f: Finder, mut locals: Vec<Local>, token: u32) {
   let found = f.code.token(token)
   f.places.push(Bound { start: found.start, end: found.end, definition: found.start, form: .Plain })
-  let end = f.code.tokens.len().to_u32()
-  if f.code.is(token + 1, end, ":") {
-    let last = find(f.code, token + 2, end, [",", ")", "=", "=>"])
-    let ty = text_of(f.code, f.code.trim(Range { from: token + 2, to: last }))
-    f.types.insert(found.start, ty.clone())
-    if is_open { f.open_types.push(ty) }
-  }
   locals.push(Local { name: f.code.text(token), target: .Own, at: found.start })
 }
 
@@ -283,7 +269,7 @@ priv fn find_in_value(mut f: Finder, range: Range, locals: Vec<Local>) {
   while from < to {
     let next = find(f.code, from, to, [","])
     if f.code.token(from).kind == .Word {
-      add_parameter(mut f, mut inner, from, true)
+      add_parameter(mut f, mut inner, from)
       // `event => …`
       if !f.code.is(from + 1, next, ":") { f.foreign.push(f.code.token(from).start) }
     }
@@ -375,7 +361,7 @@ priv fn find_in_node(mut f: Finder, id: u32, locals: Vec<Local>) {
         while i < hole.code.to {
           let next = find(f.code, i, hole.code.to, [","])
           let parameter = f.code.trim(Range { from: i, to: next })
-          if !parameter.is_empty() { add_parameter(mut f, mut inner, parameter.from, true) }
+          if !parameter.is_empty() { add_parameter(mut f, mut inner, parameter.from) }
           i = next + 1
         }
       }
@@ -431,19 +417,16 @@ priv fn find_in_element(mut f: Finder, node: runes.template.Node, element: runes
 }
 
 priv fn add_given(f: Finder, mut child: Child, element: runes.template.Element) {
-  let none = Range { from: 0, to: 0 }
   for id in f.template.siblings(element.attributes) {
     let node = f.template.node(id)
     match node.data {
       .Attribute(item) => {
-        let value = if item.value is .Expression(tag) && f.template.node(tag).data is .ExpressionTag { expression } && hole_from(f, expression) is .Some(hole) { hole.code } else { none }
-        child.given.push(Given { start: item.name.start, end: item.name.end, form: if item.shorthand { .Attribute { start: node.start, end: node.end } } else { .Plain }, value })
+        child.given.push(Given { start: item.name.start, end: item.name.end, form: if item.shorthand { .Attribute { start: node.start, end: node.end } } else { .Plain } })
       }
       .Directive(item) => {
         if item.kind != .Bind { continue }
         let is_short = item.expression == runes.template.NONE || item.shorthand
-        let value = if !is_short && hole_from(f, item.expression) is .Some(hole) { hole.code } else { none }
-        child.given.push(Given { start: item.name.start, end: item.name.end, form: if is_short { .Directive(node.end) } else { .Plain }, value })
+        child.given.push(Given { start: item.name.start, end: item.name.end, form: if is_short { .Directive(node.end) } else { .Plain } })
       }
       _ => {}
     }
@@ -452,7 +435,7 @@ priv fn add_given(f: Finder, mut child: Child, element: runes.template.Element) 
   for id in f.template.siblings(f.template.first(element.fragment)) {
     let .SnippetBlock(block) = f.template.node(id).data else { continue }
     let span = f.template.js.node(block.name).span
-    child.given.push(Given { start: span.start, end: span.end, form: .Field, value: none })
+    child.given.push(Given { start: span.start, end: span.end, form: .Field })
   }
 }
 

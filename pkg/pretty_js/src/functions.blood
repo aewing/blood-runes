@@ -1,0 +1,285 @@
+namespace runes.pretty_js
+
+// Functions, after `print/function.js`, `print/function-parameters.js` and `print/arrow-function.js`.
+
+/// Whether the function is the value of a method, which prints everything in front of it.
+fn P.is_method_value(p: P, id: u32) -> bool {
+  let up = p.parent(id)
+  up != NONE && p.n(up).b == id && (p.kind(up) == .Method || p.is_method(up))
+}
+
+fn P.print_function(mut p: P, id: u32, args: Args) -> u32 {
+  if p.is_method_value(id) { return p.print_method_value(id) }
+  let node = p.n(id)
+  let fact = p.fact(id)
+  let expands = false
+  if node.kind == .FunctionExpression && args.expand_last && p.kind(p.parent(id)) == .Call {
+    let is_plain = true
+    for item in p.items(node.b) { if p.kind(item) != .Identifier || p.fact(item).annotation != NONE { is_plain = false } }
+    expands = is_plain || p.count(p.n(p.parent(id)).b) > 1
+  }
+  let parameters = p.print_parameters(id, expands, false)
+  let result = p.print_annotation(fact.annotation)
+  let head = p.group([if p.groups_parameters(id, result) { p.d.group(parameters) } else { parameters }, result])
+  let declared = fact.marks.has(.Declare)
+  p.cat([
+    if declared { p.text("declare ") } else { NONE }, if node.has(runes.js.FLAG_ASYNC) { p.text("async ") } else { NONE },
+    p.text(if node.has(runes.js.FLAG_GENERATOR) { "function* " } else { "function " }), p.print(node.a), p.print(fact.type_parameters), head,
+    if node.c != NONE { SPACE } else { NONE }, p.print(node.c), if declared || node.c == NONE { p.semicolon() } else { NONE },
+  ])
+}
+
+/// `name(a, b)` of a function, for the head of a snippet.
+priv fn print_signature(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let fact = p.fact(id)
+  let parameters = p.print_parameters(id, false, false)
+  let result = p.print_annotation(fact.annotation)
+  let head = p.group([if p.groups_parameters(id, result) { p.d.group(parameters) } else { parameters }, result])
+  p.cat([p.print(node.a), p.print(fact.type_parameters), head])
+}
+
+/// A method of an object.
+fn P.print_method(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let parts: Vec<u32> = []
+  p.start_method(id, mut parts)
+  parts.push(p.print_key(id))
+  if p.fact(id).marks.has(.Optional) { parts.push(ch('?')) }
+  parts.push(p.print(node.b))
+  p.cat(parts)
+}
+
+/// What stands in front of the name of a method.
+fn P.start_method(mut p: P, id: u32, mut parts: Vec<u32>) {
+  let node = p.n(id)
+  let value = p.n(node.b)
+  if node.op is .Get | .Set { parts.push(p.text(if node.op == .Get { "get " } else { "set " })) } else if value.has(runes.js.FLAG_ASYNC) { parts.push(p.text("async ")) }
+  if value.has(runes.js.FLAG_GENERATOR) { parts.push(ch('*')) }
+}
+
+/// Everything of a method behind its name.
+fn P.print_method_value(mut p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  let up = p.parent(id)
+  let types = p.fact(id).type_parameters
+  if types == NONE { types = p.fact(up).type_parameters }
+  let parameters = p.print_parameters(id, false, false)
+  let result = p.print_annotation(p.fact(id).annotation)
+  let list = p.items(node.b)
+  let breaks = list.len() > 1 && list.any({ item => p.kind(item) == .ParameterProperty })
+  let group = if breaks { p.d.broken_group(parameters) } else if p.groups_parameters(id, result) { p.d.group(parameters) } else { parameters }
+  p.cat([
+    p.print(types), p.group([group, result]), if node.c != NONE { SPACE } else { p.semicolon() }, p.print(node.c),
+  ])
+}
+
+// Parameters
+
+/// Whether the only parameter is an object or array, whose lines are those of the parentheses.
+fn P.should_hug_parameter(p: P, id: u32) -> bool {
+  let list = p.items(p.n(id).b)
+  if list.len() != 1 || p.has_comment(list[0]) { return false }
+  let node = p.n(list[0])
+  match node.kind {
+    .ObjectPattern | .ArrayPattern => true
+    .Identifier => {
+      let annotation = p.fact(list[0]).annotation
+      annotation != NONE && is_object_type(p.kind(p.bare_type(annotation)))
+    }
+    .AssignPattern => {
+      let right = p.n(node.b)
+      p.kind(node.a) is .ObjectPattern | .ArrayPattern && (right.kind == .Identifier || (right.kind is .Object | .Array && p.count(right.a) == 0))
+    }
+    _ => false
+  }
+}
+
+fn P.has_rest(p: P, id: u32) -> bool {
+  let list = p.items(p.n(id).b)
+  !list.is_empty() && p.kind(list[list.len() - 1]) == .Rest
+}
+
+/// The parentheses with the parameters. `expands` is for a function that is an argument whose body
+/// breaks, but not its parameters.
+fn P.print_parameters(mut p: P, id: u32, expands: bool, with_types: bool) -> u32 {
+  let list = p.items(p.n(id).b)
+  let types = if with_types { p.print(p.fact(id).type_parameters) } else { NONE }
+  if list.is_empty() { return p.cat([types, ch('('), p.dangling_in_list(id), ch(')')]) }
+  let up = p.parent(id)
+  // Methods of Prettier's trees are asked about the call around them, and there is none.
+  let is_test = up != NONE && p.is_test_call(up, NONE)
+  let hugs = p.should_hug_parameter(id)
+  let printed: Vec<u32> = []
+  for i in 0..list.len() {
+    printed.push(p.print(list[i]))
+    if i + 1 == list.len() { break }
+    printed.push(ch(','))
+    printed.push(if is_test || hugs { SPACE } else if p.is_next_line_empty(list[i]) { runes.doc.BLANK_LINE } else { LINE })
+  }
+  let all = p.cat(printed)
+  if expands && !p.is_decorated_function(id) {
+    if p.d.will_break(types) || p.d.will_break(all) {
+      p.bailed = true
+      return NONE
+    }
+    return p.group([p.d.remove_lines(types), ch('('), p.d.remove_lines(all), ch(')')])
+  }
+  let has_decorator = list.any({ item => p.count(p.fact(item).decorators) > 0 })
+  if (hugs && !has_decorator) || is_test { return p.cat([types, ch('('), all, ch(')')]) }
+  let comma = if p.has_rest(id) { NONE } else { p.trailing_comma(true) }
+  p.cat([types, ch('('), p.indent([SOFTLINE, all]), comma, SOFTLINE, ch(')')])
+}
+
+/// Whether the parameters are a group of their own, so that the type of the result breaks first.
+fn P.groups_parameters(p: P, id: u32, result: u32) -> bool {
+  let annotation = p.return_type(id)
+  if annotation == NONE { return false }
+  let types = p.fact(id).type_parameters
+  if types == NONE && p.parent(id) != NONE && p.is_method_value(id) { types = p.fact(p.parent(id)).type_parameters }
+  if types != NONE {
+    let list = p.items(p.n(types).a)
+    if list.len() > 1 { return false }
+    if list.len() == 1 && (p.n(list[0]).b != NONE || p.n(list[0]).c != NONE) { return false }
+  }
+  p.count(p.n(id).b) == 1 && (is_object_type(p.kind(p.bare_type(annotation))) || p.d.will_break(result))
+}
+
+/// Whether the arrow function is wrapped like `const a = wrap(b)((c) => {})`.
+fn P.is_decorated_function(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if node.kind != .Arrow || p.kind(node.c) != .Block { return false }
+  let call_id = p.parent(id)
+  if call_id == NONE { return false }
+  let call = p.n(call_id)
+  if call.kind != .Call || call.a == id || p.count(call.b) != 1 || p.kind(call.a) != .Call { return false }
+  let decorator = p.n(p.n(call.a).a)
+  if decorator.kind != .Identifier && !(decorator.kind == .Member && p.kind(decorator.a) == .Identifier && p.kind(decorator.b) == .Identifier) { return false }
+  let up = p.parent(call_id)
+  if up == NONE { return false }
+  let outer = p.n(up)
+  match outer.kind {
+    .Declarator => {
+      let declaration = p.n(p.parent(up))
+      outer.b == call_id && declaration.op == .Const && p.count(declaration.a) == 1
+    }
+    .ExportDefault | .ExportAssignment => outer.a == call_id
+    .Assign => {
+      let left = p.n(outer.a)
+      outer.b == call_id && left.kind == .Member && p.is_name(left.a, "module") && p.is_name(left.b, "exports")
+    }
+    _ => false
+  }
+}
+
+// Arrow functions
+
+fn P.prints_bare_parameter(p: P, id: u32) -> bool {
+  if p.options.arrow_parens { return false }
+  let node = p.n(id)
+  let list = p.items(node.b)
+  if list.len() != 1 || p.fact(id).type_parameters != NONE || p.fact(id).annotation != NONE || p.has_comment_at(id, .Dangling) { return false }
+  let fact = p.fact(list[0])
+  p.kind(list[0]) == .Identifier && fact.annotation == NONE && !p.has_comment(list[0]) && !fact.marks.has(.Optional)
+}
+
+/// Whether the body needs parentheses when it is on one line, so that `=>` isn't read as `>=`.
+fn P.adds_parens_if_flat(p: P, id: u32) -> bool {
+  if p.kind(id) != .Conditional { return false }
+  let first = p.first_node(id)
+  first == NONE || p.kind(first) != .Object
+}
+
+fn P.may_break_after_short_prefix(p: P, body: u32) -> bool {
+  p.kind(body) is .Array | .Object | .Arrow | .Block || p.is_template_on_its_own_line(body)
+}
+
+fn P.print_arrow(mut p: P, id: u32, args: Args) -> u32 {
+  let signatures: Vec<u32> = []
+  // The comments behind the inner functions, from the inside out.
+  let comments: Vec<u32> = []
+  let breaks_chain = false
+  let is_chain = !args.expand_last && p.kind(p.n(id).c) == .Arrow
+  let i = id
+  while true {
+    let node = p.n(i)
+    let signature = p.print_arrow_signature(i, args)
+    if i == id { signatures.push(signature) } else {
+      signatures.push(p.cat([p.leading_doc(i, ALL, ALL), signature]))
+      comments.push(p.trailing_doc(i))
+    }
+    if is_chain {
+      let list = p.items(node.b)
+      if (p.fact(i).annotation != NONE && !list.is_empty()) || p.fact(i).type_parameters != NONE || list.any({ item => p.kind(item) != .Identifier }) {
+        breaks_chain = true
+      }
+    }
+    if !is_chain || p.kind(node.c) != .Arrow { break }
+    i = node.c
+  }
+  let body = p.n(i).c
+  let body_doc = p.print_with(body, args)
+  comments.reverse()
+  let body_comments = p.cat(comments)
+  let same_line = !p.has_own_line_comment(body)
+    && (p.kind(body) == .Sequence || p.may_break_after_short_prefix(body) || (!breaks_chain && p.adds_parens_if_flat(body)))
+  let up = p.parent(id)
+  let parent = if up == NONE { runes.js.NodeKind.None } else { p.kind(up) }
+  let is_callee = is_call_like(parent) && p.n(up).a == id && parent != .ImportCall
+  let group_id = p.d.new_id()
+  let is_right_side = args.layout != .None
+  let all = p.print_arrow_signatures(signatures, breaks_chain, is_callee, is_call_like(parent), is_binary(parent), is_right_side)
+  let breaks = false
+  if is_chain && (is_callee || is_right_side) {
+    all = p.indent([if p.has_comment(id) { NONE } else { SOFTLINE }, all])
+    breaks = args.layout == .ChainTailArrows || (is_callee && !same_line)
+  }
+  let end = if args.expand_last { p.trailing_comma(true) } else { NONE }
+  let last_line = if args.expand_last && !p.has_comment(id) { SOFTLINE } else { NONE }
+  let tail = if same_line && p.adds_parens_if_flat(body) {
+    p.cat([SPACE, p.group([p.d.if_break(NONE, ch('(')), p.indent([SOFTLINE, body_doc]), p.d.if_break(NONE, ch(')')), end, last_line]), body_comments])
+  } else if same_line {
+    p.cat([SPACE, body_doc, body_comments])
+  } else {
+    p.cat([p.indent([LINE, body_doc, body_comments]), end, last_line])
+  }
+  p.group([
+    p.d.group_with(all, group_id, breaks), p.text(" =>"), if is_chain { p.d.indent_if_break(tail, group_id) } else { p.d.group(tail) },
+    if is_chain && is_callee { p.d.if_group_breaks(SOFTLINE, NONE, group_id) } else { NONE },
+  ])
+}
+
+fn P.print_arrow_signatures(mut p: P, docs: [u32], breaks: bool, is_callee: bool, is_in_call: bool, is_in_binary: bool, is_right_side: bool) -> u32 {
+  if docs.len() == 1 { return docs[0] }
+  let separator = p.cat([p.text(" =>"), LINE])
+  if (is_in_call && !is_callee) || is_in_binary {
+    let rest = p.d.join(separator, docs[1..])
+    return p.d.group_with(p.cat([docs[0], p.text(" =>"), p.indent([LINE, rest])]), 0, breaks)
+  }
+  let all = p.d.join(separator, docs)
+  p.d.group_with(if is_callee || is_right_side { all } else { p.d.indent(all) }, 0, breaks)
+}
+
+fn P.print_arrow_signature(mut p: P, id: u32, args: Args) -> u32 {
+  let node = p.n(id)
+  let parts: Vec<u32> = []
+  if node.has(runes.js.FLAG_ASYNC) { parts.push(p.text("async ")) }
+  if p.prints_bare_parameter(id) { parts.push(p.print(p.items(node.b)[0])) } else {
+    let expands = args.expand_first || args.expand_last
+    let result = p.print_annotation(p.fact(id).annotation)
+    if expands {
+      if p.d.will_break(result) {
+        p.bailed = true
+        return NONE
+      }
+      result = p.d.group(p.d.remove_lines(result))
+    }
+    parts.push(p.group([p.print_parameters(id, expands, true), result]))
+  }
+  let dangling = p.dangling_with(id, .BeforeArrow, true)
+  if dangling != NONE {
+    parts.push(SPACE)
+    parts.push(dangling)
+  }
+  p.cat(parts)
+}

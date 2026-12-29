@@ -6,8 +6,9 @@ What changed for people who use Blood Runes. Each [release](https://github.com/a
 
 - The `runes` command runs on Alpine and other systems with musl.
 - `runes lsp` starts Blood without a shell.
-- An app with a single Blood component works on a server. It failed with "BufferSource argument is empty".
-- `runes lsp` renames in Blood code again. It refuses a name that others can use in a way that can't be followed, and says where.
+- `runes format`, an experimental formatter with the layout of Prettier 3.10.3 and `prettier-plugin-svelte` 4.2.0. [What it does](docs/formatting.md). `runes lsp` formats with it too.
+- `runes lsp` renames names in Blood code that stay inside of a component. A name that JavaScript or another file can use is refused.
+- `runes lsp` finds references in Blood code.
 
 ## 0.11.0
 

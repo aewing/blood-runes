@@ -1,0 +1,401 @@
+namespace runes.pretty_js
+
+// What nodes are, after `src/language-js/utilities`.
+
+priv fn is_member(kind: runes.js.NodeKind) -> bool { kind is .Member | .Index }
+
+priv fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
+
+priv fn is_function(kind: runes.js.NodeKind) -> bool { kind is .FunctionExpression | .Arrow }
+
+priv fn is_binary(kind: runes.js.NodeKind) -> bool { kind is .Binary | .Logical }
+
+priv fn is_cast(kind: runes.js.NodeKind) -> bool { kind is .AsExpression | .SatisfiesExpression }
+
+priv fn is_class(kind: runes.js.NodeKind) -> bool { kind is .ClassDeclaration | .ClassExpression }
+
+priv fn is_call_like(kind: runes.js.NodeKind) -> bool { kind is .Call | .New | .ImportCall }
+
+priv fn is_object_type(kind: runes.js.NodeKind) -> bool { kind is .TypeLiteral | .MappedType }
+
+/// `ChainExpression` or `a!`.
+priv fn is_chain_wrapper(kind: runes.js.NodeKind) -> bool { kind is .Chain | .NonNull }
+
+fn P.strip_chain(p: P, id: u32) -> u32 {
+  let i = id
+  while is_chain_wrapper(p.kind(i)) { i = p.n(i).a }
+  i
+}
+
+fn P.is_coalesce(p: P, id: u32) -> bool { p.kind(id) == .Logical && p.n(id).op == .Coalesce }
+
+/// Whether the property is a function without `function`, a getter or a setter.
+fn P.is_method(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .Property && (node.has(runes.js.FLAG_METHOD) || node.op is .Get | .Set)
+}
+
+/// The arguments of a call, `new` or `import()`.
+fn P.arguments(p: P, id: u32) -> Vec<u32> {
+  let node = p.n(id)
+  match node.kind {
+    .ImportCall | .ExternalModule | .ImportType => {
+      // The options of an import type are behind its other parts.
+      if node.kind == .ImportCall && node.b != NONE { [node.a, node.b] } else { [node.a] }
+    }
+    _ => p.items(node.b)
+  }
+}
+
+fn P.return_type(p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if node.kind is .FunctionType | .ConstructorType | .CallSignature | .ConstructSignature | .MethodSignature { node.c } else { p.fact(id).annotation }
+}
+
+/// The type in a `: type`, or the type itself.
+fn P.bare_type(p: P, id: u32) -> u32 { if id != NONE && p.kind(id) == .TypeAnnotation { p.n(id).a } else { id } }
+
+fn P.is_const_type(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .TypeReference && node.b == NONE && p.is_name(node.a, "const")
+}
+
+fn P.is_meaningful_empty(p: P, id: u32) -> bool {
+  if p.kind(id) != .Empty { return false }
+  let parent = p.parent(id)
+  if parent == NONE { return false }
+  let node = p.n(parent)
+  match node.kind {
+    .If => node.b == id || node.c == id
+    .DoWhile => node.a == id
+    .For | .ForIn | .ForOf => node.c == id
+    .Labeled | .With | .While => node.b == id
+    _ => false
+  }
+}
+
+fn P.is_shorthand_specifier(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.a == node.b || (p.kind(node.a) == p.kind(node.b) && p.n(node.a).span == p.n(node.b).span)
+}
+
+/// Whether the function is called where it stands.
+fn P.is_called_at_once(p: P, id: u32) -> bool {
+  if !is_function(p.kind(id)) || p.parent(id) == NONE { return false }
+  let parent = p.n(p.parent(id))
+  parent.kind is .Call | .TaggedTemplate && parent.a == id
+}
+
+fn P.is_for_x_start(p: P, id: u32) -> bool {
+  let parent = p.parent(id)
+  if parent == NONE { return false }
+  let node = p.n(parent)
+  match node.kind {
+    .For => p.t.list(node.a)[0] == id
+    .ForIn | .ForOf => node.a == id
+    _ => false
+  }
+}
+
+fn P.has_newlines(p: P, template: u32) -> bool {
+  for quasi in p.items(p.n(template).a) { if contains_byte(p.t.text(p.n(quasi).b), '\n') { return true } }
+  false
+}
+
+/// Whether it is a template with line breaks that starts behind something else.
+fn P.is_template_on_its_own_line(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  let has_lines = match node.kind {
+    .Template => p.has_newlines(id)
+    .TaggedTemplate => p.has_newlines(node.b)
+    _ => false
+  }
+  has_lines && !has_newline_before(p.t.source, p.start(id))
+}
+
+fn P.is_next_line_empty(p: P, id: u32) -> bool {
+  let end = p.end(id)
+  if is_next_line_empty(p.t.source, end) { return true }
+  let full = p.n(id).span.end
+  full != end && is_next_line_empty(p.t.source, full)
+}
+
+/// Whether the node is this path of names, such as `test.only`.
+fn P.is_path(p: P, id: u32, path: str) -> bool {
+  let at = id
+  let names = std.text.split_views(path, ".")
+  let i = names.len()
+  while i > 0 {
+    i -= 1
+    let name = names[i]
+    if i == 0 { return p.is_name(at, name) }
+    let node = p.n(at)
+    if i == 1 && node.kind == .MetaProperty { return node.op == .ImportMeta && names[0] == "import" && name == "meta" }
+    if node.kind != .Member || node.has(runes.js.FLAG_OPTIONAL) || !p.is_name(node.b, name) { return false }
+    at = node.a
+  }
+  false
+}
+
+// Operators
+
+priv fn precedence(op: runes.js.Op) -> u32 {
+  match op {
+    .Coalesce => 1
+    .Or => 2
+    .And => 3
+    .BitOr => 4
+    .BitXor => 5
+    .BitAnd => 6
+    .Equal | .StrictEqual | .NotEqual | .StrictNotEqual => 7
+    .Less | .Greater | .LessEqual | .GreaterEqual | .In | .Instanceof => 8
+    .ShiftRight | .ShiftLeft | .ShiftRightUnsigned => 9
+    .Add | .Subtract => 10
+    .Multiply | .Divide | .Remainder => 11
+    .Exponent => 12
+    _ => 0
+  }
+}
+
+priv fn is_shift(op: runes.js.Op) -> bool { op is .ShiftRight | .ShiftLeft | .ShiftRightUnsigned }
+
+priv fn is_bitwise(op: runes.js.Op) -> bool { is_shift(op) || op is .BitOr | .BitXor | .BitAnd }
+
+/// Whether `(a op b) parent c` can go without a level of its own.
+priv fn should_flatten(parent: runes.js.Op, op: runes.js.Op) -> bool {
+  if precedence(parent) != precedence(op) || parent == .Exponent { return false }
+  if precedence(parent) == 7 { return false }
+  if (op == .Remainder && precedence(parent) == 11) || (parent == .Remainder && precedence(op) == 11) { return false }
+  if op != parent && precedence(op) == 11 { return false }
+  if is_shift(parent) { return false }
+  !(parent == .Greater && op == .Less)
+}
+
+// The left side
+
+fn P.has_naked_left_side(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  match node.kind {
+    .Assign | .Binary | .Logical | .Conditional | .Call | .Member | .Index | .Sequence | .TaggedTemplate | .AsExpression
+      | .SatisfiesExpression | .Chain | .NonNull | .Instantiation => true
+    .Update => !node.has(runes.js.FLAG_PREFIX)
+    _ => false
+  }
+}
+
+fn P.left_side(p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  if node.kind == .Sequence { p.t.list(node.a)[0] } else { node.a }
+}
+
+/// What `getLeftSide` gives for any node, also those that start with something else.
+fn P.any_left_side(p: P, id: u32) -> u32 {
+  let node = p.n(id)
+  match node.kind {
+    .Sequence => p.t.list(node.a)[0]
+    .Template => if p.count(node.b) > 0 { p.t.list(node.b)[0] } else { NONE }
+    .Assign | .Binary | .Logical | .Conditional | .Call | .New | .Member | .Index | .TaggedTemplate | .AsExpression | .SatisfiesExpression
+      | .Chain | .NonNull | .Instantiation | .Update | .Unary | .Await | .Yield | .Spread | .TypeAssertion | .Parenthesized => node.a
+    _ => NONE
+  }
+}
+
+/// The node that a statement or arrow body starts with, or `NONE` if that is in parentheses anyway.
+fn P.first_node(p: P, id: u32) -> u32 {
+  let i = id
+  while true {
+    let node = p.n(i)
+    match node.kind {
+      .Binary | .Logical | .Assign | .Member | .Index | .Conditional | .Chain | .NonNull | .SatisfiesExpression | .AsExpression => i = node.a
+      .TaggedTemplate | .Call => {
+        if p.kind(node.a) == .FunctionExpression { return NONE }
+        i = node.a
+      }
+      .Update => {
+        if node.has(runes.js.FLAG_PREFIX) { return NONE }
+        i = node.a
+      }
+      .Sequence => i = p.t.list(node.a)[0]
+      _ => return i
+    }
+  }
+  i
+}
+
+/// Whether the comments of the first part of what is returned need parentheses around all of it.
+fn P.argument_has_leading_comment(p: P, id: u32) -> bool {
+  if p.has_own_line_comment(id) { return true }
+  if p.has_comment(id) && p.notes_of(id).any({ note => note.place == .Leading && has_newline_in(p.t.source, note.start, note.end) }) { return true }
+  if !p.has_naked_left_side(id) { return false }
+  let i = p.any_left_side(id)
+  while i != NONE {
+    if p.has_own_line_comment(i) { return true }
+    i = p.any_left_side(i)
+  }
+  false
+}
+
+// Simple things
+
+fn P.is_signed_number(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind == .Unary && node.op is .Plus | .Minus && p.kind(node.a) == .Number
+}
+
+fn P.is_simple_argument(p: P, id: u32, depth: u32) -> bool {
+  if depth == 0 { return false }
+  let i = p.strip_chain(id)
+  let node = p.n(i)
+  match node.kind {
+    .Regex => runes.doc.width(p.t.text(node.a)) <= 5
+    .Null | .Boolean | .Number | .String | .BigInt | .Identifier | .This | .Super | .PrivateName => true
+    .Template => {
+      if p.has_newlines(i) { return false }
+      for item in p.items(node.b) { if !p.is_simple_argument(item, depth - 1) { return false } }
+      true
+    }
+    .Object => {
+      for item in p.items(node.a) {
+        let property = p.n(item)
+        if property.kind != .Property || property.has(runes.js.FLAG_COMPUTED) { return false }
+        if property.has(runes.js.FLAG_SHORTHAND) { continue }
+        if p.is_method(item) || !p.is_simple_argument(property.b, depth - 1) { return false }
+      }
+      true
+    }
+    .Array => {
+      for item in p.items(node.a) { if item != NONE && !p.is_simple_argument(item, depth - 1) { return false } }
+      true
+    }
+    .Call | .New | .ImportCall => {
+      if node.kind != .ImportCall && !p.is_simple_argument(node.a, depth) { return false }
+      let list = p.arguments(i)
+      if list.len() > depth.to_u64() { return false }
+      for item in list { if !p.is_simple_argument(item, depth - 1) { return false } }
+      true
+    }
+    .Member | .Index => p.is_simple_argument(node.a, depth) && p.is_simple_argument(node.b, depth)
+    .Unary => node.op is .Not | .Minus | .Plus | .BitNot && p.is_simple_argument(node.a, depth)
+    .Update => p.is_simple_argument(node.a, depth)
+    _ => false
+  }
+}
+
+/// Whether the argument is so short that breaking the call around it gains nothing.
+fn P.is_lone_short_argument(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  if p.has_comment(id) { return false }
+  // A quarter of the width, compared without fractions.
+  let width = p.options.style.print_width.to_u64()
+  match node.kind {
+    .This => true
+    .Identifier => units(p.name(id)) * 4 <= width
+    .Unary => {
+      if node.op is .Plus | .Minus && p.kind(node.a) == .Number && !p.has_comment(node.a) { return true }
+      p.is_lone_short_argument(node.a)
+    }
+    .Regex => units(p.t.text(node.a)) * 4 <= width
+    .String => units(quoted(p.source_of(id), p.options.single_quote)) * 4 <= width
+    .Template => {
+      if p.count(node.b) > 0 { return false }
+      let text = p.t.text(p.n(p.t.list(node.a)[0]).b)
+      units(text) * 4 <= width && !contains_byte(text, '\n')
+    }
+    .Call => p.count(node.b) == 0 && p.kind(node.a) == .Identifier && (units(p.name(node.a)) + 2) * 4 <= width
+    _ => is_literal(node.kind)
+  }
+}
+
+/// How long JavaScript says that text is.
+priv fn units(text: [u8]) -> u64 {
+  let count = 0u64
+  for byte in text {
+    if byte & 0xc0 != 0x80 { count += 1 }
+    if byte >= 0xf0 { count += 1 }
+  }
+  count
+}
+
+fn P.is_simple_type(p: P, id: u32) -> bool {
+  let node = p.n(id)
+  node.kind is .KeywordType | .ThisType | .LiteralType || (node.kind == .TypeReference && node.b == NONE)
+}
+
+/// Whether the arguments are functions that are put together, so that each gets a line of its own.
+fn P.is_composition(p: P, list: [u32]) -> bool {
+  if list.len() < 2 { return false }
+  let count = 0u64
+  for id in list {
+    if is_function(p.kind(id)) {
+      count += 1
+      if count > 1 { return true }
+      continue
+    }
+    let inner = p.strip_chain(id)
+    if p.kind(inner) == .Call {
+      for child in p.items(p.n(inner).b) { if is_function(p.kind(child)) { return true } }
+    }
+  }
+  false
+}
+
+// Unit tests
+
+priv const TEST_NAMES: [str; 26] = [
+  "it", "it.only", "it.skip", "describe", "describe.only", "describe.skip", "test", "test.only", "test.skip", "test.fixme", "test.step",
+  "test.describe", "test.describe.only", "test.describe.skip", "test.describe.fixme", "test.describe.parallel",
+  "test.describe.parallel.only", "test.describe.serial", "test.describe.serial.only", "skip", "xit", "xdescribe", "xtest", "fit",
+  "fdescribe", "ftest",
+]
+
+fn P.is_angular_wrapper(p: P, id: u32) -> bool {
+  if p.kind(id) != .Call { return false }
+  let callee = p.n(id).a
+  p.is_name(callee, "async") || p.is_name(callee, "inject") || p.is_name(callee, "fakeAsync") || p.is_name(callee, "waitForAsync")
+}
+
+/// Whether it is a call like `it("does something", () => {})`.
+fn P.is_test_call(p: P, id: u32, parent: u32) -> bool {
+  if id == NONE || p.kind(id) != .Call || p.n(id).has(runes.js.FLAG_OPTIONAL) { return false }
+  let node = p.n(id)
+  let list = p.items(node.b)
+  for item in list { if p.has_comment(item) { return false } }
+  if list.len() == 1 {
+    if p.is_angular_wrapper(id) && parent != NONE && p.is_test_call(parent, NONE) { return is_function(p.kind(list[0])) }
+    for name in ["beforeEach", "beforeAll", "afterEach", "afterAll"] { if p.is_name(node.a, name) { return p.is_angular_wrapper(list[0]) } }
+    return false
+  }
+  if list.len() != 2 && list.len() != 3 { return false }
+  if !(p.kind(list[0]) is .Template | .String) || !TEST_NAMES.any({ name => p.is_path(node.a, name) }) { return false }
+  if list.len() == 3 && p.kind(list[2]) != .Number { return false }
+  let second = p.n(list[1])
+  let fits = if list.len() == 2 { is_function(second.kind) } else {
+    (second.kind == .FunctionExpression || (second.kind == .Arrow && p.kind(second.c) == .Block)) && p.count(second.b) <= 1
+  }
+  fits || p.is_angular_wrapper(list[1])
+}
+
+// Types
+
+/// Whether a union is an object that can also be `null`, which needs no lines of its own.
+fn P.should_hug_union(p: P, id: u32) -> bool {
+  let object = NONE
+  let types = p.items(p.n(id).a)
+  for item in types {
+    if p.has_comment(item) { return false }
+    if object == NONE && p.kind(item) is .TypeLiteral | .TypeReference { object = item }
+  }
+  if object == NONE { return false }
+  for item in types { if item != object && !p.is_keyword(item, "void") && !p.is_keyword(item, "null") { return false } }
+  true
+}
+
+fn P.is_keyword(p: P, id: u32, word: str) -> bool {
+  let node = p.n(id)
+  if node.kind == .KeywordType { return p.source_of(id).eq(word) }
+  node.kind == .LiteralType && word == "null" && p.kind(node.a) == .Null
+}
+
+fn P.should_hug_type(p: P, id: u32) -> bool {
+  p.is_simple_type(id) || is_object_type(p.kind(id)) || (p.kind(id) == .UnionType && p.should_hug_union(id))
+}

@@ -1,0 +1,405 @@
+namespace runes.doc
+
+// Lays a doc out in lines, with the same steps as `printDocToString` in Prettier's
+// `src/document/printer/printer.js`.
+
+@derive(Copy)
+pub struct Style {
+  pub print_width: u32 = 80
+  pub tab_width: u32 = 2
+  pub use_tabs: bool = false
+}
+
+/// A width for text that never breaks.
+pub const ENDLESS: u32 = 0xffffffff
+
+/// How far lines are indented. The commands that led to it are those of `before` and then its own.
+@derive(Copy)
+priv struct Indentation {
+  before: u32
+  command: IndentCommand
+  /// Where `dedent_to_root` goes.
+  root: u32
+  start: u32
+  end: u32
+  width: u32
+}
+
+@derive(Copy, Eq)
+priv enum IndentCommand { Root, Indent, Width { n: u32 } }
+
+priv const ROOT_INDENTATION: u32 = 0
+
+@derive(Copy)
+priv struct Command {
+  doc: u32
+  indentation: u32
+  broken: bool
+  /// Of a fill: how many of its parts are printed.
+  printed: u32 = 0
+}
+
+priv struct Printer {
+  style: Style
+  indentations: Vec<Indentation>
+  /// The text of all indentations.
+  blanks: Vec<u8>
+  /// Which indentation comes from one with a command.
+  derived: Map<(u32, u32), u32>
+  /// For each number of a group: 0 if it isn't printed yet, 1 if it is flat, 2 if it is broken.
+  modes: Vec<u8>
+  commands: Vec<Command>
+  /// What `fits` still has to look at.
+  pending: Vec<Command>
+  suffixes: Vec<Command>
+  out: Vec<u8>
+}
+
+pub fn Docs.print(mut d: Docs, doc: u32, style: Style) -> Vec<u8> {
+  d.propagate_breaks(doc)
+  let p = Printer {
+    style,
+    indentations: [Indentation { before: 0, command: .Root, root: 0, start: 0, end: 0, width: 0 }],
+    blanks: [],
+    derived: Map.new(),
+    modes: Vec.filled(d.groups.to_u64() + 1, 0u8),
+    commands: [Command { doc, indentation: ROOT_INDENTATION, broken: true }],
+    pending: [],
+    suffixes: [],
+    out: [],
+  }
+  p.run(d)
+  let Printer { out, .. } = move p
+  out
+}
+
+/// Breaks every group that has a forced line break in it.
+priv fn Docs.propagate_breaks(mut d: Docs, doc: u32) {
+  let _ = propagate(mut d, doc)
+}
+
+/// Gives whether the group around the doc has to break too.
+priv fn propagate(mut d: Docs, id: u32) -> bool {
+  let node = d.node(id)
+  match node.kind {
+    .BreakParent => true
+    .Text | .Line | .LineSuffixBoundary => false
+    .Concat | .Fill => {
+      if id == HARDLINE || id == LITERALLINE || id == BLANK_LINE { return true }
+      let at = node.a.to_u64()
+      let breaks = false
+      for i in 0..d.lists[at].to_u64() {
+        let part = d.lists[at + 1 + i]
+        if part >= FIRST_FREE || part < FIRST_CHARACTER { breaks = propagate(mut d, part) || breaks }
+      }
+      breaks
+    }
+    .Group => {
+      if node.flags & PROPAGATED != 0 { return node.flags & BROKEN != 0 }
+      let breaks = false
+      if node.b != 0 {
+        // Those who make such a group say themselves what breaks.
+        let at = node.b.to_u64()
+        for i in 0..d.lists[at].to_u64() { let _ = propagate(mut d, d.lists[at + 1 + i]) }
+      } else {
+        breaks = propagate(mut d, node.a)
+      }
+      let flags = node.flags | PROPAGATED | (if breaks { BROKEN } else { 0 })
+      d.nodes[id.to_u64()].flags = flags
+      flags & BROKEN != 0
+    }
+    .IfBreak => {
+      let broken = propagate(mut d, node.a)
+      propagate(mut d, node.b) || broken
+    }
+    .Indent | .Align | .IndentIfBreak | .LineSuffix | .Label => propagate(mut d, node.a)
+  }
+}
+
+priv fn Printer.derive(mut p: Printer, from: u32, command: IndentCommand) -> u32 {
+  let n = match command {
+    .Root => return from
+    .Indent => 0xffffffffu32
+    .Width { n } => {
+      if n == 0 { return from }
+      n
+    }
+  }
+  if p.derived.lookup((from, n)) is .Some(known) { return known }
+  let result = p.build(from, command, p.indentations[from.to_u64()].root)
+  p.derived.insert((from, n), result)
+  result
+}
+
+/// Without its last command.
+priv fn Printer.dedented(mut p: Printer, from: u32) -> u32 {
+  let last = p.indentations[from.to_u64()]
+  if last.command == .Root { return from }
+  let before = p.indentations[last.before.to_u64()]
+  if before.root == last.root { return last.before }
+  p.indentations.push(Indentation { root: last.root, ..before })
+  p.indentations.len().to_u32() - 1
+}
+
+priv fn Printer.build(mut p: Printer, before: u32, command: IndentCommand, root: u32) -> u32 {
+  let commands: Vec<IndentCommand> = [command]
+  let at = before
+  while p.indentations[at.to_u64()].command != .Root {
+    commands.push(p.indentations[at.to_u64()].command)
+    at = p.indentations[at.to_u64()].before
+  }
+  let start = p.blanks.len().to_u32()
+  let columns = 0u32
+  // Alignment becomes tabs only where an indentation follows it.
+  let tabs = 0u32
+  let spaces = 0u32
+  for i in 0..commands.len() {
+    match commands[commands.len() - 1 - i] {
+      .Root => {}
+      .Width { n } => {
+        tabs += 1
+        spaces += n
+      }
+      .Indent => {
+        if p.style.use_tabs {
+          for _ in 0..tabs + 1 { p.blanks.push('\t') }
+          columns += p.style.tab_width * (tabs + 1)
+        } else {
+          for _ in 0..spaces + p.style.tab_width { p.blanks.push(' ') }
+          columns += spaces + p.style.tab_width
+        }
+        tabs = 0
+        spaces = 0
+      }
+    }
+  }
+  for _ in 0..spaces { p.blanks.push(' ') }
+  columns += spaces
+  p.indentations.push(Indentation { before, command, root, start, end: p.blanks.len().to_u32(), width: columns })
+  p.indentations.len().to_u32() - 1
+}
+
+priv fn Printer.aligned(mut p: Printer, from: u32, n: u32) -> u32 {
+  if n == ALIGN_DEDENT { return p.dedented(from) }
+  if n == ALIGN_ROOT { return p.indentations[from.to_u64()].root }
+  if n == ALIGN_MARK {
+    let id = p.indentations.len().to_u32()
+    p.indentations.push(Indentation { root: id, ..p.indentations[from.to_u64()] })
+    return id
+  }
+  p.derive(from, .Width { n })
+}
+
+priv fn Printer.push_indentation(mut p: Printer, id: u32) -> u32 {
+  let indentation = p.indentations[id.to_u64()]
+  p.out.push_bytes(p.blanks[indentation.start.to_u64()..indentation.end.to_u64()])
+  indentation.width
+}
+
+priv fn Printer.trim(mut p: Printer) {
+  let end = p.out.len()
+  while end > 0 && (p.out[end - 1] == ' ' || p.out[end - 1] == '\t') { end -= 1 }
+  p.out.truncate(end)
+}
+
+priv fn Printer.run(mut p: Printer, d: Docs) {
+  let width = p.style.print_width.to_i64()
+  let position = 0i64
+  let remeasure = false
+  while true {
+    let command = try { p.commands.pop()? } catch {
+      std.NotFound { .. } => {
+        if p.suffixes.is_empty() { break }
+        p.take_suffixes()
+        continue
+      }
+    }
+    let node = d.node(command.doc)
+    match node.kind {
+      .Text => {
+        p.out.push_bytes(d.chars[node.a.to_u64()..node.a.to_u64() + node.b.to_u64()])
+        position += node.c.to_i64()
+      }
+      .Concat => {
+        let items = d.items(node.a)
+        for i in 0..items.len() { p.commands.push(Command { doc: items[items.len() - 1 - i], ..command }) }
+      }
+      .Indent => p.commands.push(Command { doc: node.a, indentation: p.derive(command.indentation, .Indent), ..command })
+      .Align => p.commands.push(Command { doc: node.a, indentation: p.aligned(command.indentation, node.b), ..command })
+      .Group => {
+        let next = Command { doc: node.a, broken: false, ..command }
+        if !command.broken && !remeasure {
+          next.broken = node.flags & BROKEN != 0
+        } else {
+          remeasure = false
+          let rest = width - position
+          let must_break = node.flags & BROKEN != 0
+          if must_break || !p.fits(d, next, true, rest, false) {
+            next.broken = true
+            if node.b != 0 {
+              let states = d.items(node.b)
+              next.doc = states[states.len() - 1]
+              if !must_break {
+                for i in 1..std.num.max(states.len(), 2) - 1 {
+                  let state = Command { doc: states[i], broken: false, ..command }
+                  if p.fits(d, state, true, rest, false) {
+                    next = state
+                    break
+                  }
+                }
+              }
+            }
+          }
+        }
+        p.commands.push(next)
+        if node.c != 0 { p.modes[node.c.to_u64()] = if next.broken { 2 } else { 1 } }
+      }
+      .Fill => p.fill(d, command, width - position)
+      .IfBreak | .IndentIfBreak => {
+        let mode = if node.c != 0 { p.modes[node.c.to_u64()] } else if command.broken { 2u8 } else { 1u8 }
+        if mode == 0 { continue }
+        if node.kind == .IfBreak {
+          p.commands.push(Command { doc: if mode == 2 { node.a } else { node.b }, ..command })
+        } else {
+          let indented = (mode == 2) != (node.flags & NEGATED != 0)
+          let indentation = if indented { p.derive(command.indentation, .Indent) } else { command.indentation }
+          p.commands.push(Command { doc: node.a, indentation, ..command })
+        }
+      }
+      .LineSuffix => p.suffixes.push(Command { doc: node.a, ..command })
+      .LineSuffixBoundary => {
+        if !p.suffixes.is_empty() { p.commands.push(Command { doc: HARDLINE_ALONE, ..command }) }
+      }
+      .Line => {
+        if !command.broken {
+          if node.flags & HARD == 0 {
+            if node.flags & SOFT == 0 {
+              p.out.push(' ')
+              position += 1
+            }
+            continue
+          }
+          // The line is there although everything was to be flat, so the next group can't rely on
+          // what was measured.
+          remeasure = true
+        }
+        if !p.suffixes.is_empty() {
+          p.commands.push(command)
+          p.take_suffixes()
+          continue
+        }
+        if node.flags & LITERAL != 0 {
+          p.out.push('\n')
+          position = p.push_indentation(p.indentations[command.indentation.to_u64()].root).to_i64()
+        } else {
+          p.trim()
+          p.out.push('\n')
+          position = p.push_indentation(command.indentation).to_i64()
+        }
+      }
+      .Label => p.commands.push(Command { doc: node.a, ..command })
+      .BreakParent => {}
+    }
+  }
+}
+
+priv fn Printer.take_suffixes(mut p: Printer) {
+  while (try p.suffixes.pop()) is .Ok(suffix) { p.commands.push(suffix) }
+}
+
+priv fn Printer.fill(mut p: Printer, d: Docs, command: Command, rest: i64) {
+  let parts = d.items(d.node(command.doc).a)
+  let offset = command.printed.to_u64()
+  let length = parts.len() - offset
+  if length == 0 { return }
+  let flat = Command { doc: parts[offset], indentation: command.indentation, broken: false }
+  let broken = Command { broken: true, ..flat }
+  let content_fits = p.fits(d, flat, false, rest, true)
+  if length == 1 {
+    p.commands.push(if content_fits { flat } else { broken })
+    return
+  }
+  let space = Command { doc: parts[offset + 1], broken: !content_fits, ..flat }
+  if length > 2 {
+    p.commands.push(Command { printed: command.printed + 2, ..command })
+    let second = Command { doc: parts[offset + 2], ..flat }
+    p.pending.clear()
+    p.pending.push(second)
+    p.pending.push(Command { broken: false, ..space })
+    p.pending.push(flat)
+    space.broken = !p.pending_fits(d, false, rest, true)
+  }
+  p.commands.push(space)
+  p.commands.push(if content_fits { flat } else { broken })
+}
+
+/// Whether the command fits in the rest of the line, with what follows it up to the next possible
+/// break if `with_rest`.
+priv fn Printer.fits(mut p: Printer, d: Docs, next: Command, with_rest: bool, rest: i64, must_be_flat: bool) -> bool {
+  if p.style.print_width == ENDLESS { return true }
+  p.pending.clear()
+  p.pending.push(next)
+  p.pending_fits(d, with_rest, rest, must_be_flat)
+}
+
+priv fn Printer.pending_fits(mut p: Printer, d: Docs, with_rest: bool, rest: i64, must_be_flat: bool) -> bool {
+  if p.style.print_width == ENDLESS { return true }
+  let rest_index = if with_rest { p.commands.len() } else { 0 }
+  let has_suffix = !p.suffixes.is_empty()
+  let left = rest
+  let pending_space = false
+  while left >= 0 {
+    let command = try { p.pending.pop()? } catch {
+      std.NotFound { .. } => {
+        if rest_index == 0 { return true }
+        rest_index -= 1
+        p.commands[rest_index]
+      }
+    }
+    let node = d.node(command.doc)
+    match node.kind {
+      .Text => {
+        if node.b != 0 {
+          if pending_space {
+            left -= 1
+            pending_space = false
+          }
+          left -= node.c.to_i64()
+        }
+      }
+      .Concat | .Fill => {
+        let items = d.items(node.a)
+        let i = items.len()
+        while i > command.printed.to_u64() {
+          i -= 1
+          p.pending.push(Command { doc: items[i], printed: 0, ..command })
+        }
+      }
+      .Indent | .Align | .IndentIfBreak | .Label => p.pending.push(Command { doc: node.a, ..command })
+      .Group => {
+        let breaks = node.flags & BROKEN != 0
+        if must_be_flat && breaks { return false }
+        let broken = breaks || command.broken
+        let doc = node.a
+        // The last state takes the least space on this line.
+        if node.b != 0 && broken {
+          let states = d.items(node.b)
+          doc = states[states.len() - 1]
+        }
+        p.pending.push(Command { doc, broken, ..command })
+      }
+      .IfBreak => {
+        let broken = if node.c != 0 { p.modes[node.c.to_u64()] == 2 } else { command.broken }
+        p.pending.push(Command { doc: if broken { node.a } else { node.b }, ..command })
+      }
+      .Line => {
+        if command.broken || node.flags & HARD != 0 { return true }
+        if node.flags & SOFT == 0 { pending_space = true }
+      }
+      .LineSuffix => has_suffix = true
+      .LineSuffixBoundary => { if has_suffix { return false } }
+      .BreakParent => {}
+    }
+  }
+  false
+}

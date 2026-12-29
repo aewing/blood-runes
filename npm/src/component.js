@@ -149,14 +149,7 @@ export async function load(url, name, shared) {
 }
 
 /** A module in base64. @param {string} text */
-const decode = (text) => new WebAssembly.Module(Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0)));
-
-/**
- * What the components of an app share, for servers. A single one shares nothing. The bundler sees something else than
- * an empty text here, so it must not know what this function does with it.
- * @param {string} text
- */
-export const embedded_shared = (text) => (text.length > 0 ? decode(text) : undefined);
+export const decode = (text) => new WebAssembly.Module(Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0)));
 
 /**
  * The same for servers, which have the program in their JavaScript.

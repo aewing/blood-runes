@@ -1,17 +1,16 @@
-// Renames every name in small random projects, whose components use each other in random ways: only with Blood, only
-// with TypeScript or both, and through paths, aliases, `index.ts`, `import * as` or another package.
+// Renames names in small random projects, whose components use each other in random ways: only with Blood, only with
+// TypeScript or both, and through paths, aliases, `index.ts`, `import * as` or another package.
 //
 // The projects come from a model that knows for each name what it stands for: a prop, a field of values that go from
-// one component to another, a variable. So it also knows what has to have the new name afterwards, whatever file
-// it is in. The test reads that from the edited text. It shares no code with the server, and a rename that forgets a
-// place, or changes a place too many, is wrong even if nothing reports an error. `runes check` and Blood confirm
-// that each project is right before, and that some of the results are.
+// one component to another, a variable, or a name that a text shows. So it also knows what has to have the new name
+// afterwards, whatever file it is in. The test reads that from the edited text. It shares no code with the server, and a
+// rename that forgets a place, or changes a place too many, is wrong even if nothing reports an error. `runes check` and
+// Blood confirm that each project is right before, and that some of the results are. With --render, some are also
+// built with Vite, and the pages have to look the same before and after.
 //
-// Few words are used for everything, so that different things often have the same name. Many projects also have uses that
-// nobody can follow: props in objects, wrappers with `...rest`, components in lists, classes, comments with types. Those
-// can only be refused. The test says how often that happens, because a server that refuses everything is never wrong.
-//
-// With --render, some renames of each project are built with Vite, and the pages have to look the same before and after.
+// Most names that others can use are refused. The test says how many are, because a server that refuses everything is
+// never wrong. Few words are used for everything, so that different things often have the same name. A rename that
+// starts in TypeScript is TypeScript's own, and only must not touch Blood code.
 //
 // usage: node tests/rename-random.mjs [--seed 1] [--rounds 10] [--render] [--keep] [--verbose] [--all]. Needs out/runes, Blood, and `npm ci --prefix
 // tests/check --ignore-scripts`. With --keep, a project with a wrong rename stays in tests/check/.random-N.
@@ -311,6 +310,9 @@ function make(seed) {
 		// A type that stays inside, with fields that can have the same names
 		const inner = { type: thing(type(), 'variable'), a: thing(pick(WORDS), 'inner field') };
 		inner.b = thing(pick(WORDS.filter((word) => word !== inner.a.name)), 'inner field');
+		// What it derives can show its names
+		const [derive, shown] = pick([['', ''], ['@derive(Eq) ', ''], ['@derive(Show, Eq) ', '"${KEPT}"'], ['@derive(std.Json) ', 'std.json.encode(KEPT)']]);
+		if (shown) for (const one of [inner.type, inner.a, inner.b]) one.is_shown = true;
 		const kept = thing(name(), 'variable');
 		body.push(text`let ${kept}: ${inner.type} = $state(${inner.type} { ${inner.a}: 1, ${inner.b}: "c" })`);
 		const [fn, parameter, range, item] = [thing(name(), 'variable'), thing('one', 'variable'), thing('all', 'variable'), thing('one', 'variable')];
@@ -366,6 +368,7 @@ function make(seed) {
 			calls.map((call) => text`<button onclick={() => ${call}()}>a</button>\n`),
 			actions
 		];
+		if (shown) template.push(text`<u>{${shown.split('KEPT')[0]}${kept}${shown.split('KEPT')[1]}}</u>\n`);
 		// What it has from others
 		template.push(show(component, values));
 		for (const value of values) {
@@ -407,7 +410,7 @@ function make(seed) {
 		}
 		const declared = [...used].map((s) => text`struct ${structs.get(s)} { ${own(s).number}: i64, ${own(s).string}: str }`);
 		if (has_way) declared.push(text`enum ${way_type} { ${component.way.up}, ${component.way.down} }`);
-		declared.push(text`struct ${inner.type} { ${inner.a}: i64, ${inner.b}: str }`);
+		declared.push(text`${derive}struct ${inner.type} { ${inner.a}: i64, ${inner.b}: str }`);
 		return text`<script lang="blood">\n${lines([...imports.list, ...declared, ...body])}</script>\n\n${template}`;
 	}
 
@@ -460,97 +463,12 @@ function make(seed) {
 				extra: (prop) => (prop.kind === 'number' ? [text`${number} + 1`, text`${kept}.${inner.a}`] : prop.kind === 'string' ? [text`'b'`] : prop.kind === 'way' ? [text`'${way.up}'`, text`${number} > 1 ? '${way.up}' : '${way.down}'`, text`"${way.down}"`] : prop.kind === 'list' ? [text`[${literal(prop.shape)}]`] : [literal(prop.shape)])
 			})
 		);
-		// Props in an object, which TypeScript doesn't connect. For components without Blood that is how it is.
-		const other = known(component).find((other) => other.is_blood && other.props.every((prop) => prop.kind === 'number'));
-		if (other && maybe(0.5)) {
-			const props = thing(name(), 'variable');
-			body.push(text`const ${props} = { ${join(other.props.map((prop) => text`${prop.key}: 1`), ', ')} };`);
-			const tag = imports.component(other);
-			if (maybe(0.4)) {
-				const held = thing('Held', 'variable');
-				body.push(text`const ${held} = ${tag};`);
-				template.push(text`<${held} {...${props}} />\n`);
-			} else template.push(text`<${tag} {...${props}} />\n`);
-		}
 		return text`<script lang="ts">\n${lines([has_snippet && "import type { Snippet } from 'svelte';", ...imports.list, ...body])}</script>\n\n${template}`;
 	}
 
-	// Uses that nobody can follow, of a component with Blood that takes simple values
-	const target = components.find((one) => one.is_blood && one.is_simple);
-	const tags = [];
-	const extra = names(['Alpha', 'Beta', 'Gamma', 'Delta', 'Omega', 'Sigma', 'Kappa', 'Theta']);
-	const script = (lang, ...code) => text`<script${lang}>\n${lines(code)}</script>\n\n`;
-	const TS = ' lang="ts"';
-	if (target) {
-		const from_extra = `import X from '${path.posix.relative('src/extra', target.file).replace(/^(?!\.)/, './')}';`;
-		const from_src = `import X from '${path.posix.relative('src', target.file).replace(/^(?!\.)/, './')}';`;
-		const value = (prop) => (prop.kind === 'number' ? '7' : "'z'");
-		const object = () => text`{ ${join(target.props.map((prop) => text`${prop.key}: ${value(prop)}`), ', ')} }`;
-		const written = () => target.props.map((prop) => text` ${prop.key}={${value(prop)}}`);
-		const add = (file, parts) => files.set(`src/extra/${file}`, parts);
-		/** A component that the page shows, with what it gets. */
-		const page = (code, use, lang = TS, given = '') => {
-			const name = extra();
-			add(`${name}.svelte`, [script(lang, ...code), use]);
-			tags.push({ name, given });
-		};
-		const forms = [
-			() => (add('defaults.ts', text`export const defaults = ${object()};\n`), page([from_extra, "import { defaults } from './defaults';"], '<X {...defaults} />\n')),
-			() => (add('single.ts', target.props.map((prop) => text`export const ${prop.key} = ${value(prop)};\n`)), page([from_extra, "import * as single from './single';"], '<X {...single} />\n')),
-			() => page([from_extra, 'let { ...rest }: { [key: string]: any } = $props();'], '<X {...rest as any} />\n', TS, written()),
-			() => page([from_extra, 'let all = $props();'], '<X {...all} />\n', '', written()),
-			() => page([from_extra, 'export let first = 1;'], '{first}<X {...$$restProps} />\n', '', written()),
-			() => page([from_extra, text`const tabs: any[] = [{ view: X, props: ${object()} }];`], '{#each tabs as tab}<tab.view {...tab.props} />{/each}\n'),
-			() => page([from_extra, text`const all = ${object()};`, 'const Held = X;'], '<Held {...all} />\n'),
-			() => page([from_extra, "import type { Component } from 'svelte';", 'const Y: Component<any> = X;'], text`<Y${written()} />\n`),
-			() => page([from_extra, "import type { ComponentProps } from 'svelte';", text`const all: ComponentProps<typeof X> = ${object()};`], '<X {...all} />\n'),
-			() => page([from_extra, text`const all = $state(${object()});`], '<X {...all} />\n'),
-			() => (add('all.svelte.ts', text`export const all = $state(${object()});\n`), page([from_extra, "import { all } from './all.svelte';"], '<X {...all} />\n')),
-			() => add('open.ts', text`${from_extra}\nfunction open(what: any, props: Record<string, unknown>) {\n\treturn [what, props];\n}\nopen(X, ${object()});\n`),
-			() => add('X.stories.ts', text`${from_extra}\nexport default { component: X, args: ${object()} };\n`),
-			() => add('late.js', text`export const late = () => import('${path.posix.relative('src/extra', target.file).replace(/^(?!\.)/, './')}').then((it) => [it.default, ${object()}]);\n`),
-			() => add('glob.js', text`export const all = import.meta.glob('../**/*.svelte');\nexport const props = ${object()};\n`),
-			() => files.set('src/main.ts', text`import { mount as start } from 'svelte';\n${from_src}\nstart<any, any>(X, { target: document.body, props: ${object()} });\n`)
-		];
-		const share = mode === 'mixed' ? 0.5 : 0;
-		if (maybe(share)) for (let i = 0, count = 1 + below(3); i < count; i++) forms.splice(below(forms.length), 1)[0]();
-	}
-	// Uses that look like those above, but give no prop
-	if (mode === 'mixed' && target && maybe(0.3)) {
-		const field = thing(target.props[0].key.name, 'inner field');
-		const name = extra();
-		files.set(`src/extra/${name}.svelte`, [script(TS, `import X from '${path.posix.relative('src/extra', target.file).replace(/^(?!\.)/, './')}';`, text`const all = { ${field}: ${target.props[0].kind === 'number' ? '5' : "'y'"} };`), text`{all.${field}}<X${target.props.map((prop, i) => (i ? text` ${prop.key}={${prop.kind === 'number' ? '5' : "'y'"}}` : text` ${prop.key}={all.${field}}`))} />\n`]);
-		tags.push({ name, given: '' });
-	}
-	// A component without Blood that takes everything as it comes, with Blood around it
-	if (mode === 'mixed' && maybe(0.3)) {
-		const key = thing(pick(WORDS), 'prop');
-		const [open, user] = [extra(), extra()];
-		const [code, lang] = pick([['let props = $props();', ''], ['let props: Record<string, unknown> = $props();', TS], ['let { ...props }: { [key: string]: unknown } = $props();', TS]]);
-		files.set(`src/extra/${open}.svelte`, [script(lang, code), text`<b>{props.${key}}</b>\n`]);
-		files.set(`src/extra/${user}.svelte`, [script(' lang="blood"', `import Y from './${open}.svelte'`), text`<Y ${key}={3} /><Y ${key}={4} />\n`]);
-		tags.push({ name: user, given: '' });
-	}
-	// Values of a struct that JavaScript has as a class or as a type in a comment
-	if (mode === 'mixed' && maybe(0.4)) {
-		const shape = pick(shapes);
-		const own = { number: thing(shape.number.name, 'field'), string: thing(shape.string.name, 'field') };
-		connect(own, shape);
-		const [a, b] = [shape.number, shape.string];
-		const name = extra();
-		const code = pick([
-			text`export class Model {\n\tconstructor() {\n\t\tthis.${a} = 1;\n\t\tthis.${b} = 'a';\n\t}\n}\n/** @param {Model} model */\nexport const store = (model) => model.${a};\n`,
-			text`/**\n * @typedef {object} Model\n * @property {number} ${a}\n * @property {string} [${b}]\n */\n/** @param {Model} model */\nexport const store = (model) => model.${b};\n`
-		]);
-		files.set('src/extra/model.js', code);
-		files.set(`src/extra/${name}.svelte`, [script(' lang="blood"', "import { store } from './model.js'", text`struct Model { ${own.number}: i64, ${own.string}: str }`, text`let one: Model = $state(Model { ${own.number}: 1, ${own.string}: "q" })`), text`<button onclick={() => store(one)}>{one.${own.string}}</button>\n`]);
-		tags.push({ name, given: '' });
-	}
 	// The page with everything
 	const app = { index: total, is_blood: false, is_app: true, file: 'src/App.svelte', props: [], own: new Map(shapes.map((shape) => [shape, shape])), way };
 	const page = compose(app);
-	if (tags.length) page.unshift(`<script module lang="ts">\n${tags.map(({ name }) => `\timport ${name} from './extra/${name}.svelte';\n`).join('')}</script>\n\n`);
-	for (const { name, given } of tags) page.push(text`<${name}${given} />\n`);
 	files.set(app.file, page);
 
 	const ending = maybe(0.15) ? '\r\n' : '\n';
@@ -560,7 +478,7 @@ function make(seed) {
 // The judge
 
 const wrong = [];
-const counts = { rendered: 0, projects: 0, renamed: 0, refused: 0, nothing: 0, confirmed: 0 };
+const counts = { elsewhere: 0, rendered: 0, projects: 0, renamed: 0, refused: 0, nothing: 0, confirmed: 0 };
 const reasons = new Map();
 
 const position = (source, offset) => {
@@ -604,6 +522,7 @@ function judge(project, targets, name, changes) {
 	const target = targets.map(root_of).find((item) => changed.some(([other]) => other === item));
 	if (!target) problems.push('what was meant has no new name');
 	for (const [item, list] of changed) {
+		if (item.is_shown) problems.push(`\`${item.name}\` is in a text of the page`);
 		if (item !== target && !target?.also.includes(item)) problems.push(`another ${item.what} \`${item.name}\` has a new name in ${list.filter(([now]) => now !== item.name).map(([, at]) => at).join(', ')}`);
 		else for (const [now, at] of list) if (now !== name) problems.push(`${at} keeps \`${now}\``);
 	}
@@ -748,6 +667,7 @@ async function try_project(seed, blood) {
 				const answer = await client.request('textDocument/rename', { textDocument: { uri: uri(path.join(folder, file)) }, position: position(source, one.start + match.index), newName: name }).catch((error) => error.message.replace('textDocument/rename: ', ''));
 				const at = `${file}:${position(source, one.start).line + 1} ${written}, ${match[0]} (${one.things.map((item) => item.what).join(', ')})`;
 				if (typeof answer === 'string') {
+					if (!is_blood(source)) continue;
 					counts.refused++;
 					const reason = answer.replace(/`[^`]*`/g, '`…`').replace(/\b[\w.]+\.(svelte|ts|js)(:\d+)?/g, '….$1');
 					reasons.set(reason, [...(reasons.get(reason) ?? []), `seed ${seed}: ${at}`]);
@@ -759,8 +679,14 @@ async function try_project(seed, blood) {
 					reasons.set('nothing', [...(reasons.get('nothing') ?? []), `seed ${seed}: ${at}`]);
 					continue;
 				}
-				counts.renamed++;
 				const changes = new Map(list.map(([address, edits]) => [path.relative(folder, fileURLToPath(address)).replaceAll('\\', '/'), edits]));
+				if (!is_blood(source)) {
+					const crossed = [...changes.keys()].filter((other) => texts.has(other) && is_blood(texts.get(other)));
+					if (crossed.length) report(`${at}: changes ${crossed.join(', ')}`);
+					counts.elsewhere++;
+					continue;
+				}
+				counts.renamed++;
 				const { problems, texts: after } = judge(project, one.things, name, changes);
 				if (problems.length) {
 					report(`${at}: ${problems.join('; ')}`);
@@ -809,5 +735,5 @@ await Promise.all(
 );
 for (const line of wrong.slice(0, 40)) console.log(`WRONG: ${line}`);
 for (const [reason, places] of [...reasons].sort((a, b) => b[1].length - a[1].length)) console.log(`${reason === 'nothing' ? 'no answer' : 'refused'} ${places.length} times: ${reason} (${places[0]})`);
-console.log(`${counts.projects} projects from seed ${first}: ${counts.renamed} renames, ${counts.confirmed} of them checked by the languages and ${counts.rendered} rendered, ${counts.refused} refused (${Math.round((100 * counts.refused) / (counts.refused + counts.renamed))}%), ${counts.nothing} without an answer, ${wrong.length} wrong`);
+console.log(`${counts.projects} projects from seed ${first}: ${counts.renamed} renames, ${counts.confirmed} of them checked by the languages and ${counts.rendered} rendered, ${counts.refused} refused (${Math.round((100 * counts.refused) / (counts.refused + counts.renamed))}%), ${counts.nothing} without an answer, ${counts.elsewhere} from TypeScript, ${wrong.length} wrong`);
 process.exit(wrong.length || !counts.renamed ? 1 : 0);

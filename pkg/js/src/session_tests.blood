@@ -88,3 +88,18 @@ test "nodes the template parser makes" {
   assert placeholder.span.start == 22 && tree.text(tree.node(placeholder.a).a).len() == 0
   assert tree.text(tree.node(bound).a).eq("value") && tree.text(tree.node(empty).a).len() == 0
 }
+
+test "a line break behind a modifier" {
+  for source in ["class A { static\n a = 1 }", "type A = { get\n a(): b }"] {
+    // acorn-typescript makes two members of it. The compiler has to follow, but code that is printed must not change.
+    for is_checked in [false, true] {
+      let s = Session.with_types(source, true, .Keep)
+      if is_checked { s.for_type_checker() }
+      let _ = s.program(0, source.len().to_u32())?
+      let tree = s.finish()
+      let members = 0u64
+      for i in 0..tree.nodes.len() { if tree.nodes[i].kind is .Field | .PropertySignature | .MethodSignature { members += 1 } }
+      assert members == if is_checked { 1 } else { 2 }
+    }
+  }
+}
