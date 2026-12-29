@@ -60,6 +60,8 @@ const attribute = (prop, value) => place([prop, value], [(a) => `{${a}}`, (a, b)
 const binding = (prop, value) => place([prop, value], [(a) => `bind:${a}`, (a, b) => `bind:${a}={${b}}`]);
 const pair = (key, value) => place([key, value], [(a) => a, (a, b) => `${a}: ${b}`]);
 const alias = (outer, inner) => place([outer, inner], [(a) => a, (a, b) => `${a} as ${b}`]);
+/** Code that has variables of its own is made anew for each place. */
+const made = (code) => (typeof code === 'function' ? code() : code);
 /** Text with places in it. */
 const text = (strings, ...parts) => strings.flatMap((string, i) => (i ? [parts[i - 1], string] : [string])).flat(9).map((part) => (part?.what ? plain(part) : part));
 const join = (list, between) => list.flatMap((part, i) => (i ? [between, part] : [part]));
@@ -228,7 +230,7 @@ function make(seed) {
 		if (prop.kind === 'snippet') return snippet(prop);
 		const choices = values.filter((value) => value.kind === prop.kind && (!value.shape || value.shape === prop.shape));
 		const special = extra(prop);
-		if (!choices.length || (special.length && maybe(0.5))) return special.length ? { attribute: text`${prop.key}={${pick(special)}}` } : undefined;
+		if (!choices.length || (special.length && maybe(0.5))) return special.length ? { attribute: text`${prop.key}={${made(pick(special))}}` } : undefined;
 		const value = pick(choices);
 		if (prop.is_bindable && value.is_state && maybe(0.6)) return { attribute: [binding(prop.key, value.one)] };
 		return { attribute: [maybe(0.5) || value.one.name === prop.key.name ? attribute(prop.key, value.one) : place([prop.key, value.one], [(a, b) => `${a}={${b}}`, (a, b) => `${a}={${b}}`])] };
@@ -295,6 +297,8 @@ function make(seed) {
 		body.push(text`let ${kept}: ${inner.type} = $state(${inner.type} { ${inner.a}: 1, ${inner.b}: "c" })`);
 		const [fn, parameter, range, item] = [thing(name(), 'variable'), thing('one', 'variable'), thing('all', 'variable'), thing('one', 'variable')];
 		body.push(text`fn ${fn}(${parameter}: ${struct(shape)}, ${range}: std.Range) -> i64 { ${parameter}.${own(shape).number} + ${kept}.${inner.a} + ${range}.end.to_i64() }`);
+		/** Something with a new variable */
+		const bind = (use) => use(thing('got', 'variable'));
 		// Other ways to a value that is passed on, some of them without a type that is written
 		const ways = [text`${list}[0]`, text`(${list}[0])`, text`${current} ?? ${list}[0]`, text`if ${number} > 1 { ${list}[0].clone() } else { ${literal(shape)} }`, literal(shape)];
 		const loops = [];
@@ -314,9 +318,9 @@ function make(seed) {
 			(box, field, held, one) => {
 				const [full, empty] = [thing('Full', 'inner field'), thing('Empty', 'inner field')];
 				body.push(text`enum ${box} { ${full}(${struct(shape)}), ${empty} }`, text`let ${held}: ${box} = $state(.${empty})`);
-				ways.push(text`match ${held} { .${full}(${one}) => ${one}.clone(), .${empty} => ${literal(shape)} }`);
+				ways.push(() => bind((one) => text`match ${held} { .${full}(${one}) => ${one}.clone(), .${empty} => ${literal(shape)} }`));
 			},
-			(_, field, held, one) => (body.push(text`let ${held}: Map<str, ${struct(shape)}> = $state(Map.new())`), ways.push(text`if ${held}.lookup("a") is .Some(${one}) { ${one}.clone() } else { ${list}[0].clone() }`), loops.push(text`${held}.values()`))
+			(_, field, held, one) => (body.push(text`let ${held}: Map<str, ${struct(shape)}> = $state(Map.new())`), ways.push(() => bind((one) => text`if ${held}.lookup("a") is .Some(${one}) { ${one}.clone() } else { ${list}[0].clone() }`)), loops.push(text`${held}.values()`))
 		]) if (maybe(0.35)) make(thing(type(['Box', 'Holder', 'Case']), 'variable'), thing(pick(WORDS), 'inner field'), new_name(), thing('one', 'variable'));
 		const calls = [];
 		const actions = [];
@@ -324,7 +328,7 @@ function make(seed) {
 			for (const tool of tools.filter((tool) => tool.action)) {
 				if (!maybe(0.3)) continue;
 				connect(tool.action, own(tool.action));
-				actions.push(text`<p use:${imports.tool(tool)}={${tool.action === shape && maybe(0.7) ? pick(ways) : literal(tool.action)}}>a</p>\n`);
+				actions.push(text`<p use:${imports.tool(tool)}={${tool.action === shape && maybe(0.7) ? made(pick(ways)) : literal(tool.action)}}>a</p>\n`);
 			}
 			for (const tool of tools.filter((tool) => tool.shape)) {
 				if (!maybe(0.5)) continue;
@@ -351,8 +355,6 @@ function make(seed) {
 			if (value.kind === 'callback') template.push(text`<button onclick={() => ${value.one}(${literal(value.shape)})}>b</button>\n`);
 			if (value.kind === 'snippet') template.push(text`{#if ${value.one}}{@render ${value.one}(${literal(value.shape)})}{/if}\n`);
 		}
-		/** Something with a new variable */
-		const bind = (use) => use(thing('got', 'variable'));
 		template.push(
 			children(component, (other) => imports.component(other), values, {
 				arrow: (prop) => bind((bound) => ({ attribute: text`${prop.key}={(${bound}: ${struct(prop.shape)}) => ${number} = ${bound}.${own(prop.shape).number}}` })),
@@ -443,7 +445,12 @@ function make(seed) {
 		if (other && maybe(0.5)) {
 			const props = thing(name(), 'variable');
 			body.push(text`const ${props} = { ${join(other.props.map((prop) => text`${prop.key}: 1`), ', ')} };`);
-			template.push(text`<${imports.component(other)} {...${props}} />\n`);
+			const tag = imports.component(other);
+			if (maybe(0.4)) {
+				const held = thing('Held', 'variable');
+				body.push(text`const ${held} = ${tag};`);
+				template.push(text`<${held} {...${props}} />\n`);
+			} else template.push(text`<${tag} {...${props}} />\n`);
 		}
 		return text`<script lang="ts">\n${lines([has_snippet && "import type { Snippet } from 'svelte';", ...imports.list, ...body])}</script>\n\n${template}`;
 	}

@@ -277,7 +277,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: [1, 101, 201, 301]
+        seed: [1, 101, 201, 301, 401, 501]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

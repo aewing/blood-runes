@@ -605,7 +605,14 @@ async function lost() {
 		'objects/src/Child.svelte': child,
 		'objects/src/Spread.svelte': typed('./Child.svelte', '<Child size={1} {...all} />').replace('\n</script>', '\n\tconst all = { wide: 3 };\n</script>'),
 		'objects/src/main.ts': "import { mount } from 'svelte';\nimport Child from './Child.svelte';\nmount(Child, { target: document.body, props: { size: 3 } });\n",
-		'objects/src/Lost.svelte': parent('./Missing.svelte')
+		'objects/src/Lost.svelte': parent('./Missing.svelte'),
+		'passed/tsconfig.json': project(),
+		'passed/src/Child.svelte': child,
+		'passed/src/Passes.svelte': '<script lang="ts">\n\timport Child from \'./Child.svelte\';\n\ttype Props = { size: number };\n\tlet { size }: Props = $props();\n</script>\n\n<Child {size} />\n',
+		'named/tsconfig.json': project(),
+		'named/src/Child.svelte': child,
+		'named/src/index.ts': "export { default as Child } from './Child.svelte';\n",
+		'named/src/Spread.svelte': '<script lang="ts">\n\timport * as parts from \'./index\';\n\tconst all = { size: 3 };\n</script>\n\n<parts.Child {...all} />\n'
 	});
 	const rename = async (client, name, word, newName = 'other') => {
 		const edit = await client.request('textDocument/rename', { ...client.at(name, word), newName }).catch((error) => error.message.replace('textDocument/rename: ', ''));
@@ -627,9 +634,26 @@ async function lost() {
 	const objects = await open(folder, ['objects/src/Child.svelte', 'objects/src/Lost.svelte']);
 	const mounted = await rename(objects, 'objects/src/Child.svelte', 'size: i64');
 	check('props in the object of `mount`', mounted, 'main.ts gives this component its props in an object, and also has the name. TypeScript doesn\'t say whether they belong together.');
+	objects.open('objects/src/Spread.svelte');
+	check('and from the object', await rename(objects, 'objects/src/Spread.svelte', 'wide: 3'), 'Spread.svelte gives this component its props with `{...}`, and also has the name. TypeScript doesn\'t say whether they belong together.');
 	check('props in `{...all}`', await rename(objects, 'objects/src/Child.svelte', 'wide: i64'), 'Spread.svelte gives this component its props with `{...}`, and also has the name. TypeScript doesn\'t say whether they belong together.');
 	check('a prop of a component that isn\'t there', await rename(objects, 'objects/src/Lost.svelte', 'size={4}'), 'Lost.svelte has this name for something whose types can\'t be found, so it isn\'t clear whether it is the same one.');
 	await objects.stop();
+	const passes = await open(path.join(folder, 'passed'), ['src/Passes.svelte']);
+	check('a prop that goes on as one with the same name', await rename(passes, 'src/Passes.svelte', 'size: number'), ['passed/src/Passes.svelte 2']);
+	await passes.stop();
+	// A variable can hold any component, so this one stands in the way of all renames of such a prop.
+	write({
+		'held/tsconfig.json': project(),
+		'held/src/Child.svelte': child,
+		'held/src/Spread.svelte': '<script lang="ts">\n\timport Child from \'./Child.svelte\';\n\tconst Held = Child;\n\tconst all = { size: 3 };\n</script>\n\n<Held {...all} />\n'
+	});
+	for (const [name, how] of [['named', 'behind a dot'], ['held', 'in a variable']]) {
+		const client = await open(path.join(folder, name), ['src/Child.svelte']);
+		check(`props in an object for a component ${how}`, await rename(client, 'src/Child.svelte', 'size: i64'), 'Spread.svelte gives this component its props with `{...}`, and also has the name. TypeScript doesn\'t say whether they belong together.');
+		await client.stop();
+	}
+	fs.rmSync(path.join(folder, 'held'), { recursive: true });
 
 	// Code that is fine for the trial, but not with the new name
 	const names = path.join(root, 'tests/check/blood');
