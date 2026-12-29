@@ -746,6 +746,12 @@ async function border() {
 		'a page of another tool': [{ 'post.svx': "<script>\n\timport Child from './Child.svelte';\n</script>\n\n<Child size={3} />\n" }, 'Child.svelte', 'size: i64', 'post.svx:2'],
 		'a README': [{ 'README.md': '# Child\n\n`<Child size={3} />` in a page.\n' }, 'Child.svelte', 'size: i64', ['Child.svelte 2']],
 		'svelte:component': [{ 'P.svelte': typed('', '<svelte:component this={Child} size={3} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
+		'an index.ts with a default': [{ 'one/index.ts': "export { default } from '../Child.svelte';\n", 'P.svelte': "<script lang=\"ts\">\n\timport One from './one';\n</script>\n\n<One size={3} />\n" }, 'Child.svelte', 'size: i64', 'index.ts:1'],
+		'new, as in Svelte 4': [{ 'main.js': "import Child from './Child.svelte';\nnew Child({ target: document.body, props: { size: 3 } });\n" }, 'Child.svelte', 'size: i64', 'main.js:2'],
+		'typeof import()': [{ 'P.ts': "export type Props = Parameters<(typeof import('./Child.svelte'))['default']>[1];\nexport const props: Props = { size: 3 };\n" }, 'Child.svelte', 'size: i64', 'P.ts:1'],
+		'a script without types for the checker': [{ 'P.svelte': typed('', '<Child size={3} /><Child bind:size={n} />', '').replace('\n\t\n', '\n\t// @ts-nocheck\n\tlet n = $state(1);\n') }, 'Child.svelte', 'size: i64', ['Child.svelte 2', 'P.svelte 2']],
+		'a page outside of the tsconfig.json': [{ '../other/P.svelte': "<script>\n\timport Child from '../src/Child.svelte';\n</script>\n\n<Child size={3} />\n" }, 'Child.svelte', 'size: i64', 'P.svelte:2'],
+		'a component of the same name in another folder': [{ 'two/Child.svelte': child, 'two/P.svelte': typed('', '<Child size={3} />'), 'P.svelte': "<script lang=\"ts\">\n\timport Child from 'ui/two/Child.svelte';\n</script>\n\n<Child size={3} />\n" }, 'Child.svelte', 'size: i64', ['Child.svelte 2']],
 		'a name that is there already': [{ 'P.svelte': typed('', '<Child size={3} {...{}} />') }, 'Child.svelte', 'size: i64', 'P.svelte:6'],
 		// Components without Blood that take anything, from a page with Blood
 		'all props as one': [{ 'Child.svelte': '<script lang="ts">\n\tlet props: Record<string, unknown> = $props();\n</script>\n\n{props.size}\n', 'Page.svelte': page }, 'Page.svelte', 'size', 'by hand'],
@@ -769,7 +775,10 @@ async function border() {
 			const project = path.join(folder, String(index));
 			fs.mkdirSync(path.join(project, 'src'), { recursive: true });
 			fs.writeFileSync(path.join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: options, include: ['src'] }));
-			for (const [file, text] of Object.entries({ 'Child.svelte': child, ...files })) fs.writeFileSync(path.join(project, 'src', file), text);
+			for (const [file, text] of Object.entries({ 'Child.svelte': child, ...files })) {
+				fs.mkdirSync(path.dirname(path.join(project, 'src', file)), { recursive: true });
+				fs.writeFileSync(path.join(project, 'src', file), text);
+			}
 			const client = await open(project, [`src/${start}`], ['--scripts']);
 			const edit = await client.request('textDocument/rename', { ...client.at(`src/${start}`, word), newName: 'width' }).catch((error) => error.message.replace('textDocument/rename: ', ''));
 			const actual = typeof edit === 'string' || !edit ? edit : (edit.documentChanges?.map((change) => [change.textDocument.uri, change.edits]) ?? Object.entries(edit.changes)).filter(([, edits]) => edits.length).map(([address, edits]) => `${path.basename(fileURLToPath(address))} ${edits.length}`).sort();
