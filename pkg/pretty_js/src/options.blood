@@ -41,4 +41,6 @@ pub enum Piece {
   Signature
   /// One declaration.
   Statement
+  /// A value, with keys and strings as JSON wants them.
+  Json
 }

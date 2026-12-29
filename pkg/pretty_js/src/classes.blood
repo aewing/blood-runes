@@ -309,7 +309,7 @@ fn P.print_key(mut p: P, id: u32) -> u32 {
   let node = p.n(id)
   if p.is_computed(id) { return p.cat([ch('['), p.print(node.a), ch(']')]) }
   let consistent = p.opts.quote_props == .Consistent
-  if consistent && p.can_quote(id) && p.is_among_quoted(id) {
+  if (consistent && p.can_quote(id) && p.is_among_quoted(id)) || (p.is_json && p.kind(node.a) is .Identifier | .Number) {
     let text: Vec<u8> = ['"']
     if p.kind(node.a) == .Identifier { text.push_bytes(p.name(node.a)) } else { text.push_bytes(number(p.source_of(node.a))) }
     text.push('"')

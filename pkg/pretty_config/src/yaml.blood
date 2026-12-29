@@ -1,0 +1,279 @@
+namespace runes.pretty_config
+
+// Reads YAML and JSON. Config files use little of YAML: maps, lists, and texts on one line. The rest is
+// refused, so that no setting gets lost.
+
+struct Reader {
+  text: Vec<u8>
+  at: u64
+  /// Comments start with `//` instead of `#`, as in JSON5.
+  is_json: bool
+}
+
+struct Line {
+  indent: u64
+  start: u64
+  end: u64
+}
+
+struct Yaml {
+  r: Reader
+  lines: Vec<Line>
+  i: u64
+}
+
+priv fn is_blank(c: u8) -> bool { c is ' ' | '\t' | '\n' | '\r' }
+
+fn Reader.fail_at(r: Reader, at: u64, message: str) -> Unreadable {
+  let line = 1u64
+  for byte in r.text[..std.num.min(at, r.text.len())] { if byte == '\n' { line += 1 } }
+  Unreadable { line, message: message.clone() }
+}
+
+priv fn without_mark(source: [u8]) -> [u8] { if std.bytes.starts_with(source, b"\xef\xbb\xbf") { source[3..] } else { source } }
+
+/// Reads JSON, with comments and all else that JSON5 allows.
+priv fn read_json(source: [u8]) -> Value fails { Unreadable } {
+  let r = Reader { text: without_mark(source).to_vec(), at: 0, is_json: true }
+  let value = r.flow()?
+  r.skip()?
+  if r.at < r.text.len() { fail r.fail_at(r.at, "there is something behind the end") }
+  value
+}
+
+priv fn read_yaml(source: [u8]) -> Value fails { Unreadable } {
+  let y = Yaml { r: Reader { text: without_mark(source).to_vec(), at: 0, is_json: false }, lines: [], i: 0 }
+  let start = 0u64
+  while start < y.r.text.len() {
+    let end = std.bytes.find_byte(y.r.text, start, y.r.text.len(), '\n')
+    let first = start
+    while first < end && y.r.text[first] == ' ' { first += 1 }
+    let last = end
+    while last > first && is_blank(y.r.text[last - 1]) { last -= 1 }
+    let line = y.r.text[first..last]
+    let is_mark = first == start && (line.eq("---") || line.eq("..."))
+    if last > first && line[0] != '#' && !is_mark { y.lines.push(Line { indent: first - start, start: first, end: last }) }
+    start = end + 1
+  }
+  if y.lines.is_empty() { return .Nothing }
+  let value = y.block(y.lines[0].indent)?
+  if y.i < y.lines.len() { fail y.r.fail_at(y.lines[y.i].start, "this line has an indentation that doesn't fit") }
+  value
+}
+
+/// A list, a map or a single value whose first line has that indentation.
+fn Yaml.block(mut y: Yaml, indent: u64) -> Value fails { Unreadable } {
+  if y.is_item() {
+    let items: Vec<Value> = []
+    while y.i < y.lines.len() && y.lines[y.i].indent == indent && y.is_item() {
+      let line = y.lines[y.i].start
+      let start = line + 1
+      while start < y.lines[y.i].end && y.r.text[start] == ' ' { start += 1 }
+      if start >= y.lines[y.i].end || y.r.text[start] == '#' {
+        y.i += 1
+        items.push(y.nested(indent)?)
+        continue
+      }
+      let inner = indent + (start - line)
+      y.lines[y.i].indent = inner
+      y.lines[y.i].start = start
+      items.push(y.block(inner)?)
+    }
+    return .List(items)
+  }
+  if y.key()? is .None {
+    let start = y.lines[y.i].start
+    return y.value(start)?
+  }
+  let fields: Vec<Field> = []
+  while y.i < y.lines.len() && y.lines[y.i].indent == indent {
+    let .Some(entry) = y.key()? else { fail y.r.fail_at(y.lines[y.i].start, "there should be a name and a colon here") }
+    let (key, after) = entry
+    let start = after
+    while start < y.lines[y.i].end && is_blank(y.r.text[start]) { start += 1 }
+    let value: Value = .Nothing
+    if start >= y.lines[y.i].end || y.r.text[start] == '#' {
+      y.i += 1
+      // A list can have the indentation of its name.
+      value = if y.i < y.lines.len() && y.lines[y.i].indent == indent && y.is_item() { y.block(indent)? } else { y.nested(indent)? }
+    } else { value = y.value(start)? }
+    fields.push(Field { key, value })
+  }
+  .Fields(fields)
+}
+
+fn Yaml.nested(mut y: Yaml, indent: u64) -> Value fails { Unreadable } {
+  if y.i < y.lines.len() && y.lines[y.i].indent > indent { y.block(y.lines[y.i].indent)? } else { .Nothing }
+}
+
+fn Yaml.is_item(y: Yaml) -> bool {
+  let line = y.lines[y.i]
+  y.r.text[line.start] == '-' && (line.end == line.start + 1 || is_blank(y.r.text[line.start + 1]))
+}
+
+/// The name at the start of the line, and where its colon ends.
+fn Yaml.key(mut y: Yaml) -> Option<(str, u64)> fails { Unreadable } {
+  let line = y.lines[y.i]
+  let end = line.end
+  let i = line.start
+  if y.r.text[i] is '{' | '[' { return .None }
+  if y.r.text[i] is '"' | '\'' {
+    y.r.at = i
+    let key = y.r.quoted()?
+    i = y.r.at
+    while i < end && is_blank(y.r.text[i]) { i += 1 }
+    return if i < end && y.r.text[i] == ':' { .Some((key, i + 1)) } else { .None }
+  }
+  while i < end {
+    if y.r.text[i] == ':' && (i + 1 == end || is_blank(y.r.text[i + 1])) { return .Some((std.text.from_utf8_lossy(y.r.text[line.start..i]).trim().clone(), i + 1)) }
+    if y.r.text[i] == '#' && is_blank(y.r.text[i - 1]) { return .None }
+    i += 1
+  }
+  .None
+}
+
+/// A value that starts within the line.
+fn Yaml.value(mut y: Yaml, start: u64) -> Value fails { Unreadable } {
+  let line = y.lines[y.i]
+  y.r.at = start
+  if y.r.text[start] is '|' | '>' | '&' | '*' | '!' | '%' | '@' | '`' { fail y.r.fail_at(start, "this part of YAML isn't supported") }
+  let value: Value = .Nothing
+  if y.r.text[start] is '{' | '[' | '"' | '\'' { value = y.r.flow()? } else {
+    let end = start
+    while end < line.end && !(y.r.text[end] == '#' && is_blank(y.r.text[end - 1])) { end += 1 }
+    value = plain(std.text.from_utf8_lossy(y.r.text[start..end]).trim())
+    y.r.at = end
+  }
+  // It can end on a later line.
+  while y.i < y.lines.len() && y.lines[y.i].end < y.r.at { y.i += 1 }
+  if y.i < y.lines.len() && y.lines[y.i].start <= y.r.at {
+    let rest = y.r.at
+    while rest < y.lines[y.i].end && is_blank(y.r.text[rest]) { rest += 1 }
+    if rest < y.lines[y.i].end && y.r.text[rest] != '#' { fail y.r.fail_at(rest, "there is something behind the value") }
+    y.i += 1
+  }
+  if y.i < y.lines.len() && y.lines[y.i].indent > line.indent { fail y.r.fail_at(y.lines[y.i].start, "a value over more than one line isn't supported") }
+  value
+}
+
+/// What a text without quotes stands for.
+priv fn plain(text: str) -> Value {
+  match text {
+    "" | "~" | "null" | "Null" | "NULL" => .Nothing
+    "true" | "True" | "TRUE" => .Truth(true)
+    "false" | "False" | "FALSE" => .Truth(false)
+    ".inf" | "Infinity" | "+Infinity" => .Number(1e308)
+    _ => if (try std.num.parse_f64(text)) is .Ok(number) { .Number(number) } else { .Text(text.clone()) }
+  }
+}
+
+fn Reader.skip(mut r: Reader) fails { Unreadable } {
+  while r.at < r.text.len() {
+    let c = r.text[r.at]
+    let next = if r.at + 1 < r.text.len() { r.text[r.at + 1] } else { 0 }
+    if is_blank(c) { r.at += 1 } else if (!r.is_json && c == '#') || (r.is_json && c == '/' && next == '/') { r.at = std.bytes.find_byte(r.text, r.at, r.text.len(), '\n') } else if r.is_json && c == '/' && next == '*' {
+      let end = std.bytes.find(r.text, r.at + 2, r.text.len(), b"*/")
+      if end >= r.text.len() { fail r.fail_at(r.at, "this comment doesn't end") }
+      r.at = end + 2
+    } else { return () }
+  }
+}
+
+/// A value as in JSON.
+fn Reader.flow(mut r: Reader) -> Value fails { Unreadable } {
+  r.skip()?
+  if r.at == r.text.len() { fail r.fail_at(r.at, "there should be a value here") }
+  let c = r.text[r.at]
+  if c is '"' | '\'' { return .Text(r.quoted()?) }
+  if c == '[' {
+    let items: Vec<Value> = []
+    r.at += 1
+    loop {
+      if r.closes(']')? { return .List(items) }
+      items.push(r.flow()?)
+      r.comma(']')?
+    }
+  }
+  if c == '{' {
+    let fields: Vec<Field> = []
+    r.at += 1
+    loop {
+      if r.closes('}')? { return .Fields(fields) }
+      let key = if r.text[r.at] is '"' | '\'' { r.quoted()? } else { r.word(true) }
+      r.skip()?
+      if r.at == r.text.len() || r.text[r.at] != ':' { fail r.fail_at(r.at, "there should be a colon here") }
+      r.at += 1
+      fields.push(Field { key, value: r.flow()? })
+      r.comma('}')?
+    }
+  }
+  let start = r.at
+  let word = r.word(false)
+  if word.is_empty() { fail r.fail_at(start, "there should be a value here") }
+  let value = plain(word)
+  if r.is_json && value is .Text(_) { fail r.fail_at(start, "$word needs quotes") }
+  value
+}
+
+fn Reader.closes(mut r: Reader, close: u8) -> bool fails { Unreadable } {
+  r.skip()?
+  if r.at == r.text.len() { fail r.fail_at(r.at, "the end is missing") }
+  if r.text[r.at] != close { return false }
+  r.at += 1
+  true
+}
+
+fn Reader.comma(mut r: Reader, close: u8) fails { Unreadable } {
+  r.skip()?
+  if r.at < r.text.len() && r.text[r.at] == ',' { r.at += 1 } else if r.at == r.text.len() || r.text[r.at] != close { fail r.fail_at(r.at, "a comma is missing") }
+}
+
+/// Text without quotes. A colon only ends it with space behind it, unless this is a name.
+fn Reader.word(mut r: Reader, is_key: bool) -> str {
+  let start = r.at
+  while r.at < r.text.len() {
+    let c = r.text[r.at]
+    if c is ',' | ']' | '}' | '\n' | '[' | '{' { break }
+    if c == ':' && (is_key || (r.at + 1 < r.text.len() && is_blank(r.text[r.at + 1]))) { break }
+    if c == '#' && !r.is_json && r.at > start && is_blank(r.text[r.at - 1]) { break }
+    if r.is_json && c == '/' { break }
+    r.at += 1
+  }
+  std.text.from_utf8_lossy(r.text[start..r.at]).trim().clone()
+}
+
+fn Reader.quoted(mut r: Reader) -> str fails { Unreadable } {
+  let start = r.at
+  let quote = r.text[start]
+  let out: Vec<u8> = []
+  r.at += 1
+  while r.at < r.text.len() && r.text[r.at] != '\n' {
+    let c = r.text[r.at]
+    r.at += 1
+    if c == quote {
+      // YAML writes a quote as two of them.
+      if quote == '\'' && !r.is_json && r.at < r.text.len() && r.text[r.at] == '\'' { r.at += 1 } else { return std.text.from_utf8_lossy(out) }
+    } else if c == '\\' && (quote == '"' || r.is_json) && r.at < r.text.len() {
+      let escaped = r.text[r.at]
+      r.at += 1
+      match escaped {
+        'n' => { out.push('\n'); continue }
+        't' => { out.push('\t'); continue }
+        'r' => { out.push('\r'); continue }
+        'u' => {
+          let end = std.num.min(r.at + 4, r.text.len())
+          let parsed: Option<u64> = try std.num.parse_u64_radix(std.text.from_utf8_lossy(r.text[r.at..end]), 16)
+          let .Some(code) = parsed else { fail r.fail_at(r.at, "this escape isn't complete") }
+          let bytes: [u8; 4] = [0, 0, 0, 0]
+          let .Ok(count) = (try std.bytes.encode_utf8_at(mut bytes, 0, code.to_u32())) else { fail r.fail_at(r.at, "this escape isn't a character") }
+          out.push_bytes(bytes[..count])
+          r.at = end
+        }
+        _ => out.push(escaped)
+      }
+      continue
+    }
+    out.push(c)
+  }
+  fail r.fail_at(start, "this text doesn't end")
+}

@@ -34,6 +34,7 @@ pub struct P {
   /// Whether an argument can't be printed the way its call wanted it.
   bailed: bool = false
   in_jest_each: bool = false
+  is_json: bool = false
   /// Something came up that has no text.
   has_error: bool = false
 }
@@ -97,7 +98,7 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P 
     let body = p.items(p.n(root).a)
     if body.is_empty() { fail runes.js.Error { span: p.n(root).span, message: "Nothing to format" } }
     p.root = body[0]
-    if piece is .Expression | .Bare {
+    if piece is .Expression | .Bare | .Json {
       if p.n(body[0]).kind != .ExpressionStatement { fail runes.js.Error { span: p.n(root).span, message: "This is no expression" } }
       p.root = p.n(body[0]).a
       p.is_bare = piece == .Bare
@@ -105,7 +106,37 @@ priv fn prepare(source: [u8], piece: Piece, parser: Parser, opts: Options) -> P 
     }
   }
   p.parents[p.root.to_u64()] = NONE
+  if piece == .Json {
+    p.opts.quote_props = .Preserve
+    p.opts.single_quote = false
+    p.opts.trailing_comma = .None
+    p.is_json = true
+    p.check_json(p.root)?
+  }
   p
+}
+
+/// Fails if something isn't a value of JSON. Names as keys are fine, as Prettier gives them quotes.
+priv fn P.check_json(p: P, id: u32) fails { runes.js.Error } {
+  let node = p.n(id)
+  let is_value = match node.kind {
+    .Null | .Boolean | .Number | .String => true
+    .Identifier => p.source_of(id).eq("NaN") || p.source_of(id).eq("Infinity") || p.source_of(id).eq("undefined")
+    .Unary => p.source_of(id)[0] is '-' | '+' && p.n(node.a).kind is .Number | .Identifier
+    .Array | .Object => {
+      for item in p.items(node.a) { if item != NONE { p.check_json(item)? } }
+      true
+    }
+    .Property => {
+      if node.has(runes.js.FLAG_COMPUTED) || node.has(runes.js.FLAG_SHORTHAND) { false } else {
+        if p.n(node.a).kind != .Identifier { p.check_json(node.a)? }
+        p.check_json(node.b)?
+        true
+      }
+    }
+    _ => false
+  }
+  if !is_value { fail runes.js.Error { span: node.span, message: "This isn't JSON" } }
 }
 
 /// `name: Type` is only read because it could have been a parameter.

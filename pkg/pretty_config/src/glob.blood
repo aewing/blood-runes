@@ -1,0 +1,176 @@
+namespace runes.pretty_config
+
+// Patterns for file names, as in `overrides`, `.editorconfig` and `.prettierignore`. Paths have `/` in them.
+
+/// Who reads a pattern. They differ in details.
+@derive(Copy, Eq)
+enum Dialect {
+  /// `overrides`: `[!a]` is a `!` or an `a`.
+  Overrides
+  /// `.editorconfig`: `**` crosses folders in the middle of a name too.
+  Editor
+  /// Ignore files have no groups such as `@(a|b)`.
+  Ignore
+}
+
+/// Whether a path is what the pattern describes. `{a,b}` stands for each of its parts.
+priv fn matches_glob(pattern: str, path: str) -> bool {
+  let bare = pattern.strip_prefix("./") ?? pattern
+  if bare.starts_with("!") && !bare.starts_with("!(") { return !matches_glob(bare[1..], path) }
+  for simple in without_braces(bare) { if fits(std.bytes.of_str(simple), 0, std.bytes.of_str(path), 0, .Overrides) { return true } }
+  false
+}
+
+fn whole_number(text: str) -> Option<i64> {
+  let number: Option<i64> = try std.num.parse_i64(text)
+  number
+}
+
+/// The patterns that braces stand for.
+priv fn without_braces(pattern: str) -> Vec<str> {
+  let text = std.bytes.of_str(pattern)
+  let open = 0u64
+  while open < text.len() {
+    if text[open] == '\\' { open += 2; continue }
+    if text[open] != '{' { open += 1; continue }
+    let depth = 0u64
+    let parts: Vec<(u64, u64)> = []
+    let start = open + 1
+    let close = open
+    for i in open..text.len() {
+      if text[i] == '{' { depth += 1 }
+      if text[i] == ',' && depth == 1 { parts.push((start, i)); start = i + 1 }
+      if text[i] == '}' {
+        depth -= 1
+        if depth == 0 {
+          parts.push((start, i))
+          close = i
+          break
+        }
+      }
+    }
+    if close == open { return [pattern.clone()] }
+    let middles: Vec<str> = []
+    if parts.len() > 1 { for part in parts { let (from, to) = part; middles.push(pattern[from..to].clone()) } } else {
+      let ends = pattern[open + 1..close].clone().split("..")
+      if ends.len() == 2 && whole_number(ends[0]) is .Some(from) && whole_number(ends[1]) is .Some(to) && to >= from && to - from < 1000 { for n in from..to + 1 { middles.push("$n") } } else {
+        open += 1
+        continue
+      }
+    }
+    let out: Vec<str> = []
+    for middle in middles { for rest in without_braces("${pattern[..open]}$middle${pattern[close + 1..]}") { out.push(rest.clone()) } }
+    return out
+  }
+  [pattern.clone()]
+}
+
+/// Whether the rest of a pattern fits the rest of a path. `*` and `?` stand for anything but `/`, and `**` also for that.
+priv fn fits(p: [u8], from: u64, t: [u8], start: u64, dialect: Dialect) -> bool {
+  let i = from
+  let j = start
+  while i < p.len() {
+    let c = p[i]
+    if dialect != .Ignore && c is '@' | '?' | '*' | '+' | '!' && i + 1 < p.len() && p[i + 1] == '(' && group_end(p, i + 1) is .Some(end) { return fits_group(p, i, end, t, j, dialect) }
+    if c == '*' {
+      let next = i
+      while next < p.len() && p[next] == '*' { next += 1 }
+      let is_deep = next - i > 1 && (i == 0 || p[i - 1] == '/') && (next == p.len() || p[next] == '/')
+      if is_deep {
+        if next == p.len() { return true }
+        loop {
+          if fits(p, next + 1, t, j, dialect) { return true }
+          j = std.bytes.find_byte(t, j, t.len(), '/')
+          if j == t.len() { return false }
+          j += 1
+        }
+      }
+      let crosses = dialect == .Editor && next - i > 1
+      loop {
+        if fits(p, next, t, j, dialect) { return true }
+        if j == t.len() || (t[j] == '/' && !crosses) { return false }
+        j += 1
+      }
+    }
+    if j == t.len() { return false }
+    if c == '?' {
+      if t[j] == '/' { return false }
+      j += 1
+      while j < t.len() && t[j] >= 0x80 && t[j] < 0xc0 { j += 1 }
+      i += 1
+      continue
+    }
+    if c == '[' && class_end(p, i) is .Some(end) {
+      if t[j] == '/' || !in_class(p[i + 1..end], t[j], dialect) { return false }
+      i = end + 1
+      j += 1
+      continue
+    }
+    if c == '\\' && i + 1 < p.len() { i += 1 }
+    if p[i] != t[j] { return false }
+    i += 1
+    j += 1
+  }
+  j == t.len()
+}
+
+priv fn class_end(p: [u8], open: u64) -> Option<u64> {
+  let i = open + 1
+  if i < p.len() && p[i] is '!' | '^' { i += 1 }
+  if i < p.len() && p[i] == ']' { i += 1 }
+  while i < p.len() { if p[i] == ']' { return .Some(i) } else if p[i] == '/' { return .None } else { i += 1 } }
+  .None
+}
+
+priv fn in_class(class: [u8], c: u8, dialect: Dialect) -> bool {
+  let is_not = !class.is_empty() && (class[0] == '^' || (class[0] == '!' && dialect != .Overrides))
+  let i: u64 = if is_not { 1 } else { 0 }
+  let found = false
+  while i < class.len() {
+    if i + 2 < class.len() && class[i + 1] == '-' {
+      if c >= class[i] && c <= class[i + 2] { found = true }
+      i += 3
+    } else {
+      if class[i] == c { found = true }
+      i += 1
+    }
+  }
+  found != is_not
+}
+
+priv fn group_end(p: [u8], open: u64) -> Option<u64> {
+  let depth = 0u64
+  for i in open..p.len() {
+    if p[i] == '(' { depth += 1 }
+    if p[i] == ')' {
+      depth -= 1
+      if depth == 0 { return .Some(i) }
+    }
+  }
+  .None
+}
+
+/// `@(a|b)` and its relatives.
+priv fn fits_group(p: [u8], at: u64, end: u64, t: [u8], j: u64, dialect: Dialect) -> bool {
+  let kind = p[at]
+  if kind is '?' | '*' && fits(p, end + 1, t, j, dialect) { return true }
+  let choices: Vec<Vec<u8>> = [[]]
+  let depth = 0u64
+  for i in at + 2..end {
+    if p[i] == '(' { depth += 1 }
+    if p[i] == ')' { depth -= 1 }
+    if p[i] == '|' && depth == 0 { choices.push([]) } else { choices[choices.len() - 1].push(p[i]) }
+  }
+  for k in j..t.len() + 1 {
+    let has_choice = false
+    for choice in choices { if fits(choice, 0, t[j..k], 0, dialect) { has_choice = true } }
+    if kind == '!' {
+      if !has_choice && std.bytes.find_byte(t, j, k, '/') == k && fits(p, end + 1, t, k, dialect) { return true }
+      continue
+    }
+    if !has_choice { continue }
+    if fits(p, end + 1, t, k, dialect) { return true }
+    if kind is '*' | '+' && k > j && fits_group(p, at, end, t, k, dialect) { return true }
+  }
+  false
+}

@@ -114,6 +114,7 @@ fn P.print_literal(mut p: P, id: u32) -> u32 {
     _ => {
       let parent = p.parent(id)
       if parent != NONE && p.kind(parent) == .ExpressionStatement && p.n(parent).has(runes.js.FLAG_DIRECTIVE) { return p.print_directive(raw) }
+      if p.is_json { return p.d.bytes(if raw[0] == '"' { raw } else { with_quotes(raw[1..raw.len() - 1], '"') }) }
       p.d.lines(quoted(raw, p.opts.single_quote), runes.doc.LITERALLINE)
     }
   }

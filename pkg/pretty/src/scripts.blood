@@ -238,9 +238,16 @@ fn Printer.leading_comment(t: Printer, id: u32) -> u32 {
 fn Printer.print_content(mut t: Printer, content: [u8], tag: str, language: str) -> u32 {
   let doc = NONE
   if tag == "script" {
-    if language.ends_with("json") || language.ends_with("importmap") { return NONE }
     let parser: runes.pretty_js.Parser = if language == "ts" || language == "typescript" { .TypeScript } else { .BabelTs }
-    doc = try { runes.pretty_js.doc_of(mut t.d, content, .Program, parser, t.opts.js)? } catch {
+    let is_json = language.ends_with("json") || language.ends_with("importmap")
+    doc = try {
+      if is_json {
+        let source = b"(".to_vec()
+        source.push_bytes(content)
+        source.push_bytes("\n)")
+        runes.pretty_js.doc_of(mut t.d, source, .Json, .Babel, t.opts.js)?
+      } else { runes.pretty_js.doc_of(mut t.d, content, .Program, parser, t.opts.js)? }
+    } catch {
       runes.js.Error { span, message } => {
         if t.failed is .None { t.failed = .Some(runes.js.Error { span, message }) }
         return NONE
