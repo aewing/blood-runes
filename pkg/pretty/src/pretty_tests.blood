@@ -26,3 +26,53 @@ test "Blood stays as it is" {
 test "JSON in scripts" {
   assert formatted("<script type=\"application/json\">{a:1,'b':[]}</script>")? == "<script type=\"application/json\">\n  { \"a\": 1, \"b\": [] }\n</script>\n"
 }
+
+test "comments stay comments" {
+  assert formatted("<p>{a?.b ?? // why\n 0}</p>")? == "<p>\n  {a?.b ?? // why\n    0}\n</p>\n"
+  assert formatted("{!(/* c */ a?.b)}")? == "{!(/* c */ a?.b)}\n"
+  assert formatted("{a // c\n}")? == "{a // c\n}\n"
+  assert formatted("{a?.b /* c */}")? == "{a?.b /* c */}\n"
+  assert formatted("{@render a?.() /* c */}")? == "{@render a?.() /* c */}\n"
+  for source in ["{#if a && // c\n b}b{/if}", "{#each a // c\n as b}b{/each}", "{#snippet a(// c\n b)}b{/snippet}", "{#key a // c\n}b{/key}", "<p a={b // c\n} />", "<p {...b // c\n} />"] {
+    let text = formatted(source)?
+    assert text.contains("// c\n")
+    assert formatted(text)? == text
+  }
+}
+
+test "values that others can't read" {
+  assert formatted("<a title='say \"hi\"'>a</a>")? == "<a title='say \"hi\"'>a</a>\n"
+  let options = Options { allow_shorthand: false }
+  assert format(b"<p class:a class:b-{c}>a</p>", options)?.text.eq(b"<p class:a={a} class:b-{c}>a</p>\n")
+}
+
+test "a line break behind `static`" {
+  assert formatted("<script lang=\"ts\">class A {static\n a = 1}</script>")?.contains("  static a = 1;\n")
+}
+
+test "a result that means something else is refused" {
+  let same = [
+    ("<p   a = 'b'>c   d</p>", "<p a=\"b\">c d</p>\n"),
+    ("<script>a(1.0,'b')</script>", "<script>\n  a(1.0, \"b\");\n</script>\n"),
+    ("<style>a{B:c}</style><p/>", "<p />\n\n<style>\n  a {\n    b: c;\n  }\n</style>\n"),
+    ("{(a)}", "{a}"),
+  ]
+  for pair in same { verify(std.bytes.of_str(pair.0), std.bytes.of_str(pair.1), Options {})? }
+  let others = [
+    ("<p>a b</p>", "<p>ab</p>"), ("<p>{a}</p>", "<p>{b}</p>"), ("{a /* c */}", "{a}"), ("{a // c\n}", "{a} // c"), ("<!-- a -->b", "b"),
+    ("<script>a - (b - c)</script>", "<script>a - b - c</script>"), ("<script>// a\nb</script>", "<script>b</script>"),
+    ("<script lang=\"ts\">class A { static a = 1 }</script>", "<script lang=\"ts\">class A { static; a = 1 }</script>"),
+    ("<style>a { b: c }</style>", "<style>a { b: d }</style>"), ("<style>/* a */</style>", "<style></style>"), ("<script>a</script>", ""),
+    ("<p a='b\"c' />", "<p a=\"b\"c\" />"), ("a\n\n<p b />", "a\n\n<p />"),
+  ]
+  for pair in others {
+    let error = try { verify(std.bytes.of_str(pair.0), std.bytes.of_str(pair.1), Options {})?; "" } catch { runes.diagnostics.Diagnostic { message, .. } => message }
+    assert error.contains("stays as it is")
+  }
+}
+
+test "tags can only be nested so deeply" {
+  for (open, close) in [("<div>", "</div>"), ("{#if a}", "{/if}")] {
+    assert (try formatted("${open.repeat(8000)}${close.repeat(8000)}")) is .Err(_)
+  }
+}

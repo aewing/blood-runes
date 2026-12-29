@@ -1,10 +1,10 @@
 namespace runes.cli
 
-/// EXPERIMENTAL. Formats Svelte components like Prettier with prettier-plugin-svelte, with the settings of the project. Without options it writes the files.
+/// EXPERIMENTAL. Formats Svelte components like Prettier 3.10 with prettier-plugin-svelte 4.2, with the settings of the project. Without options it writes the files.
 @derive(cli.Command)
 @cli.Command(name: "runes format")
 pub struct FormatArguments {
-  @cli.Command(positional: true, value_name: "PATH", help: "Components or folders. In a folder it takes *.svelte, but not from node_modules or what .prettierignore and .gitignore name")
+  @cli.Command(positional: true, value_name: "PATH", help: "Components, folders, or patterns such as \"src/**/*.svelte\" and \"!src/old\". It leaves out node_modules, and what .prettierignore and .gitignore name")
   paths: Vec<str>,
   @cli.Command(help: "Write nothing, name the files that aren't formatted, and fail if there are any")
   check: bool,
@@ -75,6 +75,9 @@ priv fn format(a: FormatArguments) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
 
 priv fn full_path(home: str, path: str) -> str { std.path.normalize_in(HOST, if std.path.is_abs_in(HOST, path) { path } else { std.path.join_in(HOST, home, path) }) }
 
+/// Patterns have `/` between folders, on Windows too.
+priv fn with_slashes(move path: str) -> str { path.replace("\\", "/").clone() }
+
 priv fn find_components(a: FormatArguments) -> Search needs { std.sys.Fs } fails { std.sys.IoError, runes.pretty_config.Refused } {
   let home = std.path.resolve(".")?
   let ignored = runes.pretty_config.Ignored.of(home)?
@@ -82,7 +85,7 @@ priv fn find_components(a: FormatArguments) -> Search needs { std.sys.Fs } fails
   let search = Search {}
   let seen = std.Set<str>.new()
   let excluded: Vec<str> = []
-  for path in a.paths { if path.starts_with("!") && !std.sys.Fs.exists(path)? { excluded.push(path[1..].clone().replace("\\", "/").clone()) } }
+  for path in a.paths { if path.starts_with("!") && !std.sys.Fs.exists(path)? { excluded.push(with_slashes(path[1..].clone())) } }
   for path in a.paths {
     if path.starts_with("!") && !std.sys.Fs.exists(path)? { continue }
     let shown: Vec<str> = []
@@ -90,7 +93,7 @@ priv fn find_components(a: FormatArguments) -> Search needs { std.sys.Fs } fails
       // A shell that didn't replace a pattern leaves that to us.
       let all: Vec<str> = []
       search_components(".", mut all)?
-      let pattern = path.clone().replace("\\", "/").clone()
+      let pattern = with_slashes(path.clone())
       for name in all { if runes.pretty_config.matches_glob(pattern, name) { shown.push(name.clone()) } }
       if shown.is_empty() { search.problems.push("no component matches $path") }
     } else if std.sys.Fs.stat(path)?.kind == .Dir {

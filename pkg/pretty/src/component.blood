@@ -345,6 +345,12 @@ fn Printer.is_named(t: Printer, expression: u32, name: runes.js.Span) -> bool {
   expression != NONE && t.c.js.node(expression).kind == .Identifier && std.bytes.eq(t.js_name(expression), t.c.slice(name)) && !t.has_js_comments(expression)
 }
 
+/// Whether a name can be written as a value too. In `class:size-{size}` it can't, and Svelte takes that.
+fn Printer.is_variable(t: Printer, name: runes.js.Span) -> bool {
+  for byte in t.c.slice(name) { if !(std.text.is_ascii_alnum(byte) || byte is '_' | '$' || byte >= 0x80) { return false } }
+  true
+}
+
 fn Printer.print_attribute(mut t: Printer, _id: u32, attribute: runes.template.Attribute) -> u32 {
   let name = t.name(attribute.name)
   if t.is_shorthand(attribute.name, attribute.value) {
@@ -374,7 +380,7 @@ fn Printer.print_style_directive(mut t: Printer, _id: u32, directive: runes.temp
   let name = t.name(directive.name)
   let head = t.cat([t.text("style:"), name, t.print_modifiers(directive.modifiers)])
   if directive.value is .True || t.is_shorthand(directive.name, directive.value) {
-    return if t.options.allow_shorthand { head } else { t.cat([head, t.text("={"), name, ch('}')]) }
+    return if t.options.allow_shorthand || !t.is_variable(directive.name) { head } else { t.cat([head, t.text("={"), name, ch('}')]) }
   }
   let was = t.in_attribute
   t.in_attribute = false
@@ -399,7 +405,7 @@ fn Printer.print_directive(mut t: Printer, directive: runes.template.Directive) 
   let head = t.cat([t.text(word), t.name(directive.name), if has_modifiers { t.print_modifiers(directive.modifiers) } else { NONE }])
   if directive.expression == NONE { return head }
   let is_short = t.is_named(directive.expression, directive.name)
-  if is_short && (directive.kind == .Let || (directive.kind is .Bind | .Class && t.options.allow_shorthand)) { return head }
+  if is_short && (directive.kind == .Let || (directive.kind is .Bind | .Class && (t.options.allow_shorthand || !t.is_variable(directive.name)))) { return head }
   let piece: JsPiece = if directive.kind == .Bind { .Binding } else { .Expression }
   t.cat([head, t.text("={"), t.print_js(directive.expression, piece), ch('}')])
 }

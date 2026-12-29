@@ -48,7 +48,7 @@ node tests/lsp-session.mjs                      # configs that change, scripts, 
 node tests/typing.mjs DIR... [--every N]        # every text that is there while someone types these components, converted and compiled. Nothing may stop
 node tests/lsp-neovim.mjs [NVIM]                # the setup for Neovim from docs/editors.md
 (cd editors/vscode && npm ci --ignore-scripts && node node_modules/esbuild/install.js && npm test)  # the extension in VS Code. Without a screen, put `xvfb-run -a` in front of `npm test`
-node tests/format.mjs FOLDER [PART...] [--safe] # `runes format` against Prettier: its fixtures, two projects and the libraries. `npm ci --prefix tests/format --ignore-scripts` first, and build runes.pretty_phase.main into out/pretty_phase. --safe compiles components before and after
+node tests/format.mjs FOLDER [PART...] [--safe] # `runes format` against Prettier: its fixtures, two projects and the libraries. `npm ci --prefix tests/format --ignore-scripts` first, and build runes.pretty_phase.main into out/pretty_phase. --safe compiles components before and after, and compares comments and words. --comments SEED puts a comment into each file, and --damage SEED changes something
 node tests/format-settings.mjs RUNES            # the config files that `runes format` reads, against Prettier
 node bench/editor.mjs PROJECT                   # how long `runes lsp` and svelte-language-server take
 node tests/cli-package.mjs FOLDER               # the npm packages of the command, installed from files that `tools/cli-packages.mjs FOLDER` packs

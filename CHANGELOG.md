@@ -6,6 +6,7 @@ What changed for people who use Blood Runes. Each [release](https://github.com/a
 
 - The `runes` command runs on Alpine and other systems with musl.
 - `runes lsp` starts Blood without a shell.
+- `runes format`, an experimental formatter with the layout of Prettier 3.10.3 and `prettier-plugin-svelte` 4.2.0. [What it does](docs/formatting.md). `runes lsp` formats with it too.
 
 ## 0.11.0
 

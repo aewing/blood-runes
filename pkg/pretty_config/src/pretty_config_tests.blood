@@ -53,3 +53,29 @@ test "ends of lines and marks stay" {
   let result = format(b"\xef\xbb\xbf<p>a</p>\r\n", Settings { ending: .Auto })?
   assert result.text.eq(b"\xef\xbb\xbf<p>a</p>\r\n")
 }
+
+test "marks at the start of settings" {
+  provide { std.sys.MemFs() } {
+    std.sys.Fs.make_dir_all("/p/.git")?
+    std.sys.write_text("/p/.editorconfig", "\u{feff}[*]\nindent_size = 5\n")?
+    std.sys.write_text("/p/.prettierignore", "\u{feff}B.svelte\n")?
+    let finder = Finder.new([])
+    assert finder.settings("/p/A.svelte")?.options.js.style.tab_width == 5
+    assert Ignored.of("/p")?.has("/p/B.svelte")
+  }
+}
+
+test "another version of the plugin" {
+  provide { std.sys.MemFs() } {
+    for (folder, name, version) in [("/a", "prettier-plugin-svelte", "3.5.2"), ("/b", "prettier-plugin-svelte", "4.2.0"), ("/c", "prettier", "2.8.8")] {
+      std.sys.Fs.make_dir_all("$folder/src")?
+      std.sys.Fs.make_dir_all("$folder/node_modules/$name")?
+      std.sys.write_text("$folder/node_modules/$name/package.json", "{ \"version\": \"$version\" }")?
+    }
+    let finder = Finder.new([])
+    assert finder.other_version("/a/src").contains("prettier-plugin-svelte 3.5.2, and `runes format` writes what 4.2.0 does")
+    assert finder.other_version("/b/src") == ""
+    assert finder.other_version("/c/src").contains("prettier 2.8.8")
+    assert finder.other_version("/d") == ""
+  }
+}

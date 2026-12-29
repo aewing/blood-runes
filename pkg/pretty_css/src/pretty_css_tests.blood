@@ -24,3 +24,14 @@ test "media queries and comments" {
 test "what isn't CSS is an error" {
   for source in ["a {", "a { b }", "a: 'b", "}"] { assert (try formatted(source)) is .Err(_) }
 }
+
+test "what means something else in another case or with other space stays" {
+  assert formatted("#\\31  span{}")? == "#\\31  span {\n}\n"
+  assert formatted("@KEYFRAMES A{FROM{a:b}}")?.starts_with("@KEYFRAMES A {")
+  assert formatted(":GLOBAL(.a){}")?.starts_with(":GLOBAL(.a)")
+}
+
+test "rules can only be nested so deeply" {
+  let source = "${"a{".repeat(3000)}${"}".repeat(3000)}"
+  assert (try formatted(source)) is .Err(_)
+}

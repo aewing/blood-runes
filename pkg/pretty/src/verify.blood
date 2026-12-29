@@ -229,7 +229,14 @@ priv fn Reading.js(r: Reading, id: u32, mut w: Words) {
     w.push(dense(r.c.js.slice(r.c.js.node(id).span)), r.c.js.node(id).span.start.to_u64())
     return ()
   }
-  write_js(r.c.js, id, mut w)
+  let own = Words {}
+  write_js(r.c.js, id, mut own)
+  // A string can have a script, and that has another number in another order.
+  let start = 0u64
+  for entry in own.ends {
+    w.push(unsnip(own.text[start..entry.0 - 1], r.contents), entry.1)
+    start = entry.0
+  }
 }
 
 priv fn Reading.node(mut r: Reading, id: u32, mut w: Words) {

@@ -495,7 +495,7 @@ For the extension of VS Code we wrote a small grammar instead of taking the one 
 
 ## A formatter and a linter
 
-**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at Prettier's output, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until the linter is ready and the formatter isn't experimental any more, the docs name native tools that work today.
+**Decision: we build both**, as `runes format` and `runes lint`. The formatter aims at the output of Prettier 3.10 with version 4.2 of its plugin for Svelte, byte for byte. The linter aims at the rules of `eslint-plugin-svelte` and at rules with types in components, which none of the native tools below has. Until the linter is ready and the formatter isn't experimental any more, the docs name native tools that work today.
 
 `prettier-plugin-svelte` and `eslint-plugin-svelte` are the two tools for Svelte that nothing here replaces. We measured both in Immich (412 components) and Windmill (2,240), and tried what exists in native code. The numbers alone speak against it, as the end of this section shows, so they are also the bar: what we build has to be better than what exists.
 
@@ -515,6 +515,8 @@ It is a port of Prettier's algorithm and not another layout that comes close, be
 - **Expressions are parsed again, one by one.** Prettier does the same, and their positions and comments mean something else within a component. It costs little next to the layout.
 - **Blood is masked** with names of the same length, as in the compiler. The text of Blood code never goes through a printer, since `'a'` and `"a"` are two things there.
 - **What isn't ported is refused or stays as it is**, and [the docs list it](docs/formatting.md#what-differs-from-prettier). A plugin that could change components is an error, because output that is almost right shows up as a diff in somebody's pull request.
+- **Where Prettier breaks code, we don't follow it.** The same bytes are worth less than a component that still works. [The docs list each case](docs/formatting.md#what-differs-from-prettier).
+- **Every result is compared with its source.** `verify.blood` reads both, and writes them as lists of words in which layout, quotes and optional parentheses don't show. It shares the parsers with the printers, but none of their decisions, so a bug in a printer or in Prettier's algorithm ends as an error and not in somebody's code. Files that don't change skip it.
 
 ### Where the time goes
 
@@ -551,6 +553,8 @@ Each formatted the same copies with the options of the project, and we compared 
 | dprint 0.67.2 with its markup plugin | 0.16 s | 67.5% | 1.1 s | 40.2% |
 
 oxfmt formats `.svelte` files without any setting. The differences we looked at were line breaks, mostly around long expressions in attributes and blocks. The repositories of SvelteKit and Skeleton format with it already. Biome and dprint also gave up on some files with an error. dprint has options of its own, so its share depends on how close we got to Prettier's.
+
+`runes format` came later. It takes 0.06 s and 0.44 s here, with the same bytes for all files. oxfmt is faster in Windmill, and we use less memory: 10 to 24 MB, where oxfmt was measured with 82 to 101 MB.
 
 ### Linters in native code
 
@@ -595,7 +599,7 @@ This is version 0.11.0, in December 2026.
 | The compiler, with runes and the Svelte 4 syntax | Complete for Svelte 5.63.0, without known failures. A daily job looks for new versions of Svelte |
 | `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
 | `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
-| `runes format` | Experimental. The same bytes as Prettier for [all components that we compare](docs/formatting.md#how-close-it-is) |
+| `runes format` | Experimental. The same bytes as Prettier 3.10.3 with its plugin 4.2.0 for [the components that we compare](docs/formatting.md#how-close-it-is) |
 | Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
 | Platforms | Linux on x64 and arm64, Windows on x64, Macs with Apple silicon and Intel |
 

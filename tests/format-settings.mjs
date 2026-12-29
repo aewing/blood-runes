@@ -87,6 +87,7 @@ const cases = [
 	['.gitignore', { '.gitignore': 'lib\r\n' }],
 	['lines that end in \\r\\n', { [file]: sample.replaceAll('\n', '\r\n') }],
 	['lines that end in \\r\\n, kept', { [file]: sample.replaceAll('\n', '\r\n'), '.prettierrc': json({ endOfLine: 'auto' }) }],
+	['.prettierignore with a byte order mark', { '.prettierignore': '\ufeffA.svelte\n' }],
 	['a byte order mark', { [file]: `\ufeff${sample}` }],
 	['a pragma that is there', { [file]: `<!-- @format -->\n${sample}`, '.prettierrc': json({ requirePragma: true }) }],
 	['another pragma', { [file]: `<!-- @prettier -->\n${sample}`, '.prettierrc': json({ insertPragma: true }) }],
@@ -130,7 +131,7 @@ try {
 			assert.equal(stdout, expected);
 			// The same for a folder, first only looking.
 			const check = spawnSync(runes, ['format', '--check', '.'], { cwd: folder, encoding: 'utf8' });
-			assert.equal(check.status, ignored ? 2 : source === expected ? 0 : 1);
+			assert.equal(check.status, ignored ? 0 : source === expected ? 0 : 1);
 			spawnSync(runes, ['format', '.'], { cwd: folder });
 			assert.equal(fs.readFileSync(target, 'utf8'), expected);
 		} catch (error) {
@@ -148,6 +149,32 @@ try {
 		if (isRight(once) && run(once) === once) continue;
 		failures.push(name);
 		console.log(`${name}: ${once}`);
+	}
+	if (!only) {
+		// A file is replaced as a whole, but it stays executable, and a link stays one.
+		count++;
+		const folder = path.join(home, 'files');
+		const real = path.join(folder, 'A.svelte');
+		const link = path.join(folder, 'B.svelte');
+		fs.mkdirSync(folder);
+		fs.writeFileSync(real, sample, { mode: 0o755 });
+		const windows = process.platform === 'win32';
+		if (!windows) fs.symlinkSync('A.svelte', link);
+		try {
+			for (const name of windows ? ['A.svelte'] : ['A.svelte', 'B.svelte']) {
+				fs.writeFileSync(real, sample);
+				assert.equal(spawnSync(runes, ['format', name], { cwd: folder }).status, 0);
+				assert.notEqual(fs.readFileSync(real, 'utf8'), sample);
+			}
+			if (!windows) {
+				assert.equal(fs.statSync(real).mode & 0o777, 0o755);
+				assert.ok(fs.lstatSync(link).isSymbolicLink());
+			}
+			assert.deepEqual(fs.readdirSync(folder), windows ? ['A.svelte'] : ['A.svelte', 'B.svelte']);
+		} catch (error) {
+			failures.push('files');
+			console.log(`files: ${error.message}`);
+		}
 	}
 } finally {
 	fs.rmSync(home, { recursive: true });

@@ -83,7 +83,7 @@ priv fn parse_modifiers(mut p: Parser, set: ModifierSet, mut marks: Marks) fails
 priv fn at_static_block(p: Parser) -> bool { at_name(p, ATOM_STATIC) && next_byte(p) == '{' }
 
 /// Goes on to the next token if the current one can modify it. What it modifies is in the same line, except behind
-/// `static`. acorn-typescript doesn't know that, and so makes two members of `static` and what is in the next line. The
+/// `static` and in front of an accessor. acorn-typescript doesn't know that, and so makes two members of them. The
 /// compiler has to do the same, but it would change code that is printed again.
 priv fn next_can_be_modified(mut p: Parser, mark: Mark) -> bool fails { Bail } {
   let saved = checkpoint(mut p)
@@ -858,7 +858,7 @@ priv fn parse_type_member(mut p: Parser) -> u32 fails { Bail } {
   let name = parse_property_name(mut p)?
   let op = Op.Method
   let accessor = is_named(p, name, ATOM_GET) || is_named(p, name, ATOM_SET)
-  if accessor && can_be_modified(p) {
+  if accessor && (p.is_checked || !newline_before(p)) && can_be_modified(p) {
     op = if is_named(p, name, ATOM_GET) { .Get } else { .Set }
     name = parse_property_name(mut p)?
   }

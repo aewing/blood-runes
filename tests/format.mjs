@@ -7,7 +7,7 @@
 // --damage changes each file at a random place first. Prettier's own crashes and losses show up then, so it is
 // only for reading.
 // --comments puts a comment at a random place of each file. We must not lose one, whatever Prettier does.
-// --safe formats our results again, and compiles components before and after.
+// --safe formats our results again, and compares the code, the comments and the words of components before and after.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -53,18 +53,37 @@ async function formatAll(jobs) {
 	}
 }
 
-/** Compiles components before and after, and answers with those that don't do the same. */
+/** Compiles components before and after, and answers with those that don't do the same, or don't have the same comments
+ * and words on the page. Those don't show in the code, or are left out there because of how they are written. */
 async function compileAll(jobs) {
-	const { compile } = await import(path.join(modules, 'svelte/src/compiler/index.js'));
+	const { compile, parse: parseSvelte } = await import(path.join(modules, 'svelte/src/compiler/index.js'));
 	const { parse } = await import(path.join(modules, 'acorn/dist/acorn.mjs'));
 	const { walk } = await import(path.join(modules, 'zimmerframe/src/walk.js'));
 	const { print } = await import(path.join(modules, 'esrap/src/index.js'));
 	const { default: ts } = await import(path.join(modules, 'esrap/src/languages/ts/index.js'));
 	/** Without space, quotes and how numbers are written. */
 	const bare = (text) => text.replace(/\/\*.*?\*\//gs, '').replace(/(?<![\w.])(\d*\.\d+|\d+\.?)/g, (number) => String(Number(number))).replace(/\\[nrt]|\\?["'`]|[\s;]/g, '').toLowerCase();
+	const words = (text) => text.split(/\s+/).filter(Boolean).join(' ');
+	/** The comments, in any order as the parts of a component have another one, and then the text. */
+	const texts = (source) => {
+		const comments = [];
+		const text = [];
+		const ast = parseSvelte(source, { modern: true });
+		for (const { value } of ast.comments ?? []) comments.push(value);
+		for (const [, value] of (ast.css?.content.styles ?? '').matchAll(/"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\/\*([^]*?)\*\//g)) if (value !== undefined) comments.push(value);
+		walk(ast.fragment, null, {
+			Comment: (node) => void comments.push(node.data),
+			Text: (node) => void text.push(words(node.data)),
+			// It has CSS or JavaScript.
+			RegularElement: (node, { next }) => (['style', 'script'].includes(node.name) ? undefined : next()),
+			Attribute: (node, { next }) => (text.push(`${node.name}=`), next())
+		});
+		return [comments.map((text) => words(text.replace(/^\s*\*/gm, ''))).sort().join('\n'), text.filter(Boolean).join('|')].join('\n---\n');
+	};
 	const essence = (file) => {
+		const source = fs.readFileSync(file, 'utf8');
 		try {
-			const { js, css } = compile(fs.readFileSync(file, 'utf8'), { cssHash: () => 'svelte-x', filename: 'A.svelte', warningFilter: () => false });
+			const { js, css } = compile(source, { cssHash: () => 'svelte-x', filename: 'A.svelte', warningFilter: () => false });
 			const program = walk(parse(js.code, { ecmaVersion: 'latest', sourceType: 'module' }), null, {
 				// Space between nodes is a node itself, and the others are counted with it.
 				CallExpression: (node, { next }) => {
@@ -76,7 +95,7 @@ async function compileAll(jobs) {
 				ChainExpression: (node, { visit }) => visit(node.expression),
 				Literal: (node) => (node.regex ? node : { type: 'Literal', value: node.value }),
 			});
-			return bare(print(program, ts()).code + (css?.code ?? ''));
+			return bare(print(program, ts()).code + (css?.code ?? '')) + texts(source);
 		} catch (error) {
 			return `failed: ${error.code ?? error.message}`;
 		}
@@ -153,9 +172,21 @@ const parts = {
 	ts: (folder) => fixtures(path.join(folder, 'prettier/tests/format/typescript'), { ts: { parsers: ['typescript'], name: 'ts' } }),
 };
 
-/** How many files of a part differ, and how many we don't read. More of them is a failure. What is left are
- * other languages in template strings, front matter, JSX, Flow and proposals for JavaScript. */
-const known = { js: [36, 339], ts: [9, 42], css: [4, 8] };
+/**
+ * How many files of a part may differ, not be read, not be written, and compile differently.
+ * What differs has other languages in template strings, front matter, JSX, Flow or proposals for JavaScript. Of
+ * `class:a-{b}` Prettier makes `class:a-{b}={a-{b}}`, and of `<style a="b"c>` the plugin deletes the style.
+ * What compiles differently means the same, but `htmlWhitespaceSensitivity: 'ignore'` adds space, and `insertPragma` a comment.
+ */
+const known = {
+	js: { different: 36, refused: 339 },
+	ts: { different: 9, refused: 42 },
+	css: { different: 4, refused: 8 },
+	plugin: { changed: 1, compiled: 2 },
+	libraries: { compiled: 2 },
+	'libraries-other': { compiled: 51 },
+	'libraries-wide': { different: 6, compiled: 1 },
+};
 
 function git(folder, name, url, revision, paths) {
 	const target = path.join(folder, name);
@@ -239,13 +270,18 @@ async function main() {
 		}
 		const total = counts.same + counts.different;
 		console.log(`${part}: ${counts.same} of ${total} the same (${((counts.same / total) * 100).toFixed(1)}%), ${counts.unchanged} of them were formatted before, ${counts.left} with a script or style that we leave alone, ${counts.changed} that we would not write, ${counts.refused} that we don't read, ${counts.unknown} that Prettier doesn't`);
-		if (seed || comments) continue;
-		const [different, refused] = known[part] ?? [0, 0];
-		if (!only && (counts.different > different || counts.refused > refused)) {
-			console.log(`  only ${different} should differ, and ${refused} not be read`);
+		if (comments && (counts.refused > 0 || counts.changed > total / 1000)) {
+			console.log('  each should be read, and at most one in 1,000 not be written');
 			process.exitCode = 1;
 		}
-		if (safe) await check(jobs.filter((job) => fs.existsSync(job.actual)), list);
+		if (seed || comments) continue;
+		if (safe) counts.compiled = await check(jobs.filter((job) => fs.existsSync(job.actual)), list);
+		for (const [name, word] of Object.entries({ different: 'differ', refused: 'not be read', changed: 'not be written', compiled: 'compile differently' })) {
+			const limit = known[part]?.[name] ?? 0;
+			if (only || !(counts[name] > limit)) continue;
+			console.log(`  only ${limit} should ${word}`);
+			process.exitCode = 1;
+		}
 	}
 }
 
@@ -296,6 +332,7 @@ async function check(jobs, list) {
 		for (const { file, before, after } of changed) console.log(`compiles differently ${file}\n  ${before}\n  ${after}`);
 	}
 	console.log(`  ${unstable.length} change when they are formatted again, ${own.length} of them not as with Prettier, ${changed.length} compile differently`);
+	return changed.length;
 }
 
 async function format(jobs, out) {

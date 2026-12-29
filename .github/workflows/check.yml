@@ -115,8 +115,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
@@ -125,6 +125,8 @@ jobs:
       - run: mkdir -p out && blood build runes.pretty_phase.main --release -o out/pretty_phase && blood build runes.cli.main --release -o out/runes
       - run: node tests/format-settings.mjs out/runes
       - run: node tests/format.mjs out/projects --safe
+      # A comment in a random place of each component. None may get lost.
+      - run: node tests/format.mjs out/projects libraries --comments 1
 
   # `runes lsp` next to the official server, in VS Code, with our extension, and in Neovim, with the setup from the docs.
   editors:
