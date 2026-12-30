@@ -1,7 +1,7 @@
 /// How commands such as `runes format` and `runes lint --fix` change the files of a project.
 Package {
     name: "runes.files"
-    version: "0.12.0"
+    version: "0.13.0"
     src: "src"
     caps: [.Fs]
 }

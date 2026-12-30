@@ -333,15 +333,33 @@ priv fn prefer_class_directive(mut l: Linter) {
         } })
         if !can_change { continue }
         let directives: Vec<str> = []
+        // A directive that is off also takes away the same class from the rest of the attribute.
+        let is_twice = false
         let space = " "
         for side in 0u64..2 {
           let name = texts[side].trim().clone()
-          if name.is_empty() { space = texts[side].clone() } else { directives.push("class:$name={${if side == 0 { l.text(l.a.js(node.a).span) } else { opposite(l, node.a) }}}") }
+          if name.is_empty() { space = texts[side].clone() } else {
+            for other in parts { if other != parts[i] && has_class(std.text.from_utf8_lossy(l.a.component.raw(other)), name) { is_twice = true } }
+            directives.push("class:$name={${if side == 0 { l.text(l.a.js(node.a).span) } else { opposite(l, node.a) }}}")
+          }
         }
-        l.report_with(l.a.component.span(parts[i]), "Unexpected class using the ternary operator.", class_fix(l, id, before, parts[i], after, std.text.join(directives, " "), space), [])
+        let fix = if is_twice { [] } else { class_fix(l, id, before, parts[i], after, std.text.join(directives, " "), space) }
+        l.report_with(l.a.component.span(parts[i]), "Unexpected class using the ternary operator.", fix, [])
       }
     }
   }
+}
+
+/// Whether a text has the name of a class, not just as a part of another one.
+priv fn has_class(text: str, name: str) -> bool {
+  let word = ""
+  for byte in std.bytes.of_str("$text ") {
+    if std.text.is_ascii_alnum(byte) || byte is '_' | '-' { word.push_byte(byte) } else {
+      if word == name { return true }
+      word = ""
+    }
+  }
+  false
 }
 
 priv fn is_class_name(text: str) -> bool { std.bytes.of_str(text).all({ byte => std.text.is_ascii_alnum(byte) || byte is '_' | '-' }) }

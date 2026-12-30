@@ -16,6 +16,10 @@ test "a repair keeps the code whole" {
     ("prefer-style-directive", "", "<p style=\"color: red; color: blue\"></p>", "<p style=\"color: red; color: blue\"></p>"),
     ("prefer-style-directive", "", "<p style=\"{a ? 'color: red !important' : ''}\"></p>", "<p style=\"{a ? 'color: red !important' : ''}\"></p>"),
     ("prefer-class-directive", "", "<p class=\"{(a) === (b) ? '' : 'x'}\"></p>", "<p class:x={(a) !== (b)}></p>"),
+    // With `class:on={b}` off, the other `on` would be gone too.
+    ("prefer-class-directive", "", "<p class=\"on {b ? 'on' : ''}\"></p>", "<p class=\"on {b ? 'on' : ''}\"></p>"),
+    ("prefer-class-directive", "", "<p class=\"{a ? 'on' : ''} {b ? 'on' : ''}\"></p>", "<p class=\"{a ? 'on' : ''} {b ? 'on' : ''}\"></p>"),
+    ("prefer-class-directive", "", "<p class=\"icon-on {b ? 'on' : ''}\"></p>", "<p class=\"icon-on\" class:on={b}></p>"),
     ("html-closing-bracket-new-line", "", "<p\n  a /* b */></p>", "<p\n  a /* b */></p>"),
     ("html-self-closing", "", "<Cell>&nbsp;</Cell>", "<Cell>&nbsp;</Cell>"),
     ("no-trailing-spaces", "", "<p></p> \n<i></i>  \n\t", "<p></p>\n<i></i>\n"),
