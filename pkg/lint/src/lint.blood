@@ -1,0 +1,172 @@
+namespace runes.lint
+
+/// What came of a file.
+pub struct Report {
+  pub path: str
+  pub source: Vec<u8>
+  pub findings: Vec<Finding>
+  /// It has fixes that were applied, so `source` is not what was there.
+  pub is_changed: bool = false
+}
+
+/// Finds the problems in a component or a module such as `x.svelte.ts`. `path` is relative to the folder of
+/// the config.
+pub fn lint(source: [u8], path: str, config: Config, project: Project) -> Vec<Finding> { lint_with(source, path, config, project, [], [], false) }
+
+/// The same with what rules about types found in this source. Without `has_types`, nobody asked them.
+fn lint_with(source: [u8], path: str, config: Config, project: Project, typed: [Finding], answers: [Question], has_types: bool) -> Vec<Finding> {
+  let a = try { read(source, path, project.with_settings(config.shared))? } catch {
+    runes.diagnostics.Diagnostic { message, start, end, .. } => {
+      return [Finding { rule: "", message: "Parsing error: ${message.lines()[0]}", is_error: true, span: runes.js.Span { start, end } }]
+    }
+  }
+  let l = Linter.new(move a, source, path)
+  l.shared = config.shared.clone()
+  l.project = project.with_settings(config.shared)
+  l.answers = answers.to_vec()
+  l.environment = config.environment
+  l.globals = config.globals_for(path)
+  l.noted = if config.ignores_comments { [] } else { l.find_noted_names() }
+  let lines = l.lines.clone()
+  let rules = config.rules_for(path)
+  let directives = l.find_directives(lines, rules.any({ active => active.rule == .CommentDirective }), config.ignores_comments)
+  for inline in directives.inline { if set_inline(inline, mut rules) is .Some(problem) { l.findings.push(problem) } }
+  if rules.any({ active => !active.rule.name().starts_with("svelte/") || active.rule == .PreferConst }) {
+    l.add_loose_nodes()
+    l.names = l.find_names()
+  }
+  let reports_unused: Option<bool> = .None
+  for active in rules {
+    l.rule = active.rule
+    l.is_error = active.is_error
+    l.options = active.options.clone()
+    run_rule(mut l)
+    if l.rule == .CommentDirective && l.flag("reportUnusedDisableDirectives", false) { reports_unused = .Some(l.is_error) }
+  }
+  for finding in typed {
+    let placed = finding.clone()
+    placed.span = l.start_of_arrow(finding.span)
+    l.findings.push(placed)
+  }
+  let out: Vec<Finding> = []
+  let ignored = l.ignored_warnings()
+  for finding in l.findings { if !(any_matches(ignored, finding.rule) && !l.is_in_script(finding.span.start)) && !directives.hide(finding, lines) { out.push(finding.clone()) } }
+  if config.ignores_comments { for span in l.config_comments() { out.push(Finding { rule: UNUSED, message: "'${l.text(span)}' has no effect because you have 'noInlineConfig' setting in your config.", is_error: false, span }) } }
+  for span in directives.mistakes { out.push(Finding { rule: UNUSED, message: "eslint-disable-line comment should not span multiple lines.", is_error: true, span }) }
+  if config.reports_unused_directives != .Off {
+    let known: Vec<str> = []
+    for active in rules { if has_types || !(active.rule.needs_types() || active.rule.needs_answers()) { known.push(active.rule.name().clone()) } }
+    out.append_move(directives.unused_in_scripts(source, config.reports_unused_directives == .Error, known))
+  }
+  if reports_unused is .Some(is_error) {
+    let kept: Vec<Finding> = []
+    for (span, message) in directives.unused() {
+      let finding = Finding { rule: Rule.CommentDirective.name(), message: message.clone(), is_error, span }
+      // Another comment can turn this off too, and has a use then.
+      if !directives.hide(finding, lines) { kept.push(finding) }
+    }
+    let unused = directives.unused()
+    for finding in kept { if unused.any({ other => other.0 == finding.span }) { out.push(finding.clone()) } }
+  }
+  out.sort_by_key { finding => finding.span.start }
+  out
+}
+
+/// Changes the rules as `/* eslint a: off, b: ["error", { "x": 1 }] */` says. Without options, those of the
+/// config stay. Gives what is wrong with the comment.
+priv fn set_inline(inline: Inline, mut rules: Vec<Active>) -> Option<Finding> {
+  let is_off = inline.value is "\"off\"" | "0"
+  let rule = Rule.named(inline.name) ?? return if is_off { .None } else { .Some(Finding { rule: UNKNOWN, message: "The rule ${inline.name} doesn't exist here, so nothing checks it.", is_error: false, span: inline.place }) }
+  let items: Vec<str> = if inline.value.starts_with("[") { json_items(inline.value) } else { [inline.value.clone()] }
+  if items.is_empty() { return .None }
+  let is_error = match items[0] {
+    "\"off\"" | "0" => {
+      rules.retain { active => active.rule != rule }
+      return .None
+    }
+    "\"warn\"" | "1" => false
+    "\"error\"" | "2" => true
+    _ => return .Some(wrong_inline(inline, "a level is \"off\", \"warn\" or \"error\", not ${items[0]}"))
+  }
+  let options: Option<str> = if items.len() > 1 { .Some("[${std.text.join(items[1..items.len()].to_vec(), ",")}]") } else { .None }
+  let wrong = if options is .Some(own) { wrong_options(rule, own) } else { "" }
+  if wrong != "" { return .Some(wrong_inline(inline, wrong)) }
+  for i in 0..rules.len() {
+    if rules[i].rule != rule { continue }
+    rules[i].is_error = is_error
+    if options is .Some(own) { rules[i].options = own.clone() }
+    return .None
+  }
+  rules.push(Active { rule, is_error, options: options ?? "[]" })
+  .None
+}
+
+/// Stands for a rule that a comment asks for and that doesn't exist here.
+const UNKNOWN: str = "unknown-rule"
+
+priv fn wrong_inline(inline: Inline, reason: str) -> Finding { Finding { rule: inline.name.clone(), message: "This comment doesn't set ${inline.name}: $reason", is_error: true, span: inline.place } }
+
+/// The tree with its scopes. Types stay in it.
+priv fn read(source: [u8], path: str, project: Project) -> runes.analyze.Analysis fails { runes.diagnostics.Diagnostic } {
+  let component = if path.ends_with(".svelte") {
+    let options = runes.template.ParseOptions { keep_types: true }
+    try { runes.template.parse(without_foreign_styles(source), options)? } catch {
+      runes.diagnostics.Diagnostic { code, message, start, end } => {
+        // The rest can still be looked at when the style has a mistake, or syntax of a plugin.
+        if !code.starts_with("css_") { fail runes.diagnostics.Diagnostic { code, message, start, end } }
+        runes.template.parse(without_styles(source, true), options)?
+      }
+    }
+  } else {
+    let session = runes.js.Session.with_types(source, path.ends_with(".ts"), .Keep)
+    let program = try { session.program(0, source.len().to_u32())? } catch {
+      runes.js.Error { span, message } => fail runes.diagnostics.Diagnostic { code: "js_parse_error", message, start: span.start, end: span.end }
+    }
+    let tree = runes.js.Session.finish(move session)
+    tree.root = program
+    runes.template.Component.of_module(move tree)
+  }
+  let root = component.js.root
+  let a = runes.analyze.Analysis.new(move component, runes.analyze.Options { filename: .Some(path.clone()), runes: project.runes })
+  if path.ends_with(".svelte") { a.find_scopes()? } else { a.scopes.module = a.create_scopes(.Js(root), 0, false)? }
+  a
+}
+
+/// Applies fixes until there are none left, and gives what remains. With `only_errors`, warnings stay.
+pub fn lint_and_fix(source: [u8], path: str, config: Config, project: Project, only_errors: bool) -> Report {
+  let text = source.to_vec()
+  let findings = lint(text, path, config, project)
+  let is_changed = false
+  for _ in 0..ROUNDS {
+    if only_errors { findings.retain { finding => finding.is_error } }
+    let .Some(next) = apply_safely(text, mut findings, path, project) else { break }
+    is_changed = true
+    text = next
+    findings = lint(text, path, config, project)
+  }
+  Report { path: path.clone(), source: text, findings, is_changed }
+}
+
+/// Styles in Sass and the like as spaces. They are not CSS.
+priv fn without_foreign_styles(source: [u8]) -> Vec<u8> { without_styles(source, false) }
+
+priv fn without_styles(source: [u8], also_css: bool) -> Vec<u8> {
+  let out = source.to_vec()
+  for tag in runes.tsx.find_tags(source) {
+    if tag.name != "style" || !also_css && tag.language is "" | "css" | "postcss" { continue }
+    for i in tag.start..tag.end { if out[i] != '\n' { out[i] = ' ' } }
+  }
+  out
+}
+
+/// The programs that know types report an arrow function at its `=>`, and ESLint the whole of it.
+fn Linter.start_of_arrow(l: Linter, span: runes.js.Span) -> runes.js.Span {
+  if !l.a.component.js.slice(span).eq("=>") { return span }
+  let found = span
+  for id in l.all(.Arrow) {
+    let node = l.a.js(id)
+    // The last one that starts before it is the innermost.
+    if node.span.start < span.start && l.a.js(node.c).span.start >= span.end && node.span.end > span.end { found = node.span }
+  }
+  found
+}

@@ -1,0 +1,143 @@
+namespace runes.lint
+
+// Whether options are such that a rule can take. ESLint checks them with JSON Schema, and so do we, with the
+// parts of it that the rules use.
+
+/// What is wrong with the options of a rule, or "".
+fn wrong_options(rule: Rule, options: str) -> str {
+  for (name, schema) in SCHEMAS {
+    if name != rule.name() { continue }
+    return try { misfit(schema, options, "")? } catch { std.json.Bad { .. } => "they aren't valid JSON" }
+  }
+  ""
+}
+
+priv fn raw_of(c: std.json.Cursor) -> str fails { std.json.Bad } { std.text.from_utf8_lossy(c.raw()?).trim().clone() }
+
+priv fn items_of(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+  let out: Vec<str> = []
+  let list = c
+  while list.next_elem()? is .Some(item) { out.push(raw_of(item)?) }
+  out
+}
+
+priv fn type_of(schema: str) -> Option<str> fails { std.json.Bad } { if std.json.Cursor.new(std.bytes.of_str(schema)).get_field("type")? is .Some(name) { .Some(raw_of(name)?) } else { .None } }
+
+priv fn is_kind(kind: std.json.Kind, value: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+  match name {
+    "\"object\"" => kind == .Object
+    "\"array\"" => kind == .Array
+    "\"string\"" => kind == .Str
+    "\"boolean\"" => kind == .Bool
+    "\"null\"" => kind == .Null
+    "\"number\"" => kind == .Number
+    "\"integer\"" => kind == .Number && !raw_of(value)?.contains(".")
+    _ => true
+  }
+}
+
+priv fn described(name: str) -> str {
+  match name {
+    "\"object\"" => "an object"
+    "\"array\"" => "a list"
+    "\"string\"" => "a text"
+    "\"boolean\"" => "true or false"
+    "\"integer\"" => "a whole number"
+    "\"number\"" => "a number"
+    _ => name.clone()
+  }
+}
+
+/// `place` says where the value is, and is "" for all options together.
+priv fn misfit(schema_text: str, value_text: str, place: str) -> str fails { std.json.Bad } {
+  let schema = std.json.Cursor.new(std.bytes.of_str(schema_text))
+  let value = std.json.Cursor.new(std.bytes.of_str(value_text))
+  let kind = value.kind()?
+  let shown = raw_of(value)?
+  let what = if place == "" { "they" } else { place.clone() }
+  for word in ["oneOf", "anyOf"] {
+    let ways = schema.get_field(word)? ?? continue
+    let first = ""
+    let is_fine = false
+    for way in items_of(ways)? {
+      let wrong = misfit(way, value_text, place)?
+      if wrong == "" { is_fine = true }
+      // The way for this kind of value says best what is wrong with it.
+      if first == "" || type_of(way)? is .Some(name) && is_kind(kind, value, name)? { first = wrong }
+    }
+    if !is_fine { return first }
+  }
+  if schema.get_field("type")? is .Some(type_) {
+    let names = if type_.kind()? is .Array { items_of(type_)? } else { [raw_of(type_)?].to_vec() }
+    let is_fine = false
+    for name in names { if is_kind(kind, value, name)? { is_fine = true } }
+    if !is_fine {
+      let words: Vec<str> = []
+      for name in names { words.push(described(name)) }
+      return "$what must be ${std.text.join(words, " or ")}, not $shown"
+    }
+  }
+  if schema.get_field("enum")? is .Some(list) {
+    let choices = items_of(list)?
+    if !choices.contains(shown) { return "$what must be ${std.text.join(choices, " or ")}, not $shown" }
+  }
+  if schema.get_field("minimum")? is .Some(least) && kind == .Number && value.as_f64()? < least.as_f64()? { return "$what must be at least ${raw_of(least)?}, not $shown" }
+  if schema.get_field("minLength")? is .Some(_) && kind == .Str && value.as_str()? == "" { return "$what must not be empty" }
+  if kind == .Object { return misfit_of_object(schema, value, place)? }
+  if kind != .Array { return "" }
+  let found = items_of(value)?
+  if schema.get_field("minItems")? is .Some(least) && found.len().to_f64() < least.as_f64()? { return "$what must have at least ${raw_of(least)?} of them" }
+  if schema.get_field("maxItems")? is .Some(most) && found.len().to_f64() > most.as_f64()? { return "$what can have at most ${raw_of(most)?} of them" }
+  if schema.get_field("uniqueItems")? is .Some(is_unique) && raw_of(is_unique)? == "true" { for i in 1..found.len() { if found[..i].any({ other => other == found[i] }) { return "$what have ${found[i]} twice" } } }
+  let items = schema.get_field("items")? ?? return ""
+  let is_tuple = items.kind()? is .Array
+  let parts = if is_tuple { items_of(items)? } else { [] }
+  for i in 0..found.len() {
+    let inside = if place == "" { "option ${i + 1}" } else { "an item of $place" }
+    let wanted = if is_tuple { if i < parts.len() { parts[i].clone() } else {
+      let rest = schema.get_field("additionalItems")? ?? return ""
+      if raw_of(rest)? == "false" { return if parts.is_empty() { "it takes no options" } else { "it takes no option ${i + 1}" } }
+      raw_of(rest)?
+    } } else { raw_of(items)? }
+    let wrong = misfit(wanted, found[i], inside)?
+    if wrong != "" { return wrong }
+  }
+  ""
+}
+
+priv fn misfit_of_object(schema: std.json.Cursor, value: std.json.Cursor, place: str) -> str fails { std.json.Bad } {
+  let known: Vec<(str, str)> = []
+  if schema.get_field("properties")? is .Some(properties) {
+    let fields = properties
+    while fields.next_field()? is .Some(field) { known.push((field.key_str()?, raw_of(field.value)?)) }
+  }
+  let count: u64 = 0
+  let fields = value
+  while fields.next_field()? is .Some(field) {
+    count += 1
+    let name = field.key_str()?
+    let wanted: Option<str> = .None
+    for (other, own) in known { if other == name { wanted = .Some(own.clone()) } }
+    if wanted is .None {
+      let rest = schema.get_field("additionalProperties")? ?? continue
+      let text = raw_of(rest)?
+      if text == "false" {
+        let names: Vec<str> = []
+        for (other, _) in known { names.push(other.clone()) }
+        return "it has no option `$name`${if names.is_empty() { "" } else { ", only ${std.text.join(names, ", ")}" }}"
+      }
+      if text == "true" { continue }
+      wanted = .Some(text)
+    }
+    if wanted is .Some(own) {
+      let wrong = misfit(own, raw_of(field.value)?, "`$name`")?
+      if wrong != "" { return wrong }
+    }
+  }
+  if schema.get_field("required")? is .Some(list) {
+    let all = list
+    while all.next_elem()? is .Some(item) { if value.get_field(item.as_str()?)? is .None { return "`${item.as_str()?}` is missing" } }
+  }
+  if schema.get_field("minProperties")? is .Some(least) && count.to_f64() < least.as_f64()? { return "${if place == "" { "they" } else { place.clone() }} must not be empty" }
+  ""
+}

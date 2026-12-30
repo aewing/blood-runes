@@ -432,6 +432,72 @@ async function configs() {
 	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 }
 
+/** What `runes lint` finds, and what can be done about it. */
+async function linter() {
+	const folder = copy('lint');
+	const write = (name, text) => fs.writeFileSync(path.join(folder, name), text);
+	const text = '<script lang="ts">\n\tlet { html, items }: { html: string; items: string[] } = $props();\n\tif (!!html) {}\n\tlet fixed = "é 😀"; debugger;\n</script>\n\n<div\n\ttitle="a"\n\tclass={"b"}\n>\n\t{@html html}\n</div>\n{#each items as item}<p>{item + fixed}</p>{/each}\n';
+	const module = 'export function f(a: any) {\n\tvar b = a;\n\treturn b;\n}\n';
+	write('src/L.svelte', text);
+	write('src/m.svelte.ts', module);
+	const client = await open(folder, ['src/L.svelte', 'src/m.svelte.ts']);
+	const found = (name) => (client.diagnostics.get(uri(path.join(folder, name)))?.diagnostics ?? []).filter((item) => item.source === 'runes lint');
+	const settle = async (name, codes) => {
+		for (let i = 0; i < 400 && JSON.stringify(found(name).map((item) => item.code)) !== JSON.stringify(codes); i++) await sleep(20);
+		return found(name).map((item) => item.code);
+	};
+	await client.request('textDocument/hover', client.at('src/L.svelte', 'html'));
+	check('without a config, nothing is linted', found('src/L.svelte'), []);
+	const config = (more) => {
+		write('runes-lint.json', JSON.stringify({ extends: ['eslint:recommended', 'typescript-eslint:recommended', 'recommended'], ...more }));
+		client.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: uri(path.join(folder, 'runes-lint.json')), type: 1 }] });
+	};
+	config({});
+	const codes = ['no-extra-boolean-cast', 'no-empty', 'no-debugger', 'svelte/no-useless-mustaches', 'svelte/no-at-html-tags', 'svelte/require-each-key'];
+	check('with one it is', await settle('src/L.svelte', codes), codes);
+	check('and so are modules', await settle('src/m.svelte.ts', ['@typescript-eslint/no-explicit-any', 'no-var']), ['@typescript-eslint/no-explicit-any', 'no-var']);
+	const first = found('src/L.svelte')[2];
+	check('a finding has its place and its page', [first.range, first.severity, first.codeDescription.href], [{ start: { line: 3, character: 21 }, end: { line: 3, character: 30 } }, 1, 'https://eslint.org/docs/latest/rules/no-debugger']);
+	/** The text after each of the actions for a finding. */
+	const actions = async (name, code, source, only) => {
+		const item = found(name).find((item) => item.code === code);
+		const range = item?.range ?? { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+		const list = await client.request('textDocument/codeAction', { textDocument: { uri: uri(path.join(folder, name)) }, range, context: { diagnostics: item ? [item] : [], ...(only && { only }) } });
+		const offset = ({ line, character }) => source.split('\n').slice(0, line).join('\n').length + (line ? 1 : 0) + character;
+		return Object.fromEntries((list ?? []).filter((action) => action.edit).map((action) => {
+			let result = source;
+			for (const edit of Object.values(action.edit.changes)[0].toSorted((a, b) => offset(b.range.start) - offset(a.range.start))) result = result.slice(0, offset(edit.range.start)) + edit.newText + result.slice(offset(edit.range.end));
+			return [action.title, result];
+		}));
+	};
+	const cast = text.replace('!!html', 'html');
+	check('a fix, and a comment in the script', await actions('src/L.svelte', codes[0], text), { 'Fix no-extra-boolean-cast': cast, 'Disable no-extra-boolean-cast for this line': text.replace('\tif', '\t// eslint-disable-next-line no-extra-boolean-cast\n\tif') });
+	const suggested = await actions('src/L.svelte', codes[1], text);
+	check('a suggestion', Object.keys(suggested), ['Add comment inside empty block statement.', 'Disable no-empty for this line']);
+	check('a comment in the template', await actions('src/L.svelte', codes[4], text), { 'Disable svelte/no-at-html-tags for this line': text.replace('\t{@html', '\t<!-- eslint-disable-next-line svelte/no-at-html-tags -->\n\t{@html') });
+	const around = await actions('src/L.svelte', codes[3], text);
+	check('comments around an element, as there can be none in its tag', around, { 'Fix svelte/no-useless-mustaches': text.replace('{"b"}', '"b"'), 'Disable svelte/no-useless-mustaches for this element': text.replace('<div', '<!-- eslint-disable svelte/no-useless-mustaches -->\n<div').replace('</div>', '</div>\n<!-- eslint-enable svelte/no-useless-mustaches -->') });
+	check('all fixes at once', await actions('src/L.svelte', '', text, ['source.fixAll']), { 'Fix all problems of runes lint': cast.replace('{"b"}', '"b"') });
+	check('a fix in a module', (await actions('src/m.svelte.ts', 'no-var', module))['Fix no-var'], module.replace('var', 'let'));
+	config({ rules: { 'no-debugger': 'off', 'no-empty': 'warn', nope: 'error' } });
+	const left = codes.filter((code) => code !== 'no-debugger');
+	check('a config that changed', [await settle('src/L.svelte', left), found('src/L.svelte').map((item) => item.severity)], [left, [1, 2, 1, 1, 1]]);
+	check('a rule that does not exist here is named', client.log.filter((message) => /don't exist here.*nope/.test(message)).length, 1);
+	// The quotes and the directive together would be a mistake, so that repair isn't offered.
+	const twice = text.replace('class={"b"}', 'class="{html ? \'on\' : \'\'}" class:on={items}');
+	config({ rules: { 'svelte/prefer-class-directive': 'error' } });
+	client.notify('textDocument/didChange', { textDocument: { uri: uri(path.join(folder, 'src/L.svelte')), version: 2 }, contentChanges: [{ text: twice }] });
+	await settle('src/L.svelte', [...codes.filter((code) => !code.includes('mustaches')).toSpliced(3, 0, 'svelte/prefer-class-directive')]);
+	check('a repair that breaks the component is not offered', Object.keys(await actions('src/L.svelte', 'svelte/prefer-class-directive', twice)), ['Disable svelte/prefer-class-directive for this element']);
+	write('runes-lint.json', '{ "rules": 1 }');
+	client.notify('workspace/didChangeWatchedFiles', { changes: [] });
+	check('a broken config', [await settle('src/L.svelte', []), client.log.filter((message) => message.includes('runes-lint.json')).length], [[], 1]);
+	client.notify('textDocument/didClose', { textDocument: { uri: uri(path.join(folder, 'src/m.svelte.ts')) } });
+	check('a closed module has no problems', await settle('src/m.svelte.ts', []), []);
+	await client.stop();
+	fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+}
+
 async function poor() {
 	// The editor knows nothing but the basics.
 	const folder = copy('poor');
@@ -492,6 +558,6 @@ async function blood() {
 // Two halves, because each server has a TypeScript of its own.
 await Promise.all([blood(), imports(), tags(), scripts(), configs()]);
 await Promise.all([names(), tools(), code(), poor(), endings()]);
-await Promise.all([renames(), loose(), explanations(), formatting()]);
+await Promise.all([renames(), loose(), explanations(), linter(), formatting()]);
 await overflow();
 process.exit(failed ? 1 : 0);

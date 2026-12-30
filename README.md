@@ -58,6 +58,7 @@ You can also try it in the playground on [runes.vibes.dev](https://runes.vibes.d
 - [Getting started](docs/getting-started.md)
 - [Blood components](docs/blood-components.md), with `<script lang="blood">` (experimental)
 - [Type checking](docs/type-checking.md), in the place of `svelte-check`
+- [Linting](docs/linting.md), with the rules of `eslint-plugin-svelte` (experimental)
 - [Editors](docs/editors.md): VS Code, Neovim and others
 - [Formatting](docs/formatting.md), like Prettier with its plugin for Svelte (experimental)
 - [The `runes` command](docs/command.md) and the [API](docs/api.md)

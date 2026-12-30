@@ -1,0 +1,208 @@
+namespace runes.lint
+
+// `$:` statements of components without runes.
+
+/// The `$:` statements of the script.
+fn Linter.reactive_statements(l: Linter) -> Vec<u32> {
+  let out: Vec<u32> = []
+  if l.has_runes { return out }
+  let .Script(script) = l.a.data(l.a.component.instance) else { return out }
+  for id in l.all(.Labeled) {
+    if l.a.parent(.Js(id)) == .Js(script.program) && l.a.text(l.a.js(l.a.js(id).a).a).eq("$$") { out.push(id) }
+  }
+  out
+}
+
+/// The assignment in `$: a = b`, or `NONE`.
+priv fn reactive_assignment(l: Linter, statement: u32) -> u32 {
+  let body = l.a.js(l.a.js(statement).b)
+  if body.kind == .ExpressionStatement && l.a.js(body.a).kind == .Assign { body.a } else { 0 }
+}
+
+priv fn no_reactive_functions(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let assignment = reactive_assignment(l, id)
+    if assignment == 0 || !(l.a.js(l.a.js(assignment).b).kind is .Arrow | .FunctionExpression) { continue }
+    let span = l.a.js(id).span
+    let colon = l.skip_space(l.a.js(l.a.js(id).a).span.end) + 1
+    // `const` needs a space, unless there is one.
+    let text = if l.skip_space(colon) > colon { "const" } else { "const " }
+    l.report_with(span, "Do not create functions inside reactive statements unless absolutely necessary.", [], [Suggestion {
+      description: "Move the function out of the reactive statement", edits: [Edit { span: runes.js.Span { start: span.start, end: colon }, text }],
+    }])
+  }
+}
+
+priv fn no_reactive_literals(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let assignment = reactive_assignment(l, id)
+    if assignment == 0 { continue }
+    let value = l.a.js(l.a.js(assignment).b)
+    let is_plain = match value.kind {
+      .String | .Number | .Boolean | .Null | .BigInt | .Regex => true
+      .Array | .Object => l.a.component.js.list(value.a).is_empty()
+      _ => false
+    }
+    if !is_plain { continue }
+    let span = l.a.js(id).span
+    l.report_with(span, "Do not assign literal values inside reactive statements unless absolutely necessary.", [], [Suggestion {
+      description: "Move the literal out of the reactive statement into an assignment", edits: [Edit { span, text: "let ${l.text(l.a.js(assignment).span)}" }],
+    }])
+  }
+}
+
+/// Whether something can change what a binding holds, so that a `$:` statement would run again.
+priv fn can_change(l: Linter, binding: u32) -> bool {
+  let seen = std.IdSet.new()
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return true
+  match found.declaration {
+    .Import | .Function => return false
+    _ => {}
+  }
+  if found.kind == .LegacyReactive { return true }
+  let declarator = l.declarator_around(found.node)
+  if declarator == 0 { return false }
+  let statement = l.up(declarator)
+  if l.a.js(statement).op == .Const {
+    let value = l.a.js(declarator).b
+    if value != 0 && l.a.js(value).kind is .Arrow | .FunctionExpression | .String | .Number | .Boolean | .Null | .BigInt | .Regex { return false }
+  } else if l.a.js(l.up(statement)).kind == .ExportNamed { return true }
+  is_written(l, binding, mut seen)
+}
+
+/// The declarator that a name is declared in, also inside a pattern, or `NONE`.
+fn Linter.declarator_around(l: Linter, id: u32) -> u32 {
+  let node = l.up(id)
+  while node != 0 && l.a.js(node).kind is .ArrayPattern | .ObjectPattern | .Property | .Rest | .AssignPattern { node = l.up(node) }
+  if node != 0 && l.a.js(node).kind == .Declarator { node } else { 0 }
+}
+
+/// Whether anything assigns to a binding or to something inside its value.
+priv fn is_written(l: Linter, binding: u32, mut seen: std.IdSet) -> bool {
+  if !seen.insert(binding) { return false }
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  let open: Vec<u32> = []
+  for id in found.references {
+    if id != found.node && l.usage(id) != .Read { return true }
+    let node = id
+    loop {
+      match l.a.parent(.Js(node)) {
+        .Js(parent) => {
+          let around = l.a.js(parent)
+          let is_first = around.a == node
+          if around.kind is .Assign | .Update && is_first || around.kind == .Unary && around.op == .Delete { return true }
+          if !(around.kind is .Member | .Index) || !is_first { break }
+          node = parent
+        }
+        .Template(parent) => {
+          if l.a.data(parent) is .Directive(directive) && directive.kind == .Bind { return true }
+          if l.a.data(parent) is .EachBlock(block) && block.expression == node && block.pattern != 0 {
+            let scope = l.a.scopes.at(.Template(parent))
+            for name in l.a.component.js.identifiers(block.pattern) { open.push(l.a.scopes.get(scope, l.a.js(name).a)) }
+          }
+          break
+        }
+        .None => break
+      }
+    }
+  }
+  for item in open { if is_written(l, item, mut seen) { return true } }
+  false
+}
+
+priv fn no_immutable_reactive_statements(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let span = l.a.js(id).span
+    let reacts = for use_ in l.all(.Identifier) {
+      let at = l.a.js(use_).span
+      if at.start < span.start || at.end > span.end || !l.a.component.js.is_reference(use_, l.up(use_)) { continue }
+      let binding = l.a.scopes.get(l.scope_of(.Js(use_)), l.a.js(use_).a)
+      let found = l.a.scopes.bindings.get_view(binding.to_u64())
+      if binding == 0 && is_global(l.name(use_)) { continue }
+      if binding == 0 || found is .None {
+        // A store, or something that isn't there.
+        break true
+      }
+      let scope = l.a.scopes.bindings[binding.to_u64()].scope
+      if scope != l.a.scopes.instance && scope != l.a.scopes.module || l.usage(use_) == .Write { continue }
+      if can_change(l, binding) { break true }
+    } else { false }
+    if reacts { continue }
+    let assignment = reactive_assignment(l, id)
+    let place = if assignment != 0 && l.a.js(assignment).op == .None { l.a.js(assignment).b } else { l.a.js(id).b }
+    l.report(l.a.js(place).span, "This statement is not reactive because all variables referenced in the reactive statement are immutable.")
+  }
+}
+
+/// Where the value of a name is changed: the node that does it, and whether it is only a part of the value.
+priv fn change_of(l: Linter, id: u32) -> Option<(runes.js.Span, bool)> {
+  let depth: u64 = 0
+  let last: u32 = 0
+  let node = id
+  loop {
+    let place = l.a.parent(.Js(node))
+    if place is .Template(parent) {
+      return if l.a.data(parent) is .Directive(directive) && directive.kind == .Bind { .Some((l.a.component.span(parent), depth > 0)) } else { .None }
+    }
+    let .Js(parent) = place else { return .None }
+    let around = l.a.js(parent)
+    match around.kind {
+      .Update => return .Some((around.span, depth > 0))
+      .Unary => return if around.op == .Delete { .Some((around.span, depth > 0)) } else { .None }
+      .Assign | .ForIn | .ForOf => return if around.a == node { .Some((around.span, depth > 0)) } else { .None }
+      .Call => {
+        if depth == 0 || around.a != node { return .None }
+        if !(l.property_name(last) is "push" | "pop" | "shift" | "unshift" | "reverse" | "splice" | "sort" | "copyWithin" | "fill") { return .None }
+        return .Some((around.span, depth > 1))
+      }
+      .Member | .Index => {
+        if around.a != node { return .None }
+        depth += 1
+        last = parent
+      }
+      .Conditional => if around.a == node { return .None }
+      .Property => {
+        parent = l.up(parent)
+        if around.b != node || parent == 0 || l.a.js(parent).kind != .ObjectPattern { return .None }
+      }
+      .Rest => parent = l.up(parent)
+      .Chain | .ArrayPattern => {}
+      _ => return .None
+    }
+    node = parent
+  }
+}
+
+priv fn no_reactive_reassign(mut l: Linter) {
+  let checks_props = l.flag("props", true)
+  for id in l.reactive_statements() {
+    let assignment = reactive_assignment(l, id)
+    if assignment == 0 || l.a.js(assignment).op != .None { continue }
+    let left = l.a.js(l.a.js(assignment).a).span
+    for name in l.a.component.js.identifiers(l.a.js(assignment).a) {
+      let binding = l.a.scopes.get(l.a.scopes.instance, l.a.js(name).a)
+      let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? continue
+      if found.kind != .LegacyReactive || l.a.js(found.node).span != l.a.js(name).span { continue }
+      for use_ in found.references.clone() {
+        let span = l.a.js(use_).span
+        if span.start >= left.start && span.end <= left.end { continue }
+        let .Some((place, is_part)) = change_of(l, use_) else { continue }
+        if is_part && !checks_props { continue }
+        l.report(place, "Assignment to ${if is_part { "property of " } else { "" }}reactive value '${l.name(use_)}'.")
+      }
+    }
+  }
+}
+
+priv fn no_extra_reactive_curlies(mut l: Linter) {
+  for id in l.reactive_statements() {
+    let block = l.a.js(l.a.js(id).b)
+    if block.kind != .Block || l.a.component.js.list(block.a).len != 1 { continue }
+    // Comments stay with the statement.
+    let start = l.white_space_end(block.span.start + 1)
+    let end = block.span.end - 1
+    while std.text.is_ascii_space(l.source()[end.to_u64() - 1]) { end -= 1 }
+    let edits: Vec<Edit> = [removal(runes.js.Span { start: block.span.start, end: start }), removal(runes.js.Span { start: end, end: block.span.end })]
+    l.report_with(block.span, "Do not wrap reactive statements in curly braces unless necessary.", [], [Suggestion { description: "Remove the unnecessary curly braces.", edits }])
+  }
+}

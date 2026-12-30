@@ -1,0 +1,252 @@
+namespace runes.lint
+
+// Private members that nothing reads, and errors that lose what caused them.
+
+priv struct Private {
+  name: str
+  member: u32
+  is_accessor: bool
+  has_use: bool = false
+  is_read: bool = false
+}
+
+/// Whether a use of `a.#b` only writes it.
+priv fn only_writes(l: Linter, name: u32) -> bool {
+  let member = l.up(name)
+  let parent = l.up(member)
+  if parent == 0 { return false }
+  let around = l.a.js(parent)
+  let outer = l.up(parent)
+  let is_statement = outer != 0 && l.kind(outer) == .ExpressionStatement
+  match around.kind {
+    .Assign => around.a == member && (around.op == .None || is_statement)
+    .ForIn | .ForOf | .AssignPattern => around.a == member
+    .Update => is_statement
+    .Property => around.b == member && outer != 0 && l.kind(outer) == .ObjectPattern
+    .Rest | .ArrayPattern => true
+    _ => false
+  }
+}
+
+priv fn no_unused_private_class_members(mut l: Linter) {
+  if l.all(.PrivateName).is_empty() { return }
+  let all: Vec<(u32, Vec<Private>)> = []
+  for body in l.all(.ClassBody) {
+    let members: Vec<Private> = []
+    for id in l.list(l.a.js(body).a) {
+      let node = l.a.js(id)
+      if !(node.kind is .Method | .Field) || l.kind(node.a) != .PrivateName { continue }
+      let name = l.name(node.a)
+      let made = Private { name: name.clone(), member: id, is_accessor: node.kind == .Method && node.op is .Get | .Set }
+      let index = members.len()
+      for i in 0..members.len() { if members[i].name == name { index = i } }
+      if index == members.len() { members.push(made) } else { members[index] = made }
+    }
+    all.push((body, members))
+  }
+  for id in l.all(.PrivateName) {
+    let parent = l.up(id)
+    if l.kind(parent) is .Method | .Field { continue }
+    let name = l.name(id)
+    let around = parent
+    let is_done = false
+    while around != 0 && !is_done {
+      if l.kind(around) == .ClassBody {
+        for i in 0..all.len() {
+          if all[i].0 != around { continue }
+          for j in 0..all[i].1.len() {
+            if all[i].1[j].name != name { continue }
+            is_done = true
+            all[i].1[j].has_use = true
+            if all[i].1[j].is_accessor || !only_writes(l, id) { all[i].1[j].is_read = true }
+          }
+        }
+      }
+      around = l.up(around)
+    }
+  }
+  for (_, members) in all {
+    for member in members {
+      if member.is_read { continue }
+      let edits: Vec<Edit> = if member.has_use { [] } else { member_removal(l, member.member) }
+      let suggestions: Vec<Suggestion> = if edits.is_empty() { [] } else { [Suggestion { description: "Remove unused private class member '#${member.name}'.", edits }] }
+      l.report_with(l.span(l.a.js(member.member).a), "'#${member.name}' is defined but never used.", [], suggestions)
+    }
+  }
+}
+
+/// Where the line of a place starts.
+priv fn line_start(l: Linter, at: u32) -> u32 {
+  let start = at.to_u64()
+  while start > 0 && !(l.source()[start - 1] is '\n' | '\r') { start -= 1 }
+  start.to_u32()
+}
+
+/// The end of whatever is before a place, comments included.
+priv fn end_before(l: Linter, at: u32) -> u32 { l.space_start(at) }
+
+/// Takes out a member with the comments that belong to it, and its line if nothing else is on it.
+priv fn member_removal(l: Linter, id: u32) -> Vec<Edit> {
+  let own = l.span(id)
+  let previous = l.token_end_before(own.start)
+  let next = l.skip_space(own.end)
+  let shares_line = l.line(previous) == l.line(own.start) || l.line(next) == l.line(own.end)
+  // Comments right above it
+  let first = own.start
+  loop {
+    let comment = comment_before(l, first) ?? break
+    let is_apart = l.line(end_before(l, comment.span.start)) == l.line(comment.span.start) || l.line(first) > l.line(comment.span.end) + 1
+    if is_apart { break }
+    first = comment.span.start
+  }
+  let last = own.end
+  if !shares_line {
+    loop {
+      let at = l.white_space_end(last)
+      let comments = l.a.component.js.comments
+      let index = std.slice.partition_point(comments, { comment => comment.span.start < at })
+      if index == comments.len() || comments[index].span.start != at || l.line(at) != l.line(own.end) { break }
+      last = comments[index].span.end
+    }
+  }
+  let following = l.white_space_end(last)
+  let is_next_below = l.line(following) > l.line(last)
+  let span = runes.js.Span { start: own.start, end: last }
+  if first < own.start && !shares_line {
+    span = if is_next_below { runes.js.Span { start: line_start(l, first), end: line_start(l, following) } } else { runes.js.Span { start: first, end: following } }
+  } else if l.line(end_before(l, own.start)) != l.line(own.start) && is_next_below { span = runes.js.Span { start: line_start(l, own.start), end: line_start(l, following) } }
+  else if l.line(previous) == l.line(own.start) { span.start = previous }
+  else if !is_next_below { span.end = following }
+  let edits: Vec<Edit> = [removal(span)]
+  // What follows could go on with the field before it.
+  let rest = l.source()[next.to_u64()..]
+  let continues = rest.starts_with(b"[") || rest.starts_with(b"*") || rest.starts_with(b"in") && !is_word_byte(rest[2]) || rest.starts_with(b"instanceof") && !is_word_byte(rest[10])
+  if continues && needs_semicolon_in_class(l, id, previous) { edits.push(insertion(previous, ";")) }
+  edits.sort_by_key { edit => (edit.span.start, edit.span.end) }
+  edits
+}
+
+priv fn needs_semicolon_in_class(l: Linter, id: u32, previous: u32) -> bool {
+  if l.source()[previous.to_u64() - 1] is ';' | '{' | ':' { return false }
+  for member in l.list(l.a.js(l.up(id)).a) {
+    let node = l.a.js(member)
+    // An arrow function with a block ends there anyway.
+    if node.span.end == previous { return node.kind == .Field && node.b != 0 && !(l.kind(node.b) == .Arrow && l.kind(l.a.js(node.b).c) == .Block) }
+  }
+  false
+}
+
+// The cause of an error
+
+@derive(Copy)
+priv struct ThrownError {
+  statement: u32
+  /// The call or `new`.
+  call: u32
+  /// Where the options are among the arguments.
+  options: u64
+  is_builtin: bool
+  is_aggregate: bool
+}
+
+priv fn thrown_error(l: Linter, statement: u32, extra: [(str, u64)]) -> Option<ThrownError> {
+  let call = l.a.js(statement).a
+  if !(l.kind(call) is .New | .Call) { return .None }
+  let callee = l.a.js(call).a
+  if l.kind(callee) == .Identifier {
+    let name = l.name(callee)
+    if name is "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError" | "TypeError" | "URIError" | "AggregateError" && l.is_global_use(callee, name) {
+      let is_aggregate = name == "AggregateError"
+      return .Some(ThrownError { statement, call, options: if is_aggregate { 2 } else { 1 }, is_builtin: true, is_aggregate })
+    }
+  }
+  let target = if l.kind(callee) == .Member { l.a.js(callee).b } else { callee }
+  if l.kind(target) != .Identifier { return .None }
+  let found: Option<ThrownError> = .None
+  for (name, position) in extra { if l.is_name(target, name) { found = .Some(ThrownError { statement, call, options: position - 1, is_builtin: false, is_aggregate: false }) } }
+  found
+}
+
+/// Puts text after the last argument and the parentheses around it, or into an empty call.
+priv fn add_arguments(l: Linter, call: u32, text: str) -> Vec<Edit> {
+  let node = l.a.js(call)
+  let arguments = l.list(node.b)
+  let has_parentheses = l.source()[node.span.end.to_u64() - 1] == ')'
+  if arguments.is_empty() {
+    let at = l.span(node.a).end
+    while l.byte_after(at) == ')' && l.skip_space(at) < node.span.end { at = l.skip_space(at) + 1 }
+    return if l.byte_after(at) == '(' && has_parentheses && l.skip_space(at) < node.span.end { [insertion(l.skip_space(at) + 1, text)] } else { [insertion(at, "($text)")] }
+  }
+  let at = l.span(arguments[arguments.len - 1]).end
+  while l.byte_after(at) == ')' && l.skip_space(at) + 1 < node.span.end { at = l.skip_space(at) + 1 }
+  [insertion(at, ", $text")]
+}
+
+priv fn add_cause(l: Linter, thrown: ThrownError, name: str) -> Vec<Edit> {
+  let arguments = l.list(l.a.js(thrown.call).b)
+  if thrown.options < arguments.len {
+    let options = l.a.js(arguments[thrown.options])
+    if options.kind != .Object { return [] }
+    let properties = l.list(options.a)
+    return if properties.is_empty() { [insertion(options.span.start + 1, "cause: $name")] } else { [insertion(l.span(properties[properties.len - 1]).end, ", cause: $name")] }
+  }
+  let missing: Vec<str> = []
+  if thrown.is_aggregate && arguments.is_empty() { missing.push("[]") }
+  if thrown.is_builtin && arguments.len < thrown.options { missing.push("\"\"") }
+  if !thrown.is_builtin && arguments.len < thrown.options { return [] }
+  missing.push("{ cause: $name }")
+  add_arguments(l, thrown.call, std.text.join(missing, ", "))
+}
+
+priv fn preserve_caught_error(mut l: Linter) {
+  let needs_parameter = l.flag("requireCatchParameter", false)
+  let extra: Vec<(str, u64)> = []
+  for item in json_items(l.option("errorClassNames") ?? "[]") {
+    if json_text(item) is .Some(name) { extra.push((name.clone(), 2)) }
+    else if json_text(json_at(item, ["name"]) ?? "") is .Some(name) { extra.push((name.clone(), std.num.parse_u64(json_at(item, ["argumentPosition"]) ?? "2") ?? 2)) }
+  }
+  for id in l.all(.Throw).to_vec() {
+    let handler = l.up(id)
+    while handler != 0 && l.kind(handler) != .CatchClause && !is_function(l.kind(handler)) && l.kind(handler) != .StaticBlock { handler = l.up(handler) }
+    if handler == 0 || l.kind(handler) != .CatchClause { continue }
+    let .Some(thrown) = thrown_error(l, id, extra) else { continue }
+    let caught = l.a.js(handler).a
+    if caught == 0 {
+      if needs_parameter { l.report(l.span(id), "The caught error is not accessible because the catch clause lacks the error parameter. Start referencing the caught error using the catch parameter.") }
+      continue
+    }
+    if l.kind(caught) != .Identifier {
+      l.report(l.span(handler), "Re-throws cannot preserve the caught error as a part of it is being lost due to destructuring.")
+      continue
+    }
+    let name = l.name(caught)
+    let arguments = l.list(l.a.js(thrown.call).b)
+    let cause: u32 = 0
+    let count: u64 = 0
+    let is_unknown = false
+    for i in 0..arguments.len { if i <= thrown.options && l.kind(arguments[i]) == .Spread { is_unknown = true } }
+    if !is_unknown && thrown.options < arguments.len {
+      let options = arguments[thrown.options]
+      is_unknown = l.kind(options) != .Object || l.list(l.a.js(options).a).any({ property => l.kind(property) == .Spread })
+      if !is_unknown { for property in l.list(l.a.js(options).a) { if l.key_text(property) == .Some("cause") {
+        cause = property
+        count += 1
+      } } }
+    }
+    if is_unknown { continue }
+    if cause == 0 {
+      let edits = add_cause(l, thrown, name)
+      l.report_with(l.span(id), "There is no `cause` attached to the symptom error being thrown.", [], if edits.is_empty() { [] } else { [Suggestion { description: "Include the original caught error as the `cause` of the symptom error.", edits }] })
+      continue
+    }
+    let property = l.a.js(cause)
+    if !l.is_name(property.b, name) {
+      let is_whole = property.has(runes.js.FLAG_METHOD) || property.has(runes.js.FLAG_SHORTHAND) || property.op is .Get | .Set
+      let edit = if is_whole { Edit { span: property.span, text: "cause: $name" } } else { Edit { span: l.span(property.b), text: name } }
+      l.report_with(l.span(property.b), "The symptom error is being thrown with an incorrect `cause`.", [], if count > 1 { [] } else { [Suggestion { description: "Include the original caught error as the `cause` of the symptom error.", edits: [edit] }] })
+      continue
+    }
+    if l.names.variable_of(property.b) is .Some(index) && l.names.variable(index).definitions.any({ definition => definition.name == caught }) { continue }
+    l.report(l.span(id), "The caught error is being attached as `cause`, but is shadowed by a closer scoped redeclaration.")
+  }
+}

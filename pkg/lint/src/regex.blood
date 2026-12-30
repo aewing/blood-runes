@@ -1,0 +1,319 @@
+namespace runes.lint
+
+// Regular expressions in options, such as `"/^data-/u"`. The standard library has none. A pattern becomes a
+// short program, and no step runs twice at the same place, so none takes long. Captures, references to them
+// and looking behind are missing, and a pattern with one is an error in the config.
+
+@derive(Copy)
+priv struct Range { from: u32, to: u32 }
+
+priv enum Step {
+  Any
+  /// One of these characters, or none of them.
+  Set { ranges: Vec<Range>, negated: bool }
+  /// Go on at the first, and if that fails at the second.
+  Split { first: u64, second: u64 }
+  Jump(u64)
+  Start
+  End
+  Edge { negated: bool }
+  /// The steps up to this one have to match, or must not, without taking anything.
+  Ahead { end: u64, negated: bool }
+  Done
+}
+
+pub struct Regex {
+  priv steps: Vec<Step>
+  priv ignores_case: bool
+  priv multiline: bool
+  priv dot_all: bool
+}
+
+/// The pattern has a mistake, or something that we don't know.
+@derive(Copy)
+pub struct BadPattern {}
+
+priv struct PatternReader {
+  text: Vec<u32>
+  at: u64 = 0
+  steps: Vec<Step> = []
+}
+
+/// Text in options that is a pattern between `/`, or stands for itself.
+enum Matcher {
+  Text(str)
+  Pattern(Regex)
+}
+
+fn Matcher.parse(text: str) -> Matcher fails { BadPattern } {
+  let bytes = std.bytes.of_str(text)
+  let last = bytes.len()
+  while last > 0 && std.text.is_ascii_alpha(bytes[last - 1]) { last -= 1 }
+  if last < 3 || bytes[0] != '/' || bytes[last - 1] != '/' { return .Text(text.clone()) }
+  .Pattern(Regex.parse(text[1..last - 1], text[last..text.len()])?)
+}
+
+fn Matcher.matches(m: Matcher, text: str) -> bool {
+  match m {
+    .Text(own) => own == text
+    .Pattern(regex) => regex.matches(text)
+  }
+}
+
+fn Regex.parse(pattern: str, flags: str) -> Regex fails { BadPattern } {
+  let r = PatternReader { text: scalars(pattern) }
+  read_choice(mut r)?
+  if r.at < r.text.len() { fail BadPattern {} }
+  r.steps.push(.Done)
+  Regex { steps: r.steps, ignores_case: flags.contains("i"), multiline: flags.contains("m"), dot_all: flags.contains("s") }
+}
+
+priv fn scalars(text: str) -> Vec<u32> {
+  let out: Vec<u32> = []
+  let bytes = std.bytes.of_str(text)
+  let i: u64 = 0
+  while i < bytes.len() {
+    let scalar = runes.js.decode(bytes, i)
+    out.push(scalar.value)
+    i += scalar.width
+  }
+  out
+}
+
+fn PatternReader.peek(r: PatternReader) -> u32 { if r.at < r.text.len() { r.text[r.at] } else { 0 } }
+
+fn PatternReader.eat(mut r: PatternReader, c: u32) -> bool {
+  if r.at < r.text.len() && r.text[r.at] == c {
+    r.at += 1
+    return true
+  }
+  false
+}
+
+/// `a|b|c`
+priv fn read_choice(mut r: PatternReader) fails { BadPattern } {
+  let ends: Vec<u64> = []
+  loop {
+    let split = r.steps.len()
+    r.steps.push(.Jump(split + 1))
+    while r.at < r.text.len() && !(r.peek() is '|' | ')') { read_term(mut r)? }
+    if !r.eat('|') { break }
+    ends.push(r.steps.len())
+    r.steps.push(.Jump(0))
+    r.steps[split] = .Split { first: split + 1, second: r.steps.len() }
+  }
+  for end in ends { r.steps[end] = .Jump(r.steps.len()) }
+}
+
+/// One thing with what follows it, such as `a+?`.
+priv fn read_term(mut r: PatternReader) fails { BadPattern } {
+  let from = r.at
+  let first = r.steps.len()
+  read_atom(mut r)?
+  let after = r.at
+  let least: u64 = 0
+  let most: Option<u64> = .None
+  if r.eat('*') {} else if r.eat('+') { least = 1 } else if r.eat('?') { most = .Some(1) } else if r.peek() == '{' {
+    r.at += 1
+    let low = read_count(mut r)
+    if low is .None {
+      // A lone brace is a character.
+      r.at = after
+      return
+    }
+    least = low ?? 0
+    most = low
+    if r.eat(',') { most = read_count(mut r) }
+    if !r.eat('}') { fail BadPattern {} }
+    if least > 1000 || (most ?? 0) > 1000 { fail BadPattern {} }
+  } else { return }
+  let lazy = r.eat('?')
+  let end = r.at
+  // The thing is read again for each time that it can be there.
+  r.steps.truncate(first)
+  for _ in 0..least { read_again(mut r, from)? }
+  if most is .Some(limit) {
+    let splits: Vec<u64> = []
+    for _ in least..std.num.max(limit, least) {
+      splits.push(r.steps.len())
+      r.steps.push(.Jump(0))
+      read_again(mut r, from)?
+    }
+    for split in splits { r.steps[split] = split_to(split + 1, r.steps.len(), lazy) }
+  } else {
+    let split = r.steps.len()
+    r.steps.push(.Jump(0))
+    read_again(mut r, from)?
+    r.steps.push(.Jump(split))
+    r.steps[split] = split_to(split + 1, r.steps.len(), lazy)
+  }
+  r.at = end
+}
+
+priv fn split_to(inside: u64, after: u64, lazy: bool) -> Step { if lazy { .Split { first: after, second: inside } } else { .Split { first: inside, second: after } } }
+
+priv fn read_again(mut r: PatternReader, from: u64) fails { BadPattern } {
+  r.at = from
+  read_atom(mut r)?
+}
+
+priv fn read_count(mut r: PatternReader) -> Option<u64> {
+  let start = r.at
+  let value: u64 = 0
+  while r.peek() >= '0' && r.peek() <= '9' && r.at - start < 6 {
+    value = value * 10 + (r.peek() - '0').to_u64()
+    r.at += 1
+  }
+  if r.at == start { .None } else { .Some(value) }
+}
+
+priv fn read_atom(mut r: PatternReader) fails { BadPattern } {
+  let c = r.peek()
+  r.at += 1
+  match c {
+    '^' => r.steps.push(.Start)
+    '$' => r.steps.push(.End)
+    '.' => r.steps.push(.Any)
+    '*' | '+' | '?' => fail BadPattern {}
+    '(' => {
+      let ahead: Option<bool> = .None
+      if r.eat('?') {
+        if r.eat('=') { ahead = .Some(false) } else if r.eat('!') { ahead = .Some(true) } else if !r.eat(':') { fail BadPattern {} }
+      }
+      let place = r.steps.len()
+      if ahead is .Some(_) { r.steps.push(.Done) }
+      read_choice(mut r)?
+      if !r.eat(')') { fail BadPattern {} }
+      if ahead is .Some(negated) {
+        r.steps.push(.Done)
+        r.steps[place] = .Ahead { end: r.steps.len(), negated }
+      }
+    }
+    '[' => {
+      let negated = r.eat('^')
+      let ranges: Vec<Range> = []
+      while !r.eat(']') {
+        if r.at >= r.text.len() { fail BadPattern {} }
+        let single = read_member(mut r, mut ranges)?
+        if single is .Some(from) && r.peek() == '-' && r.at + 1 < r.text.len() && r.text[r.at + 1] != ']' {
+          r.at += 1
+          let to = read_member(mut r, mut ranges)? ?? fail BadPattern {}
+          ranges.push(Range { from, to })
+        } else if single is .Some(from) { ranges.push(Range { from, to: from }) }
+      }
+      r.steps.push(.Set { ranges, negated })
+    }
+    '\\' => {
+      if r.peek() is 'b' | 'B' {
+        r.steps.push(.Edge { negated: r.peek() == 'B' })
+        r.at += 1
+        return
+      }
+      r.at -= 1
+      let ranges: Vec<Range> = []
+      if read_member(mut r, mut ranges)? is .Some(one) { ranges.push(Range { from: one, to: one }) }
+      r.steps.push(.Set { ranges, negated: false })
+    }
+    _ => r.steps.push(.Set { ranges: [Range { from: c, to: c }], negated: false })
+  }
+}
+
+/// A character, or a class such as `\d`, whose ranges are added.
+priv fn read_member(mut r: PatternReader, mut ranges: Vec<Range>) -> Option<u32> fails { BadPattern } {
+  let c = r.peek()
+  r.at += 1
+  if c != '\\' { return .Some(c) }
+  if r.at >= r.text.len() { fail BadPattern {} }
+  let kind = r.peek()
+  r.at += 1
+  let class: Vec<Range> = match kind {
+    'd' | 'D' => [Range { from: '0', to: '9' }]
+    'w' | 'W' => [Range { from: '0', to: '9' }, Range { from: 'A', to: 'Z' }, Range { from: '_', to: '_' }, Range { from: 'a', to: 'z' }]
+    's' | 'S' => [Range { from: 9, to: 13 }, Range { from: 32, to: 32 }, Range { from: 0xa0, to: 0xa0 }, Range { from: 0x1680, to: 0x1680 }, Range { from: 0x2000, to: 0x200a }, Range { from: 0x2028, to: 0x2029 }, Range { from: 0x202f, to: 0x202f }, Range { from: 0x205f, to: 0x205f }, Range { from: 0x3000, to: 0x3000 }, Range { from: 0xfeff, to: 0xfeff }]
+    'n' => return .Some(10)
+    'r' => return .Some(13)
+    't' => return .Some(9)
+    'v' => return .Some(11)
+    'f' => return .Some(12)
+    'x' | 'u' => {
+      let braced = kind == 'u' && r.eat('{')
+      let count: u64 = if braced { 6 } else if kind == 'x' { 2 } else { 4 }
+      let value: u32 = 0
+      let start = r.at
+      while r.at - start < count && r.at < r.text.len() && r.text[r.at] < 128 && std.text.is_ascii_hexdigit(r.text[r.at].to_u8()) {
+        let digit = r.text[r.at]
+        value = value * 16 + (if digit <= '9' { digit - '0' } else { (digit | 32) - 'a' + 10 })
+        r.at += 1
+      }
+      if braced && !r.eat('}') || !braced && r.at - start < count { fail BadPattern {} }
+      return .Some(value)
+    }
+    _ => {
+      if kind < 128 && std.text.is_ascii_alnum(kind.to_u8()) { fail BadPattern {} }
+      return .Some(kind)
+    }
+  }
+  if kind is 'D' | 'W' | 'S' {
+    let next: u32 = 0
+    for range in class {
+      if range.from > next { ranges.push(Range { from: next, to: range.from - 1 }) }
+      next = range.to + 1
+    }
+    ranges.push(Range { from: next, to: 0x10ffff })
+  } else { for range in class { ranges.push(range) } }
+  .None
+}
+
+fn Regex.matches(regex: Regex, text: str) -> bool {
+  let input = scalars(text)
+  for start in 0..input.len() + 1 { if regex.runs(input, 0, start) { return true } }
+  false
+}
+
+/// Whether the steps from here lead to an end.
+fn Regex.runs(regex: Regex, input: [u32], step: u64, start: u64) -> bool {
+  let width = input.len + 1
+  let seen = std.IdSet.new()
+  let open: Vec<(u64, u64)> = [(step, start)]
+  loop {
+    let (pc, at) = open.pop() catch { std.NotFound { .. } => return false }
+    if !seen.insert((pc * width + at).to_u32()) { continue }
+    match regex.steps[pc] {
+      .Done => return true
+      .Jump(to) => open.push((to, at))
+      .Split { first, second } => {
+        open.push((second, at))
+        open.push((first, at))
+      }
+      .Start => if at == 0 || regex.multiline && input[at - 1] == '\n' { open.push((pc + 1, at)) }
+      .End => if at == input.len || regex.multiline && input[at] == '\n' { open.push((pc + 1, at)) }
+      .Edge { negated } => {
+        let before = at > 0 && is_word_scalar(input[at - 1])
+        let after = at < input.len && is_word_scalar(input[at])
+        if (before != after) != negated { open.push((pc + 1, at)) }
+      }
+      .Ahead { end, negated } => if regex.runs(input, pc + 1, at) != negated { open.push((end, at)) }
+      .Any => if at < input.len && (regex.dot_all || !(input[at] is 10 | 13 | 0x2028 | 0x2029)) { open.push((pc + 1, at + 1)) }
+      .Set { ranges, negated } => if at < input.len {
+        let c = input[at]
+        let found = has_scalar(ranges, c)
+        if regex.ignores_case && c < 128 && std.text.is_ascii_alpha(c.to_u8()) { found = found || has_scalar(ranges, c ^ 32) }
+        if found != negated { open.push((pc + 1, at + 1)) }
+      }
+    }
+  }
+}
+
+priv fn has_scalar(ranges: [Range], c: u32) -> bool {
+  for range in ranges { if c >= range.from && c <= range.to { return true } }
+  false
+}
+
+priv fn is_word_scalar(c: u32) -> bool { c < 128 && (std.text.is_ascii_alnum(c.to_u8()) || c == '_') }
+
+test "patterns in options" {
+  let yes = [("/^data-/u", "data-x"), ("/^p-\\d{1,2}$$/", "p-12"), ("/^(_|baz)/", "bazaar"), ("/^FOO/i", "food"), ("/a.c/", "xabcx"), ("/^(?!x).*z$$/", "abz"), ("/(a*)*b/", "aaab"), ("/[^a-c]+$$/", "abcd"), ("/\\bfoo\\b/", "a foo b"), ("plain", "plain"), ("/x{2,}/", "axxx"), ("/a+?b/", "aab")]
+  for (pattern, text) in yes { assert Matcher.parse(pattern)?.matches(text) }
+  let no = [("/^data-/u", "xdata-"), ("/^p-\\d{1,2}$$/", "p-123"), ("/^(?!x).*z$$/", "xz"), ("/(a*)*b/", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), ("plain", "plainer"), ("/x{2}y/", "xy")]
+  for (pattern, text) in no { assert !Matcher.parse(pattern)?.matches(text) }
+}

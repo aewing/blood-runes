@@ -167,6 +167,26 @@ pub fn Session.type_annotation(mut s: Session, start: u32) -> Parsed fails { Err
 /// Parses type parameters such as `<const T extends string>`.
 pub fn Session.type_parameters(mut s: Session, start: u32) -> Parsed fails { Error } { piece(mut s, start, .TypeParameters)? }
 
+/// Parses type parameters without the `<` and `>` around them, such as the value of the attribute `generics`.
+/// `start` and `end` have a byte on both sides. Gives `NONE` if they can't be read.
+pub fn Session.bare_type_parameters(mut s: Session, start: u32, end: u32) -> u32 {
+  let (before, after) = (start.to_u64() - 1, end.to_u64())
+  let seen = s.seen_types()
+  let comments = s.parser.comments.len()
+  let covered = (s.parser.source[before], s.parser.source[after], s.parser.source[after + 1])
+  s.parser.source[before] = '<'
+  s.parser.source[after] = '>'
+  // Together with the `>` of the tag it would be another token.
+  s.parser.source[after + 1] = ' '
+  let found = try { s.type_parameters(start - 1)? } catch { Error { .. } => Parsed { node: NONE, end: start } }
+  s.parser.source[before] = covered.0
+  s.parser.source[after] = covered.1
+  s.parser.source[after + 1] = covered.2
+  s.forget_types(seen)
+  s.drop_comments(comments)
+  if found.end == end + 1 { found.node } else { NONE }
+}
+
 /// Ends parsing and hands over the tree. `root` is chosen by the caller.
 pub fn Session.finish(move s: Session) -> Tree {
   let Session { parser } = move s

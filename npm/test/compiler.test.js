@@ -96,7 +96,9 @@ test('each component has runes mode or legacy mode', () => {
 test('deep nesting works, up to a point with a clear error', () => {
 	const branches = (count) => `<script>let a;</script>{#if a}x${'{:else if a}x'.repeat(count)}{/if}`;
 	assert.ok(compile(branches(500), {}).js.code);
-	assert.throws(() => compile(branches(50_000), {}), { name: 'InternalError', message: /nested too deeply/ });
+	// The stack ends first for blocks, and what is deeper than 2,000 doesn't get that far.
+	assert.throws(() => compile(`${'{#if 1}'.repeat(1900)}${'{/if}'.repeat(1900)}`, {}), { name: 'InternalError', message: /nested too deeply/ });
+	assert.throws(() => compile(branches(50_000), {}), { name: 'CompileError', code: 'nested_too_deeply', message: /nested too deeply/ });
 	assert.ok(compile(branches(5), {}).js.code);
 });
 

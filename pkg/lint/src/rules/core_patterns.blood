@@ -1,0 +1,504 @@
+namespace runes.lint
+
+// Rules of ESLint about regular expressions and escapes.
+
+/// A regular expression in the code: a literal, or a call of `RegExp`.
+priv struct Expression {
+  /// The literal or the call.
+  id: u32
+  /// The argument with the pattern, or the literal.
+  source: u32
+  /// The argument with the flags, or `NONE`.
+  flags_at: u32
+  pattern: Vec<u8>
+  flags: str
+}
+
+priv fn literals(l: Linter) -> Vec<Expression> {
+  let out: Vec<Expression> = []
+  for id in l.all(.Regex) { out.push(Expression { id, source: id, flags_at: 0, pattern: l.a.text(l.a.js(id).a).to_vec(), flags: l.regex_flags(id) }) }
+  out
+}
+
+fn Linter.regex_flags(l: Linter, id: u32) -> str {
+  let text = l.code(id)
+  let at = text.len()
+  while text.byte(at - 1) != '/' { at -= 1 }
+  text[at..text.len()].clone()
+}
+
+priv fn is_string(l: Linter, id: u32) -> bool { l.kind(id) == .String }
+
+/// The calls of `RegExp` with a pattern that is known, even through constants. Without flags in the code that
+/// are known, `flags` is nothing.
+priv fn built(l: Linter) -> Vec<(Expression, bool)> {
+  let out: Vec<(Expression, bool)> = []
+  if l.global("RegExp") is .None { return out }
+  for found in l.calls_of_globals(["RegExp"]) {
+    let arguments = l.list(l.a.js(found.call).b)
+    if arguments.is_empty() || l.kind(arguments[0]) == .Spread { continue }
+    let source = arguments[0]
+    let flags_at = if arguments.len > 1 { arguments[1] } else { 0 }
+    let has_flags = true
+    let flags = if flags_at == 0 { "" } else {
+      let value = l.fixed_value(flags_at, 0)
+      has_flags = value.is_known()
+      std.text.from_utf8_lossy(value.to_text())
+    }
+    let pattern = if l.kind(source) == .Regex { l.a.text(l.a.js(source).a).to_vec() } else {
+      let value = l.fixed_value(source, 0)
+      if !value.is_known() { continue }
+      value.to_text()
+    }
+    out.push((Expression { id: found.call, source, flags_at, pattern, flags }, has_flags))
+  }
+  out
+}
+
+/// `RegExp("a", "g")` or with `new`, where nothing is evaluated. The flags are nothing if they aren't a string.
+priv fn plain_calls(l: Linter) -> Vec<(Expression, Option<str>)> {
+  let out: Vec<(Expression, Option<str>)> = []
+  for kind in [runes.js.NodeKind.Call, .New] {
+    for id in l.all(kind) {
+      let node = l.a.js(id)
+      if !l.is_global_use(node.a, "RegExp") { continue }
+      let arguments = l.list(node.b)
+      let source = if arguments.is_empty() { 0 } else { arguments[0] }
+      let flags_at = if arguments.len > 1 { arguments[1] } else { 0 }
+      let flags: Option<str> = if flags_at == 0 { .Some("") } else if is_string(l, flags_at) { .Some(l.name(flags_at)) } else { .None }
+      let pattern: Vec<u8> = if source != 0 && is_string(l, source) { l.a.text(l.a.js(source).a).to_vec() } else { [] }
+      out.push((Expression { id, source, flags_at, pattern, flags: "" }, flags))
+    }
+  }
+  out
+}
+
+priv fn no_control_regex(mut l: Linter) {
+  let all = literals(l)
+  for (call, flags) in plain_calls(l) { if call.source != 0 && is_string(l, call.source) { all.push(Expression { id: call.source, source: call.source, flags_at: 0, pattern: call.pattern.clone(), flags: flags.clone() ?? "" }) } }
+  for expression in all {
+    let (pattern, _) = read_as_far_as_possible(expression.pattern, expression.flags)
+    let found: Vec<str> = []
+    for part in pattern.parts {
+      if !(part.kind is .Character | .Gone) || part.value > 31 { continue }
+      let first = pattern.units[part.start]
+      if first == part.value || first == '\\' && part.end > part.start + 1 && pattern.units[part.start + 1] is 'x' | 'u' {
+        let digit = (part.value & 15).to_u8()
+        let last = std.text.from_utf8_lossy([if digit < 10 { '0' + digit } else { 'a' + digit - 10 }])
+        found.push("\\x${part.value >> 4}$last")
+      }
+    }
+    if !found.is_empty() { l.report(l.span(expression.id), "Unexpected control character(s) in regular expression: ${std.text.join(found, ", ")}.") }
+  }
+}
+
+/// Whether a class is made with `&&` or `--`.
+priv fn is_operation(p: Pattern, class: u64) -> bool { p.parts.any({ part => part.kind == .Operation && part.parent.to_u64() == class }) }
+
+priv fn no_empty_character_class(mut l: Linter) {
+  for expression in literals(l) {
+    let pattern = read_pattern_text(expression.pattern, expression.flags) catch { PatternMistake { .. } => continue }
+    for i in 1..pattern.parts.len() {
+      if pattern.parts[i].kind == .Class && !pattern.parts[i].is_negated && !pattern.parts.any({ part => part.parent.to_u64() == i }) { l.report(l.span(expression.id), "Empty class.") }
+    }
+  }
+}
+
+priv fn mistake_in(pattern: [u8], flags: str) -> Option<str> { read_as_far_as_possible(pattern, flags).1 }
+
+priv fn no_invalid_regexp(mut l: Linter) {
+  let allowed = "dgimsuvy"
+  for word in l.words("allowConstructorFlags") { for byte in std.bytes.of_str(word) { if !std.bytes.of_str(allowed).contains(byte) { allowed.push(std.text.from_utf8_lossy([byte])) } } }
+  for (call, flags) in plain_calls(l) {
+    let span = l.span(call.id)
+    if flags is .Some(text) {
+      // Each flag can be there once.
+      let left = std.bytes.of_str(text)
+      for flag in std.bytes.of_str(allowed) {
+        for i in 0..left.len() {
+          if left[i] == flag {
+            let _ = left.remove(i) catch { std.NotFound { .. } => 0 }
+            break
+          }
+        }
+      }
+      let repeated = left.clone()
+      repeated.retain { byte => std.bytes.of_str(allowed).contains(byte) }
+      let message = if text.contains("u") && text.contains("v") { "Regex 'u' and 'v' flags cannot be used together" }
+        else if !repeated.is_empty() { "Duplicate flags ('${std.text.from_utf8_lossy(repeated)}') supplied to RegExp constructor" }
+        else if !left.is_empty() { "Invalid flags supplied to RegExp constructor '${std.text.from_utf8_lossy(left)}'" }
+        else { "" }
+      if !message.is_empty() {
+        l.report(span, "$message.")
+        continue
+      }
+    }
+    if call.source == 0 || !is_string(l, call.source) { continue }
+    let mistake: Option<str> = if flags is .Some(text) { mistake_in(call.pattern, text) } else if mistake_in(call.pattern, "u") is .None || mistake_in(call.pattern, "v") is .None { .None } else { mistake_in(call.pattern, "") }
+    if mistake is .Some(message) { l.report(span, "$message.") }
+  }
+}
+
+priv fn no_regex_spaces(mut l: Linter) {
+  let all = literals(l)
+  for (call, flags) in plain_calls(l) {
+    if call.source != 0 && is_string(l, call.source) && flags is .Some(text) { all.push(Expression { id: call.id, source: call.source, flags_at: 0, pattern: call.pattern.clone(), flags: text.clone() }) }
+  }
+  for expression in all {
+    let own = l.span(expression.source)
+    let raw = l.a.component.js.slice(runes.js.Span { start: own.start + 1, end: own.end - 1 - (if expression.id == expression.source { expression.flags.len().to_u32() } else { 0 }) })
+    if !std.text.from_utf8_lossy(raw).contains("  ") { continue }
+    let pattern = read_pattern_text(expression.pattern, expression.flags) catch { PatternMistake { .. } => continue }
+    let units = pattern.units.clone()
+    let at: u64 = 0
+    while at < units.len() {
+      let end = at
+      while end < units.len() && units[end] == ' ' { end += 1 }
+      let start = at
+      at = std.num.max(end, at + 1)
+      let count = end - start
+      // The last one belongs to what repeats it.
+      if end < units.len() && units[end] is '+' | '*' | '{' | '?' { count = count.saturating_sub(1) }
+      if count < 2 || pattern.parts.any({ part => part.kind == .Class && part.start <= start && start < part.end }) { continue }
+      let (_, starts) = units_of(expression.pattern)
+      let from = own.start + 1 + starts[start]
+      let fix: Vec<Edit> = if raw.eq(expression.pattern) { [Edit { span: runes.js.Span { start: from, end: from + count.to_u32() }, text: " {$count}" }] } else { [] }
+      l.report_with(l.span(expression.id), "Spaces are hard to count. Use {$count}.", fix, [])
+      break
+    }
+  }
+}
+
+// References to groups
+
+/// The parts around a part, from itself to the whole.
+priv fn path_of(p: Pattern, id: u32) -> Vec<u32> {
+  let out: Vec<u32> = [id]
+  let at = id
+  while at != 0 {
+    at = p.parts[at.to_u64()].parent
+    out.push(at)
+  }
+  out
+}
+
+/// Why a reference to a group never has anything to refer to, if that is so.
+priv fn problem_of(p: Pattern, reference: u32, group: u32) -> Option<str> {
+  let from = path_of(p, reference)
+  let to = path_of(p, group)
+  if from.contains(group) { return .Some(" from within that group.") }
+  let i = from.len() - 1
+  let j = to.len() - 1
+  while from[i] == to[j] {
+    i -= 1
+    j -= 1
+  }
+  let is_backward = false
+  for id in to[j + 1..to.len()] {
+    if p.parts[id.to_u64()].kind == .Look {
+      is_backward = p.parts[id.to_u64()].looks_back
+      break
+    }
+  }
+  let a = p.parts[reference.to_u64()]
+  let b = p.parts[group.to_u64()]
+  if p.parts[to[j].to_u64()].kind == .Alternative { return .Some(" which is in another alternative.") }
+  if !is_backward && a.end <= b.start { return .Some(" which appears later in the pattern.") }
+  if is_backward && b.end <= a.start { return .Some(" which appears before in the same lookbehind.") }
+  if std.slice.any(to[0..j + 1], { id => p.parts[id.to_u64()].kind == .Look && p.parts[id.to_u64()].is_negated }) { return .Some(" which is in a negative lookaround.") }
+  .None
+}
+
+priv fn no_useless_backreference(mut l: Linter) {
+  let all = literals(l)
+  for (expression, has_flags) in built(l) {
+    // One made from a literal is its text here, which is something else.
+    if l.kind(expression.source) != .Regex { all.push(Expression { id: expression.id, source: expression.source, flags_at: 0, pattern: expression.pattern.clone(), flags: if has_flags { expression.flags.clone() } else { "" } }) }
+  }
+  for expression in all {
+    let pattern = read_pattern_text(expression.pattern, expression.flags) catch { PatternMistake { .. } => continue }
+    for i in 0..pattern.parts.len() {
+      if pattern.parts[i].kind != .Reference { continue }
+      let problems: Vec<(u32, str)> = []
+      let is_fine = false
+      for group in pattern.parts[i].groups { if problem_of(pattern, i.to_u32(), group) is .Some(why) { problems.push((group, why)) } else { is_fine = true } }
+      if is_fine || problems.is_empty() { continue }
+      let same_side = problems.clone()
+      same_side.retain { problem => !problem.1.contains("alternative") }
+      if !same_side.is_empty() { problems = same_side }
+      let others = if problems.len() == 1 { "" } else if problems.len() == 2 { " and another group" } else { " and other ${problems.len() - 1} groups" }
+      l.report(l.span(expression.id), "Backreference '${pattern.raw(i.to_u32())}' will be ignored. It references group '${pattern.raw(problems[0].0)}'$others${problems[0].1}")
+    }
+  }
+}
+
+// Escapes
+
+priv fn report_escape(mut l: Linter, at: u32, character: str, is_directive: bool, can_double: bool) {
+  let suggestions: Vec<Suggestion> = [Suggestion { description: if is_directive { "Remove the `\\` if it was inserted by mistake." } else { "Remove the `\\`. This maintains the current functionality." }, edits: [removal(runes.js.Span { start: at, end: at + 1 })] }]
+  if can_double { suggestions.push(Suggestion { description: "Replace the `\\` with `\\\\` to include the actual backslash character.", edits: [insertion(at, "\\")] }) }
+  l.report_with(runes.js.Span { start: at, end: at + 1 }, "Unnecessary escape character: \\$character.", [], suggestions)
+}
+
+priv fn check_text_escapes(mut l: Linter, span: runes.js.Span, quote: u8, is_directive: bool) {
+  let source = l.source().to_vec()
+  let at = span.start.to_u64()
+  let end = span.end.to_u64()
+  while at + 1 < end {
+    if source[at] != '\\' {
+      at += 1
+      continue
+    }
+    let escaped = runes.js.decode(source, at + 1)
+    let c = escaped.value
+    let is_useful = match c {
+      '\\' | 'n' | 'r' | 'v' | 't' | 'b' | 'f' | 'u' | 'x' | 10 | 13 | 0x2028 | 0x2029 => true
+      '$' => quote == '`' && at + 2 < source.len() && source[at + 2] == '{'
+      '{' => quote == '`' && at > 0 && source[at - 1] == '$'
+      _ => c >= '0' && c <= '9' || c == quote.to_u32()
+    }
+    if !is_useful { report_escape(mut l, at.to_u32(), std.text.from_utf8_lossy(source[at + 1..at + 1 + escaped.width]), is_directive, true) }
+    at += 1 + escaped.width
+  }
+}
+
+priv fn is_plain_escape(c: u32) -> bool { c is '\\' | 'b' | 'c' | 'd' | 'D' | 'f' | 'n' | 'p' | 'P' | 'r' | 's' | 'S' | 't' | 'v' | 'w' | 'W' | 'x' | 'u' | ']' || c >= '0' && c <= '9' }
+
+/// Whether the escape of a character in a pattern says something. The second value is whether `\\` could stand there.
+priv fn is_useful_in(p: Pattern, i: u64, has_sets: bool) -> (bool, bool) {
+  let part = p.parts[i]
+  let c = part.value
+  let class: Option<u64> = .None
+  let around = part.parent
+  while around != 0 {
+    if p.parts[around.to_u64()].kind == .Class {
+      class = .Some(around.to_u64())
+      break
+    }
+    around = p.parts[around.to_u64()].parent
+  }
+  let .Some(at) = class else { return (is_plain_escape(c) || c is '^' | '/' | '.' | '$' | '*' | '+' | '?' | '[' | '{' | '}' | '|' | '(' | ')' | 'B' | 'k', true) }
+  if is_plain_escape(c) || has_sets && c is 'q' | '/' | '[' | '{' | '}' | '|' | '(' | ')' | '-' { return (true, true) }
+  let holder = p.parts[at]
+  if c == '^' && holder.start + 1 == part.start { return (true, true) }
+  if !has_sets { return (c == '-' && holder.start + 1 != part.start && part.end != holder.end - 1, true) }
+  if is_double_sign(c) {
+    if part.end < p.units.len() && p.units[part.end] == c { return (true, true) }
+    if part.start > 0 && p.units[part.start - 1] == c && (c != '^' || !holder.is_negated || holder.start + 1 < part.start - 1) { return (true, true) }
+  }
+  (false, p.parts[part.parent.to_u64()].kind != .Operation)
+}
+
+priv fn no_useless_escape(mut l: Linter) {
+  let allowed = l.words("allowRegexCharacters")
+  for id in l.all(.String).to_vec() {
+    let span = l.span(id)
+    if l.source()[span.start.to_u64()] is '"' | '\'' {
+      let parent = l.up(id)
+      check_text_escapes(mut l, span, l.source()[span.start.to_u64()], parent != 0 && l.kind(parent) == .ExpressionStatement && l.a.js(parent).has(runes.js.FLAG_DIRECTIVE))
+    }
+  }
+  for id in l.all(.Template).to_vec() {
+    let parent = l.up(id)
+    if parent != 0 && l.kind(parent) == .TaggedTemplate && l.a.js(parent).b == id { continue }
+    for part in l.list(l.a.js(id).a).to_vec() { check_text_escapes(mut l, l.span(part), '`', false) }
+  }
+  for expression in literals(l) {
+    if !std.text.from_utf8_lossy(expression.pattern).contains("\\") { continue }
+    let pattern = read_pattern_text(expression.pattern, expression.flags) catch { PatternMistake { .. } => continue }
+    let (_, starts) = units_of(expression.pattern)
+    for i in 0..pattern.parts.len() {
+      let part = pattern.parts[i]
+      if part.kind != .Character || pattern.units[part.start] != '\\' || part.end < part.start + 2 { continue }
+      let escaped = text_of_units(pattern.units[part.start + 1..part.end])
+      if escaped != text_of_character(part.value) || allowed.contains(escaped) { continue }
+      let (is_useful, can_double) = is_useful_in(pattern, i, expression.flags.contains("v"))
+      if !is_useful { report_escape(mut l, l.span(expression.id).start + 1 + starts[part.start], text_of_units(pattern.units[part.start + 1..part.start + (if is_high(pattern.units[part.start + 1]) && part.start + 2 < pattern.units.len() { 3 } else { 2 })]), false, can_double) }
+    }
+  }
+}
+
+// Characters that are more than one
+
+/// For each unit of the value of a string or a template, the first unit in the source and the one after the last.
+priv fn unit_places(raw: [u32]) -> Vec<(u64, u64)> {
+  let out: Vec<(u64, u64)> = []
+  let at: u64 = 1
+  while at + 1 < raw.len {
+    let start = at
+    let value = raw[at]
+    at += 1
+    if value == 13 && raw[at] == 10 { at += 1 }
+    if value == '\\' {
+      let kind = raw[at]
+      at += 1
+      match kind {
+        'x' => at += 2
+        'u' => if raw[at] == '{' {
+          value = 0
+          at += 1
+          while raw[at] != '}' {
+            value = value * 16 + hex_digit(raw[at])
+            at += 1
+          }
+          at += 1
+        } else { at += 4 }
+        10 | 13 | 0x2028 | 0x2029 => {
+          if kind == 13 && raw[at] == 10 { at += 1 }
+          continue
+        }
+        _ => if kind >= '0' && kind <= '7' {
+          let most: u64 = if kind <= '3' { 2 } else { 1 }
+          while most > 0 && raw[at] >= '0' && raw[at] <= '7' {
+            at += 1
+            most -= 1
+          }
+        }
+      }
+    }
+    out.push((start, at))
+    if value > 0xffff { out.push((start, at)) }
+  }
+  out
+}
+
+priv fn combines(c: u32) -> bool {
+  let index = std.slice.partition_point(COMBINING, { range => range.1 < c })
+  index < COMBINING.len() && COMBINING[index].0 <= c
+}
+
+priv fn is_code_point_escape(p: Pattern, part: Part) -> bool { part.end > part.start + 3 && p.units[part.start] == '\\' && p.units[part.start + 1] == 'u' && p.units[part.start + 2] == '{' }
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+priv enum Joined { PairWithoutFlag, Pair, Combining, Modified, Flag, Sequence }
+
+priv fn Joined.message(joined: Joined) -> str {
+  match joined {
+    .PairWithoutFlag => "Unexpected surrogate pair in character class. Use 'u' flag."
+    .Pair => "Unexpected surrogate pair in character class."
+    .Combining => "Unexpected combined character in character class."
+    .Modified => "Unexpected modified Emoji in character class."
+    .Flag => "Unexpected national flag in character class."
+    .Sequence => "Unexpected joined character sequence in character class."
+  }
+}
+
+/// Finds characters next to each other that belong together. `NONE` stands for one that was escaped on purpose.
+priv fn find_joined(p: Pattern, all: [u32], shown: [u32], mut out: Vec<(Joined, u32, u32)>) {
+  let sequence: Option<(u32, u32)> = .None
+  for i in 1..all.len {
+    let (a, b) = (shown[i - 1], shown[i])
+    if b == 0 { continue }
+    let second = p.parts[b.to_u64()]
+    let before = p.parts[all[i - 1].to_u64()]
+    if combines(second.value) && !combines(before.value) { out.push((.Combining, all[i - 1], b)) }
+    if a == 0 { continue }
+    let first = p.parts[a.to_u64()]
+    if is_high(first.value) && is_low(second.value) { out.push((if is_code_point_escape(p, first) || is_code_point_escape(p, second) { .Pair } else { .PairWithoutFlag }, a, b)) }
+    let is_modifier = second.value >= 0x1f3fb && second.value <= 0x1f3ff
+    if is_modifier && !(first.value >= 0x1f3fb && first.value <= 0x1f3ff) { out.push((.Modified, a, b)) }
+    if first.value >= 0x1f1e6 && first.value <= 0x1f1ff && second.value >= 0x1f1e6 && second.value <= 0x1f1ff { out.push((.Flag, a, b)) }
+    if second.value != 0x200d || first.value == 0x200d || i + 1 >= all.len || shown[i + 1] == 0 || p.parts[shown[i + 1].to_u64()].value == 0x200d { continue }
+    if sequence is .Some((start, end)) {
+      if end == a {
+        sequence = .Some((start, shown[i + 1]))
+        continue
+      }
+      out.push((.Sequence, start, end))
+    }
+    sequence = .Some((a, shown[i + 1]))
+  }
+  if sequence is .Some((start, end)) { out.push((.Sequence, start, end)) }
+}
+
+/// Whether a character is written as an escape that shows its number.
+priv fn is_shown_escape(source: [u32], c: u32) -> bool {
+  if source.is_empty() || source[0] != '\\' { return false }
+  let at: u64 = 0
+  while at < source.len && source[at] == '\\' { at += 1 }
+  if at == source.len { at -= 1 }
+  let is_pair = at + 2 == source.len && is_high(source[at]) && is_low(source[at + 1])
+  !(is_pair && joined_pair(source[at], source[at + 1]) == c || at + 1 == source.len && source[at] == c)
+}
+
+priv fn check_joined(mut l: Linter, expression: Expression, flag_fix: Option<Edit>) {
+  let pattern = read_pattern_text(expression.pattern, expression.flags) catch { PatternMistake { .. } => return }
+  let own = l.a.js(expression.source)
+  let is_regex = own.kind == .Regex
+  let (raw, starts) = units_of(l.a.component.js.slice(own.span))
+  let places: Vec<(u64, u64)> = if own.kind == .String || own.kind == .Template && l.list(own.b).is_empty() { unit_places(raw) } else { [] }
+  let allows_escape = l.flag("allowEscape", false)
+  let found: Vec<(Joined, u32, u32)> = []
+  for class in 1..pattern.parts.len() {
+    if pattern.parts[class].kind != .Class || is_operation(pattern, class) { continue }
+    let members: Vec<u32> = []
+    for i in class + 1..pattern.parts.len() { if pattern.parts[i].parent.to_u64() == class && pattern.parts[i].kind != .Gone { members.push(i.to_u32()) } }
+    members.sort_by_key { id => pattern.parts[id.to_u64()].start }
+    // Runs of characters. A range ends one and starts the next.
+    let runs: Vec<Vec<u32>> = [[]]
+    for id in members {
+      let last = runs.len() - 1
+      match pattern.parts[id.to_u64()].kind {
+        .Character => runs[last].push(id)
+        .Range => {
+          let ends: Vec<u32> = []
+          for i in 1..pattern.parts.len() { if pattern.parts[i].parent == id { ends.push(i.to_u32()) } }
+          runs[last].push(ends[0])
+          runs.push([ends[1]])
+        }
+        _ => runs.push([])
+      }
+    }
+    for run in runs {
+      if run.len() < 2 { continue }
+      let shown = run.clone()
+      if allows_escape {
+        for i in 0..run.len() {
+          let part = pattern.parts[run[i].to_u64()]
+          let text: Vec<u32> = if is_regex { pattern.units[part.start..part.end].to_vec() } else if places.is_empty() { [] } else { raw[places[part.start].0..places[part.end - 1].1].to_vec() }
+          if is_shown_escape(text, part.value) { shown[i] = 0 }
+        }
+      }
+      find_joined(pattern, run, shown, mut found)
+    }
+  }
+  for kind in [Joined.PairWithoutFlag, .Pair, .Combining, .Modified, .Flag, .Sequence] {
+    for (joined, first, last) in found {
+      if joined != kind { continue }
+      let start = pattern.parts[first.to_u64()].start
+      let end = pattern.parts[last.to_u64()].end - 1
+      let (from, to) = if is_regex { (start + 1, end + 2) } else if places.is_empty() { (0u64, raw.len()) } else { (places[start].0, places[end].1) }
+      let span = runes.js.Span { start: own.span.start + starts[from], end: own.span.start + starts[to] }
+      let suggestions: Vec<Suggestion> = []
+      if kind == .PairWithoutFlag && flag_fix is .Some(edit) { suggestions.push(Suggestion { description: "Add unicode 'u' flag to regex.", edits: [edit.clone()] }) }
+      l.report_with(span, kind.message(), [], suggestions)
+      if !is_regex && places.is_empty() { break }
+    }
+  }
+}
+
+priv fn no_misleading_character_class(mut l: Linter) {
+  let done = std.IdSet.new()
+  for (expression, has_flags) in built(l) {
+    let is_regex = l.kind(expression.source) == .Regex
+    if is_regex {
+      if expression.flags_at == 0 { continue }
+      let _ = done.insert(expression.source)
+    }
+    if !has_flags { continue }
+    let fix: Option<Edit> = .None
+    if mistake_in(expression.pattern, "u") is .None {
+      let end = l.span(expression.id).end - 1
+      let last = l.token_end_before(end)
+      if expression.flags_at == 0 { fix = .Some(insertion(last, if l.source()[last.to_u64() - 1] == ',' { " \"u\"," } else { ", \"u\"" })) }
+      else if l.kind(expression.flags_at) is .String | .Template { fix = .Some(insertion(l.span(expression.flags_at).end - 1, "u")) }
+    }
+    check_joined(mut l, expression, fix)
+  }
+  for expression in literals(l) {
+    if done.contains(expression.id) { continue }
+    let fix: Option<Edit> = if mistake_in(expression.pattern, "u") is .None { .Some(insertion(l.span(expression.id).end, "u")) } else { .None }
+    check_joined(mut l, expression, fix)
+  }
+}

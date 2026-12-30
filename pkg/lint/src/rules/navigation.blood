@@ -1,0 +1,415 @@
+namespace runes.lint
+
+// Links and calls of `goto` with a path that didn't go through `resolve()`, and so breaks when the app moves to
+// another folder.
+
+/// Enough for any code that people write, and an end for names that refer to each other.
+priv const DEEPEST: u64 = 40
+
+/// What other than a call of `resolve` a target can be.
+@derive(Copy)
+priv struct Allowed {
+  absolute: bool = false
+  empty: bool = false
+  fragment: bool = false
+  nullish: bool = false
+}
+
+/// What an object or array has under a key.
+@derive(Copy)
+priv enum Entry {
+  Found(u32)
+  Absent
+  Unknown
+}
+
+/// The value of an expression if it is the same each time.
+fn Linter.static_text(l: Linter, id: u32) -> Option<str> {
+  let value = l.a.evaluate(l.scope_of(.Js(id)), id)
+  if !value.is_known { return .None }
+  .Some(std.text.from_utf8_lossy(value.value.to_text()))
+}
+
+/// What a name was declared as, if that is a single name with a value: `x` for `const a = x`.
+priv fn initial_of(l: Linter, name: u32) -> u32 {
+  let binding = l.binding_of(name)
+  if binding == 0 { return 0 }
+  let declarator = l.up(l.a.scopes.bindings[binding.to_u64()].node)
+  if declarator != 0 && l.a.js(declarator).kind == .Declarator { l.a.js(declarator).b } else { 0 }
+}
+
+/// The array or object literal that an expression leads to, or `NONE`.
+priv fn literal_of(l: Linter, expression: u32, kind: runes.js.NodeKind, depth: u64) -> u32 {
+  if expression == 0 || depth > DEEPEST { return 0 }
+  let node = l.a.js(expression)
+  if node.kind == kind { return expression }
+  if node.kind == .Identifier { return literal_of(l, initial_of(l, expression), kind, depth + 1) }
+  if node.kind is .Member | .Index && key_of(l, expression) is .Some(key) && entry(l, node.a, key, depth + 1) is .Found(value) { return literal_of(l, value, kind, depth + 1) }
+  0
+}
+
+/// The key of `a.key`, `a[key]` or `{ key: … }`.
+priv fn key_of(l: Linter, id: u32) -> Option<str> {
+  let node = l.a.js(id)
+  if node.kind == .Member { return .Some(l.name(node.b)) }
+  let key = if node.kind == .Index { node.b } else { node.a }
+  if node.kind != .Index && !node.has(runes.js.FLAG_COMPUTED) && l.a.js(key).kind == .Identifier { return .Some(l.name(key)) }
+  l.static_text(key)
+}
+
+/// The number that a key is, as in `list[2]`.
+priv fn index_of(key: str) -> Option<u64> {
+  if key != "0" && (key.is_empty() || key.byte(0) < '1' || key.byte(0) > '9') { return .None }
+  try { .Some(std.num.parse_u64(key)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+priv fn entry(l: Linter, holder: u32, key: str, depth: u64) -> Entry {
+  if depth > DEEPEST { return .Unknown }
+  if index_of(key) is .Some(index) {
+    let array = literal_of(l, holder, .Array, depth + 1)
+    if array == 0 { return .Unknown }
+    let elements: Vec<u32> = []
+    if !add_elements(l, array, index, mut elements, depth + 1) || index >= elements.len() || elements[index] == 0 { return .Unknown }
+    return .Found(elements[index])
+  }
+  let object = literal_of(l, holder, .Object, depth + 1)
+  if object == 0 { return .Unknown }
+  // The last one counts.
+  let found = Entry.Absent
+  for property in l.a.component.js.list(l.a.js(object).a) {
+    let item = l.a.js(property)
+    if item.kind == .Spread {
+      let inner = entry(l, item.a, key, depth + 1)
+      if !(inner is .Absent) { found = inner }
+    } else if key_of(l, property) is .Some(name) { if name == key { found = .Found(item.b) } } else { found = .Unknown }
+  }
+  found
+}
+
+/// The elements of an array up to an index, with those of spreads. Gives false if that can't be told.
+priv fn add_elements(l: Linter, array: u32, index: u64, mut out: Vec<u32>, depth: u64) -> bool {
+  for id in l.a.component.js.list(l.a.js(array).a) {
+    if out.len() > index { return true }
+    if id == 0 || l.a.js(id).kind != .Spread {
+      out.push(id)
+      continue
+    }
+    let inner = literal_of(l, l.a.js(id).a, .Array, depth + 1)
+    if inner == 0 || depth > DEEPEST || !add_elements(l, inner, index, mut out, depth + 1) { return false }
+  }
+  true
+}
+
+/// What a name in a pattern gets when the pattern takes `value` apart, or `NONE`.
+priv fn taken_apart(l: Linter, pattern: u32, value: u32, name: u32) -> u32 {
+  if pattern == name { return value }
+  let node = l.a.js(pattern)
+  if node.kind == .ObjectPattern {
+    for property in l.a.component.js.list(node.a) {
+      if l.a.js(property).kind != .Property { continue }
+      let key = key_of(l, property) ?? continue
+      let .Found(inner) = named_entry(l, value, key) else { continue }
+      let found = taken_apart(l, l.a.js(property).b, inner, name)
+      if found != 0 { return found }
+    }
+  }
+  if node.kind == .ArrayPattern {
+    let i: u64 = 0
+    for part in l.a.component.js.list(node.a) {
+      if part != 0 && entry(l, value, "$i", 0) is .Found(inner) {
+        let found = taken_apart(l, part, inner, name)
+        if found != 0 { return found }
+      }
+      i += 1
+    }
+  }
+  0
+}
+
+/// A property of an object, even if its name is a number.
+priv fn named_entry(l: Linter, holder: u32, key: str) -> Entry { if index_of(key) is .None { entry(l, holder, key, 0) } else { Entry.Unknown } }
+
+/// The `{#each}` block whose item has this name in it, or `NONE`.
+priv fn each_of(l: Linter, name: u32) -> u32 {
+  let node = name
+  loop {
+    match l.a.parent(.Js(node)) {
+      .Template(holder) => return if l.a.data(holder) is .EachBlock(block) && block.pattern == node { holder } else { 0 }
+      .Js(parent) => {
+        if !(l.a.js(parent).kind is .Property | .ObjectPattern | .ArrayPattern) { return 0 }
+        node = parent
+      }
+      .None => return 0
+    }
+  }
+}
+
+priv struct Targets {
+  /// The names that `resolve` and `asset` have here, and their uses as `paths.resolve`.
+  resolvers: std.IdSet
+  allowed: Allowed
+}
+
+priv fn is_target_fine(mut l: Linter, t: Targets, id: u32, depth: u64) -> bool {
+  if id == 0 || depth > DEEPEST { return false }
+  let node = l.a.js(id)
+  let is_plain = node.kind is .String | .Null || node.kind == .Call && t.resolvers.contains(node.a)
+  if !is_plain && l.holds(if t.allowed.nullish { .PathOrNullish } else { .Path }, id) { return true }
+  match node.kind {
+    .Identifier => {
+      let binding = l.binding_of(id)
+      if binding != 0 {
+        let declared = l.a.scopes.bindings[binding.to_u64()].node
+        // What it was declared as, and not only what is in it here.
+        let type_ = l.annotation_of(declared)
+        let kind = if t.allowed.nullish { TypeQuestion.PathOrNullish } else { TypeQuestion.Path }
+        if type_ != 0 && l.holds_for(Question { kind, span: l.a.js(type_).span, anchor: node.span, type_: l.text(l.a.js(type_).span) }) { return true }
+        let around = l.up(declared)
+        if around != 0 && l.a.js(around).kind == .Declarator { return is_target_fine(mut l, t, l.a.js(around).b, depth + 1) }
+        if is_each_fine(mut l, t, declared, .None, depth) { return true }
+      }
+      if t.allowed.nullish && l.name(id) == "undefined" { return true }
+    }
+    .Member | .Index => {
+      let key = key_of(l, id)
+      if key is .Some(name) {
+        if l.a.js(node.a).kind == .Identifier && l.binding_of(node.a) != 0 && is_each_fine(mut l, t, l.a.scopes.bindings[l.binding_of(node.a).to_u64()].node, .Some(name.clone()), depth) { return true }
+        if entry(l, node.a, name, 0) is .Found(value) && is_target_fine(mut l, t, value, depth + 1) { return true }
+      }
+    }
+    .Conditional => return is_target_fine(mut l, t, node.b, depth + 1) && is_target_fine(mut l, t, node.c, depth + 1)
+    .Call => if t.resolvers.contains(node.a) { return true }
+    .Null => if t.allowed.nullish { return true }
+    .String => if t.allowed.empty && l.name(id) == "" { return true }
+    .Template => if t.allowed.empty && node.span.end - node.span.start == 2 { return true }
+    _ => {}
+  }
+  t.allowed.absolute && is_absolute(l, id) || t.allowed.fragment && starts_with_hash(l, id, 0)
+}
+
+/// Whether each item that a block goes through is fine, or a property of it.
+priv fn is_each_fine(mut l: Linter, t: Targets, name: u32, key: Option<str>, depth: u64) -> bool {
+  let .EachBlock(block) = l.a.data(each_of(l, name)) else { return false }
+  let array = literal_of(l, block.expression, .Array, 0)
+  if array == 0 { return false }
+  for item in l.a.component.js.list(l.a.js(array).a) {
+    if item == 0 || l.a.js(item).kind == .Spread { return false }
+    let value = taken_apart(l, block.pattern, item, name)
+    if value != 0 && key is .Some(wanted) { value = if entry(l, value, wanted, 0) is .Found(inner) { inner } else { 0 } }
+    if !is_target_fine(mut l, t, value, depth + 1) { return false }
+  }
+  true
+}
+
+/// Whether a text starts with a protocol, as in `https:`.
+fn has_protocol(text: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  let i: u64 = 0
+  while i < bytes.len() && (std.text.is_ascii_alpha(bytes[i]) || bytes[i] == '+') { i += 1 }
+  i < bytes.len() && bytes[i] == ':'
+}
+
+/// The texts of a template literal, as they are written.
+priv fn raw_texts(l: Linter, template: u32) -> Vec<str> {
+  let out: Vec<str> = []
+  for part in l.a.component.js.list(l.a.js(template).a) { out.push(l.a.name(l.a.js(part).b)) }
+  out
+}
+
+priv fn is_absolute(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .String => has_protocol(l.name(id))
+    .Binary => node.op == .Add && (is_absolute(l, node.a) || is_absolute(l, node.b))
+    .Template => {
+      for part in l.a.component.js.list(node.b) { if is_absolute(l, part) { return true } }
+      raw_texts(l, id).any({ text => has_protocol(text) })
+    }
+    _ => false
+  }
+}
+
+priv fn starts_with_hash(l: Linter, id: u32, depth: u64) -> bool {
+  if id == 0 || depth > DEEPEST { return false }
+  let node = l.a.js(id)
+  match node.kind {
+    .String => l.name(id).starts_with("#")
+    .Binary => node.op == .Add && starts_with_hash(l, node.a, depth + 1)
+    .Identifier => starts_with_hash(l, initial_of(l, id), depth + 1)
+    .Template => {
+      let parts = l.a.component.js.list(node.b)
+      parts.len > 0 && starts_with_hash(l, parts[0], depth + 1) || raw_texts(l, id)[0].starts_with("#")
+    }
+    _ => false
+  }
+}
+
+/// Whether an element has the word `external` in its `rel`.
+fn Linter.is_external(l: Linter, element: u32) -> bool {
+  for id in l.attributes(element) {
+    let .Attribute(attribute) = l.a.data(id) else { continue }
+    if !l.a.component.slice(attribute.name).eq("rel") { continue }
+    let text = ""
+    for part in l.parts(attribute.value) {
+      if l.a.data(part) is .ExpressionTag { expression } { text.push(text_or_gap(l, expression)) } else { text.push(std.text.from_utf8_lossy(l.a.component.data(part))) }
+    }
+    for line in text.lines() { for word in line.replace("\t", " ").split(" ") { if word == "external" { return true } } }
+    return false
+  }
+  false
+}
+
+/// The value of an expression. What isn't known becomes a character that is in no word.
+priv fn text_or_gap(l: Linter, id: u32) -> str {
+  if l.static_text(id) is .Some(text) { return text }
+  let node = l.a.js(id)
+  if node.kind != .Template { return "\0" }
+  let out = ""
+  let expressions = l.a.component.js.list(node.b)
+  let texts = l.a.component.js.list(node.a)
+  for i in 0..texts.len {
+    out.push(l.a.name(l.a.js(texts[i]).a))
+    if i < expressions.len { out.push(text_or_gap(l, expressions[i])) }
+  }
+  out
+}
+
+/// The uses of what a module exports: names, and members such as `paths.resolve`.
+fn Linter.uses_of_exports(l: Linter, module: str, names: [str]) -> std.IdSet {
+  let out = std.IdSet.new()
+  for id in l.all(.Import) {
+    if l.name(l.a.js(id).b) != module { continue }
+    for specifier in l.a.component.js.list(l.a.js(id).a) {
+      let item = l.a.js(specifier)
+      if item.kind == .ImportSpecifier { for name in names { if name == l.name(item.a) { for use_ in l.uses_of(item.b) { let _ = out.insert(use_) } } } }
+      if item.kind == .ImportNamespace { for use_ in l.uses_of(item.a) { for name in names { for read in l.reads_of(use_, name) { let _ = out.insert(read) } } } }
+    }
+  }
+  out
+}
+
+priv fn no_navigation_without_resolve(mut l: Linter) {
+  if l.kit_version() is .None { return }
+  let resolvers = l.uses_of_exports("$$app/paths", ["resolve", "asset"])
+  let names: [str; 3] = ["goto", "pushState", "replaceState"]
+  let skipped = [l.flag("ignoreGoto", false), l.flag("ignorePushState", false), l.flag("ignoreReplaceState", false)]
+  for use_ in l.calls_of("$$app/navigation", names) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if skipped[use_.name] || arguments.is_empty() || l.a.js(use_.call).kind != .Call { continue }
+    let target = arguments[0]
+    if is_target_fine(mut l, Targets { resolvers: resolvers.clone(), allowed: Allowed { empty: use_.name > 0 } }, target, 0) { continue }
+    l.report(l.a.js(target).span, "Unexpected ${names[use_.name]}() call without resolve().")
+  }
+  if l.flag("ignoreLinks", false) { return }
+  let t = Targets { resolvers, allowed: Allowed { absolute: true, fragment: true, nullish: true } }
+  for id in l.every(.Attribute).to_vec() {
+    let .Attribute(attribute) = l.a.data(id) else { continue }
+    if !l.a.component.slice(attribute.name).eq("href") { continue }
+    let element = l.a.component.node(id).parent
+    let .Element(data) = l.a.data(element) else { continue }
+    if !l.a.component.slice(data.name).eq("a") { continue }
+    let parts = l.parts(attribute.value)
+    if parts.is_empty() || l.is_external(element) { continue }
+    // Only the start of the link counts.
+    let is_fine = if l.a.data(parts[0]) is .ExpressionTag { expression } { is_target_fine(mut l, t, expression, 0) } else {
+      let text = std.text.from_utf8_lossy(l.a.component.data(parts[0]))
+      has_protocol(text) || text.starts_with("#")
+    }
+    if !is_fine { l.report_at(id, "Unexpected href link without resolve().") }
+  }
+}
+
+// The rules for `base`, which came before `resolve()`.
+
+/// Whether an expression starts with `base`.
+priv fn starts_with_base(l: Linter, bases: std.IdSet, id: u32, depth: u64) -> bool {
+  let first = first_name(l, id, depth)
+  first != 0 && bases.contains(first)
+}
+
+/// The name that the text of an expression starts with, or `NONE`.
+priv fn first_name(l: Linter, id: u32, depth: u64) -> u32 {
+  if id == 0 || depth > DEEPEST { return 0 }
+  let node = l.a.js(id)
+  match node.kind {
+    .Binary => first_name(l, node.a, depth + 1)
+    .Identifier => {
+      let found = first_name(l, initial_of(l, id), depth + 1)
+      if found == 0 { id } else { found }
+    }
+    .Member => id
+    .Index => if l.a.js(node.b).kind == .Identifier { node.b } else { 0 }
+    .Template => {
+      let parts = l.a.component.js.list(node.b)
+      if parts.is_empty() || raw_texts(l, id)[0] != "" { 0 } else { first_name(l, parts[0], depth + 1) }
+    }
+    _ => 0
+  }
+}
+
+/// Whether the text of an expression starts with `#`, without what names stand for.
+priv fn is_fragment(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .String => l.name(id).starts_with("#")
+    .Binary => is_fragment(l, node.a)
+    .Template => {
+      let parts = l.a.component.js.list(node.b)
+      parts.len > 0 && is_fragment(l, parts[0]) || raw_texts(l, id)[0].starts_with("#")
+    }
+    _ => false
+  }
+}
+
+/// The versions of SvelteKit that have `base`.
+priv fn has_base(l: Linter) -> bool { l.kit_version() is .Some(version) && version < 3 }
+
+priv fn no_goto_without_base(mut l: Linter) {
+  if !has_base(l) { return }
+  let bases = l.uses_of_exports("$$app/paths", ["base"])
+  for use_ in l.calls_of("$$app/navigation", ["goto"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if arguments.is_empty() || l.a.js(use_.call).kind != .Call { continue }
+    let target = arguments[0]
+    let node = l.a.js(target)
+    let is_fine = match node.kind {
+      .Binary => bases.contains(node.a)
+      .String => has_protocol(l.name(target))
+      .Template => {
+        let parts = l.a.component.js.list(node.b)
+        !parts.is_empty() && raw_texts(l, target)[0] == "" && bases.contains(parts[0])
+      }
+      _ => false
+    }
+    if !is_fine { l.report(node.span, "Found a goto() call with a url that isn't prefixed with the base path.") }
+  }
+}
+
+priv fn no_navigation_without_base(mut l: Linter) {
+  if !has_base(l) { return }
+  let bases = l.uses_of_exports("$$app/paths", ["base"])
+  let names: [str; 3] = ["goto", "pushState", "replaceState"]
+  let skipped = [l.flag("ignoreGoto", false), l.flag("ignorePushState", false), l.flag("ignoreReplaceState", false)]
+  for use_ in l.calls_of("$$app/navigation", names) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if skipped[use_.name] || arguments.is_empty() || l.a.js(use_.call).kind != .Call { continue }
+    let target = arguments[0]
+    let node = l.a.js(target)
+    let is_empty = node.kind == .String && l.name(target) == "" || node.kind == .Template && node.span.end - node.span.start == 2
+    if use_.name > 0 && is_empty || starts_with_base(l, bases, target, 0) { continue }
+    l.report(node.span, "Found a ${names[use_.name]}() call with a url that isn't prefixed with the base path.")
+  }
+  if l.flag("ignoreLinks", false) { return }
+  for element in l.elements("a") {
+    let .Some((_, attribute)) = l.attribute(element, "href") else { continue }
+    let parts = l.parts(attribute.value)
+    if parts.is_empty() { continue }
+    let is_fine = if l.a.data(parts[0]) is .ExpressionTag { expression } {
+      starts_with_base(l, bases, expression, 0) || is_absolute(l, expression) || is_fragment(l, expression)
+    } else {
+      let text = std.text.from_utf8_lossy(l.a.component.data(parts[0]))
+      has_protocol(text) || text.starts_with("#")
+    }
+    if !is_fine { l.report(l.a.component.span(parts[0]), "Found a link with a url that isn't prefixed with the base path.") }
+  }
+}

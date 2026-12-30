@@ -4,11 +4,19 @@ namespace runes.lsp
 
 fn Server.fix_actions(s: Server, q: Question, result: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
   let kept = if is_component(q.path) { ignore_actions(s.text_at(q.path), std.json.Cursor.new(std.bytes.of_str(q.params)))? } else { [] }
+  kept.append_move(s.lint_actions(q.path, s.text_at(q.path), std.json.Cursor.new(std.bytes.of_str(q.params)))?)
   if result.kind()? is .Array {
     let list = result
     while list.next_elem()? is .Some(action) { if s.fix_action(action)? is .Some(fixed) { kept.push(fixed) } }
   }
   "[${std.text.join(kept, ",")}]"
+}
+
+/// What can be done without TypeScript.
+fn Server.own_actions(s: Server, document: Document, params: std.json.Cursor) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+  let list = if document.is_component { ignore_actions(document.text, params)? } else { [] }
+  list.append_move(s.lint_actions(document.path, document.text, params)?)
+  "[${std.text.join(list, ",")}]"
 }
 
 /// An action whose edits are right for components, or nothing if it can't be done there.

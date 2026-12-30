@@ -1,0 +1,80 @@
+namespace runes.lint
+
+// Classes of JavaScript that change without Svelte noticing.
+
+priv const MUTABLE: [str; 5] = ["Date", "Map", "Set", "URL", "URLSearchParams"]
+
+/// What changes an instance of each.
+priv const CHANGES: [str; 5] = [
+  "setDate setFullYear setHours setMilliseconds setMinutes setMonth setSeconds setTime setUTCDate setUTCFullYear setUTCHours setUTCMilliseconds setUTCMinutes setUTCMonth setUTCSeconds setYear",
+  "clear delete set",
+  "add clear delete",
+  "hash host hostname href password pathname port protocol search username",
+  "append delete set sort",
+]
+
+priv fn prefer_svelte_reactivity(mut l: Linter) {
+  if !l.has_runes { return }
+  let exported = l.exported_values()
+  for use_ in l.calls_of_globals(MUTABLE) {
+    if l.a.js(use_.call).kind != .New { continue }
+    let name = MUTABLE[use_.name].clone()
+    let message = "Found a mutable instance of the built-in $name class. Use Svelte$name instead."
+    let span = l.a.js(use_.call).span
+    // Who imports it can change it.
+    for value in exported { if l.is_inside(use_.call, value) { l.report(span, message) } }
+    if is_changed(l, use_.call, use_.name) { l.report(span, message) }
+  }
+}
+
+priv fn is_changed(l: Linter, value: u32, kind: u64) -> bool {
+  let names = CHANGES[kind].clone()
+  for name in names.split(" ") {
+    for read in l.reads_of(value, name) {
+      if MUTABLE[kind] == "URL" {
+        let parent = l.up(read)
+        if parent != 0 && l.a.js(parent).kind == .Assign && l.a.js(parent).a == read { return true }
+      } else {
+        let calls: Vec<ImportedCall> = []
+        l.add_calls(read, 0, mut calls)
+        if calls.any({ found => l.a.js(found.call).kind == .Call }) { return true }
+      }
+    }
+  }
+  false
+}
+
+fn Linter.is_inside(l: Linter, id: u32, around: u32) -> bool {
+  let node = id
+  while node != 0 {
+    if node == around { return true }
+    node = l.up(node)
+  }
+  false
+}
+
+/// What a module such as `state.svelte.js` exports: declarations and expressions.
+fn Linter.exported_values(l: Linter) -> Vec<u32> {
+  let out: Vec<u32> = []
+  if l.path.ends_with(".svelte") { return out }
+  for id in l.all(.ExportNamed) {
+    let node = l.a.js(id)
+    if node.a != 0 { out.push(node.a) }
+    if node.b != 0 { for specifier in l.a.component.js.list(node.b) { add_declared(l, l.a.js(specifier).a, mut out) } }
+  }
+  for id in l.all(.ExportDefault) {
+    let value = l.a.js(id).a
+    if l.a.js(value).kind == .Identifier { add_declared(l, value, mut out) } else { out.push(value) }
+  }
+  out
+}
+
+/// The node that declares a name, as the declarator or the function.
+priv fn add_declared(l: Linter, name: u32, mut out: Vec<u32>) {
+  if l.a.js(name).kind != .Identifier { return }
+  let binding = l.binding_of(name)
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return
+  if binding == 0 { return }
+  let declarator = l.declarator_around(found.node)
+  out.push(if declarator != 0 { declarator } else { l.up(found.node) })
+}

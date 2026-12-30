@@ -34,3 +34,11 @@ test "the old tree of a style inside an element" {
   assert json.contains("{\"start\":15,\"end\":16,\"type\":\"Text\",\"raw\":\"a\",\"data\":\"a\"}")
   assert json.contains("{\"type\":\"Text\",\"start\":18,\"end\":19,\"data\":\"b\"}")
 }
+
+test "elements and blocks can only be nested so deeply" {
+  for (open, close) in [("<div>", "</div>"), ("{#if a}", "{/if}")] {
+    let deep = (try parse(std.bytes.of_str("${open.repeat(20000)}${close.repeat(20000)}"), ParseOptions {}))
+    assert deep is .Err(runes.diagnostics.Diagnostic { code, .. }) && code == "nested_too_deeply"
+    assert (try parse(std.bytes.of_str("${open.repeat(1000)}${close.repeat(1000)}"), ParseOptions {})) is .Ok(_)
+  }
+}

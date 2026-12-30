@@ -1,0 +1,173 @@
+namespace runes.lint
+
+// Types as they are written in a component. That is enough for rules about props that are declared there, and
+// needs no program that knows TypeScript. What comes from another file is unknown, and has no members here.
+
+struct TypeMember {
+  name: str
+  /// `NONE` if it isn't known, or if it can be `undefined`, so that nothing can be read from it for sure.
+  type_: u32
+  /// Where it is declared first, or `NONE`.
+  at: u32 = 0
+}
+
+/// What a type is made of.
+struct TypeShape {
+  members: Vec<TypeMember> = []
+  /// The types that an interface extends.
+  bases: Vec<u32> = []
+  /// It takes any key, with a value that isn't `any`.
+  has_index: bool = false
+  is_class: bool = false
+}
+
+/// The type of a pattern or name, as in `let props: Props`, or `NONE`.
+fn Linter.annotation_of(l: Linter, id: u32) -> u32 {
+  let annotation = l.a.component.js.fact(id).annotation
+  if annotation != 0 && l.a.js(annotation).kind == .TypeAnnotation { l.a.js(annotation).a } else { annotation }
+}
+
+/// The interface, alias or class with a name, or `NONE`.
+priv fn declared_type(l: Linter, name: str) -> u32 {
+  for kind in [runes.js.NodeKind.InterfaceDeclaration, .TypeAlias, .ClassDeclaration] {
+    for id in l.all(kind) { if l.a.js(id).a != 0 && l.name(l.a.js(id).a) == name { return id } }
+  }
+  0
+}
+
+/// The name of a key without `[]`, or nothing.
+priv fn key_name(l: Linter, key: u32) -> Option<str> {
+  match l.a.js(key).kind {
+    .Identifier | .String => .Some(l.name(key))
+    .Number => .Some(l.text(l.a.js(key).span))
+    _ => .None
+  }
+}
+
+fn Linter.shape_of(l: Linter, type_: u32, depth: u64) -> TypeShape {
+  let shape = TypeShape {}
+  if type_ == 0 || depth > 20 { return shape }
+  let node = l.a.js(type_)
+  match node.kind {
+    .TypeLiteral | .InterfaceBody => for id in l.a.component.js.list(node.a) { add_member(l, id, mut shape) }
+    .ParenthesizedType | .TypeAnnotation => return l.shape_of(node.a, depth + 1)
+    .IntersectionType => for part in l.a.component.js.list(node.a) {
+      let inner = l.whole_shape(part, depth + 1)
+      for member in inner.members { merge_member(mut shape, member) }
+      if inner.has_index { shape.has_index = true }
+    }
+    .UnionType => {
+      // Only what all of them have can be read.
+      let is_first = true
+      for part in l.a.component.js.list(node.a) {
+        let inner = l.whole_shape(part, depth + 1)
+        if is_first { shape.members = inner.members.clone() } else {
+          let common: Vec<TypeMember> = []
+          for member in shape.members { if inner.members.any({ other => other.name == member.name }) { common.push(TypeMember { name: member.name.clone(), type_: 0 }) } }
+          shape.members = common
+        }
+        is_first = false
+      }
+    }
+    .TypeReference | .Heritage => {
+      if l.a.js(node.a).kind != .Identifier { return shape }
+      let name = l.name(node.a)
+      let declared = declared_type(l, name)
+      if declared != 0 { return shape_of_declared(l, declared, depth + 1) }
+      let arguments: Vec<u32> = if node.b == 0 { [] } else { l.a.component.js.list(l.a.js(node.b).a).to_vec() }
+      return shape_of_utility(l, name, arguments, depth + 1)
+    }
+    _ => {}
+  }
+  shape
+}
+
+/// The shape with what comes from the types that it extends.
+fn Linter.whole_shape(l: Linter, type_: u32, depth: u64) -> TypeShape {
+  let shape = l.shape_of(type_, depth)
+  if depth > 20 { return shape }
+  for base in shape.bases.clone() {
+    let inner = l.whole_shape(base, depth + 1)
+    for member in inner.members { if !shape.members.any({ own => own.name == member.name }) { shape.members.push(member.clone()) } }
+    if inner.has_index { shape.has_index = true }
+  }
+  shape
+}
+
+/// `{ a: X } & { a: Y }` has one `a`, whose type we don't work out.
+priv fn merge_member(mut shape: TypeShape, member: TypeMember) {
+  for i in 0..shape.members.len() {
+    if shape.members[i].name == member.name {
+      shape.members[i].type_ = 0
+      return
+    }
+  }
+  shape.members.push(member.clone())
+}
+
+priv fn shape_of_declared(l: Linter, id: u32, depth: u64) -> TypeShape {
+  let node = l.a.js(id)
+  if node.kind == .TypeAlias { return l.shape_of(node.b, depth) }
+  if node.kind == .InterfaceDeclaration {
+    let shape = l.shape_of(node.b, depth)
+    let heritage = l.a.component.js.fact(id).heritage
+    if heritage != 0 { shape.bases = l.a.component.js.list(heritage).to_vec() }
+    return shape
+  }
+  let shape = TypeShape { is_class: true }
+  for member in l.a.component.js.list(l.a.js(node.c).a) {
+    let item = l.a.js(member)
+    if !(item.kind is .Field | .Method) || item.has(runes.js.FLAG_STATIC) { continue }
+    let marks = l.a.component.js.fact(member).marks
+    if item.op == .Constructor || marks.has(.Private) || marks.has(.Protected) || item.has(runes.js.FLAG_COMPUTED) { continue }
+    if key_name(l, item.a) is .Some(name) { if !shape.members.any({ own => own.name == name }) { shape.members.push(TypeMember { name, type_: 0 }) } }
+  }
+  shape
+}
+
+/// The types of TypeScript that keep the members of another one.
+priv fn shape_of_utility(l: Linter, name: str, arguments: [u32], depth: u64) -> TypeShape {
+  if arguments.is_empty() { return TypeShape {} }
+  if name == "Record" && arguments.len == 2 {
+    let key = l.a.js(arguments[0])
+    return TypeShape { has_index: l.text(key.span) is "string" | "number" && l.text(l.a.js(arguments[1]).span) != "any" }
+  }
+  if !(name is "Partial" | "Required" | "Readonly" | "Pick" | "Omit") { return TypeShape {} }
+  let shape = l.whole_shape(arguments[0], depth)
+  shape.bases = []
+  shape.is_class = false
+  if name == "Partial" { for i in 0..shape.members.len() { shape.members[i].type_ = 0 } }
+  if name is "Pick" | "Omit" {
+    if arguments.len != 2 { return TypeShape {} }
+    let .Some(names) = literal_keys(l, arguments[1]) else { return TypeShape {} }
+    shape.members.retain { member => names.contains(member.name) == (name == "Pick") }
+    if name == "Pick" { shape.has_index = false }
+  }
+  shape
+}
+
+/// The names in `'a' | 'b'`, or nothing if there is something else.
+priv fn literal_keys(l: Linter, type_: u32) -> Option<Vec<str>> {
+  let node = l.a.js(type_)
+  if node.kind == .UnionType {
+    let out: Vec<str> = []
+    for part in l.a.component.js.list(node.a) { out.append_cloned(literal_keys(l, part) ?? return .None) }
+    return .Some(out)
+  }
+  if node.kind == .LiteralType && l.a.js(node.a).kind == .String { .Some([l.name(node.a)]) } else { .None }
+}
+
+priv fn add_member(l: Linter, id: u32, mut shape: TypeShape) {
+  let node = l.a.js(id)
+  match node.kind {
+    .ConstructSignature => shape.is_class = true
+    .IndexSignature => if l.text(l.a.js(l.annotation_of(id)).span) != "any" { shape.has_index = true }
+    .PropertySignature | .MethodSignature => {
+      if node.has(runes.js.FLAG_COMPUTED) && l.a.js(node.a).kind == .Identifier { return }
+      let name = key_name(l, node.a) ?? return
+      let is_open = node.kind == .MethodSignature || node.has(runes.js.FLAG_OPTIONAL) || l.a.component.js.fact(id).marks.has(.Optional)
+      if !shape.members.any({ own => own.name == name }) { shape.members.push(TypeMember { name, type_: if is_open { 0 } else { l.annotation_of(id) }, at: id }) }
+    }
+    _ => {}
+  }
+}

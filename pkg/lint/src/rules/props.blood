@@ -1,0 +1,268 @@
+namespace runes.lint
+
+// Props that are declared in a type and never read.
+
+/// What is read of a value. Each path is a list of property names, and an empty one stands for the whole.
+priv struct Reads {
+  paths: Vec<Vec<str>> = []
+  /// Copied with all that is inside, as in `{ ...props.user }`.
+  copied: Vec<Vec<str>> = []
+  /// Only gone through, as in `[...props.rows]`.
+  iterated: Vec<Vec<str>> = []
+}
+
+priv struct PropCheck {
+  reads: Reads
+  /// The names that are taken out in the declaration.
+  declared: Vec<str>
+  place: runes.js.Span
+  skips_nested: bool
+  ignored_types: Vec<Matcher>
+  ignored_names: Vec<Matcher>
+  /// The types on the way to the current one, so that one inside itself comes to an end.
+  open: Vec<str> = []
+  reported: Vec<Vec<str>> = []
+}
+
+priv fn starts_with_path(path: [str], prefix: [str]) -> bool {
+  if prefix.len > path.len { return false }
+  for i in 0..prefix.len { if path[i] != prefix[i] { return false } }
+  true
+}
+
+priv fn joined(prefix: [str], path: [str]) -> Vec<str> {
+  let out: Vec<str> = []
+  for name in prefix { out.push(name.clone()) }
+  for name in path { out.push(name.clone()) }
+  out
+}
+
+/// Adds what is read of the value that a name holds.
+priv fn add_reads(l: Linter, name: u32, prefix: [str], mut reads: Reads, depth: u64) {
+  let binding = l.binding_of(name)
+  if binding == 0 || depth > 20 { return }
+  let own = l.a.js(name).span
+  for use_ in l.a.scopes.bindings[binding.to_u64()].references {
+    if l.a.js(use_).span == own || l.usage(use_) == .Write { continue }
+    let above = l.up(use_)
+    // Names in types aren't read when the component runs.
+    if above != 0 && l.a.js(above).kind.is_typescript() && !l.a.js(above).kind.is_type_wrapper() { continue }
+    let path = joined(prefix, [])
+    let node = use_
+    loop {
+      let parent = l.up(node)
+      if parent == 0 { break }
+      let around = l.a.js(parent)
+      if around.kind is .Member | .Index && around.a == node {
+        let key: Option<str> = if around.kind == .Member { Option.Some(l.name(around.b)) } else { fixed_key(l, around.b) }
+        let .Some(text) = key else { break }
+        path.push(text)
+      } else if !around.kind.is_type_wrapper() { break }
+      node = parent
+    }
+    if pattern_for(l, node) is .Some(pattern) {
+      add_pattern(l, pattern, path, mut reads, depth + 1)
+      continue
+    }
+    match l.a.parent(.Js(node)) {
+      .Template(holder) => if l.a.data(holder) is .SpreadAttribute { .. } { reads.copied.push(path) } else { reads.paths.push(path) }
+      .Js(parent) => if l.a.js(parent).kind == .Spread {
+        if l.a.js(l.up(parent)).kind == .Object { reads.copied.push(path) } else { reads.iterated.push(path) }
+      } else { reads.paths.push(path) }
+      .None => reads.paths.push(path)
+    }
+  }
+}
+
+/// The key of `a["b"]`, `a[0]` and a template literal without expressions.
+priv fn fixed_key(l: Linter, key: u32) -> Option<str> {
+  let node = l.a.js(key)
+  if node.kind is .String | .Number { return key_name(l, key) }
+  if node.kind == .Template && l.a.component.js.list(node.b).is_empty() { return .Some(l.a.name(l.a.js(l.a.component.js.list(node.a)[0]).a)) }
+  .None
+}
+
+/// The pattern that takes a value apart, as in `const { a } = props`, also around `$derived(props)`.
+priv fn pattern_for(l: Linter, value: u32) -> Option<u32> {
+  let node = value
+  let parent = l.up(node)
+  if parent != 0 && l.a.js(parent).kind == .Call && l.is_name(l.a.js(parent).a, "$$derived") {
+    let arguments = l.a.component.js.list(l.a.js(parent).b)
+    if arguments.len > 0 && arguments[0] == node {
+      node = parent
+      parent = l.up(node)
+    }
+  }
+  if parent == 0 || l.a.js(parent).kind != .Declarator || l.a.js(parent).b != node { return .None }
+  let target = l.a.js(parent).a
+  if l.a.js(target).kind == .ObjectPattern { .Some(target) } else { .None }
+}
+
+priv fn add_pattern(l: Linter, pattern: u32, prefix: [str], mut reads: Reads, depth: u64) {
+  for id in l.a.component.js.list(l.a.js(pattern).a) {
+    let item = l.a.js(id)
+    if item.kind != .Property || item.has(runes.js.FLAG_COMPUTED) {
+      // The rest, or a key that isn't known, can be anything.
+      reads.copied.push(joined(prefix, []))
+      continue
+    }
+    let path = joined(prefix, [key_name(l, item.a) ?? continue])
+    let value = if l.a.js(item.b).kind == .AssignPattern { l.a.js(item.b).a } else { item.b }
+    match l.a.js(value).kind {
+      .ObjectPattern => add_pattern(l, value, path, mut reads, depth + 1)
+      .Identifier => add_reads(l, value, path, mut reads, depth + 1)
+      _ => reads.paths.push(path)
+    }
+  }
+}
+
+/// Leaves out paths that others already cover, and without nested ones keeps only the first name.
+priv fn shortened(paths: Vec<Vec<str>>, skips_nested: bool) -> Vec<Vec<str>> {
+  let sorted = paths.clone()
+  sorted.sort_by_key { path => path.len() }
+  let out: Vec<Vec<str>> = []
+  for path in sorted { if !out.any({ known => starts_with_path(path, known) }) { out.push(path.clone()) } }
+  if skips_nested { for i in 0..out.len() { if out[i].len() > 1 { out[i] = [out[i][0].clone()] } } }
+  out
+}
+
+priv fn no_unused_props(mut l: Linter) {
+  if !l.has_runes { return }
+  for id in l.all(.Declarator).to_vec() {
+    let node = l.a.js(id)
+    if node.b == 0 || l.a.js(node.b).kind != .Call || !l.is_name(l.a.js(node.b).a, "$$props") { continue }
+    let type_ = l.annotation_of(node.a)
+    if type_ == 0 { continue }
+    let reads = Reads {}
+    let declared: Vec<str> = []
+    if l.a.js(node.a).kind == .ObjectPattern {
+      let has_rest = false
+      for item in l.a.component.js.list(l.a.js(node.a).a) {
+        let property = l.a.js(item)
+        if property.kind != .Property {
+          has_rest = true
+          continue
+        }
+        let name = key_name(l, property.a) ?? continue
+        let has_default = l.a.js(property.b).kind == .AssignPattern
+        let value = if has_default { l.a.js(property.b).a } else { property.b }
+        if l.a.js(property.a).kind == .Identifier || !has_default && l.a.js(value).kind == .Identifier { declared.push(name.clone()) }
+        if !property.has(runes.js.FLAG_COMPUTED) && l.a.js(value).kind == .Identifier { add_reads(l, value, [name], mut reads, 0) }
+      }
+      // Everything else can be in the rest.
+      if has_rest || declared.is_empty() { continue }
+    } else { add_reads(l, node.a, [], mut reads, 0) }
+    if reads.paths.any({ path => path.is_empty() }) { continue }
+    let skips_nested = l.flag("allowUnusedNestedProperties", false)
+    let check = PropCheck {
+      reads: Reads { paths: shortened(reads.paths, skips_nested), copied: shortened(reads.copied, skips_nested), iterated: shortened(reads.iterated, skips_nested) },
+      declared, place: l.a.js(node.a).span, skips_nested,
+      ignored_types: l.matchers("ignoreTypePatterns"), ignored_names: l.matchers("ignorePropertyPatterns"),
+    }
+    check_type(mut l, mut check, type_, [])
+  }
+}
+
+priv fn check_type(mut l: Linter, mut check: PropCheck, type_: u32, above: [str]) {
+  if type_ == 0 || check.skips_nested && above.len > 0 { return }
+  let label = l.text(l.a.js(type_).span)
+  let node = l.a.js(type_)
+  let bare = if node.kind is .TypeReference | .Heritage { l.text(l.a.js(node.a).span) } else { label.clone() }
+  if check.open.contains(label) || any_matches(check.ignored_types, label) || any_matches(check.ignored_types, bare) { return }
+  let shape = l.shape_of(type_, 0)
+  if shape.is_class { return }
+  check.open.push(label)
+  for base in shape.bases { check_type(mut l, mut check, base, above) }
+  for member in shape.members { check_member(mut l, mut check, member, above) }
+  let is_empty = shape.members.is_empty() && shape.bases.is_empty()
+  if above.len == 0 && shape.has_index && !is_empty && !check.declared.is_empty() {
+    l.report(check.place, "Index signature is unused. Consider using rest operator (...) to capture remaining properties.")
+  }
+  let _ = check.open.pop() ?? ""
+}
+
+priv fn check_member(mut l: Linter, mut check: PropCheck, member: TypeMember, above: [str]) {
+  if any_matches(check.ignored_names, member.name) { return }
+  let path = joined(above, [member.name.clone()])
+  if check.reported.any({ known => known == path }) || check.reads.copied.any({ copied => starts_with_path(path, copied) }) { return }
+  let is_read = check.reads.paths.any({ read => read == path })
+    || check.reads.copied.any({ copied => copied.len() > path.len() && starts_with_path(copied, path) })
+    || check.reads.iterated.any({ iterated => iterated.is_empty() || starts_with_path(iterated, path) })
+  let has_inner = check.reads.paths.any({ read => read.len() > path.len() && starts_with_path(read, path) })
+  if is_read && !has_inner { return }
+  if !has_inner && !(above.len == 0 && check.declared.contains(member.name)) {
+    let message = if above.len == 0 { "'${member.name}' is an unused Props property." } else { "'${member.name}' in '${std.text.join(joined(above, []), ".")}' is an unused property." }
+    l.report(check.place, message)
+    check.reported.push(path)
+    return
+  }
+  check_type(mut l, mut check, member.type_, path)
+}
+
+// Names of events
+
+/// Whether a type is written as `void`, `undefined`, `null` or a promise of these.
+priv fn is_written_as_nothing(l: Linter, type_: u32) -> bool {
+  if type_ == 0 { return false }
+  let node = l.a.js(type_)
+  match node.kind {
+    .ParenthesizedType | .TypeAnnotation => is_written_as_nothing(l, node.a)
+    .UnionType => {
+      for part in l.a.component.js.list(node.a) { if !is_written_as_nothing(l, part) { return false } }
+      true
+    }
+    .TypeReference => {
+      let arguments: [u32] = if node.b == 0 { [] } else { l.a.component.js.list(l.a.js(node.b).a) }
+      l.text(l.a.js(node.a).span) is "Promise" | "PromiseLike" && arguments.len == 1 && is_written_as_nothing(l, arguments[0])
+    }
+    _ => l.text(node.span) is "void" | "undefined" | "null"
+  }
+}
+
+/// The signatures that a member of a type has, if it is written as a function.
+priv fn signatures_of(l: Linter, member: u32) -> Vec<u32> {
+  let node = l.a.js(member)
+  if node.kind == .PropertySignature {
+    let type_ = l.annotation_of(member)
+    return if type_ != 0 && l.a.js(type_).kind == .FunctionType { [type_] } else { [] }
+  }
+  let out: Vec<u32> = []
+  if node.kind != .MethodSignature { return out }
+  for other in l.all(.MethodSignature) { if l.up(other) == l.up(member) && key_name(l, l.a.js(other).a) == key_name(l, node.a) { out.push(other) } }
+  out
+}
+
+priv fn require_event_prefix(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let kind = if l.flag("checkAsyncFunctions", false) { TypeQuestion.NoAwaitedResult } else { TypeQuestion.NoResult }
+  let has_generics = l.every(.Script).any({ id => l.attribute(id, "generics") is .Some(_) })
+  for call in l.all(.Call).to_vec() {
+    let node = l.a.js(call)
+    let declarator = l.up(call)
+    if !l.is_name(node.a, "$$props") || declarator == 0 || l.a.js(declarator).kind != .Declarator { continue }
+    let type_ = l.annotation_of(l.a.js(declarator).a)
+    let given = l.a.component.js.fact(call).type_arguments
+    if type_ == 0 && given != 0 { type_ = l.a.component.js.list(l.a.js(given).a)[0] }
+    if type_ == 0 { continue }
+    for member in l.whole_shape(type_, 0).members {
+      if member.at == 0 || member.name.starts_with("on") { continue }
+      let signatures = signatures_of(l, member.at)
+      if signatures.is_empty() || has_generics && !signatures.all({ id => is_written_as_nothing(l, l.a.js(id).c) }) { continue }
+      let shape = ""
+      let results: Vec<str> = []
+      for i in 0..signatures.len() {
+        shape.push("(...a: any): infer R$i; ")
+        results.push("__Result<R$i>")
+      }
+      let quoted = std.json.Writer.new()
+      quoted.str(member.name)
+      let asked = Question {
+        kind,
+        span: l.a.js(member.at).span,
+        anchor: node.span,
+        type_: "NonNullable<(${l.text(l.a.js(type_).span)})[${quoted.finish()}]> extends { $shape} ? ${std.text.join(results, " | ")} : 'other'",
+      }
+      if l.holds_for(asked) { l.report(asked.span, "Component event name must start with \"on\".") }
+    }
+  }
+}

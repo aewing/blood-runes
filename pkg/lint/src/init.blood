@@ -1,0 +1,251 @@
+namespace runes.lint
+
+// `runes lint --init` writes a config that does what ESLint does in a project. The config of ESLint is a
+// program, so ESLint itself has to say what comes of it for each file. The script below asks it, and looks
+// for the shortest config of ours that comes to the same.
+
+/// What the script says.
+priv struct NewConfig {
+  config: str
+  /// How many rules check something.
+  count: u64
+  /// Rules of the project that don't exist here.
+  missing: Vec<str>
+  /// Rules that need a program for types.
+  typed: Vec<str>
+}
+
+priv const SCRIPT: str = r#"
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual as same } from 'node:util';
+const { files, sets, known, typed, names } = JSON.parse(readFileSync(0, 'utf8'));
+const require = createRequire(process.cwd() + '/x.js');
+const { ESLint } = require('eslint');
+let builtin; try { builtin = require('eslint/use-at-your-own-risk').builtinRules; } catch {}
+const eslint = new ESLint();
+const ours = new Set(known), missing = new Set(), ignored = [], groups = new Map();
+const kind = (file) => file.match(/\.(svelte|[jt]s)$/)[0];
+
+// Files with the same rules
+for (const file of files) {
+  const config = await eslint.isPathIgnored(file) ? undefined : await eslint.calculateConfigForFile(file);
+  if (!config) { ignored.push(file); continue; }
+  const rules = {};
+  for (const [name, value] of Object.entries(config.rules ?? {})) {
+    const [level, ...options] = [value].flat(1);
+    const severity = { off: 0, warn: 1, error: 2 }[level] ?? level;
+    if (!severity) continue;
+    if (!ours.has(name)) { missing.add(name); continue; }
+    const at = name.lastIndexOf('/');
+    const defaults = (at < 0 ? builtin?.get(name) : config.plugins?.[name.slice(0, at)]?.rules?.[name.slice(at + 1)])?.meta?.defaultOptions ?? [];
+    rules[name] = { level: ['off', 'warn', 'error'][severity], options: same(options, defaults) ? undefined : options, defaults };
+  }
+  const key = kind(file) + JSON.stringify(rules);
+  if (!groups.has(key)) groups.set(key, { files: [], rules, config });
+  groups.get(key).files.push(file);
+}
+const sorted = [...groups.values()].sort((a, b) => (kind(b.files[0]) === '.svelte') - (kind(a.files[0]) === '.svelte') || b.files.length - a.files.length);
+const main = sorted[0];
+
+// Patterns for some of the files: an ending, folders, or the files one by one
+function patterns(some) {
+  const has = new Set(some), out = [];
+  // SvelteKit has folders such as `[id]`.
+  const exact = (path) => path.replace(/[[\]{}*?\\]/g, '\\$&');
+  if (files.every((file) => has.has(file))) return ['**'];
+  const rest = files.filter((file) => { const all = files.filter((other) => kind(other) === kind(file)); return !all.every((other) => has.has(other)); });
+  for (const ending of ['.svelte', '.js', '.ts']) if (some.some((file) => kind(file) === ending) && !rest.some((file) => kind(file) === ending)) out.push(`**/*${ending}`);
+  (function look(folder, inside) {
+    const wanted = inside.filter((file) => has.has(file));
+    if (!wanted.length) return;
+    if (folder && wanted.length === inside.length) { out.push(`${exact(folder)}/**`); return; }
+    const parts = Object.groupBy(inside, (file) => file.slice(folder ? folder.length + 1 : 0).split('/')[0]);
+    for (const [part, list] of Object.entries(parts)) { const path = folder ? `${folder}/${part}` : part; if (list.length === 1 && list[0] === path) { if (has.has(path)) out.push(exact(path)); } else look(path, list); }
+  })('', rest);
+  return out;
+}
+
+const result = {};
+if (main) {
+  // A set is a good start if most of it is on.
+  const base = Object.keys(sets).filter((name) => { const all = sets[name].filter((s) => !s.ending).flatMap((s) => Object.keys(s.rules).filter((rule) => s.rules[rule] !== 'off')); return all.filter((rule) => main.rules[rule]).length > all.length * 0.7; });
+  const sections = base.flatMap((name) => sets[name]);
+  // What is on in a file so far
+  const state = (file) => {
+    const now = {};
+    for (const { rules, ending, only } of sections) {
+      if (ending && !file.endsWith(ending) || only && !only.has(file)) continue;
+      for (const [name, value] of Object.entries(rules)) { const [level, ...options] = [value].flat(1); now[name] = { level, options: options.length ? options : now[name]?.options }; }
+    }
+    return now;
+  };
+  const changes = (group) => {
+    const now = state(group.files[0]), out = {};
+    for (const name of [...new Set([...Object.keys(now), ...Object.keys(group.rules)])].sort()) {
+      const have = now[name], want = group.rules[name];
+      if (!want) { if (have.level !== 'off') out[name] = 'off'; continue; }
+      if (have?.level === want.level && same(have.options, want.options)) continue;
+      const options = want.options ?? (have?.options && (want.defaults.length ? want.defaults : [{}]));
+      out[name] = options ? [want.level, ...options] : want.level;
+    }
+    return out;
+  };
+  if (base.length) result.extends = base;
+  const globals = main.config.languageOptions?.globals ?? main.config.globals ?? {};
+  const env = Object.entries({ browser: 'window', node: 'process' }).filter(([name, one]) => one in globals || main.config.env?.[name]).map(([name]) => name);
+  if (env.length < 2) result.env = env;
+  const known = new Set(names);
+  const extra = sorted.flatMap(({ config }) => Object.entries(config.languageOptions?.globals ?? config.globals ?? {})).filter(([name]) => !known.has(name)).map(([name, value]) => [name, [true, 'true', 'writable', 'writeable'].includes(value) ? 'writable' : value === 'off' ? 'off' : 'readonly']);
+  if (extra.length) result.globals = Object.fromEntries(extra);
+  if (ignored.length) result.ignores = patterns(ignored);
+  if (Object.keys(main.config.settings?.svelte ?? {}).length) result.settings = { svelte: main.config.settings.svelte };
+  const unused = main.config.linterOptions?.reportUnusedDisableDirectives ?? main.config.reportUnusedDisableDirectives ?? 1;
+  if (![1, 'warn', true].includes(unused)) result.reportUnusedDisableDirectives = [2, 'error'].includes(unused) ? 'error' : 'off';
+  if (main.config.linterOptions?.noInlineConfig ?? main.config.noInlineConfig) result.noInlineConfig = true;
+  const own = changes(main);
+  if (Object.keys(own).length) result.rules = own;
+  sections.push({ rules: own });
+  for (const group of sorted.slice(1)) {
+    const rules = changes(group);
+    if (!Object.keys(rules).length) continue;
+    (result.overrides ??= []).push({ files: patterns(group.files), rules });
+    sections.push({ rules, only: new Set(group.files) });
+  }
+}
+const active = [...new Set(sorted.flatMap(({ rules }) => Object.keys(rules)))];
+console.log('\n' + JSON.stringify({ config: JSON.stringify(result, null, 2) + '\n', count: active.length, missing: [...missing].sort(), typed: active.filter((name) => typed.includes(name)) }));
+"#
+
+/// The question for the script: the files, our sets of rules, and the names we know.
+priv fn question(files: [str]) -> str {
+  let w = std.json.Writer.new()
+  w.begin_object()
+  write_words(mut w, "files", files)
+  w.key("sets")
+  w.begin_object()
+  for name in ["eslint:recommended", "typescript-eslint:recommended", "recommended"] {
+    let sections: Vec<Section> = []
+    try { add_base(mut sections, name)? } catch { BadConfig { .. } => continue }
+    w.key(name)
+    w.begin_array()
+    for section in sections {
+      w.begin_object()
+      if !section.files.is_empty() { w.field_str("ending", section.files[0].replace("**/*", "")) }
+      w.key("rules")
+      w.begin_object()
+      for setting in section.settings { w.field_str(setting.rule.name(), setting.level.word()) }
+      w.end_object()
+      w.end_object()
+    }
+    w.end_array()
+  }
+  w.end_object()
+  let known: Vec<str> = []
+  let typed: Vec<str> = []
+  for i in 0..LAST.index() + 1 {
+    known.push(Rule.of(i).name())
+    if Rule.of(i).needs_types() { typed.push(Rule.of(i).name()) }
+  }
+  write_words(mut w, "known", known)
+  write_words(mut w, "typed", typed)
+  let names: Vec<str> = []
+  for list in [LANGUAGE.to_vec(), BROWSER_AND_NODE.to_vec(), ONLY_BROWSER.to_vec(), ONLY_NODE.to_vec(), RUNES.to_vec()] { for name in list { names.push(name.clone()) } }
+  write_words(mut w, "names", names)
+  w.end_object()
+  w.finish()
+}
+
+priv fn write_words(mut w: std.json.Writer, key: str, words: [str]) {
+  w.key(key)
+  w.begin_array()
+  for word in words { w.str(word) }
+  w.end_array()
+}
+
+priv fn is_above(folder: str, path: str) -> bool needs { std.sys.Fs } {
+  let current = folder.clone()
+  loop {
+    if std.sys.Fs.exists(std.path.join(current, path)) ?? false { return true }
+    let above = runes.check.folder_of(current) ?? return false
+    if above == current { return false }
+    current = above
+  }
+}
+
+/// Asks ESLint. Without an answer there is no ESLint, or it can't read its config, which it has said by then.
+priv fn ask_eslint(files: [str], folder: str) -> Option<NewConfig> needs { std.sys.Process } {
+  try {
+    let command = std.sys.command("node")
+    for argument in ["--no-warnings", "--input-type=module", "-e", SCRIPT] { std.sys.arg(mut command, argument) }
+    std.sys.in_dir(mut command, folder)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(command, options)?
+    let output = std.bytes.Bytes.new()
+    try {
+      child.write_all(std.bytes.of_str(question(files)))?
+      child.close_stdin()
+      while child.read_stdout_some(mut output)? > 0 {}
+    } catch {
+      std.sys.IoError { .. } => {
+        std.sys.IoChild.abort(move child)
+        return .None
+      }
+    }
+    if !(std.sys.IoChild.close_exit(move child)? is .Code(0)) { return .None }
+    // Whatever the config of the project prints comes before.
+    let lines = std.text.from_utf8_lossy(output.view_of()).trim().split("\n")
+    let answer = std.json.Cursor.new(std.bytes.of_str(lines[lines.len() - 1]))
+    .Some(NewConfig { config: answer.field("config")?.as_str()?, count: answer.field("count")?.as_u64()?, missing: strings(answer.field("missing")?)?, typed: strings(answer.field("typed")?)? })
+  } catch {
+    std.sys.IoError { .. } => .None
+    std.json.Bad { .. } => .None
+  }
+}
+
+/// The rules in lines, each plugin on its own.
+priv fn by_plugin(rules: [str]) -> str {
+  let out = ""
+  let last = "-"
+  let width: u64 = 0
+  for name in rules {
+    let slash: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '/' { slash = i } }
+    let plugin = name[0..slash].clone()
+    let is_new = plugin != last
+    if is_new || width + name.len() - slash > 100 {
+      out.push("${if is_new { "" } else { "," }}\n  ${if !is_new { "  " } else if plugin.is_empty() { "ESLint itself: " } else { "$plugin: " }}")
+      width = 0
+    } else { out.push(", ") }
+    let short = if slash == 0 { name.clone() } else { name[slash + 1..name.len()].clone() }
+    width += short.len() + 2
+    out.push(short)
+    last = plugin
+  }
+  out
+}
+
+/// Writes the config into the current folder.
+fn init(folder: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+  let path = std.path.join(folder, CONFIG)
+  if runes.check.file_exists(path) { return refuse("$CONFIG is here already") }
+  let relative: Vec<str> = []
+  for file in files { relative.push(std.path.relative(folder, file)) }
+  if relative.is_empty() { return refuse("there are no components here") }
+  let has_eslint = is_above(folder, "node_modules/eslint/package.json")
+  let has_types = runes.check.file_exists(std.path.join(folder, "tsconfig.json"))
+  let made = if has_eslint { ask_eslint(relative, folder) ?? return refuse("ESLint can't say what its config is") } else {
+    NewConfig { config: "{\n  \"extends\": [\"eslint:recommended\"${if has_types { ", \"typescript-eslint:recommended\"" } else { "" }}, \"recommended\"]\n}\n", count: 0, missing: [], typed: [] }
+  }
+  try { std.sys.Fs.write_atomic(path, std.bytes.of_str(made.config))? } catch { std.sys.IoError { kind, .. } => return refuse("$path: ${kind.message()}") }
+  if !has_eslint {
+    std.sys.Stdio.eprintln("Wrote $CONFIG with the recommended rules. There is no ESLint here to take others from.")
+    return 0
+  }
+  std.sys.Stdio.eprintln("Wrote $CONFIG with ${made.count} rules, which do what ESLint does here.")
+  if !made.typed.is_empty() { std.sys.Stdio.eprintln("\nThese need types, and for that a program: npm install --save-dev oxlint-tsgolint\n  ${std.text.join(made.typed, "\n  ")}") }
+  if made.missing.is_empty() { std.sys.Stdio.eprintln("\nAll rules for components are there, so ESLint can leave them out: add { ignores: [\"**/*.svelte\", \"**/*.svelte.*\"] } to its config.") }
+  else { std.sys.Stdio.eprintln("\nThese ${made.missing.len()} rules don't exist here. Go without them, or keep ESLint for them:${by_plugin(made.missing)}") }
+  0
+}

@@ -25,6 +25,7 @@ priv struct Parser {
   source: Vec<u8>
   index: u64 = 0
   typescript: bool
+  keeps_types: bool
   loose: bool
   nodes: Vec<Node>
   lists: Vec<u32>
@@ -88,6 +89,7 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut earl
     js: runes.js.Session.with_types(source[0..length], typescript, if options.keep_types { .Keep } else { .Erase }),
     source: source[0..length].to_vec(),
     typescript,
+    keeps_types: options.keep_types,
     loose: options.loose,
     nodes: [Node { start: 0, data: .None }],
     lists: [0],
@@ -141,8 +143,16 @@ priv fn parse_as(source: [u8], options: ParseOptions, typescript: bool, mut earl
   c
 }
 
+/// How many elements and blocks can be inside of each other. What reads the tree goes down into it, and more than
+/// these could take more room than the stack has.
+priv const MAX_DEPTH: u64 = 2000
+
 priv fn parse_all(mut p: Parser) fails { runes.diagnostics.Diagnostic } {
   while p.index < p.source.len() {
+    if p.stack.len() > MAX_DEPTH {
+      let start = at(p)
+      fail runes.diagnostics.Diagnostic { code: "nested_too_deeply", message: "This is nested too deeply", start, end: start }
+    }
     if matches(p, "<") {
       parse_element(mut p)?
     } else if matches(p, "{") {

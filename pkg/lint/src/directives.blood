@@ -1,0 +1,404 @@
+namespace runes.lint
+
+// `eslint-disable` and its relatives. ESLint reads them in the comments of scripts, and
+// `eslint-plugin-svelte` in those of the template. Each kind only knows its own `eslint-enable`.
+
+@derive(Copy, Eq, Show)
+enum Reach {
+  /// From here on.
+  Disable
+  Enable
+  /// Only on one line.
+  Line(u32)
+}
+
+struct Directive {
+  reach: Reach
+  /// `NONE` for all rules.
+  rule: Option<str>
+  /// Where it starts to count.
+  at: u32
+  is_html: bool
+  /// The word, such as `eslint-disable`, or "" for one that nobody wrote.
+  word: str = ""
+  /// The name of the rule, or the whole comment.
+  place: runes.js.Span
+  is_used: bool = false
+}
+
+/// `eslint some-rule: off` in a script.
+struct Inline {
+  name: str
+  /// The setting as JSON, or what is close to it.
+  value: str
+  /// The comment that it is in.
+  place: runes.js.Span
+}
+
+/// Stands for a rule in what is said about a comment that does nothing. ESLint has no name for it.
+pub const UNUSED: str = "eslint-disable"
+
+struct Directives {
+  list: Vec<Directive> = []
+  inline: Vec<Inline> = []
+  /// Comments for one line that take several.
+  mistakes: Vec<runes.js.Span> = []
+}
+
+priv const WORDS: [str; 5] = ["eslint-disable-next-line", "eslint-disable-line", "eslint-disable", "eslint-enable", "eslint"]
+
+/// Where the reason after ` -- ` starts, or the end.
+priv fn end_of_directive(text: [u8]) -> u64 {
+  for i in 1..text.len {
+    if text[i] != '-' || !std.text.is_ascii_space(text[i - 1]) { continue }
+    let after = i
+    while after < text.len && text[after] == '-' { after += 1 }
+    if after - i >= 2 && after < text.len && std.text.is_ascii_space(text[after]) { return i - 1 }
+  }
+  text.len
+}
+
+/// The word at the start of a comment, and what follows it.
+priv fn directive_of(comment: [u8]) -> Option<(str, str)> {
+  if comment.is_empty() { return .None }
+  let body = std.text.from_utf8_lossy(comment[0..end_of_directive(comment)]).trim().clone()
+  for word in WORDS {
+    if !body.starts_with(word) { continue }
+    let rest = body[word.len()..body.len()].clone()
+    if rest.is_empty() || std.text.is_ascii_space(rest.byte(0)) { return .Some((word.clone(), rest.trim().clone())) }
+  }
+  .None
+}
+
+/// The comments in scripts that would change what the rules do.
+fn Linter.config_comments(l: Linter) -> Vec<runes.js.Span> {
+  let out: Vec<runes.js.Span> = []
+  for comment in l.a.component.js.comments {
+    let text = std.text.from_utf8_lossy(l.a.component.js.slice(runes.js.Span { start: comment.span.start + 2, end: comment.span.end })).trim().clone()
+    let end: u64 = 0
+    while end < text.len() && (std.text.is_ascii_alpha(text.byte(end)) || text.byte(end) == '-') { end += 1 }
+    let word = text[0..end].clone()
+    if word is "eslint-disable-line" | "eslint-disable-next-line" || comment.block && (word is "eslint" | "eslint-disable" | "eslint-enable" | "global" | "globals" | "exported") { out.push(comment.span) }
+  }
+  out
+}
+
+fn Linter.find_directives(l: Linter, lines: runes.js.Positions, reads_html: bool, ignores_scripts: bool) -> Directives {
+  let found = Directives {}
+  for comment in l.a.component.js.comments {
+    let span = comment.span
+    if ignores_scripts { continue }
+    let inner = runes.js.Span { start: span.start + 2, end: if comment.block { span.end - 2 } else { span.end } }
+    let .Some((word, rest)) = directive_of(l.a.component.js.slice(inner)) else { continue }
+    let first = lines.location(span.start).line
+    let last = lines.location(span.end).line
+    if word == "eslint" {
+      if comment.block { add_inline(rest, span, mut found.inline) }
+      continue
+    }
+    // `eslint-disable-line` has to be on one line, and in `//` the others mean nothing.
+    if !comment.block && word is "eslint-disable" | "eslint-enable" { continue }
+    if word == "eslint-disable-line" && first != last {
+      found.mistakes.push(span)
+      continue
+    }
+    let reach = match word {
+      "eslint-disable" => Reach.Disable
+      "eslint-enable" => Reach.Enable
+      "eslint-disable-line" => Reach.Line(first)
+      _ => Reach.Line(last + 1)
+    }
+    add_rules(mut found.list, reach, word, rest, span)
+  }
+  if !reads_html { return found }
+  for id in l.every(.Comment) {
+    let .Comment(inner) = l.a.data(id) else { continue }
+    let .Some((word, _)) = directive_of(l.a.component.slice(inner)) else { continue }
+    let span = l.a.component.span(id)
+    let line = lines.location(span.start).line
+    let is_one_line = line == lines.location(span.end).line
+    let reach = match word {
+      "eslint-disable" => Reach.Disable
+      "eslint-enable" => Reach.Enable
+      "eslint-disable-line" => if is_one_line { Reach.Line(line) } else { continue }
+      "eslint-disable-next-line" => if is_one_line { Reach.Line(line + 1) } else { continue }
+      _ => continue
+    }
+    add_html_rules(l, mut found.list, reach, word, inner, span)
+  }
+  // Comments of the template are not for scripts.
+  for id in l.every(.Script) {
+    let .Script(script) = l.a.data(id) else { continue }
+    let start = l.a.js(script.program).span.start
+    found.list.push(Directive { reach: .Enable, rule: .None, at: start, is_html: true, place: runes.js.Span { start, end: start } })
+  }
+  found.list.sort_by_key { directive => directive.at }
+  found
+}
+
+priv fn add_rules(mut out: Vec<Directive>, reach: Reach, word: str, list: str, place: runes.js.Span) {
+  let is_all = true
+  for part in list.split(",") {
+    if part.trim().is_empty() { continue }
+    is_all = false
+    let name = part.trim().clone()
+    for quote in ["'", "\""] { if name.len() > 2 && name.starts_with(quote) && name.ends_with(quote) { name = name[1..name.len() - 1].clone() } }
+    let is_known = false
+    for known in out { if known.place == place && known.rule is .Some(rule) && rule == name { is_known = true } }
+    if is_known { continue }
+    out.push(Directive { reach, rule: .Some(name), at: place.start, is_html: false, word: word.clone(), place })
+  }
+  if is_all { out.push(Directive { reach, rule: .None, at: place.start, is_html: false, word: word.clone(), place }) }
+}
+
+/// In HTML, space is enough between two rules.
+priv fn add_html_rules(l: Linter, mut out: Vec<Directive>, reach: Reach, word: str, inner: runes.js.Span, comment: runes.js.Span) {
+  let source = l.source()
+  let end = inner.start.to_u64() + end_of_directive(source[inner.start.to_u64()..inner.end.to_u64()])
+  let at = inner.start.to_u64()
+  while std.text.is_ascii_space(source[at]) { at += 1 }
+  at += word.len()
+  let is_all = true
+  let from = if reach == .Enable { comment.start } else { comment.end }
+  loop {
+    while at < end && (std.text.is_ascii_space(source[at]) || source[at] == ',') { at += 1 }
+    if at >= end { break }
+    let start = at
+    while at < end && !std.text.is_ascii_space(source[at]) && source[at] != ',' { at += 1 }
+    is_all = false
+    let place = runes.js.Span { start: start.to_u32(), end: at.to_u32() }
+    out.push(Directive { reach, rule: .Some(l.text(place)), at: from, is_html: true, word: word.clone(), place })
+  }
+  if is_all { out.push(Directive { reach, rule: .None, at: from, is_html: true, word: word.clone(), place: comment }) }
+}
+
+/// ESLint also takes names of options without quotes, and texts in single ones.
+priv fn as_json(text: str) -> str {
+  let bytes = std.bytes.of_str(text)
+  let out: Vec<u8> = []
+  let i: u64 = 0
+  while i < bytes.len() {
+    if bytes[i] is '"' | '\'' {
+      let quote = bytes[i]
+      out.push('"')
+      i += 1
+      while i < bytes.len() && bytes[i] != quote {
+        if bytes[i] == '\\' && i + 1 < bytes.len() {
+          out.push(bytes[i])
+          i += 1
+        }
+        out.push(bytes[i])
+        i += 1
+      }
+      out.push('"')
+      i += 1
+      continue
+    }
+    let start = i
+    while i < bytes.len() && (is_word_byte(bytes[i]) || bytes[i] == '-') { i += 1 }
+    if i == start {
+      out.push(bytes[i])
+      i += 1
+      continue
+    }
+    let after = i
+    while after < bytes.len() && std.text.is_ascii_space(bytes[after]) { after += 1 }
+    let is_name = after < bytes.len() && bytes[after] == ':'
+    if is_name { out.push('"') }
+    out.push_bytes(bytes[start..i])
+    if is_name { out.push('"') }
+  }
+  std.text.from_utf8_lossy(out)
+}
+
+/// Reads `a: off, b: ["error", { x: 1 }]`.
+priv fn add_inline(text: str, place: runes.js.Span, mut out: Vec<Inline>) {
+  let bytes = std.bytes.of_str(text)
+  let depth: u64 = 0
+  let start: u64 = 0
+  for i in 0..bytes.len() + 1 {
+    if i < bytes.len() {
+      if bytes[i] is '[' | '{' { depth += 1 }
+      if bytes[i] is ']' | '}' { depth = depth.saturating_sub(1) }
+      if bytes[i] != ',' || depth > 0 { continue }
+    }
+    let part = text[start..i].trim().clone()
+    start = i + 1
+    let colon = part.find(":") catch { std.NotFound { .. } => continue }
+    let value = part[colon + 1..part.len()].trim().clone()
+    if !value.is_empty() && std.text.is_ascii_alpha(value.byte(0)) { value = "\"$value\"" }
+    out.push(Inline { name: part[0..colon].trim().replace("\"", "").replace("'", ""), value: as_json(value), place })
+  }
+}
+
+/// The same for the comments in scripts. Those for a range count first, and those for a line have no use then.
+priv fn Directives.hide_in_script(mut d: Directives, finding: Finding, line: u32) -> bool {
+  let last: Option<u64> = .None
+  let on_line: Option<u64> = .None
+  for i in 0..d.list.len() {
+    if d.list[i].is_html || d.list[i].rule is .Some(rule) && rule != finding.rule { continue }
+    match d.list[i].reach {
+      .Line(on) => if on == line { on_line = .Some(i) }
+      .Disable | .Enable => if d.list[i].at <= finding.span.start { last = .Some(i) }
+    }
+  }
+  if last is .Some(i) && d.list[i].reach == .Disable {
+    d.list[i].is_used = true
+    return true
+  }
+  let i = on_line ?? return false
+  d.list[i].is_used = true
+  true
+}
+
+/// Whether a comment turns this finding off. The one that does is marked as used.
+fn Directives.hide(mut d: Directives, finding: Finding, lines: runes.js.Positions) -> bool {
+  let line = lines.location(finding.span.start).line
+  if d.hide_in_script(finding, line) { return true }
+  let last: Option<u64> = .None
+  for i in 0..d.list.len() {
+    if !d.list[i].is_html || d.list[i].rule is .Some(rule) && rule != finding.rule { continue }
+    match d.list[i].reach {
+      .Line(on) => if on == line {
+        d.list[i].is_used = true
+        return true
+      }
+      .Disable | .Enable => if d.list[i].at <= finding.span.start { last = .Some(i) }
+    }
+  }
+  let i = last ?? return false
+  if d.list[i].reach != .Disable { return false }
+  d.list[i].is_used = true
+  true
+}
+
+/// What `svelte/comment-directive` says about comments in the template that do nothing.
+fn Directives.unused(d: Directives) -> Vec<(runes.js.Span, str)> {
+  let out: Vec<(runes.js.Span, str)> = []
+  // An `eslint-enable` does something if there is an `eslint-disable` before it.
+  let waiting: Vec<u64> = []
+  let useful: Vec<u64> = []
+  for k in 0..d.list.len() {
+    let i = d.list.len() - 1 - k
+    if !d.list[i].is_html { continue }
+    if d.list[i].reach == .Enable {
+      if d.list[i].rule is .None { waiting.clear() }
+      waiting.push(i)
+    } else if d.list[i].reach == .Disable {
+      let rest: Vec<u64> = []
+      for j in waiting { if d.list[i].rule is .None || d.list[j].rule is .None || d.list[i].rule == d.list[j].rule { useful.push(j) } else { rest.push(j) } }
+      waiting = rest
+    }
+  }
+  for i in 0..d.list.len() {
+    if !d.list[i].is_html || d.list[i].is_used || d.list[i].word == "" || useful.contains(i) { continue }
+    let word = d.list[i].word.clone()
+    out.push((d.list[i].place, match (d.list[i].rule, d.list[i].reach) {
+      (.None, .Enable) => "Unused $word directive (reporting is not suppressed)."
+      (.Some(rule), .Enable) => "Unused $word directive (reporting from '$rule' is not suppressed)."
+      (.None, _) => "Unused $word directive (no problems were reported)."
+      (.Some(rule), _) => "Unused $word directive (no problems were reported from '$rule')."
+    }))
+  }
+  out
+}
+
+/// What ESLint says about comments in scripts that do nothing, with a fix that takes them away. `known`
+/// has the rules that were looked at here. Nothing is said about the others, nor about a comment for all
+/// rules, as it can be there for a rule that we don't have.
+fn Directives.unused_in_scripts(d: Directives, source: [u8], is_error: bool, known: [str]) -> Vec<Finding> {
+  let useful = d.useful_enables()
+  let out: Vec<Finding> = []
+  for is_enable in [false, true] {
+    for i in 0..d.list.len() {
+      let place = d.list[i].place
+      // Each comment once, with all of its rules.
+      if d.list[i].is_html || i > 0 && !d.list[i - 1].is_html && d.list[i - 1].place == place { continue }
+      let is_whole = true
+      let unused: Vec<Option<str>> = []
+      for other in i..d.list.len() {
+        if d.list[other].is_html || d.list[other].place != place { continue }
+        let name = d.list[other].rule.clone()
+        let rule = d.list[other].rule.clone() ?? ""
+        if (d.list[other].reach == .Enable) != is_enable { continue }
+        if is_enable && !useful.contains(other) || !is_enable && !d.list[other].is_used && std.slice.any(known, { one => one == rule }) { unused.push(name) } else { is_whole = false }
+      }
+      if unused.is_empty() { continue }
+      let names: Vec<str> = []
+      for name in unused { if name is .Some(rule) { names.push(rule.clone()) } }
+      if is_whole {
+        let listed: Vec<str> = []
+        for name in names { listed.push("'$name'") }
+        let all = if listed.len() <= 2 { std.text.join(listed, " or ") } else { "${std.text.join(listed[0..listed.len() - 1].to_vec(), ", ")}, or ${listed[listed.len() - 1]}" }
+        out.push(unused_comment(is_enable, all, is_error, place, Edit { span: place, text: " " }))
+        continue
+      }
+      for name in names { if place_in_list(source, place, name) is .Some(span) { out.push(unused_comment(is_enable, "'$name'", is_error, place, removal(span))) } }
+    }
+  }
+  out
+}
+
+priv fn unused_comment(is_enable: bool, names: str, is_error: bool, place: runes.js.Span, move edit: Edit) -> Finding {
+  let what = if is_enable { "eslint-enable directive (no matching eslint-disable directives were found" } else { "eslint-disable directive (no problems were reported" }
+  let link = if names == "" { "" } else if is_enable { " for " } else { " from " }
+  Finding { rule: UNUSED, message: "Unused $what$link$names).", is_error, span: place, fix: [edit], is_point: true }
+}
+
+/// Each `eslint-enable` in scripts that has an `eslint-disable` before it.
+priv fn Directives.useful_enables(d: Directives) -> Vec<u64> {
+  let useful: Vec<u64> = []
+  let waiting: Vec<u64> = []
+  for k in 0..d.list.len() {
+    let i = d.list.len() - 1 - k
+    if d.list[i].is_html { continue }
+    if d.list[i].reach == .Enable {
+      if d.list[i].rule is .None { waiting.clear() } else { waiting.retain { j => d.list[j].rule != d.list[i].rule } }
+      waiting.push(i)
+    } else if d.list[i].reach == .Disable {
+      if d.list[i].rule is .None {
+        useful.append_copy(waiting)
+        waiting.clear()
+        continue
+      }
+      let same: Option<u64> = .None
+      let all: Option<u64> = .None
+      for j in waiting {
+        if d.list[j].rule == d.list[i].rule { same = .Some(j) }
+        if d.list[j].rule is .None { all = .Some(j) }
+      }
+      if same is .Some(j) { useful.push(j) } else if all is .Some(j) { useful.push(j) }
+    }
+  }
+  useful
+}
+
+/// What to take away for one of several rules in a comment, with one of the commas around it.
+priv fn place_in_list(source: [u8], comment: runes.js.Span, rule: str) -> Option<runes.js.Span> {
+  let start = comment.start.to_u64() + 2
+  let end = comment.end.to_u64() - if source[start - 1] == '*' { 2u64 } else { 0 }
+  end = start + end_of_directive(source[start..end])
+  while start < end && std.text.is_ascii_space(source[start]) { start += 1 }
+  while start < end && !std.text.is_ascii_space(source[start]) { start += 1 }
+  while start < end && std.text.is_ascii_space(source[start]) { start += 1 }
+  while end > start && std.text.is_ascii_space(source[end - 1]) { end -= 1 }
+  let from = start
+  loop {
+    let to = from
+    while to < end && source[to] != ',' { to += 1 }
+    let name = std.text.from_utf8_lossy(source[from..to]).trim()
+    if name == rule || name == "'$rule'" || name == "\"$rule\"" {
+      if from > start && to < end { return .Some(runes.js.Span { start: from.to_u32() - 1, end: to.to_u32() }) }
+      if from == start {
+        to = std.num.min(to + 1, end)
+        while to < end && std.text.is_ascii_space(source[to]) { to += 1 }
+      } else {
+        from -= 1
+        while from > start && std.text.is_ascii_space(source[from - 1]) { from -= 1 }
+      }
+      return .Some(runes.js.Span { start: from.to_u32(), end: to.to_u32() })
+    }
+    if to >= end { return .None }
+    from = to + 1
+  }
+}

@@ -1,0 +1,108 @@
+namespace runes.lint
+
+// Conditions that can't be met, and elements that say the same thing twice.
+
+/// `a || b || c` or `a && b && c` as a list.
+priv fn operands(l: Linter, id: u32, op: runes.js.Op) -> Vec<u32> {
+  let out: Vec<u32> = []
+  let open: Vec<u32> = [id]
+  loop {
+    let next = open.pop() catch { std.NotFound { .. } => break }
+    let node = l.a.js(next)
+    if node.kind == .Logical && node.op == op {
+      open.push(node.b)
+      open.push(node.a)
+    } else { out.push(next) }
+  }
+  out
+}
+
+/// Whether two conditions are the same. The order around `&&` and `||` doesn't matter.
+priv fn same_condition(l: Linter, a: u32, b: u32) -> bool {
+  let left = l.a.js(a)
+  let right = l.a.js(b)
+  if left.kind != right.kind { return false }
+  if left.kind == .Logical && left.op == right.op && left.op is .And | .Or {
+    return same_condition(l, left.a, right.a) && same_condition(l, left.b, right.b) || same_condition(l, left.a, right.b) && same_condition(l, left.b, right.a)
+  }
+  l.same_code(left.span, right.span)
+}
+
+/// Whether everything that `earlier` asks for is also part of `later`, so that `later` never gets its turn.
+priv fn is_covered(l: Linter, earlier: [u32], later: [u32]) -> bool {
+  for a in earlier {
+    let found = false
+    for b in later { if same_condition(l, a, b) { found = true } }
+    if !found { return false }
+  }
+  true
+}
+
+priv fn no_dupe_else_if_blocks(mut l: Linter) {
+  for id in l.every(.IfBlock).to_vec() {
+    let .IfBlock(block) = l.a.data(id) else { continue }
+    // Every part of `a && b` has to be possible, and so has the whole.
+    let checked: Vec<u32> = []
+    if l.a.js(block.condition).kind == .Logical && l.a.js(block.condition).op == .And { checked = operands(l, block.condition, .And) }
+    checked.push(block.condition)
+    let left: Vec<Vec<Vec<u32>>> = []
+    for condition in checked {
+      let ways: Vec<Vec<u32>> = []
+      for way in operands(l, condition, .Or) { ways.push(operands(l, way, .And)) }
+      left.push(ways)
+    }
+    let child = id
+    let is_done = false
+    while !is_done {
+      let around = l.a.component.node(l.a.component.node(child).parent).parent
+      let .IfBlock(before) = l.a.data(around) else { break }
+      if before.alternate == 0 || l.a.component.node(child).parent != before.alternate { break }
+      let earlier: Vec<Vec<u32>> = []
+      for way in operands(l, before.condition, .Or) { earlier.push(operands(l, way, .And)) }
+      for i in 0..checked.len() {
+        let rest: Vec<Vec<u32>> = []
+        for way in left[i] {
+          let covered = false
+          for one in earlier { if is_covered(l, one, way) { covered = true } }
+          if !covered { rest.push(way.clone()) }
+        }
+        left[i] = rest
+        if left[i].is_empty() {
+          l.report(l.a.js(checked[i]).span, "This branch can never execute. Its condition is a duplicate or covered by previous conditions in the `{#if}` / `{:else if}` chain.")
+          is_done = true
+          break
+        }
+      }
+      child = around
+    }
+  }
+}
+
+/// Reports directives of one kind with the same name and the same expression on an element.
+priv fn report_repeated(mut l: Linter, kind: runes.template.DirectiveKind) {
+  for element in l.every(.Element).to_vec() {
+    let found: Vec<(u32, runes.template.Directive)> = []
+    for id in l.attributes(element) { if l.a.data(id) is .Directive(directive) && directive.kind == kind { found.push((id, directive)) } }
+    for i in 0..found.len() {
+      // The first other one is named.
+      let twin: u32 = 0
+      for j in 0..found.len() { if i != j && twin == 0 && is_repeated(l, found[i].1, found[j].1) { twin = found[j].0 } }
+      if twin == 0 { continue }
+      let line = l.line(l.a.component.node(twin).start)
+      let start = l.a.component.node(found[i].0).start
+      let name = if kind == .On { "on:${l.text(found[i].1.name)}" } else { l.text(l.a.component.name_span(start, found[i].1.name, found[i].1.modifiers)) }
+      l.report_at(found[i].0, "This `$name` directive is the same and duplicate directives in L$line.")
+    }
+  }
+}
+
+priv fn is_repeated(l: Linter, a: runes.template.Directive, b: runes.template.Directive) -> bool {
+  if !l.a.component.slice(a.name).eq(l.a.component.slice(b.name)) { return false }
+  if a.kind != .On && l.a.component.list(a.modifiers).len() != l.a.component.list(b.modifiers).len() { return false }
+  if a.expression == 0 || b.expression == 0 { return a.expression == b.expression }
+  l.same_code(l.a.js(a.expression).span, l.a.js(b.expression).span)
+}
+
+priv fn no_dupe_on_directives(mut l: Linter) { report_repeated(mut l, .On) }
+
+priv fn no_dupe_use_directives(mut l: Linter) { report_repeated(mut l, .Use) }

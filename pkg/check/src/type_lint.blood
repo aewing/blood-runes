@@ -1,0 +1,130 @@
+namespace runes.check
+
+// What the linter needs for rules about types. A program that knows TypeScript checks the converted
+// components, which it gets as files that are only in memory: `x.svelte.ts` for `x.svelte`, because that is
+// where TypeScript looks for an import of `x.svelte`. So it doesn't have to know about Svelte.
+
+/// How the components of a project are converted.
+pub struct Converter {
+  options: runes.tsx.Options
+}
+
+/// A project whose files are linted with types.
+pub struct TypedProject {
+  pub tsconfig: str
+  /// The tsconfig, except for where its list of files goes.
+  pub text: Vec<u8>
+  pub converter: Converter
+}
+
+/// The program that lints with types.
+pub struct TypeLinter {
+  pub program: str
+  pub arguments: Vec<str>
+}
+
+/// The tsconfig that a file belongs to: the nearest one, or one that it references, as in projects that Vite makes.
+pub fn tsconfig_for(file: str) -> Option<str> needs { std.sys.Fs } {
+  let found = nearest_tsconfig(folder_of(file) ?? "/") ?? return .None
+  let folder = folder_of(found) ?? "/"
+  let text = try { plain_json(std.sys.Fs.read(found)?) } catch { std.sys.IoError { .. } => return .Some(found) }
+  if takes_in(text, folder, file) { return .Some(found) }
+  for reference in try { references_of(text, folder)? } catch { std.json.Bad { .. } => [] } {
+    let inner = try { plain_json(std.sys.Fs.read(reference)?) } catch { std.sys.IoError { .. } => continue }
+    if takes_in(inner, folder_of(reference) ?? "/", file) { return .Some(reference.clone()) }
+  }
+  .Some(found)
+}
+
+/// Whether the `include` or `files` of a tsconfig can have a file in them, as far as the folder goes.
+priv fn takes_in(config: [u8], folder: str, file: str) -> bool {
+  try {
+    let root = std.json.Cursor.new(config)
+    let include = root.get_field("include")?
+    if include is .None { return root.get_field("files")? is .None && file.starts_with("$folder/") }
+    if include is .Some(list) {
+      let items = list
+      while items.next_elem()? is .Some(item) {
+        let pattern = item.as_str()?
+        let end: u64 = 0
+        while end < pattern.len() && !(pattern.byte(end) is '*' | '?') { end += 1 }
+        // Without a wildcard it is a folder or a file.
+        let start = std.path.join(folder, pattern[0..end].clone())
+        if file == start || end < pattern.len() && file.starts_with(start) || file.starts_with("$start/") { return true }
+      }
+    }
+    false
+  } catch { std.json.Bad { .. } => true }
+}
+
+/// Looks for `tsgolint` first, which is closer to typescript-eslint, and then for `tsrs`.
+pub fn find_type_linter(folder: str) -> Option<TypeLinter> needs { std.sys.Fs } {
+  if nearest(folder, "node_modules/oxlint-tsgolint/package.json") is .Some(path) {
+    // Without links, because the program for this machine is next to the package itself.
+    let current = folder_of(real_path(path) ?? path) ?? folder
+    loop {
+      let modules = std.path.join(current, "node_modules/@oxlint-tsgolint")
+      for entry in try { std.sys.Fs.list(modules)? } catch { std.sys.IoError { .. } => [] } {
+        for name in ["tsgolint", "tsgolint.exe"] {
+          let program = std.path.join(modules, "${entry.name}/$name")
+          if exists(program) { return .Some(TypeLinter { program, arguments: ["headless"] }) }
+        }
+      }
+      let above = folder_of(current) ?? break
+      if above == current { break }
+      current = above
+    }
+  }
+  let (program, _) = try { find_typescript(folder, "tsrs")? } catch { Refusal { .. } => return .None }
+  .Some(TypeLinter { program, arguments: ["--lint", "headless"] })
+}
+
+pub fn open_typed_project(tsconfig: str) -> TypedProject needs { std.sys.Fs } fails { Refusal } {
+  let text = try { plain_json(std.sys.Fs.read(tsconfig)?) } catch { std.sys.IoError { kind, .. } => fail Refusal { message: "$tsconfig can't be read: ${kind.message()}" } }
+  let project = open_project("", tsconfig, false, Setup { tsconfig: tsconfig.clone(), config: "", is_whole: false })
+  TypedProject { tsconfig: tsconfig.clone(), text, converter: Converter { options: project.options } }
+}
+
+/// The tsconfig with more files. A `files` of its own would take the place of what it finds by default.
+pub fn TypedProject.config_with(p: TypedProject, files: [str]) -> str fails { Refusal } {
+  try {
+    let config = std.json.Cursor.new(p.text)
+    let has_include = config.get_field("include")? is .Some(_)
+    let has_files = config.get_field("files")? is .Some(_)
+    let extends = config.get_field("extends")? is .Some(_)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let fields = config
+    while fields.next_field()? is .Some(field) {
+      let name = std.text.from_utf8_lossy(field.key_raw)
+      if name != "files" { w.field_raw(name, std.text.from_utf8_lossy(field.value.raw()?))? }
+    }
+    w.key("files")
+    w.begin_array()
+    if config.get_field("files")? is .Some(own) {
+      let list = own
+      while list.next_elem()? is .Some(item) { w.str(item.as_str()?) }
+    }
+    for file in files { w.str(file) }
+    w.end_array()
+    if !has_include && !has_files && !extends {
+      w.key("include")
+      w.begin_array()
+      w.str("**/*")
+      w.end_array()
+    }
+    w.end_object()
+    w.finish()
+  } catch { std.json.Bad { .. } => fail Refusal { message: "${p.tsconfig} isn't valid" } }
+}
+
+/// The component as TypeScript, or nothing if it has mistakes that `runes check` reports.
+pub fn Converter.convert(c: Converter, path: str, source: [u8]) -> Option<runes.tsx.Output> {
+  if runes.blood.is_blood(source) { return .None }
+  try { .Some(runes.tsx.convert(source, options_for(c.options, path, false))?) } catch {
+    runes.diagnostics.Diagnostic { .. } | runes.draft.Broken { .. } => .None
+  }
+}
+
+/// Whether there is a file, for the names of those in memory.
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } { exists(path) }

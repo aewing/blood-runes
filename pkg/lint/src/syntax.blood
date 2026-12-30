@@ -1,0 +1,235 @@
+namespace runes.lint
+
+// What the rules of ESLint itself ask about code.
+
+fn Linter.list(l: Linter, id: u32) -> [u32] { l.a.component.js.list(id) }
+
+fn Linter.kind(l: Linter, id: u32) -> runes.js.NodeKind { l.a.js(id).kind }
+
+fn Linter.span(l: Linter, id: u32) -> runes.js.Span { l.a.js(id).span }
+
+/// The code of a node.
+fn Linter.code(l: Linter, id: u32) -> str { l.text(l.a.js(id).span) }
+
+fn is_function(kind: runes.js.NodeKind) -> bool { kind is .FunctionDeclaration | .FunctionExpression | .Arrow }
+
+fn is_literal(kind: runes.js.NodeKind) -> bool { kind is .Null | .Boolean | .Number | .String | .BigInt | .Regex }
+
+/// Without the node that is around `a?.b`.
+fn Linter.inside_chain(l: Linter, id: u32) -> u32 { if l.a.js(id).kind == .Chain { l.a.js(id).a } else { id } }
+
+/// Whether a name is that of a global, and nothing in the file declares it.
+fn Linter.is_global_use(l: Linter, id: u32, name: str) -> bool { id != 0 && l.is_name(id, name) && l.names.variable_of(id) is .None && l.global(name) is .Some(_) }
+
+/// Whether nothing declares this name of the language around a node.
+fn Linter.has_plain_global(l: Linter, name: str) -> bool {
+  let atom = l.a.component.js.atoms.find(name) ?? return l.global(name) is .Some(_)
+  !l.names.variables.any({ variable => variable.name == atom }) && l.global(name) is .Some(_)
+}
+
+/// The text of a literal, as it would be for the key of an object.
+fn Linter.literal_text(l: Linter, id: u32) -> Option<str> {
+  let node = l.a.js(id)
+  match node.kind {
+    .String | .BigInt => .Some(l.name(id))
+    .Number => .Some(std.text.from_utf8_lossy(runes.js.number_text(l.a.component.js.numbers[node.a.to_u64()])))
+    .Boolean => .Some(if node.has(runes.js.FLAG_TRUE) { "true" } else { "false" })
+    .Null => .Some("null")
+    .Regex => .Some(l.code(id))
+    .Template => if l.list(node.b).is_empty() { .Some(l.a.name(l.a.js(l.list(node.a)[0]).a)) } else { .None }
+    _ => .None
+  }
+}
+
+/// The name of a member, a property, a method or a field, if it is known.
+fn Linter.key_text(l: Linter, id: u32) -> Option<str> {
+  let node = l.a.js(l.inside_chain(id))
+  let (key, is_computed) = match node.kind {
+    .Member => (node.b, false)
+    .Index => (node.b, true)
+    .Property | .Method | .Field | .DeclareMethod | .PropertySignature | .MethodSignature => (node.a, node.has(runes.js.FLAG_COMPUTED))
+    _ => return .None
+  }
+  if l.a.js(key).kind == .Identifier && !is_computed { .Some(l.name(key)) } else { l.literal_text(key) }
+}
+
+/// What decides in `if`, `? :` and the loops, or `NONE`.
+fn Linter.test_of(l: Linter, id: u32) -> u32 {
+  let node = l.a.js(id)
+  match node.kind {
+    .If | .Conditional | .While => node.a
+    .DoWhile => node.b
+    .For => l.list(node.a)[1]
+    _ => 0
+  }
+}
+
+/// The end of the token before a place.
+fn Linter.token_end_before(l: Linter, from: u32) -> u32 {
+  let at = from
+  let source = l.source()
+  loop {
+    let start = at
+    while at > 0 && std.text.is_ascii_space(source[at.to_u64() - 1]) { at -= 1 }
+    let comments = l.a.component.js.comments
+    let index = std.slice.partition_point(comments, { comment => comment.span.start < at })
+    if index > 0 && comments[index - 1].span.end >= at { at = comments[index - 1].span.start }
+    else {
+      // Rare white space.
+      for width in [2u32, 3] { if at >= width && runes.js.white_space_at(source, (at - width).to_u64()) == width.to_u64() { at -= width } }
+    }
+    if at == start { return at }
+  }
+}
+
+/// The byte before a node, or a space at the start.
+fn Linter.byte_before(l: Linter, at: u32) -> u8 {
+  let end = l.token_end_before(at)
+  if end == 0 { ' ' } else { l.source()[end.to_u64() - 1] }
+}
+
+fn Linter.byte_after(l: Linter, at: u32) -> u8 {
+  let next = l.skip_space(at).to_u64()
+  if next < l.source().len { l.source()[next] } else { ' ' }
+}
+
+/// Whether a node is in as many pairs of parentheses, those of a call or a statement included.
+fn Linter.is_in_parentheses(l: Linter, id: u32, times: u32) -> bool {
+  let span = l.span(id)
+  for _ in 0..times {
+    if l.byte_before(span.start) != '(' || l.byte_after(span.end) != ')' { return false }
+    span = runes.js.Span { start: l.token_end_before(span.start) - 1, end: l.skip_space(span.end) + 1 }
+  }
+  true
+}
+
+fn Linter.has_comment(l: Linter, span: runes.js.Span) -> bool {
+  let comments = l.a.component.js.comments
+  let index = std.slice.partition_point(comments, { comment => comment.span.start < span.start })
+  index < comments.len() && comments[index].span.end <= span.end
+}
+
+/// How tightly an expression binds, by ESLint's scale.
+fn Linter.precedence(l: Linter, id: u32) -> u32 {
+  let node = l.a.js(id)
+  match node.kind {
+    .Sequence => 0
+    .Assign | .Arrow | .Yield => 1
+    .Conditional => 3
+    .Logical | .Binary => precedence_of(node.op)
+    .Unary | .Await => 16
+    .Update => 17
+    .Call | .Chain | .ImportCall => 18
+    .New => 19
+    .AsExpression | .SatisfiesExpression | .TypeAssertion | .NonNull => std.u32.MAX
+    _ => 20
+  }
+}
+
+fn precedence_of(op: runes.js.Op) -> u32 {
+  match op {
+    .Or | .Coalesce => 4
+    .And => 5
+    .BitOr => 6
+    .BitXor => 7
+    .BitAnd => 8
+    .Equal | .NotEqual | .StrictEqual | .StrictNotEqual => 9
+    .Less | .LessEqual | .Greater | .GreaterEqual | .In | .Instanceof => 10
+    .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => 11
+    .Add | .Subtract => 12
+    .Multiply | .Divide | .Remainder => 13
+    _ => 15
+  }
+}
+
+/// Whether two tokens can stand next to each other: the one that ends in `before`, and the one that starts at `after`.
+fn can_touch(before: u8, after: u8) -> bool { !(is_word_byte(before) && (is_word_byte(after) || after == '/') || before == after && before is '+' | '-' || before == '/' && after == '/') }
+
+/// The value of an expression that is always the same.
+fn Linter.fixed_value(l: Linter, id: u32, depth: u64) -> runes.analyze.Value {
+  let node = l.a.js(id)
+  if depth > DEEPEST { return .Unknown }
+  match node.kind {
+    .String => runes.analyze.Value.text(l.a.text(node.a))
+    .Number => .Number(l.a.component.js.numbers[node.a.to_u64()])
+    .Boolean => .Boolean(node.has(runes.js.FLAG_TRUE))
+    .Null => .Null
+    .BigInt => .BigInt(std.bigint.BigInt.parse(l.name(id)) ?? return .Unknown)
+    .Template => if l.list(node.b).is_empty() { runes.analyze.Value.text(l.a.text(l.a.js(l.list(node.a)[0]).a)) } else {
+      let text: Vec<u8> = []
+      for i in 0..l.list(node.a).len {
+        text.append_cloned(l.a.text(l.a.js(l.list(node.a)[i]).a).to_vec())
+        if i < l.list(node.b).len {
+          let part = l.fixed_value(l.list(node.b)[i], depth + 1)
+          if !part.is_known() { return .Unknown }
+          text.append_cloned(part.to_text())
+        }
+      }
+      .String(text)
+    }
+    .Unary => {
+      let value = l.fixed_value(node.a, depth + 1)
+      if node.op == .Void { return .Undefined }
+      if !value.is_known() || node.op == .Delete { return .Unknown }
+      runes.analyze.unary(node.op, value) catch { runes.analyze.Thrown {} => .Unknown }
+    }
+    .Binary => {
+      let a = l.fixed_value(node.a, depth + 1)
+      let b = l.fixed_value(node.b, depth + 1)
+      if !a.is_known() || !b.is_known() || node.op is .In | .Instanceof { return .Unknown }
+      runes.analyze.binary(node.op, a, b) catch { runes.analyze.Thrown {} => .Unknown }
+    }
+    .Logical => {
+      let a = l.fixed_value(node.a, depth + 1)
+      if !a.is_known() { return .Unknown }
+      let is_done = match node.op {
+        .And => !a.truthy()
+        .Or => a.truthy()
+        _ => !a.is_nullish()
+      }
+      if is_done { a } else { l.fixed_value(node.b, depth + 1) }
+    }
+    .Conditional => {
+      let condition = l.fixed_value(node.a, depth + 1)
+      if !condition.is_known() { return .Unknown }
+      l.fixed_value(if condition.truthy() { node.b } else { node.c }, depth + 1)
+    }
+    .Sequence => l.fixed_value(l.list(node.a)[l.list(node.a).len - 1], depth + 1)
+    .Parenthesized | .AsExpression | .SatisfiesExpression | .NonNull => l.fixed_value(node.a, depth + 1)
+    .TypeAssertion => l.fixed_value(node.a, depth + 1)
+    .Call => {
+      let callee = l.a.js(node.a)
+      let name = if callee.kind == .Identifier { l.name(node.a) } else if callee.kind == .Member && l.kind(callee.a) == .Identifier && l.kind(callee.b) == .Identifier { "${l.name(callee.a)}.${l.name(callee.b)}" } else { return .Unknown }
+      if !l.is_global_use(if callee.kind == .Identifier { node.a } else { callee.a }, name.split(".")[0]) || name == "Math.random" { return .Unknown }
+      let values: Vec<runes.analyze.Value> = []
+      for argument in l.list(node.b) {
+        let value = l.fixed_value(argument, depth + 1)
+        if !value.is_known() { return .Unknown }
+        values.push(value)
+      }
+      runes.analyze.call_global(name, .Some(values)) ?? .Unknown
+    }
+    .Member => if l.kind(node.a) == .Identifier && l.kind(node.b) == .Identifier && l.is_global_use(node.a, l.name(node.a)) {
+      if runes.analyze.global_constant("${l.name(node.a)}.${l.name(node.b)}") is .Some(value) { .Number(value) } else { .Unknown }
+    } else { .Unknown }
+    .Identifier => {
+      let .Some(index) = l.names.variable_of(id) else {
+        return match l.name(id) {
+          "undefined" => .Undefined
+          "NaN" => .Number(std.f64.NAN)
+          "Infinity" => .Number(std.f64.INFINITY)
+          _ => .Unknown
+        }
+      }
+      let variable = l.names.variables[index.to_u64()].clone()
+      if variable.definitions.len() != 1 || variable.definitions[0].kind != .Variable { return .Unknown }
+      let declarator = l.a.js(variable.definitions[0].node)
+      let declaration = l.up(variable.definitions[0].node)
+      // A name is as good as a constant when nothing else writes it.
+      if declarator.b == 0 || l.kind(declarator.a) != .Identifier || declaration == 0 { return .Unknown }
+      if l.a.js(declaration).op != .Const && variable.uses.any({ at => l.names.uses[at.to_u64()].writes && !l.names.uses[at.to_u64()].is_first_value }) { return .Unknown }
+      l.fixed_value(declarator.b, depth + 1)
+    }
+    _ => .Unknown
+  }
+}

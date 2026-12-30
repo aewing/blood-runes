@@ -66,6 +66,8 @@ struct Server {
   documents: std.Map<str, Document>
   /// For each folder with an open document.
   sites: std.Map<str, runes.check.Site>
+  /// The config of the linter for each of these folders, if it has one.
+  lints: std.Map<str, Option<runes.lint.Setup>>
   configs: std.Map<str, Config>
   mapper: str = ""
   blood: BloodSide
@@ -99,7 +101,7 @@ pub fn run(move a: Arguments) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Std
   let starts = Starts { typescript: std.sync.Channel.unbounded<Launch>(), blood: std.sync.Channel.unbounded<Launch>(), library: std.sync.Channel.unbounded<Launch>(), to_typescript: std.sync.Channel.unbounded<str>(), to_blood: std.sync.Channel.unbounded<str>() }
   let server = std.sync.Mutex.new(Server {
     preferences: runes.check.Preferences { typescript: a.typescript ?? "", compiler_warnings: a.compiler_warnings ?? "" }, answers_for_scripts: a.scripts,
-    documents: std.Map.new(), sites: std.Map.new(), configs: std.Map.new(), purposes: std.Map.new(),
+    documents: std.Map.new(), sites: std.Map.new(), lints: std.Map.new(), configs: std.Map.new(), purposes: std.Map.new(),
     blood: BloodSide { program: find_blood(a.blood ?? ""), purposes: std.Map.new() },
   })
   let inputs = std.sync.Mutex.new(Inputs { typescript: wires.typescript_input, blood: wires.blood_input })
@@ -216,6 +218,7 @@ fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool ne
   let method = message.str_or("method", "")?
   let id = if message.get_field("id")? is .Some(found) { text_of(found.raw()?) } else { "" }
   if method == "" {
+    if id == WATCH { return true }
     // An answer to something that TypeScript asked.
     s.tell_typescript(text_of(body))
     return true
@@ -225,7 +228,7 @@ fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool ne
       s.read_editor(message.field("params")?)?
       s.tell_editor(answer(id, "{\"capabilities\":$ABILITIES,\"serverInfo\":{\"name\":\"runes\"}}"))
     }
-    "initialized" => {}
+    "initialized" => s.watch_lint()
     "shutdown" => {
       s.is_ending = true
       s.tell_editor(answer(id, "null"))
@@ -250,7 +253,7 @@ fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool ne
       s.forget_program(document)
       s.changed.retain { other => other != path }
       s.tell_typescript(text_of(body))
-      if document.is_component || s.answers_for_scripts { s.tell_editor(call("", "textDocument/publishDiagnostics", "{\"uri\":${std.json.encode(document.uri)},\"diagnostics\":[]}")) }
+      if is_linted(path) || s.answers_for_scripts { s.tell_editor(call("", "textDocument/publishDiagnostics", "{\"uri\":${std.json.encode(document.uri)},\"diagnostics\":[]}")) }
       s.refresh_at = .Some(std.sys.Clock.now() + SETTLING)
     }
     "textDocument/didSave" | "workspace/didChangeWatchedFiles" | "workspace/didChangeConfiguration" => {
@@ -316,7 +319,7 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
     }
     "textDocument/codeAction" => {
       if s.phase is .Starting | .Ready { return false }
-      s.tell_editor(answer(id, "[${std.text.join(ignore_actions(text, params)?, ",")}]"))
+      s.tell_editor(answer(id, s.own_actions(document, params)?))
       return true
     }
     "textDocument/hover" | "textDocument/definition" => if runes.check.is_blood(text) && is_blood_code(text, offset_of(text, params.field("position")?)?) {
@@ -379,6 +382,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   let is_script = kind != .Details && path != "" && !is_component(path)
   if is_component(path) && s.documents.get_view(path) is .Some(document) && s.answer_alone(id, method, params, document)? { return }
   if method is "textDocument/linkedEditingRange" | "runes/closeTag" | "runes/syntax" | "textDocument/formatting" | "textDocument/documentColor" | "textDocument/colorPresentation" { return s.tell_editor(answer(id, "null")) }
+  if is_script && method == "textDocument/codeAction" && !(s.answers_for_scripts && s.phase is .Starting | .Ready) && s.documents.get_view(path) is .Some(document) { return s.tell_editor(answer(id, s.own_actions(document, params)?)) }
   // The editor's own TypeScript answers for scripts. It just doesn't know where components use them.
   if !(s.phase is .Starting | .Ready) || is_script && !s.answers_for_scripts && !(kind is .Places | .Rename | .Name) { return s.tell_editor(answer(id, "null")) }
   let wanted = text_of(params.raw()?)
@@ -478,6 +482,7 @@ fn Server.open(mut s: Server, params: std.json.Cursor, starts: Starts) needs { s
 
 /// Gets to know the project of a folder, and starts TypeScript if this is the first one.
 fn Server.enter(mut s: Server, folder: str, starts: Starts) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, Handles } {
+  s.find_lint(folder)
   if s.sites.contains(folder) { return }
   let site = runes.check.site_of(folder, s.preferences)
   if site.failure != "" { s.show_once(site.failure) }
@@ -551,7 +556,16 @@ fn Server.place(mut s: Server, overlay: runes.check.Overlay) needs { std.os.Libc
 }
 
 /// Reads the configs that changed on disk.
-fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.os.Libc, Handles } {
+fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
+  for folder in s.lints.keys_view().to_vec() {
+    let _ = s.lints.remove(folder)
+    s.find_lint(folder)
+  }
+  for path in s.documents.keys_view().to_vec() {
+    let document = s.documents.remove(path) ?? continue
+    document.lint = s.lint_of(path, document.text)
+    s.documents.insert(path.clone(), move document)
+  }
   for folder in s.sites.keys_view().to_vec() {
     if s.sites.get_view(folder) is .Some(site) && !site.is_old() { continue }
     let site = runes.check.site_of(folder, s.preferences)
@@ -572,13 +586,16 @@ fn Server.read_configs_again(mut s: Server) needs { std.sys.Fs, std.os.Libc, Han
 /// checker away, and the next completion would have to wait for a new one.
 fn Server.check(mut s: Server, path: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
   let document = s.documents.remove(path) ?? return
-  if document.is_component || s.answers_for_scripts { s.look_at(mut document) }
+  if is_linted(path) || s.answers_for_scripts { s.look_at(mut document) }
   s.documents.insert(path.clone(), move document)
 }
 
 fn Server.look_at(mut s: Server, mut document: Document) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } {
   if document.is_component && document.is_changed && s.sites.get_view(runes.check.folder_of(document.path) ?? "/") is .Some(site) { document.component = .Some(site.examine(document.path, document.text)) }
+  if document.is_changed { document.lint = s.lint_of(document.path, document.text) }
   document.is_changed = false
+  // Another server of the editor knows the types of scripts.
+  if !document.is_component && !s.answers_for_scripts { return s.publish(mut document, []) }
   if document.asked != 0 {
     document.is_behind = true
     return

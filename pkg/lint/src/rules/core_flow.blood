@@ -1,0 +1,381 @@
+namespace runes.lint
+
+// Rules of ESLint about the ways that code can take.
+
+/// Goes through the events and knows in which segments the code is.
+priv struct Position {
+  /// For each open path, the segments and the path.
+  open: Vec<(Vec<u32>, u32)> = []
+}
+
+priv fn Position.step(mut p: Position, event: FlowEvent) {
+  match event {
+    .PathStart(path) => p.open.push(([], path))
+    .PathEnd(_) => p.open.truncate(p.open.len() - 1)
+    .SegmentStart(id) => p.open[p.open.len() - 1].0.push(id)
+    .SegmentEnd(id) => {
+      let last = p.open.len() - 1
+      p.open[last].0.retain { other => other != id }
+    }
+    _ => {}
+  }
+}
+
+priv fn Position.now(p: Position) -> Vec<u32> { p.open[p.open.len() - 1].0.clone() }
+
+/// Whether the code can come here.
+priv fn Position.is_live(p: Position, flow: Flow) -> bool { p.open[p.open.len() - 1].0.any({ id => flow.segments[id.to_u64()].is_reachable }) }
+
+priv fn is_descriptor_property(l: Linter, function: u32, name: str) -> bool {
+  let property = l.up(function)
+  if property == 0 || l.kind(property) != .Property || l.a.js(property).b != function || l.key_text(property) != .Some(name.clone()) { return false }
+  let object = l.up(property)
+  if object == 0 || l.kind(object) != .Object { return false }
+  let holder = l.up(object)
+  if holder == 0 { return false }
+  if l.kind(holder) == .Call && (is_call_of(l, holder, "Object", "defineProperty") || is_call_of(l, holder, "Reflect", "defineProperty")) { return l.list(l.a.js(holder).b).len > 2 && l.list(l.a.js(holder).b)[2] == object }
+  // An object of descriptors
+  if l.kind(holder) != .Property || l.a.js(holder).b != object { return false }
+  let all = l.up(holder)
+  let call = if all != 0 && l.kind(all) == .Object { l.up(all) } else { 0 }
+  call != 0 && l.kind(call) == .Call && (is_call_of(l, call, "Object", "create") || is_call_of(l, call, "Object", "defineProperties")) && l.list(l.a.js(call).b).len > 1 && l.list(l.a.js(call).b)[1] == all
+}
+
+priv fn is_call_of(l: Linter, call: u32, object: str, name: str) -> bool {
+  let callee = l.inside_chain(l.a.js(call).a)
+  l.kind(callee) is .Member | .Index && l.is_global_use(l.a.js(callee).a, object) && l.key_text(callee) == .Some(name.clone())
+}
+
+priv fn no_setter_return(mut l: Linter) {
+  let returns: Vec<(u32, u32)> = []
+  for id in l.all(.Return) { if l.a.js(id).a != 0 { returns.push((l.function_around(id), id)) } }
+  for kind in [runes.js.NodeKind.FunctionExpression, .Arrow] {
+    for id in l.all(kind).to_vec() {
+      let parent = l.up(id)
+      if parent == 0 || !(l.kind(parent) is .Property | .Method && l.a.js(parent).op == .Set && l.a.js(parent).b == id || is_descriptor_property(l, id, "set")) { continue }
+      let body = l.a.js(id).c
+      if kind == .Arrow && l.kind(body) != .Block { l.report(l.span(body), "Setter cannot return a value.") }
+      for (function, at) in returns { if function == id { l.report(l.span(at), "Setter cannot return a value.") } }
+    }
+  }
+}
+
+priv fn getter_return(mut l: Linter) {
+  let getters: Vec<u32> = []
+  for kind in [runes.js.NodeKind.FunctionExpression, .Arrow] {
+    for id in l.all(kind) {
+      let parent = l.up(id)
+      if parent != 0 && l.kind(l.a.js(id).c) == .Block && (l.kind(parent) is .Property | .Method && l.a.js(parent).op == .Get || is_descriptor_property(l, id, "get")) { getters.push(id) }
+    }
+  }
+  if getters.is_empty() { return }
+  let allows_nothing = l.flag("allowImplicit", false)
+  let with_return = std.IdSet.new()
+  for id in l.all(.Return).to_vec() {
+    let function = l.function_around(id)
+    if !getters.contains(function) { continue }
+    let _ = with_return.insert(function)
+    if l.a.js(id).a == 0 && !allows_nothing { l.report(l.span(id), "Expected to return a value in ${l.function_title(function)}.") }
+  }
+  let flow = l.find_flow()
+  let p = Position {}
+  for event in flow.events {
+    if event is .Leave(id) && getters.contains(id) && p.is_live(flow) {
+      let name = l.function_title(id)
+      l.report(l.function_head(id), if with_return.contains(id) { "Expected $name to always return a value." } else { "Expected to return a value in $name." })
+    }
+    p.step(event)
+  }
+}
+
+/// The last comment in front of a place, with nothing else in between.
+priv fn comment_before(l: Linter, at: u32) -> Option<runes.js.Comment> {
+  let comments = l.a.component.js.comments
+  let index = std.slice.partition_point(comments, { comment => comment.span.start < at })
+  if index == 0 || comments[index - 1].span.end > at || l.skip_space(comments[index - 1].span.end) < at { return .None }
+  .Some(comments[index - 1])
+}
+
+priv fn no_fallthrough(mut l: Linter) {
+  if l.all(.Switch).is_empty() { return }
+  let allows_empty = l.flag("allowEmptyCase", false)
+  let reports_unused = l.flag("reportUnusedFallthroughComment", false)
+  let pattern = json_text(l.option("commentPattern") ?? "")
+  let matcher = Regex.parse(pattern.clone() ?? "falls?\\s?through", if pattern is .Some(_) { "u" } else { "i" }) catch { BadPattern { .. } => return }
+  let flow = l.find_flow()
+  let p = Position {}
+  let last: u32 = 0
+  let can_fall = false
+  let is_wrong = false
+  for event in flow.events {
+    if event is .Leave(id) && l.kind(id) == .SwitchCase {
+      let node = l.a.js(id)
+      let cases = l.list(l.a.js(l.up(id)).b)
+      let next = l.skip_space(node.span.end)
+      last = id
+      can_fall = p.is_live(flow)
+      is_wrong = can_fall && (!l.list(node.b).is_empty() || !allows_empty && l.line(next) > l.line(node.span.end) + 1) && cases[cases.len - 1] != id
+    }
+    if event is .Enter(id) && l.kind(id) == .SwitchCase {
+      if last != 0 && l.up(last) == l.up(id) {
+        let note = fallthrough_note(l, last, id, matcher)
+        if is_wrong && note is .None { l.report(l.span(id), "Expected a 'break' statement before '${if l.a.js(id).a != 0 { "case" } else { "default" }}'.") }
+        else if reports_unused && !can_fall && note is .Some(comment) { l.report(comment.span, "Found a comment that would permit fallthrough, but case cannot fall through.") }
+      }
+      last = 0
+    }
+    p.step(event)
+  }
+}
+
+priv fn fallthrough_note(l: Linter, before: u32, after: u32, matcher: Regex) -> Option<runes.js.Comment> {
+  let body = l.list(l.a.js(before).b)
+  let places: Vec<u32> = []
+  if body.len == 1 && l.kind(body[0]) == .Block { places.push(l.span(body[0]).end - 1) }
+  places.push(l.span(after).start)
+  for at in places {
+    if comment_before(l, at) is .Some(comment) {
+      let text = l.text(runes.js.Span { start: comment.span.start + 2, end: if comment.block { comment.span.end - 2 } else { comment.span.end } })
+      let word = text.trim().split(" ")[0]
+      if matcher.matches(text) && !(word is "eslint-disable" | "eslint-enable" | "eslint-disable-line" | "eslint-disable-next-line" | "eslint" | "global" | "globals" | "exported") { return .Some(comment) }
+    }
+  }
+  .None
+}
+
+priv fn is_checked_statement(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Block | .Break | .ClassDeclaration | .Continue | .Debugger | .DoWhile | .ExpressionStatement | .ForIn | .ForOf | .For | .If | .Labeled | .Return | .Switch | .Throw | .Try | .While | .ExportNamed | .ExportDefault | .ExportAll => true
+    .VariableDeclaration => node.op != .Var || l.list(node.a).any({ part => l.a.js(part).b != 0 })
+    _ => false
+  }
+}
+
+priv fn no_unreachable(mut l: Linter) {
+  // Only what ends early can leave something behind.
+  let can_stop = [runes.js.NodeKind.Return, .Throw, .Break, .Continue, .While, .DoWhile, .For].any({ kind => !l.all(kind).is_empty() })
+  let checks_fields = !l.all(.Field).is_empty()
+  if !can_stop && !checks_fields { return }
+  let flow = l.find_flow()
+  let p = Position {}
+  let found: Vec<runes.js.Span> = []
+  let current: Option<runes.js.Span> = .None
+  for event in flow.events {
+    if event is .Enter(id) && is_checked_statement(l, id) { add_unreachable(l, id, !p.is_live(flow), mut current, mut found) }
+    if event is .Leave(id) && l.kind(id) == .Method && l.a.js(id).op == .Constructor && l.kind(l.a.js(id).b) == .FunctionExpression {
+      let body = l.up(id)
+      let has_super = l.all(.Super).any({ at => l.is_inside(at, id) && l.kind(l.up(at)) == .Call && l.a.js(l.up(at)).a == at && constructor_around(l, at) == id })
+      if l.a.js(l.up(body)).b != 0 && !has_super { for member in l.list(l.a.js(body).a) { if l.kind(member) == .Field && !l.a.js(member).has(runes.js.FLAG_STATIC) { add_unreachable(l, member, true, mut current, mut found) } } }
+    }
+    p.step(event)
+  }
+  if current is .Some(span) { found.push(span) }
+  for span in found { l.report(span, "Unreachable code.") }
+}
+
+priv fn constructor_around(l: Linter, id: u32) -> u32 {
+  let around = l.up(id)
+  while around != 0 && !(l.kind(around) == .Method && l.a.js(around).op == .Constructor) { around = l.up(around) }
+  around
+}
+
+/// Joins what can't be reached to one finding as long as nothing else is in between.
+priv fn add_unreachable(l: Linter, id: u32, is_unreachable: bool, mut current: Option<runes.js.Span>, mut found: Vec<runes.js.Span>) {
+  let span = l.span(id)
+  if current is .Some(open) {
+    if is_unreachable {
+      if span.start >= open.start && span.end <= open.end { return }
+      let before = l.token_end_before(span.start)
+      if before > open.start && before <= open.end {
+        current = .Some(runes.js.Span { start: open.start, end: span.end })
+        return
+      }
+    }
+    found.push(open)
+  }
+  current = if is_unreachable { .Some(span) } else { .None }
+}
+
+// Assignments that nothing reads
+
+priv struct Assigned {
+  name: u32
+  variable: u32
+  /// The value, or `NONE`.
+  value: u32
+  segments: Vec<u32>
+}
+
+priv struct Watching {
+  path: u32
+  scope: u32
+  written: Vec<Assigned> = []
+  tries: Vec<runes.js.Span> = []
+}
+
+/// The first and the last name in a segment.
+@derive(Copy)
+priv struct Reached {
+  start: u32
+  end: u32
+}
+
+fn Names.path_scope(n: Names, scope: u32) -> u32 {
+  let at = scope
+  while !(n.scopes[at.to_u64()].kind is .Function | .Module) { at = n.scopes[at.to_u64()].parent }
+  at
+}
+
+priv fn is_inside_span(span: runes.js.Span, around: runes.js.Span) -> bool { around.start <= span.start && span.end <= around.end }
+
+/// Whether a name is evaluated after the value was written.
+priv fn comes_after(l: Linter, written: Assigned, name: u32) -> bool {
+  let span = l.span(name)
+  span.start >= l.name_span(written.name).end && !(written.value != 0 && is_inside_span(span, l.span(written.value)))
+}
+
+priv fn is_between(l: Linter, written: Assigned, name: u32) -> bool {
+  let span = l.span(name)
+  written.value != 0 && l.name_span(written.name).end <= span.start && span.end <= l.span(written.value).start
+}
+
+priv fn no_useless_assignment(mut l: Linter) {
+  let flow = l.find_flow()
+  let p = Position {}
+  let scopes: Map<u32, u32> = Map.new()
+  for i in 0..l.names.scopes.len() { if l.names.scopes[i].kind == .Function && l.names.scopes[i].node != 0 { scopes.insert(l.names.scopes[i].node, i.to_u32()) } }
+  let reached: Vec<Reached> = Vec.filled(flow.segments.len(), Reached { start: runes.js.NOWHERE, end: 0 })
+  let open: Vec<Watching> = []
+  let found: Vec<u32> = []
+  for event in flow.events {
+    match event {
+      .PathStart(path) => {
+        let node = flow.paths[path.to_u64()].node
+        open.push(Watching { path, scope: if path == 0 { 0 } else { scopes.lookup(node) ?? scopes.lookup(l.up(node)) ?? 0 } })
+      }
+      .PathEnd(_) => {
+        let last = open.len() - 1
+        for i in 0..open[last].written.len() { if is_never_read(l, flow, reached, open[last], i) { found.push(open[last].written[i].name) } }
+        open.truncate(last)
+      }
+      .Enter(id) => {
+        let node = l.a.js(id)
+        let last = open.len() - 1
+        match node.kind {
+          .Identifier => for segment in p.now() {
+            if !flow.segments[segment.to_u64()].is_reachable { continue }
+            let span = l.name_span(id)
+            let at = segment.to_u64()
+            if reached[at].start == runes.js.NOWHERE { reached[at].start = span.start }
+            reached[at].end = span.end
+          }
+          .Try => open[last].tries.push(l.span(node.a))
+          _ => {}
+        }
+      }
+      .Leave(id) => {
+        let node = l.a.js(id)
+        let last = open.len() - 1
+        if node.kind is .Update | .Assign || node.kind == .Declarator && node.b != 0 {
+          let now = p.now()
+          now.retain { segment => flow.segments[segment.to_u64()].is_reachable }
+          add_written(l, now, node.a, if node.kind == .Update { 0 } else { node.b }, mut open[last])
+        }
+      }
+      _ => {}
+    }
+    p.step(event)
+  }
+  for id in found { l.report(l.span(id), "The value assigned to '${l.name(id)}' is not used in subsequent statements.") }
+}
+
+priv fn add_written(l: Linter, now: Vec<u32>, pattern: u32, value: u32, mut w: Watching) {
+  if now.is_empty() || !(l.kind(pattern) is .Identifier | .ObjectPattern | .ArrayPattern) { return }
+  for name in l.a.component.js.identifiers(pattern) {
+    let index = l.names.variable_of(name) ?? continue
+    let variable = l.names.variables[index.to_u64()].clone()
+    // `$x = 1` writes to the store `x`, and not to `x`.
+    if l.a.js(name).a != variable.name || l.names.path_scope(variable.scope) != w.scope || variable.is_prop && is_bindable(l, variable) { continue }
+    if variable.scope == 0 && (variable.definitions.any({ definition => is_exported(l, definition) }) || variable.uses.any({ at => l.names.uses[at.to_u64()].id != 0 && l.up(l.names.uses[at.to_u64()].id) != 0 && l.kind(l.up(l.names.uses[at.to_u64()].id)) == .ExportSpecifier })) { continue }
+    w.written.push(Assigned { name, variable: index, value, segments: now.clone() })
+  }
+}
+
+priv fn is_bindable(l: Linter, variable: Variable) -> bool { variable.definitions.any({ definition => definition.name != 0 && l.up(definition.name) != 0 && l.kind(l.up(definition.name)) == .AssignPattern }) }
+
+/// Whether a declaration has `export` in front.
+fn is_exported(l: Linter, definition: Definition) -> bool {
+  if definition.node == 0 { return false }
+  let around = if definition.kind == .Variable { l.up(l.up(definition.node)) } else { l.up(definition.node) }
+  around != 0 && (l.kind(around) == .ExportNamed || definition.kind != .Variable && l.kind(around) == .ExportDefault)
+}
+
+/// Whether a name is used in a segment.
+priv fn is_name_in(l: Linter, reached: [Reached], segment: u32, name: u32) -> bool {
+  let place = reached[segment.to_u64()]
+  place.start != runes.js.NOWHERE && place.start <= l.span(name).start && l.name_span(name).end <= place.end
+}
+
+priv fn is_never_read(l: Linter, flow: Flow, reached: [Reached], w: Watching, index: u64) -> bool {
+  let target = w.written[index]
+  let own = l.name_span(target.name)
+  // Whatever runs in a `try` can stop half way.
+  if w.tries.any({ span => is_inside_span(own, span) }) { return false }
+  let variable = l.names.variables[target.variable.to_u64()]
+  let reads: Vec<Use> = []
+  for at in variable.uses { if l.names.uses[at.to_u64()].reads { reads.push(l.names.uses[at.to_u64()]) } }
+  if reads.is_empty() || variable.uses.any({ at => l.is_loose(l.names.uses[at.to_u64()].id) }) { return false }
+  let others: Vec<u64> = []
+  for i in 0..w.written.len() { if w.written[i].variable == target.variable { others.push(i) } }
+  others.sort_by_key { i => l.span(w.written[i].name).start }
+  // Another write right after this one, on the same way
+  let later: Option<u64> = .None
+  for i in others {
+    let other = w.written[i]
+    if i == index || !other.segments.is_empty() && other.segments.all({ segment => !target.segments.contains(segment) }) { continue }
+    if comes_after(l, target, other.name) || other.value != 0 && is_inside_span(own, l.span(other.value)) {
+      later = .Some(i)
+      break
+    }
+  }
+  let following: Vec<(u32, Option<u64>)> = []
+  if later is .None { following = segments_after(l, flow, w, target, others) }
+  for read in reads {
+    if l.names.path_scope(read.scope) != w.scope { return false }
+    if comes_after(l, target, read.id) && (is_between(l, target, read.id) || target.segments.any({ segment => is_name_in(l, reached, segment, read.id) })) {
+      if later is .Some(i) && comes_after(l, w.written[i], read.id) { continue }
+      return false
+    }
+    if later is .Some(_) { continue }
+    for (segment, writer) in following {
+      if !is_name_in(l, reached, segment, read.id) || writer is .Some(i) && comes_after(l, w.written[i], read.id) { continue }
+      return false
+    }
+  }
+  true
+}
+
+/// The segments that can run after a write, up to the next one, with the write in each.
+priv fn segments_after(l: Linter, flow: Flow, w: Watching, target: Assigned, others: [u64]) -> Vec<(u32, Option<u64>)> {
+  let out: Vec<(u32, Option<u64>)> = []
+  let waiting: Vec<u32> = []
+  for segment in target.segments { waiting.append_cloned(flow.segments[segment.to_u64()].next) }
+  let seen = std.IdSet.new()
+  let at: u64 = 0
+  while at < waiting.len() {
+    let segment = waiting[at]
+    at += 1
+    if !seen.insert(segment) { continue }
+    let writer: Option<u64> = .None
+    for i in others {
+      if w.written[i].segments.contains(segment) && !is_between(l, w.written[i], target.name) {
+        writer = .Some(i)
+        break
+      }
+    }
+    if writer is .None { waiting.append_cloned(flow.segments[segment.to_u64()].next) }
+    out.push((segment, writer))
+  }
+  out
+}

@@ -1,0 +1,74 @@
+[
+  {
+    "rule": "svelte/no-unused-svelte-ignore",
+    "cases": [
+      "no-unused-svelte-ignore/invalid/style-lang03-input.svelte",
+      "no-unused-svelte-ignore/invalid/style-lang05-input.svelte",
+      "no-unused-svelte-ignore/invalid/style-lang06-input.svelte"
+    ],
+    "reason": "Which selectors of a style in Sass, Less or Stylus are unused can't be told without those programs, so a comment about them is never called unused."
+  },
+  {
+    "rule": "svelte/no-unused-props",
+    "cases": [
+      "no-unused-props/invalid/custom-config-combination-input.svelte",
+      "no-unused-props/invalid/imported-type-check-input.svelte"
+    ],
+    "reason": "With checkImportedTypes the rule needs types from other files. We read only those in the component, which is all that the rule reports without the option."
+  },
+  {
+    "rule": "svelte/prefer-destructured-store-props",
+    "cases": [
+      "prefer-destructured-store-props/invalid/runes-with-store01-input.svelte"
+    ],
+    "reason": "ESLint suggests `$: ({ foo } = $store)`, which doesn't compile in runes mode. We suggest `const { foo } = $derived($store)` there."
+  },
+  {
+    "rule": "svelte/derived-has-same-inputs-outputs",
+    "cases": [
+      "derived-has-same-inputs-outputs/invalid/test01-input.js"
+    ],
+    "reason": "The case declares `const $a`, which Svelte refuses in components and modules. ESLint looks at other files too."
+  },
+  {
+    "rule": "svelte/valid-compile",
+    "cases": [
+      "valid-compile/invalid/svelte-config-custom-warn/a11y-input.svelte",
+      "valid-compile/invalid/svelte-config-onwarn/a11y-input.svelte",
+      "valid-compile/valid/svelte-config-onwarn/a11y-input.svelte"
+    ],
+    "reason": "`onwarn` is a function of the Svelte config, and we don't run configs. `warningFilter` works if it only compares codes."
+  },
+  {
+    "rule": "svelte/valid-compile",
+    "cases": [
+      "valid-compile/invalid/invalid-svelte-ignore03-input.svelte"
+    ],
+    "reason": "ESLint takes out `svelte-ignore` comments before it compiles, and then calls a block empty that had nothing else in it. Svelte doesn't."
+  },
+  {
+    "rule": "svelte/valid-compile",
+    "cases": [
+      "valid-compile/invalid/ts/enum01-input.svelte"
+    ],
+    "reason": "Svelte itself refuses an enum. Projects that use them have a preprocessor, which we don't run."
+  },
+  {
+    "rule": "svelte/require-store-reactive-access",
+    "cases": [
+      "require-store-reactive-access/invalid/ts/ts-class-directives01-input.svelte",
+      "require-store-reactive-access/invalid/ts/ts-if-block01-input.svelte"
+    ],
+    "reason": "The cases have `let store: Writable<number> | null = null` and never assign to it. TypeScript 7 knows that it is always `null`, so there is no store."
+  },
+  {
+    "rule": "svelte/@typescript-eslint/no-unnecessary-condition",
+    "cases": [
+      "@typescript-eslint/no-unnecessary-condition/valid/template01-input.svelte",
+      "@typescript-eslint/no-unnecessary-condition/invalid/binary-expression01-input.svelte",
+      "@typescript-eslint/no-unnecessary-condition/invalid/nullish-coalescing01-input.svelte",
+      "@typescript-eslint/no-unnecessary-condition/invalid/optional-chaining01-input.svelte"
+    ],
+    "reason": "The rule is deprecated for `@typescript-eslint/no-unnecessary-condition`, which runs in its place, with its own name, newer messages and the types of TypeScript 7."
+  }
+]

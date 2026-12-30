@@ -458,6 +458,13 @@ priv fn parse_property_name_value(mut r: PatternParser) -> ClassPart fails { Pat
   fail PatternError { message: "Invalid property name" }
 }
 
+/// Whether `\p{name=value}` or, without a value, `\p{name}` exists, and whether it can match more than one character.
+pub fn is_regex_property(name: str, value: str) -> (bool, bool) {
+  if !value.is_empty() { return (name is "General_Category" | "gc" && is_listed(GENERAL_CATEGORIES, value) || name is "Script" | "sc" | "Script_Extensions" | "scx" && is_listed(SCRIPTS, value), false) }
+  let is_text = is_listed(STRING_PROPERTIES, name)
+  (is_text || is_listed(BINARY_PROPERTIES, name) || is_listed(GENERAL_CATEGORIES, name), is_text)
+}
+
 priv fn is_listed(names: [str], name: str) -> bool { names.any { other => other == name } }
 
 priv fn parse_property_word(mut r: PatternParser, digits: bool) -> str {

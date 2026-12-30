@@ -1,0 +1,5 @@
+{
+  // ESLint has no types in this comparison, and without them it never reports unused props.
+  "extends": "recommended",
+  "rules": { "svelte/no-unused-props": "off" }
+}

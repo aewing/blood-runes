@@ -1,0 +1,233 @@
+namespace runes.lint
+
+// `constructor-super` and `no-this-before-super`. They look at the ways through a constructor while these are
+// worked out, as each loop can tell them something about the code that came before.
+
+@derive(Copy, Eq, Show)
+priv enum Watched { Nothing, Calls, Uses }
+
+@derive(Copy)
+priv struct WatchedPath {
+  is_derived: bool = false
+  can_call_super: bool = false
+}
+
+@derive(Copy)
+priv struct SuperState {
+  is_seen: bool = false
+  is_called: bool = false
+  /// The object is there on some ways, or on all.
+  is_ready_somewhere: bool = false
+  is_ready: bool = false
+}
+
+struct Watch {
+  what: Watched = Watched.Nothing
+  paths: Vec<WatchedPath> = []
+  states: Vec<SuperState> = []
+  /// Nodes with the segment that they are in.
+  noted: Vec<(u32, u32)> = []
+  found: Vec<(u32, str)> = []
+}
+
+priv fn state_of(w: Walk, segment: u32) -> SuperState { if segment.to_u64() < w.watch.states.len() { w.watch.states[segment.to_u64()] } else { SuperState {} } }
+
+priv fn set_state(mut w: Walk, segment: u32, state: SuperState) {
+  while w.watch.states.len() <= segment.to_u64() { w.watch.states.push(SuperState {}) }
+  w.watch.states[segment.to_u64()] = state
+}
+
+priv fn is_derived(w: Walk) -> bool { w.watch.what != .Nothing && w.watch.paths[w.watch.paths.len() - 1].is_derived }
+
+/// Whether an expression can be a class to extend.
+priv fn can_be_class(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .ClassExpression | .FunctionExpression | .This | .Member | .Index | .Call | .New | .Chain | .Yield | .TaggedTemplate | .MetaProperty => true
+    .Identifier => !l.is_name(id, "undefined")
+    .Assign => node.op is .None | .And && can_be_class(l, node.b) || node.op is .Or | .Coalesce && (can_be_class(l, node.a) || can_be_class(l, node.b))
+    .Logical => can_be_class(l, node.b) || node.op != .And && can_be_class(l, node.a)
+    .Conditional => can_be_class(l, node.b) || can_be_class(l, node.c)
+    .Sequence => can_be_class(l, last_of(l, id))
+    _ => false
+  }
+}
+
+fn watch_path(l: Linter, mut w: Walk, id: u32) {
+  if w.watch.what == .Nothing { return }
+  let made = WatchedPath {}
+  let method = l.up(id)
+  if id != 0 && l.kind(id) == .FunctionExpression && method != 0 && l.kind(method) == .Method && l.a.js(method).op == .Constructor {
+    let base = l.a.js(l.up(l.up(method))).b
+    if base != 0 {
+      let is_nothing = l.kind(base) == .Null || l.is_name(base, "undefined") || l.kind(base) == .Unary && l.a.js(base).op == .Void
+      made = WatchedPath { is_derived: w.watch.what == .Calls || !is_nothing, can_call_super: can_be_class(l, base) }
+    }
+  }
+  w.watch.paths.push(made)
+}
+
+/// A segment without a state is never reached.
+priv fn is_ready_after(w: Walk, segment: u32) -> bool { !w.flow.segments[segment.to_u64()].is_reachable || state_of(w, segment).is_ready }
+
+fn watch_segment(l: Linter, mut w: Walk, segment: u32) {
+  if !is_derived(w) || !w.flow.segments[segment.to_u64()].is_reachable { return }
+  let prev = w.flow.segments[segment.to_u64()].prev.clone()
+  let state = SuperState { is_seen: true }
+  if w.watch.what == .Uses { state.is_ready = !prev.is_empty() && prev.all({ before => is_ready_after(w, before) }) } else {
+    add_from_before(w, prev, mut state)
+    let parent = l.up(w.node)
+    if parent != 0 && l.kind(parent) == .For && l.list(l.a.js(parent).a)[2] == w.node { state.is_ready = true }
+  }
+  set_state(mut w, segment, state)
+}
+
+priv fn add_from_before(w: Walk, prev: [u32], mut state: SuperState) {
+  let seen: u64 = 0
+  let ready: u64 = 0
+  for before in prev {
+    let other = state_of(w, before)
+    if !other.is_seen { continue }
+    seen += 1
+    if !w.flow.segments[before.to_u64()].is_reachable { continue }
+    if other.is_called { state.is_called = true }
+    if other.is_ready_somewhere { state.is_ready_somewhere = true }
+    if other.is_ready { ready += 1 }
+  }
+  if seen > 0 && seen == ready { state.is_ready = true }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Job { LoopOfCalls, LoopOfUses, ReportUses }
+
+fn watch_loop(mut w: Walk, from: u32, to: u32) { if is_derived(w) { traverse(mut w, to, from, if w.watch.what == .Calls { .LoopOfCalls } else { .LoopOfUses }) } }
+
+/// Says whether what only comes after a segment can be left out.
+priv fn visit(mut w: Walk, job: Job, id: u32) -> bool {
+  let state = state_of(w, id)
+  let prev = w.flow.segments[id.to_u64()].prev.clone()
+  match job {
+    .LoopOfCalls => {
+      if !state.is_seen { return true }
+      let before = SuperState {}
+      let seen: Vec<u32> = []
+      for other in prev { if state_of(w, other).is_seen { seen.push(other) } }
+      add_from_before(w, seen, mut before)
+      state.is_called = state.is_called || before.is_called
+      state.is_ready_somewhere = state.is_ready_somewhere || before.is_ready_somewhere
+      state.is_ready = state.is_ready || before.is_ready || seen.is_empty()
+      set_state(mut w, id, state)
+      if before.is_called {
+        let kept: Vec<(u32, u32)> = []
+        for (segment, node) in w.watch.noted { if segment == id { w.watch.found.push((node, "Unexpected duplicate 'super()'.")) } else { kept.push((segment, node)) } }
+        w.watch.noted = kept
+      }
+      false
+    }
+    .LoopOfUses => {
+      if state.is_seen && state.is_ready { return true }
+      state.is_ready = !prev.is_empty() && prev.all({ before => is_ready_after(w, before) })
+      state.is_seen = true
+      set_state(mut w, id, state)
+      false
+    }
+    .ReportUses => {
+      for (segment, node) in w.watch.noted.clone() { if segment == id && !w.watch.found.any({ found => found.0 == node }) { w.watch.found.push((node, "")) } }
+      state.is_ready
+    }
+  }
+}
+
+/// Visits the segments from `first` to `last` in an order that they can run in.
+priv fn traverse(mut w: Walk, first: u32, last: u32, job: Job) {
+  let visited = std.IdSet.new()
+  let skipped = std.IdSet.new()
+  let stack: Vec<(u32, u64)> = [(first, 0)]
+  while !stack.is_empty() {
+    let end = stack.len() - 1
+    let (id, index) = stack[end]
+    let segment = w.flow.segments[id.to_u64()].clone()
+    if index == 0 {
+      if visited.contains(id) || id != first && !segment.prev.all({ before => visited.contains(before) || segment.looped.contains(before) }) {
+        stack.truncate(end)
+        continue
+      }
+      let _ = visited.insert(id)
+      if skipped.len() > 0 && !segment.prev.is_empty() && segment.prev.all({ before => skipped.contains(before) || segment.looped.contains(before) }) { let _ = skipped.insert(id) }
+      else if visit(mut w, job, id) || id == last { let _ = skipped.insert(id) }
+    }
+    if index + 1 < segment.next.len() {
+      stack[end] = (id, index + 1)
+      stack.push((segment.next[index], 0))
+    } else if index + 1 == segment.next.len() { stack[end] = (segment.next[index], 0) } else { stack.truncate(end) }
+  }
+}
+
+priv fn reachable_now(w: Walk) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in w.states[w.states.len() - 1].current { if w.flow.segments[id.to_u64()].is_reachable { out.push(id) } }
+  out
+}
+
+fn watch_enter(l: Linter, mut w: Walk, id: u32, node: runes.js.Node) {
+  if !is_derived(w) { return }
+  if w.watch.what == .Calls {
+    if node.kind == .Return && node.a != 0 { for segment in reachable_now(w) { mark_ready(mut w, segment, false) } }
+    return
+  }
+  let parent = l.up(id)
+  if node.kind != .This && (node.kind != .Super || parent != 0 && l.kind(parent) == .Call && l.a.js(parent).a == id) { return }
+  let now = reachable_now(w)
+  if now.any({ segment => !state_of(w, segment).is_ready }) { for segment in now { w.watch.noted.push((segment, id)) } }
+}
+
+priv fn mark_ready(mut w: Walk, segment: u32, is_call: bool) {
+  let state = state_of(w, segment)
+  state.is_seen = true
+  state.is_ready = true
+  state.is_ready_somewhere = true
+  if is_call { state.is_called = true }
+  set_state(mut w, segment, state)
+}
+
+fn watch_leave(l: Linter, mut w: Walk, id: u32, node: runes.js.Node) {
+  if !is_derived(w) || node.kind != .Call || l.kind(node.a) != .Super { return }
+  let now = reachable_now(w)
+  if now.is_empty() { return }
+  let is_repeated = now.any({ segment => state_of(w, segment).is_called })
+  if w.watch.what == .Uses {
+    for segment in now { mark_ready(mut w, segment, true) }
+    return
+  }
+  for segment in now { mark_ready(mut w, segment, true) }
+  if is_repeated { w.watch.found.push((id, "Unexpected duplicate 'super()'.")) }
+  else if !w.watch.paths[w.watch.paths.len() - 1].can_call_super { w.watch.found.push((id, "Unexpected 'super()' because 'super' is not a constructor.")) }
+  else { w.watch.noted.push((now[now.len() - 1], id)) }
+}
+
+fn end_watch(l: Linter, mut w: Walk, path: u32) {
+  if w.watch.what == .Nothing { return }
+  let was_derived = is_derived(w)
+  w.watch.paths.truncate(w.watch.paths.len() - 1)
+  if !was_derived { return }
+  if w.watch.what == .Uses {
+    traverse(mut w, w.flow.paths[path.to_u64()].first, runes.js.NOWHERE, .ReportUses)
+    return
+  }
+  let returned = w.flow.paths[path.to_u64()].returned.clone()
+  if returned.all({ id => w.flow.segments[id.to_u64()].is_reachable && state_of(w, id).is_ready }) { return }
+  let is_somewhere = returned.any({ id => w.flow.segments[id.to_u64()].is_reachable && state_of(w, id).is_ready_somewhere })
+  w.watch.found.push((l.up(w.flow.paths[path.to_u64()].node), if is_somewhere { "Lacked a call of 'super()' in some code paths." } else { "Expected to call 'super()'." }))
+}
+
+/// What one of the two finds, as nodes with a message.
+priv fn watch_file(l: Linter, what: Watched) -> Vec<(u32, str)> {
+  if !l.all(.Method).any({ id => l.a.js(id).op == .Constructor && l.a.js(l.up(l.up(id))).b != 0 }) { return [] }
+  let w = Walk { watch: Watch { what } }
+  walk_file(l, mut w)
+  w.watch.found.clone()
+}
+
+priv fn constructor_super(mut l: Linter) { for (id, message) in watch_file(l, .Calls) { l.report(l.span(id), message) } }
+
+priv fn no_this_before_super(mut l: Linter) { for (id, _) in watch_file(l, .Uses) { l.report(l.span(id), "'${if l.kind(id) == .Super { "super" } else { "this" }}' is not allowed before 'super()'.") } }

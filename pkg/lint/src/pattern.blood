@@ -1,0 +1,826 @@
+namespace runes.lint
+
+// The parts of a regular expression, for the rules about them. It reads what the `regexpp` library of ESLint
+// reads, and complains in the same words. Places are UTF-16 units of the pattern.
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+enum PartKind {
+  Pattern
+  Alternative
+  Group
+  Capture
+  Look
+  Edge
+  Quantifier
+  Set
+  Character
+  Class
+  Range
+  Strings
+  Text
+  Reference
+  /// `a&&b` and `a--b` in a class.
+  Operation
+  /// A hyphen that turned out to be a part of a range.
+  Gone
+}
+
+struct Part {
+  kind: PartKind
+  parent: u32
+  start: u64
+  end: u64 = 0
+  /// A character, or the number of a group, and of the one that a reference is to.
+  value: u32 = 0
+  is_negated: bool = false
+  looks_back: bool = false
+  /// The name of a group.
+  name: str = ""
+  /// The groups that a reference can be to.
+  groups: Vec<u32> = []
+}
+
+struct Pattern {
+  units: Vec<u32>
+  /// The first one is the whole. Children come after their parents, but for what is repeated.
+  parts: Vec<Part> = []
+}
+
+struct PatternMistake { message: str }
+
+priv const AT_END: u32 = 0xffff_ffff
+
+priv struct PatternRead {
+  units: Vec<u32>
+  at: u64 = 0
+  is_unicode: bool
+  has_sets: bool
+  has_names: bool
+  parts: Vec<Part> = []
+  open: u32 = 0
+  value: u32 = 0
+  text: str = ""
+  can_repeat: bool = false
+  captures: u32 = 0
+  /// Which side of which `|` this is, from the outside in.
+  sides: Vec<(u32, u32)> = []
+  disjunctions: u32 = 0
+  names: Vec<(str, Vec<(u32, u32)>)> = []
+  referenced: Vec<str> = []
+}
+
+/// The UTF-16 units of a text, and for each the byte that it starts at.
+fn units_of(bytes: [u8]) -> (Vec<u32>, Vec<u32>) {
+  let units: Vec<u32> = []
+  let starts: Vec<u32> = []
+  let at: u64 = 0
+  while at < bytes.len() {
+    let scalar = runes.js.decode(bytes, at)
+    if scalar.value > 0xffff {
+      units.push(0xd800 + ((scalar.value - 0x10000) >> 10))
+      units.push(0xdc00 + ((scalar.value - 0x10000) & 0x3ff))
+      starts.push(at.to_u32())
+      // Between its two halves
+      starts.push(at.to_u32() + 1)
+    } else {
+      units.push(scalar.value)
+      starts.push(at.to_u32())
+    }
+    at += scalar.width
+  }
+  starts.push(at.to_u32())
+  (units, starts)
+}
+
+/// The text of a character.
+fn text_of_character(value: u32) -> str {
+  let out: Vec<u8> = []
+  runes.js.push_scalar(mut out, value)
+  std.text.from_utf8_lossy(out)
+}
+
+/// The text of some units.
+fn text_of_units(units: [u32]) -> str {
+  let out: Vec<u8> = []
+  for i in 0..units.len {
+    let unit = units[i]
+    if is_low(unit) && i > 0 && is_high(units[i - 1]) { continue }
+    runes.js.push_scalar(mut out, if is_high(unit) && i + 1 < units.len && is_low(units[i + 1]) { joined_pair(unit, units[i + 1]) } else { unit })
+  }
+  std.text.from_utf8_lossy(out)
+}
+
+fn is_high(unit: u32) -> bool { unit >= 0xd800 && unit <= 0xdbff }
+
+fn is_low(unit: u32) -> bool { unit >= 0xdc00 && unit <= 0xdfff }
+
+fn joined_pair(high: u32, low: u32) -> u32 { ((high - 0xd800) << 10) + (low - 0xdc00) + 0x10000 }
+
+/// Reads a pattern. The flags only count for `u` and `v`.
+fn read_pattern_text(source: [u8], flags: str) -> Pattern fails { PatternMistake } {
+  let (pattern, mistake) = read_as_far_as_possible(source, flags)
+  if mistake is .Some(message) { fail PatternMistake { message } }
+  pattern
+}
+
+/// The parts up to the first mistake, and what is wrong there.
+fn read_as_far_as_possible(source: [u8], flags: str) -> (Pattern, Option<str>) {
+  let (units, _) = units_of(source)
+  let has_sets = flags.contains("v")
+  let is_unicode = has_sets || flags.contains("u")
+  let r = PatternRead { units: units.clone(), is_unicode, has_sets, has_names: is_unicode }
+  let marks = "${if flags.contains("u") { "u" } else { "" }}${if has_sets { "v" } else { "" }}"
+  let mistake: Option<str> = .None
+  try {
+    if has_sets && flags.contains("u") { fail PatternMistake { message: "Invalid regular expression flags" } }
+    read_whole(mut r)?
+    // Names change what `\k` means.
+    if !r.has_names && !r.names.is_empty() {
+      r = PatternRead { units, is_unicode, has_sets, has_names: true }
+      read_whole(mut r)?
+    }
+    link_references(mut r)
+  } catch { PatternMistake { message } => mistake = .Some("Invalid regular expression: /${std.text.from_utf8_lossy(source)}/$marks: $message") }
+  let PatternRead { units, parts, .. } = move r
+  (Pattern { units, parts }, mistake)
+}
+
+priv fn link_references(mut r: PatternRead) {
+  let captures: Vec<u32> = []
+  for i in 0..r.parts.len() { if r.parts[i].kind == .Capture { captures.push(i.to_u32()) } }
+  for i in 0..r.parts.len() {
+    if r.parts[i].kind != .Reference { continue }
+    if r.parts[i].name.is_empty() { r.parts[i].groups = [captures[r.parts[i].value.to_u64() - 1]] } else {
+      let name = r.parts[i].name.clone()
+      let found: Vec<u32> = []
+      for id in captures { if r.parts[id.to_u64()].name == name { found.push(id) } }
+      r.parts[i].groups = found
+    }
+  }
+}
+
+/// Whether a part is inside of another one.
+fn Pattern.is_in(p: Pattern, id: u32, around: u32) -> bool {
+  let at = id
+  loop {
+    if at == around { return true }
+    if at == 0 { return false }
+    at = p.parts[at.to_u64()].parent
+  }
+}
+
+fn Pattern.raw(p: Pattern, id: u32) -> str { text_of_units(p.units[p.parts[id.to_u64()].start..p.parts[id.to_u64()].end]) }
+
+// Reading
+
+priv fn bad(message: str) -> PatternMistake { PatternMistake { message: message.clone() } }
+
+/// The character at a place, and how many units it has.
+priv fn character_from(r: PatternRead, at: u64) -> (u32, u64) {
+  if at >= r.units.len() { return (AT_END, 0) }
+  let unit = r.units[at]
+  if r.is_unicode && is_high(unit) && at + 1 < r.units.len() && is_low(r.units[at + 1]) { (joined_pair(unit, r.units[at + 1]), 2) } else { (unit, 1) }
+}
+
+priv fn here(r: PatternRead) -> u32 { character_from(r, r.at).0 }
+
+priv fn after(r: PatternRead) -> u32 { character_from(r, r.at + character_from(r, r.at).1).0 }
+
+priv fn advance(mut r: PatternRead) { r.at += character_from(r, r.at).1 }
+
+priv fn take(mut r: PatternRead, c: u32) -> bool {
+  if here(r) != c { return false }
+  r.at += 1
+  true
+}
+
+priv fn take_two(mut r: PatternRead, a: u32, b: u32) -> bool {
+  if here(r) != a || after(r) != b { return false }
+  r.at += 2
+  true
+}
+
+priv fn add_part(mut r: PatternRead, move part: Part) -> u32 {
+  part.parent = r.open
+  part.end = r.at
+  r.parts.push(part)
+  (r.parts.len() - 1).to_u32()
+}
+
+priv fn open_part(mut r: PatternRead, move part: Part) -> u32 {
+  let id = add_part(mut r, part)
+  r.open = id
+  id
+}
+
+priv fn close_part(mut r: PatternRead, id: u32) {
+  r.parts[id.to_u64()].end = r.at
+  r.open = r.parts[id.to_u64()].parent
+}
+
+priv fn add_character(mut r: PatternRead, start: u64, value: u32) {
+  r.value = value
+  let _ = add_part(mut r, Part { kind: .Character, parent: 0, start, value })
+}
+
+priv fn read_whole(mut r: PatternRead) fails { PatternMistake } {
+  r.captures = count_captures(r)
+  r.parts.push(Part { kind: .Pattern, parent: 0, start: 0 })
+  read_sides(mut r)?
+  let c = here(r)
+  match c {
+    AT_END => {}
+    ')' => fail bad("Unmatched ')'")
+    '\\' => fail bad("\\ at end of pattern")
+    ']' | '}' => fail bad("Lone quantifier brackets")
+    _ => fail bad("Unexpected character '${text_of_units(r.units[r.at..r.at + character_from(r, r.at).1])}'")
+  }
+  for name in r.referenced { if !r.names.any({ known => known.0 == name }) { fail bad("Invalid named capture referenced") } }
+  r.parts[0].end = r.at
+}
+
+priv fn count_captures(r: PatternRead) -> u32 {
+  let count: u32 = 0
+  let in_class = false
+  let at: u64 = 0
+  while at < r.units.len() {
+    match r.units[at] {
+      '\\' => at += 1
+      '[' => in_class = true
+      ']' => in_class = false
+      '(' => if !in_class && (at + 1 >= r.units.len() || r.units[at + 1] != '?' || at + 3 < r.units.len() && r.units[at + 2] == '<' && !(r.units[at + 3] is '=' | '!')) { count += 1 }
+      _ => {}
+    }
+    at += 1
+  }
+  count
+}
+
+priv fn read_sides(mut r: PatternRead) fails { PatternMistake } {
+  r.disjunctions += 1
+  let own = r.disjunctions
+  let index: u32 = 0
+  loop {
+    r.sides.push((own, index))
+    let start = r.at
+    let side = open_part(mut r, Part { kind: .Alternative, parent: 0, start })
+    while here(r) != AT_END && read_one(mut r)? {}
+    close_part(mut r, side)
+    r.sides.truncate(r.sides.len() - 1)
+    index += 1
+    if !take(mut r, '|') { break }
+  }
+  if read_repeat(mut r, true)? { fail bad("Nothing to repeat") }
+  if take(mut r, '{') { fail bad("Lone quantifier brackets") }
+}
+
+priv fn read_one(mut r: PatternRead) -> bool fails { PatternMistake } {
+  if read_assertion(mut r)? {
+    if !r.is_unicode && r.can_repeat { let _ = read_repeat(mut r, false)? }
+    return true
+  }
+  let is_there = if r.is_unicode { read_plain(mut r, true) || read_dot(mut r) || read_escape(mut r)? || read_char_class(mut r)? is .Some(_) || read_capture(mut r)? || read_group(mut r)? } else {
+    read_dot(mut r) || read_escape(mut r)? || read_lone_escape(mut r) || read_char_class(mut r)? is .Some(_) || read_capture(mut r)? || read_group(mut r)? || read_misplaced_repeat(mut r)? || read_plain(mut r, false)
+  }
+  if is_there { let _ = read_repeat(mut r, false)? }
+  is_there
+}
+
+priv fn read_assertion(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  r.can_repeat = false
+  if take(mut r, '^') || take(mut r, '$') || take_two(mut r, '\\', 'B') || take_two(mut r, '\\', 'b') {
+    let _ = add_part(mut r, Part { kind: .Edge, parent: 0, start })
+    return true
+  }
+  if take_two(mut r, '(', '?') {
+    let looks_back = take(mut r, '<')
+    let is_negated = here(r) == '!'
+    if take(mut r, '=') || take(mut r, '!') {
+      let look = open_part(mut r, Part { kind: .Look, parent: 0, start, is_negated, looks_back })
+      read_sides(mut r)?
+      if !take(mut r, ')') { fail bad("Unterminated group") }
+      r.can_repeat = !looks_back
+      close_part(mut r, look)
+      return true
+    }
+    r.at = start
+  }
+  false
+}
+
+priv fn read_repeat(mut r: PatternRead, only_looks: bool) -> bool fails { PatternMistake } {
+  if !take(mut r, '*') && !take(mut r, '+') && !take(mut r, '?') && !read_braces(mut r, only_looks)? { return false }
+  let _ = take(mut r, '?')
+  if !only_looks {
+    // It goes around what is there already.
+    let last: u32 = 0
+    for i in 1..r.parts.len() { if r.parts[i].parent == r.open && r.parts[i].kind != .Gone { last = i.to_u32() } }
+    let start = r.parts[last.to_u64()].start
+    let id = add_part(mut r, Part { kind: .Quantifier, parent: 0, start })
+    r.parts[last.to_u64()].parent = id
+  }
+  true
+}
+
+priv fn read_number(mut r: PatternRead) -> Option<u64> {
+  let start = r.at
+  let value: u64 = 0
+  while here(r) >= '0' && here(r) <= '9' {
+    value = value.saturating_mul(10).saturating_add((here(r) - '0').to_u64())
+    r.at += 1
+  }
+  if r.at == start { .None } else { .Some(value) }
+}
+
+priv fn read_braces(mut r: PatternRead, only_looks: bool) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !take(mut r, '{') { return false }
+  if read_number(mut r) is .Some(least) {
+    let most = if take(mut r, ',') { read_number(mut r) ?? std.u64.MAX } else { least }
+    if take(mut r, '}') {
+      if !only_looks && most < least { fail bad("numbers out of order in {} quantifier") }
+      return true
+    }
+  }
+  if !only_looks && r.is_unicode { fail bad("Incomplete quantifier") }
+  r.at = start
+  false
+}
+
+priv fn read_misplaced_repeat(mut r: PatternRead) -> bool fails { PatternMistake } { if read_braces(mut r, true)? { fail bad("Nothing to repeat") } else { false } }
+
+priv fn read_dot(mut r: PatternRead) -> bool {
+  let start = r.at
+  if !take(mut r, '.') { return false }
+  let _ = add_part(mut r, Part { kind: .Set, parent: 0, start })
+  true
+}
+
+priv fn is_syntax(c: u32) -> bool { c is '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' }
+
+priv fn read_plain(mut r: PatternRead, is_strict: bool) -> bool {
+  let start = r.at
+  let c = here(r)
+  if c == AT_END || is_syntax(c) && (is_strict || !(c is ']' | '{' | '}')) { return false }
+  advance(mut r)
+  add_character(mut r, start, c)
+  true
+}
+
+priv fn read_escape(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !take(mut r, '\\') { return false }
+  if read_reference(mut r)? || read_class_escape(mut r)? is .Some(_) || read_character_escape(mut r)? || r.has_names && read_named_reference(mut r)? { return true }
+  if r.is_unicode { fail bad("Invalid escape") }
+  r.at = start
+  false
+}
+
+/// `\c` without a letter after it is two characters.
+priv fn read_lone_escape(mut r: PatternRead) -> bool {
+  if here(r) != '\\' || after(r) != 'c' { return false }
+  let start = r.at
+  r.at += 1
+  add_character(mut r, start, '\\')
+  true
+}
+
+priv fn read_reference(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  if here(r) < '1' || here(r) > '9' { return false }
+  let number = read_number(mut r) ?? 0
+  if number <= r.captures.to_u64() {
+    let _ = add_part(mut r, Part { kind: .Reference, parent: 0, start: start - 1, value: number.to_u32() })
+    return true
+  }
+  if r.is_unicode { fail bad("Invalid escape") }
+  r.at = start
+  false
+}
+
+priv fn read_named_reference(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !take(mut r, 'k') { return false }
+  if !read_group_name(mut r)? { fail bad("Invalid named reference") }
+  let name = r.text.clone()
+  r.referenced.push(name.clone())
+  let _ = add_part(mut r, Part { kind: .Reference, parent: 0, start: start - 1, name })
+  true
+}
+
+/// A class such as `\d`. Says whether it can match more than one character.
+priv fn read_class_escape(mut r: PatternRead) -> Option<bool> fails { PatternMistake } {
+  let start = r.at
+  let is_text = false
+  let c = here(r)
+  if c is 'd' | 'D' | 's' | 'S' | 'w' | 'W' { r.at += 1 }
+  else if r.is_unicode && c is 'p' | 'P' {
+    r.at += 1
+    if !take(mut r, '{') { fail bad("Invalid property name") }
+    is_text = read_property(mut r)?
+    if !take(mut r, '}') || c == 'P' && is_text { fail bad("Invalid property name") }
+  } else { return .None }
+  r.value = AT_END
+  let _ = add_part(mut r, Part { kind: .Set, parent: 0, start: start - 1 })
+  .Some(is_text)
+}
+
+priv fn read_word(mut r: PatternRead) -> str {
+  let start = r.at
+  while here(r) < 128 && (std.text.is_ascii_alnum(here(r).to_u8()) || here(r) == '_') { r.at += 1 }
+  text_of_units(r.units[start..r.at])
+}
+
+priv fn read_property(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let name = read_word(mut r)
+  let value = ""
+  if !name.is_empty() && here(r) == '=' {
+    let before = r.at
+    r.at += 1
+    value = read_word(mut r)
+    if value.is_empty() { r.at = before }
+  }
+  let (is_known, is_text) = runes.js.is_regex_property(name, value)
+  if !is_known || is_text && !r.has_sets { fail bad("Invalid property name") }
+  is_text
+}
+
+priv fn read_hex(mut r: PatternRead, count: u64) -> bool {
+  let start = r.at
+  r.value = 0
+  for _ in 0..count {
+    let digit = hex_digit(here(r))
+    if digit > 15 {
+      r.at = start
+      return false
+    }
+    r.value = r.value * 16 + digit
+    r.at += 1
+  }
+  true
+}
+
+priv fn hex_digit(c: u32) -> u32 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 } }
+
+/// After `\u`. A pair of escapes for one character is read as one.
+priv fn read_unicode_escape(mut r: PatternRead, is_unicode: bool) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !take(mut r, 'u') { return false }
+  if read_hex(mut r, 4) {
+    let high = r.value
+    let end = r.at
+    if is_unicode && is_high(high) && take(mut r, '\\') && take(mut r, 'u') && read_hex(mut r, 4) && is_low(r.value) {
+      r.value = joined_pair(high, r.value)
+      return true
+    }
+    r.at = end
+    r.value = high
+    return true
+  }
+  if is_unicode && take(mut r, '{') {
+    let value: u32 = 0
+    let first = r.at
+    while hex_digit(here(r)) < 16 && value <= 0x10ffff {
+      value = value * 16 + hex_digit(here(r))
+      r.at += 1
+    }
+    if r.at > first && value <= 0x10ffff && take(mut r, '}') {
+      r.value = value
+      return true
+    }
+  }
+  if is_unicode { fail bad("Invalid unicode escape") }
+  r.at = start
+  false
+}
+
+priv fn read_character_escape(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !read_escaped_value(mut r)? { return false }
+  let value = r.value
+  add_character(mut r, start - 1, value)
+  true
+}
+
+priv fn read_escaped_value(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  let c = here(r)
+  let plain: u32 = match c {
+    'f' => 12
+    'n' => 10
+    'r' => 13
+    't' => 9
+    'v' => 11
+    '0' => if after(r) >= '0' && after(r) <= '9' { AT_END } else { 0 }
+    _ => AT_END
+  }
+  if plain != AT_END {
+    r.at += 1
+    r.value = plain
+    return true
+  }
+  if c == 'c' && after(r) < 128 && std.text.is_ascii_alpha(after(r).to_u8()) {
+    r.value = after(r) % 32
+    r.at += 2
+    return true
+  }
+  if c == 'x' {
+    r.at += 1
+    if read_hex(mut r, 2) { return true }
+    if r.is_unicode { fail bad("Invalid escape") }
+    r.at = start
+  }
+  if read_unicode_escape(mut r, r.is_unicode)? { return true }
+  if !r.is_unicode && c >= '0' && c <= '7' {
+    let value = c - '0'
+    r.at += 1
+    for i in 0..2 {
+      let digit = here(r)
+      if digit < '0' || digit > '7' || i == 1 && value > 31 { break }
+      value = value * 8 + digit - '0'
+      r.at += 1
+    }
+    r.value = value
+    return true
+  }
+  if c == AT_END || (if r.is_unicode { !is_syntax(c) && c != '/' } else { c == 'c' || r.has_names && c == 'k' }) { return false }
+  advance(mut r)
+  r.value = c
+  true
+}
+
+/// `<name>`
+priv fn read_group_name(mut r: PatternRead) -> bool fails { PatternMistake } {
+  if !take(mut r, '<') { return false }
+  let name: Vec<u8> = []
+  loop {
+    let start = r.at
+    let c = here(r)
+    if !r.is_unicode && is_high(c) && r.at + 1 < r.units.len() && is_low(r.units[r.at + 1]) {
+      c = joined_pair(c, r.units[r.at + 1])
+      r.at += 2
+    } else { advance(mut r) }
+    if c == '\\' && read_unicode_escape(mut r, true)? { c = r.value }
+    if c == AT_END || !(if name.is_empty() { runes.js.is_identifier_start(c) } else { runes.js.is_identifier_part(c) }) {
+      r.at = start
+      break
+    }
+    runes.js.push_scalar(mut name, c)
+  }
+  if name.is_empty() || !take(mut r, '>') { fail bad("Invalid capture group name") }
+  r.text = std.text.from_utf8_lossy(name)
+  true
+}
+
+priv fn read_capture(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !take(mut r, '(') { return false }
+  let name = ""
+  if take(mut r, '?') {
+    if !read_group_name(mut r)? {
+      r.at = start
+      return false
+    }
+    name = r.text.clone()
+    for (other, sides) in r.names { if other == name && !are_apart(sides, r.sides) { fail bad("Duplicate capture group name") } }
+    r.names.push((name.clone(), r.sides.clone()))
+  }
+  let group = open_part(mut r, Part { kind: .Capture, parent: 0, start, name })
+  read_sides(mut r)?
+  if !take(mut r, ')') { fail bad("Unterminated group") }
+  close_part(mut r, group)
+  true
+}
+
+/// Whether two places are on different sides of the same `|`.
+priv fn are_apart(a: [(u32, u32)], b: [(u32, u32)]) -> bool {
+  for i in 0..std.num.min(a.len, b.len) {
+    if a[i].0 != b[i].0 { return false }
+    if a[i].1 != b[i].1 { return true }
+  }
+  false
+}
+
+priv fn read_group(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  if !take_two(mut r, '(', '?') { return false }
+  let group = open_part(mut r, Part { kind: .Group, parent: 0, start })
+  let added = read_modifiers(mut r)
+  check_modifiers(added)?
+  if take(mut r, '-') {
+    let removed = read_modifiers(mut r)
+    if removed.is_empty() && added.is_empty() && here(r) == ':' { fail bad("Invalid empty flags") }
+    check_modifiers(removed)?
+    for letter in removed { if added.contains(letter) { fail bad("Duplicated flag '${text_of_units([letter])}'") } }
+  }
+  if !take(mut r, ':') { fail bad("Invalid group") }
+  read_sides(mut r)?
+  if !take(mut r, ')') { fail bad("Unterminated group") }
+  close_part(mut r, group)
+  true
+}
+
+priv fn read_modifiers(mut r: PatternRead) -> Vec<u32> {
+  let out: Vec<u32> = []
+  while here(r) is 'i' | 'm' | 's' {
+    out.push(here(r))
+    r.at += 1
+  }
+  out
+}
+
+priv fn check_modifiers(letters: [u32]) fails { PatternMistake } { for i in 0..letters.len { if letters[..i].any({ other => other == letters[i] }) { fail bad("Duplicated flag '${text_of_units([letters[i]])}'") } } }
+
+// Classes. Each says whether it can match more than one character, or nothing if it isn't there.
+
+priv fn read_char_class(mut r: PatternRead) -> Option<bool> fails { PatternMistake } {
+  let start = r.at
+  if !take(mut r, '[') { return .None }
+  let is_nested = r.parts[r.open.to_u64()].kind == .Class
+  let is_negated = take(mut r, '^')
+  let class = open_part(mut r, Part { kind: .Class, parent: 0, start, is_negated })
+  let has_texts = if r.has_sets { read_set(mut r)? } else {
+    read_members(mut r)?
+    false
+  }
+  if !take(mut r, ']') { fail bad(if is_nested || here(r) == AT_END { "Unterminated character class" } else { "Invalid character in character class" }) }
+  if is_negated && has_texts { fail bad("Negated character class may contain strings") }
+  close_part(mut r, class)
+  .Some(has_texts)
+}
+
+priv fn read_members(mut r: PatternRead) fails { PatternMistake } {
+  loop {
+    let start = r.at
+    if !read_class_member(mut r)? { return }
+    let from = r.value
+    if here(r) != '-' { continue }
+    let hyphen = r.at
+    r.at += 1
+    add_character(mut r, hyphen, '-')
+    if !read_class_member(mut r)? { return }
+    let to = r.value
+    if from == AT_END || to == AT_END {
+      if r.is_unicode { fail bad("Invalid character class") }
+      continue
+    }
+    make_range(mut r, start, from, to, true)?
+  }
+}
+
+/// Turns the last characters into a range.
+priv fn make_range(mut r: PatternRead, start: u64, from: u32, to: u32, has_hyphen: bool) fails { PatternMistake } {
+  if from > to { fail bad("Range out of order in character class") }
+  let last = r.parts.len() - 1
+  let first = if has_hyphen { last - 2 } else { last - 1 }
+  if has_hyphen { r.parts[last - 1].kind = .Gone }
+  let range = add_part(mut r, Part { kind: .Range, parent: 0, start })
+  r.parts[last].parent = range
+  r.parts[first].parent = range
+}
+
+priv fn read_class_member(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  let c = here(r)
+  if c is AT_END | ']' { return false }
+  if c != '\\' {
+    advance(mut r)
+    add_character(mut r, start, c)
+    return true
+  }
+  r.at += 1
+  let next = here(r)
+  if next == 'b' || r.is_unicode && next == '-' {
+    r.at += 1
+    add_character(mut r, start, if next == 'b' { 8 } else { '-' })
+    return true
+  }
+  if !r.is_unicode && next == 'c' && (after(r) >= '0' && after(r) <= '9' || after(r) == '_') {
+    let value = after(r) % 32
+    r.at += 2
+    add_character(mut r, start, value)
+    return true
+  }
+  if read_class_escape(mut r)? is .Some(_) || read_character_escape(mut r)? { return true }
+  if next == 'c' {
+    add_character(mut r, start + 1, '\\')
+    return true
+  }
+  if r.is_unicode { fail bad("Invalid escape") }
+  r.at = start
+  false
+}
+
+priv fn is_double_sign(c: u32) -> bool { c is '&' | '!' | '#' | '$' | '%' | '*' | '+' | ',' | '.' | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '^' | '`' | '~' }
+
+priv fn read_set(mut r: PatternRead) -> bool fails { PatternMistake } {
+  if here(r) == ']' { return false }
+  let start = r.at
+  let has_texts = false
+  if read_set_character(mut r)? {
+    if read_set_range(mut r, start)? {
+      let _ = read_rest_of_set(mut r)?
+      return false
+    }
+  } else if read_operand(mut r)? is .Some(found) { has_texts = found } else {
+    let c = here(r)
+    if c == '\\' { fail bad("Invalid escape") }
+    fail bad(if c == after(r) && is_double_sign(c) { "Invalid set operation in character class" } else { "Invalid character in character class" })
+  }
+  for sign in [0x26u32, 0x2d] {
+    if !take_two(mut r, sign, sign) { continue }
+    loop {
+      if sign == '&' && here(r) == '&' { break }
+      let found = read_operand(mut r)? ?? break
+      make_operation(mut r, start)
+      if sign == '&' && !found { has_texts = false }
+      if !take_two(mut r, sign, sign) { return has_texts }
+    }
+    fail bad("Invalid character in character class")
+  }
+  read_rest_of_set(mut r)? || has_texts
+}
+
+/// Puts what the class has so far under one part.
+priv fn make_operation(mut r: PatternRead, start: u64) {
+  let id = add_part(mut r, Part { kind: .Operation, parent: 0, start })
+  for i in 1..r.parts.len() - 1 { if r.parts[i].parent == r.open { r.parts[i].parent = id } }
+}
+
+priv fn read_rest_of_set(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let has_texts = false
+  loop {
+    let start = r.at
+    if read_set_character(mut r)? {
+      let _ = read_set_range(mut r, start)?
+      continue
+    }
+    let found = read_operand(mut r)? ?? break
+    if found { has_texts = true }
+  }
+  has_texts
+}
+
+priv fn read_set_range(mut r: PatternRead, start: u64) -> bool fails { PatternMistake } {
+  let before = r.at
+  let from = r.value
+  if !take(mut r, '-') { return false }
+  if read_set_character(mut r)? {
+    let to = r.value
+    make_range(mut r, start, from, to, false)?
+    return true
+  }
+  r.at = before
+  false
+}
+
+priv fn read_operand(mut r: PatternRead) -> Option<bool> fails { PatternMistake } {
+  if read_char_class(mut r)? is .Some(found) { return .Some(found) }
+  let start = r.at
+  if take(mut r, '\\') {
+    if read_class_escape(mut r)? is .Some(found) { return .Some(found) }
+    if take(mut r, 'q') && take(mut r, '{') { return .Some(read_texts(mut r, start)?) }
+    r.at = start
+  }
+  if read_set_character(mut r)? { .Some(false) } else { .None }
+}
+
+/// `\q{a|bc}`
+priv fn read_texts(mut r: PatternRead, start: u64) -> bool fails { PatternMistake } {
+  let texts = open_part(mut r, Part { kind: .Strings, parent: 0, start })
+  let has_texts = false
+  loop {
+    let from = r.at
+    let text = open_part(mut r, Part { kind: .Text, parent: 0, start: from })
+    let count: u64 = 0
+    while here(r) != AT_END && read_set_character(mut r)? { count += 1 }
+    close_part(mut r, text)
+    if count != 1 { has_texts = true }
+    if !take(mut r, '|') { break }
+  }
+  if !take(mut r, '}') { fail bad("Unterminated class string disjunction") }
+  close_part(mut r, texts)
+  has_texts
+}
+
+priv fn read_set_character(mut r: PatternRead) -> bool fails { PatternMistake } {
+  let start = r.at
+  let c = here(r)
+  if (c != after(r) || !is_double_sign(c)) && c != AT_END && !(c is '(' | ')' | '[' | ']' | '{' | '}' | '/' | '-' | '\\' | '|') {
+    advance(mut r)
+    add_character(mut r, start, c)
+    return true
+  }
+  if !take(mut r, '\\') { return false }
+  if read_character_escape(mut r)? { return true }
+  let next = here(r)
+  if next is '&' | '-' | '!' | '#' | '%' | ',' | ':' | ';' | '<' | '=' | '>' | '@' | '`' | '~' || next == 'b' {
+    r.at += 1
+    add_character(mut r, start, if next == 'b' { 8 } else { next })
+    return true
+  }
+  r.at = start
+  false
+}

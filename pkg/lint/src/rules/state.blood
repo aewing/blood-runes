@@ -1,0 +1,246 @@
+namespace runes.lint
+
+// `$state`, `$derived` and stores.
+
+/// The declarator that this call is the value of, if it declares a single name.
+priv fn declarator_of(l: Linter, call: u32) -> u32 {
+  let parent = l.up(call)
+  if parent != 0 && l.a.js(parent).kind == .Declarator && l.a.js(parent).b == call && l.a.js(l.a.js(parent).a).kind == .Identifier { parent } else { 0 }
+}
+
+priv fn no_unnecessary_state_wrap(mut l: Linter) {
+  if !l.has_runes { return }
+  let more = l.words("additionalReactiveClasses")
+  let allow_reassign = l.flag("allowReassign", false)
+  let found: Vec<(u32, u32, str)> = []
+  for state in l.all(.Call) {
+    if !l.is_name(l.a.js(state).a, "$$state") { continue }
+    for value in l.a.component.js.list(l.a.js(state).b) {
+      let node = l.a.js(value)
+      if node.kind is .New | .Call && l.a.js(node.a).kind == .Identifier && more.contains(l.name(node.a)) { found.push((state, value, l.name(node.a))) }
+    }
+  }
+  let classes: [str] = ["SvelteSet", "SvelteMap", "SvelteURL", "SvelteURLSearchParams", "SvelteDate", "MediaQuery"]
+  for use_ in l.calls_of("svelte/reactivity", classes) {
+    let state = l.up(use_.call)
+    if state != 0 && l.a.js(state).kind == .Call && l.is_name(l.a.js(state).a, "$$state") { found.push((state, use_.call, classes[use_.name].clone())) }
+  }
+  for (state, value, name) in found {
+    let declarator = declarator_of(l, state)
+    if declarator == 0 { continue }
+    let declared = l.a.js(declarator).a
+    if allow_reassign && l.uses_of(declared).any({ id => l.usage(id) != .Read }) { continue }
+    l.report_with(l.a.js(value).span, "$name is already reactive, $$state wrapping is unnecessary.", [], [Suggestion {
+      description: "Remove unnecessary $$state wrapping", edits: [Edit { span: l.a.js(state).span, text: l.text(l.a.js(value).span) }],
+    }])
+  }
+}
+
+priv fn prefer_writable_derived(mut l: Linter) {
+  if !l.has_runes { return }
+  for id in l.all(.Call).to_vec() {
+    let call = l.a.js(id)
+    let callee = l.a.js(call.a)
+    let is_effect = l.is_name(call.a, "$$effect") || callee.kind == .Member && l.is_name(callee.a, "$$effect") && l.is_name(callee.b, "pre")
+    let arguments = l.a.component.js.list(call.b)
+    if !is_effect || arguments.len != 1 { continue }
+    let function = l.a.js(arguments[0])
+    if !(function.kind is .Arrow | .FunctionExpression) || !l.a.component.js.list(function.b).is_empty() || l.a.js(function.c).kind != .Block { continue }
+    let body = l.a.component.js.list(l.a.js(function.c).a)
+    if body.len != 1 || l.a.js(body[0]).kind != .ExpressionStatement { continue }
+    let assignment = l.a.js(l.a.js(body[0]).a)
+    if assignment.kind != .Assign || assignment.op != .None || l.a.js(assignment.a).kind != .Identifier { continue }
+    let binding = l.a.scopes.get(l.scope_of(.Js(assignment.a)), l.a.js(assignment.a).a)
+    let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? continue
+    let declarator = l.up(found.node)
+    if declarator == 0 || l.a.js(declarator).kind != .Declarator { continue }
+    let value = l.a.js(declarator).b
+    if value == 0 || l.a.js(value).kind != .Call || !l.is_name(l.a.js(value).a, "$$state") { continue }
+    let edits: Vec<Edit> = [Edit { span: l.a.js(value).span, text: "$$derived(${l.text(l.a.js(assignment.b).span)})" }, removal(call.span)]
+    l.report_with(l.a.js(declarator).span, "Prefer using writable $$derived instead of $$state and $$effect", [], [Suggestion { description: "Rewrite $$state and $$effect to $$derived", edits }])
+  }
+}
+
+priv fn no_store_async(mut l: Linter) {
+  for use_ in l.calls_of("svelte/store", ["writable", "readable", "derived"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b)
+    if arguments.len < 2 { continue }
+    let start = l.a.js(arguments[1])
+    if start.kind is .Arrow | .FunctionExpression && start.has(runes.js.FLAG_ASYNC) {
+      l.report(runes.js.Span { start: start.span.start, end: start.span.start + 5 }, "Do not pass async functions to svelte stores.")
+    }
+  }
+}
+
+priv fn valid_each_key(mut l: Linter) {
+  for id in l.every(.EachBlock).to_vec() {
+    let .EachBlock(block) = l.a.data(id) else { continue }
+    if block.key == 0 { continue }
+    let key = l.a.js(block.key).span
+    let scope = l.a.scopes.at(.Template(id))
+    let is_used = false
+    for (_, binding) in l.a.scopes.scopes[scope.to_u64()].declarations.entries() {
+      let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? continue
+      // What `{@const}` declares is in the same scope.
+      let declared = l.a.js(found.node).span
+      let is_index = found.initial == .Template(id)
+      if !is_index && (block.pattern == 0 || declared.start < l.a.js(block.pattern).span.start || declared.end > l.a.js(block.pattern).span.end) { continue }
+      if found.references.any({ use_ => l.a.js(use_).span.start >= key.start && l.a.js(use_).span.end <= key.end }) { is_used = true }
+    }
+    if !is_used { l.report(key, "Expected key to use the variables which are defined by the `{#each}` block.") }
+  }
+}
+
+priv fn no_dom_manipulating(mut l: Linter) {
+  let bindings: Vec<u32> = []
+  for id in l.every(.Directive) {
+    let .Directive(directive) = l.a.data(id) else { continue }
+    if directive.kind != .Bind || !l.a.component.slice(directive.name).eq("this") || directive.expression == 0 || l.a.js(directive.expression).kind != .Identifier { continue }
+    let .Element(element) = l.a.data(l.a.component.node(id).parent) else { continue }
+    if !is_html(element.kind) { continue }
+    let binding = l.binding_of(directive.expression)
+    let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? continue
+    if (found.scope == l.a.scopes.instance || found.scope == l.a.scopes.module) && !bindings.contains(binding) { bindings.push(binding) }
+  }
+  for binding in bindings {
+    for use_ in l.a.scopes.bindings[binding.to_u64()].references.clone() {
+      let member = l.up(use_)
+      if member == 0 || !(l.a.js(member).kind is .Member | .Index) || l.a.js(member).a != use_ { continue }
+      let name = l.property_name(member)
+      let target = member
+      let parent = l.up(target)
+      while parent != 0 && l.a.js(parent).kind == .Chain {
+        target = parent
+        parent = l.up(target)
+      }
+      if parent == 0 || l.a.js(parent).a != target { continue }
+      let changes = match l.a.js(parent).kind {
+        .Call => name is "appendChild" | "insertBefore" | "normalize" | "removeChild" | "replaceChild" | "after" | "append" | "before" | "insertAdjacentElement" | "insertAdjacentHTML" | "insertAdjacentText" | "prepend" | "remove" | "replaceChildren" | "replaceWith"
+        .Assign => name is "textContent" | "innerHTML" | "outerHTML" | "innerText" | "outerText"
+        _ => false
+      }
+      if changes { l.report(l.a.js(member).span, "Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.") }
+    }
+  }
+}
+
+/// An element of HTML, or `<svelte:element>`.
+fn is_html(kind: runes.template.ElementKind) -> bool { kind is .Regular | .SvelteElement | .Slot | .Title }
+
+priv fn no_ignored_unsubscribe(mut l: Linter) {
+  for id in l.all(.ExpressionStatement).to_vec() {
+    let call = l.a.js(l.a.js(id).a)
+    if call.kind != .Call { continue }
+    let callee = l.a.js(call.a)
+    if callee.kind == .Member && l.is_name(callee.b, "subscribe") { l.report(l.a.js(callee.b).span, "Ignoring returned value of the subscribe method is forbidden.") }
+  }
+}
+
+priv fn require_stores_init(mut l: Linter) {
+  for use_ in l.calls_of("svelte/store", ["writable", "readable", "derived"]) {
+    let arguments = l.a.component.js.list(l.a.js(use_.call).b).to_vec()
+    let least: u64 = if use_.name == 2 { 3 } else { 1 }
+    if arguments.len() >= least || arguments.any({ id => l.a.js(id).kind == .Spread }) { continue }
+    l.report(l.a.js(use_.call).span, "Always set a default value for svelte stores.")
+  }
+}
+
+priv fn no_add_event_listener(mut l: Linter) {
+  for id in l.all(.Call).to_vec() {
+    let call = l.a.js(id)
+    let callee = l.a.js(call.a)
+    let target = if callee.kind == .Member && l.is_name(callee.b, "addEventListener") { l.text(l.a.js(callee.a).span) }
+      else if l.is_name(call.a, "addEventListener") { "window" } else { continue }
+    let open = l.skip_space(callee.span.end) + 1
+    let edits: Vec<Edit> = [Edit { span: callee.span, text: "on" }, Edit { span: runes.js.Span { start: open, end: open }, text: "$target, " }]
+    l.report_with(call.span, "Do not use `addEventListener`. Use the `on` function from `svelte/events` instead.", [], [Suggestion { description: "Use `on` from `svelte/events` instead", edits }])
+  }
+}
+
+/// Whether a function uses what an arrow function doesn't have: `this`, `arguments`, `new.target` or its own name.
+priv fn uses_itself(l: Linter, function: u32) -> bool {
+  let node = l.a.js(function)
+  if node.a != 0 && !l.uses_of(node.a).is_empty() { return true }
+  for kind in [runes.js.NodeKind.This, .MetaProperty, .Identifier] {
+    for id in l.all(kind) {
+      let found = l.a.js(id)
+      if found.span.start < node.span.start || found.span.end > node.span.end { continue }
+      if kind == .MetaProperty && found.op != .NewTarget || kind == .Identifier && !l.is_name(id, "arguments") { continue }
+      let holder = l.up(id)
+      while holder != 0 && !(l.a.js(holder).kind is .FunctionExpression | .FunctionDeclaration | .Method | .Field) { holder = l.up(holder) }
+      if holder == function { return true }
+    }
+  }
+  false
+}
+
+/// Where the body of an arrow function starts, after its `=>`.
+priv fn after_arrow(l: Linter, function: u32) -> u32 {
+  let node = l.a.js(function)
+  let fact = l.a.component.js.fact(function)
+  let at = l.skip_space(node.span.start)
+  if fact.annotation != 0 { at = l.a.js(fact.annotation).span.end } else if l.source()[at.to_u64()] == '(' { at = l.skip_space(at + 1) + 1 }
+  l.skip_space(at) + 2
+}
+
+priv fn prefer_derived_over_derived_by(mut l: Linter) {
+  for id in l.all(.Call).to_vec() {
+    let call = l.a.js(id)
+    let callee = l.a.js(call.a)
+    if callee.kind != .Member || !l.is_name(callee.a, "$$derived") || !l.is_name(callee.b, "by") { continue }
+    let arguments = l.a.component.js.list(call.b)
+    if arguments.len != 1 { continue }
+    let function = arguments[0]
+    let node = l.a.js(function)
+    if !(node.kind is .Arrow | .FunctionExpression) || !l.a.component.js.list(node.b).is_empty() || node.has(runes.js.FLAG_ASYNC) || node.has(runes.js.FLAG_GENERATOR) { continue }
+    let body = l.a.js(node.c)
+    let expression = node.c
+    let kept = if node.kind == .Arrow { after_arrow(l, function) } else { node.span.start }
+    let end = node.span.end
+    if body.kind == .Block {
+      let statements = l.a.component.js.list(body.a)
+      if statements.len != 1 || l.a.js(statements[0]).kind != .Return || l.a.js(statements[0]).a == 0 { continue }
+      expression = l.a.js(statements[0]).a
+      kept = l.a.js(statements[0]).span.start + 6
+      // With the parentheses around it.
+      end = l.a.js(expression).span.end
+      loop {
+        let next = l.skip_space(end)
+        if l.source()[next.to_u64()] != ')' { break }
+        end = next + 1
+      }
+    }
+    kept = l.white_space_end(kept)
+    let message = "Unnecessary use of `$$derived.by()`. Use `$$derived()` directly for simple expressions."
+    let fact = l.a.component.js.fact(function)
+    let types = l.a.component.js.fact(id).type_arguments
+    let result = if fact.annotation == 0 { runes.js.Span { start: 0, end: 0 } } else { l.type_span(fact.annotation) }
+    let is_guard = fact.annotation != 0 && l.a.js(l.a.js(fact.annotation).a).kind == .TypePredicate
+    if fact.type_parameters != 0 || is_guard || types != 0 && fact.annotation != 0 && l.text(l.a.js(types).span) != "<${l.text(result)}>" || node.kind == .FunctionExpression && uses_itself(l, function) {
+      l.report(call.span, message)
+      continue
+    }
+    let has_type = types == 0 && fact.annotation != 0
+    let holder_end = l.a.js(callee.a).span.end
+    let removed = [runes.js.Span { start: holder_end, end: callee.span.end }, runes.js.Span { start: node.span.start, end: kept }, runes.js.Span { start: end, end: node.span.end }]
+    let loses_comment = l.a.component.js.comments.any({ comment => {
+      !(has_type && comment.span.start >= result.start && comment.span.end <= result.end) && removed.any({ span => comment.span.start >= span.start && comment.span.end <= span.end })
+    } })
+    if loses_comment {
+      l.report(call.span, message)
+      continue
+    }
+    let needs_parentheses = l.a.js(expression).kind == .Sequence && end == l.a.js(expression).span.end
+    l.report_with(call.span, message, [
+      Edit { span: removed[0], text: if has_type { "<${l.text(result)}>" } else { "" } },
+      Edit { span: removed[1], text: if needs_parentheses { "(" } else { "" } },
+      Edit { span: removed[2], text: if needs_parentheses { ")" } else { "" } },
+    ], [])
+  }
+}
+
+/// The type in an annotation, without the colon.
+fn Linter.type_span(l: Linter, annotation: u32) -> runes.js.Span {
+  let node = l.a.js(annotation)
+  if node.kind == .TypeAnnotation { l.a.js(node.a).span } else { node.span }
+}

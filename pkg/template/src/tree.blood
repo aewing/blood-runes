@@ -194,6 +194,8 @@ pub struct Script {
   pub attributes: u32
   /// A list of the HTML comments right before the script.
   pub comments: u32
+  /// The attribute `generics` in the JavaScript tree, if types are kept and it can be read, or `NONE`.
+  pub generics: u32 = NONE
 }
 
 @derive(Copy)

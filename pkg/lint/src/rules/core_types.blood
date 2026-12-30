@@ -1,0 +1,445 @@
+namespace runes.lint
+
+// Rules of typescript-eslint that only need the code.
+
+/// The parent of a type, without parentheses.
+priv fn up_type(l: Linter, id: u32) -> u32 {
+  let parent = l.up(id)
+  while parent != 0 && l.kind(parent) == .ParenthesizedType { parent = l.up(parent) }
+  parent
+}
+
+// Comments
+
+/// `@ts-ignore` and the like: which one, and what follows it.
+priv fn type_directive(l: Linter, comment: runes.js.Comment) -> Option<(str, str)> {
+  let text = l.text(runes.js.Span { start: comment.span.start + 2, end: if comment.block { comment.span.end - 2 } else { comment.span.end } })
+  let rest = text.clone()
+  let slashes: u64 = 0
+  if comment.block {
+    let lines = text.replace("\r", "\n").replace("\u{2028}", "\n").replace("\u{2029}", "\n").split("\n")
+    rest = lines[lines.len() - 1].trim_start().clone()
+    while rest.starts_with("/") || rest.starts_with("*") { rest = rest[1..rest.len()].clone() }
+  } else { while rest.starts_with("/") {
+    rest = rest[1..rest.len()].clone()
+    slashes += 1
+  } }
+  rest = rest.trim_start().clone()
+  if !rest.starts_with("@ts-") { return .None }
+  for name in ["check", "nocheck", "expect-error", "ignore"] {
+    // The first two are only for `//` and `///`.
+    if name is "check" | "nocheck" && (comment.block || slashes > 1) || !rest[4..rest.len()].starts_with(name) { continue }
+    return .Some((name.clone(), rest[4 + name.len()..rest.len()].clone()))
+  }
+  .None
+}
+
+/// How many characters a reader sees.
+priv fn visible_length(text: str) -> u64 {
+  let count: u64 = 0
+  let joins = false
+  let bytes = std.bytes.of_str(text)
+  let at: u64 = 0
+  while at < bytes.len() {
+    let scalar = runes.js.decode(bytes, at)
+    at += scalar.width
+    let is_part = joins || combines(scalar.value) || scalar.value == 0x200d || scalar.value >= 0x1f3fb && scalar.value <= 0x1f3ff
+    joins = scalar.value == 0x200d
+    if !is_part { count += 1 }
+  }
+  count
+}
+
+priv fn ts_ban_ts_comment(mut l: Linter) {
+  let least = l.option("minimumDescriptionLength") ?? "3"
+  let shortest = std.num.parse_u64(least) ?? 3
+  let start = l.first_statement()
+  for comment in l.a.component.js.comments.clone() {
+    let .Some((name, description)) = type_directive(l, comment) else { continue }
+    if name == "nocheck" && start is .Some(at) && l.line(at) <= l.line(comment.span.start) { continue }
+    let setting = l.option("ts-$name") ?? match name {
+      "check" => "false"
+      "expect-error" => "\"allow-with-description\""
+      _ => "true"
+    }
+    if setting == "true" {
+      if name == "ignore" {
+        let text = l.text(comment.span)
+        let place = text.find("@ts-ignore") catch { std.NotFound { .. } => 0 }
+        let fixed = "${text[0..place]}@ts-expect-error${text[place + 10..text.len()]}"
+        l.report_with(comment.span, "Use \"@ts-expect-error\" instead of \"@ts-ignore\", as \"@ts-ignore\" will do nothing if the following line is error-free.", [], [Suggestion { description: "Replace \"@ts-ignore\" with \"@ts-expect-error\".", edits: [Edit { span: comment.span, text: fixed }] }])
+      } else { l.report(comment.span, "Do not use \"@ts-$name\" because it alters compilation errors.") }
+      continue
+    }
+    let format = json_text(json_at(setting, ["descriptionFormat"]) ?? "")
+    if format is .None && setting != "\"allow-with-description\"" { continue }
+    if visible_length(description.trim()) < shortest { l.report(comment.span, "Include a description after the \"@ts-$name\" directive to explain why the @ts-$name is necessary. The description must be $least characters or longer.") }
+    else if format is .Some(pattern) {
+      let regex = Regex.parse(pattern, "") catch { BadPattern { .. } => continue }
+      if !regex.matches(description) { l.report(comment.span, "The description for the \"@ts-$name\" directive must match the $pattern format.") }
+    }
+  }
+}
+
+/// Where the first thing in the file is, except for comments.
+fn Linter.first_statement(l: Linter) -> Option<u32> {
+  if !l.path.ends_with(".svelte") {
+    let statements = l.list(l.a.js(l.a.component.js.root).a)
+    return if statements.is_empty() { .None } else { .Some(l.span(statements[0]).start) }
+  }
+  let first: Option<u32> = .None
+  for kind in [Kind.Script, .Style, .Element, .Text, .IfBlock, .EachBlock, .Comment] { for id in l.every(kind) { if first is .None || first is .Some(at) && l.a.component.node(id).start < at { first = .Some(l.a.component.node(id).start) } } }
+  first
+}
+
+priv fn ts_triple_slash_reference(mut l: Linter) {
+  if l.path.ends_with(".svelte") { return }
+  let start = l.first_statement() ?? std.u32.MAX
+  for comment in l.a.component.js.comments.clone() {
+    if comment.span.start >= start || comment.block { continue }
+    let text = l.text(runes.js.Span { start: comment.span.start + 2, end: comment.span.end })
+    if !text.starts_with("/") { continue }
+    let rest = text[1..text.len()].trim_start().clone()
+    if !rest.starts_with("<reference") { continue }
+    rest = rest[10..rest.len()].trim_start().clone()
+    for kind in ["types", "path", "lib"] {
+      if !rest.starts_with(kind) { continue }
+      let value = rest[kind.len()..rest.len()].trim_start().clone()
+      if !value.starts_with("=") { break }
+      value = value[1..value.len()].trim_start().clone()
+      let end = value.len()
+      while end > 1 && !(value.byte(end - 1) is '"' | '\'' | '|') { end -= 1 }
+      if end < 2 || !(value.byte(0) is '"' | '\'' | '|') { break }
+      let name = value[1..end - 1].clone()
+      let setting = l.choice(kind, match kind { "types" => "prefer-import", "path" => "never", _ => "always" })
+      let is_imported = kind == "types" && setting == "prefer-import" && (l.all(.Import).any({ id => l.name(l.a.js(id).b) == name }) || l.all(.ExternalModule).any({ id => l.kind(l.a.js(id).a) == .String && l.name(l.a.js(id).a) == name }))
+      if setting == "never" || is_imported { l.report(comment.span, "Do not use a triple slash reference for $name, use `import` style instead.") }
+      break
+    }
+  }
+}
+
+// Values
+
+priv fn ts_no_array_constructor(mut l: Linter) {
+  for kind in [runes.js.NodeKind.Call, .New] {
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      if l.list(node.b).len == 1 || !l.is_name(node.a, "Array") || l.a.component.js.fact(id).type_arguments != 0 { continue }
+      let text = ""
+      if l.source()[node.span.end.to_u64() - 1] == ')' {
+        let open = l.skip_space(l.span(node.a).end)
+        while l.source()[open.to_u64()] != '(' { open = l.skip_space(open + 1) }
+        text = l.text(runes.js.Span { start: open + 1, end: node.span.end - 1 })
+      }
+      l.report_with(node.span, "The array literal notation [] is preferable.", [Edit { span: node.span, text: "[$text]" }], [])
+    }
+  }
+}
+
+priv fn enum_value(l: Linter, id: u32) -> runes.analyze.Value {
+  let node = l.a.js(id)
+  match node.kind {
+    .String | .Number => l.fixed_value(id, 0)
+    .Template => if l.list(node.b).is_empty() { l.fixed_value(id, 0) } else { .Unknown }
+    .Unary => {
+      let inner = enum_value(l, node.a)
+      if !(node.op is .Minus | .Plus) || !inner.is_known() || inner.to_number().is_nan() { return .Unknown }
+      .Number(if node.op == .Minus { -inner.to_number() } else { inner.to_number() })
+    }
+    _ => .Unknown
+  }
+}
+
+priv fn ts_no_duplicate_enum_values(mut l: Linter) {
+  for id in l.all(.EnumDeclaration).to_vec() {
+    let seen: Vec<runes.analyze.Value> = []
+    for member in l.list(l.a.js(id).b).to_vec() {
+      if l.a.js(member).b == 0 { continue }
+      let value = enum_value(l, l.a.js(member).b)
+      if !value.is_known() { continue }
+      if seen.any({ other => other.same(value) }) { l.report(l.span(member), "Duplicate enum member value ${std.text.from_utf8_lossy(value.to_text())}.") } else { seen.push(value) }
+    }
+  }
+}
+
+priv fn ts_no_extra_non_null_assertion(mut l: Linter) {
+  for id in l.all(.NonNull).to_vec() {
+    let parent = l.up(id)
+    if parent == 0 { continue }
+    let around = l.a.js(parent)
+    if around.kind != .NonNull && !(around.kind is .Call | .Member | .Index && around.has(runes.js.FLAG_OPTIONAL) && around.a == id) { continue }
+    let end = l.span(id).end
+    l.report_with(l.span(id), "Forbidden extra non-null assertion.", [removal(runes.js.Span { start: end - 1, end })], [])
+  }
+}
+
+priv fn ts_no_non_null_asserted_optional_chain(mut l: Linter) {
+  for id in l.all(.NonNull).to_vec() {
+    let parent = l.up(id)
+    let inner = l.a.js(id).a
+    let shown = if l.kind(inner) == .Chain { inner } else if parent != 0 && l.kind(parent) == .Chain { id } else { continue }
+    let end = l.span(id).end
+    l.report_with(l.span(shown), "Optional chain expressions can return undefined by design - using a non-null assertion is unsafe and wrong.", [], [Suggestion { description: "You should remove the non-null assertion.", edits: [removal(runes.js.Span { start: end - 1, end })] }])
+  }
+}
+
+priv fn ts_no_require_imports(mut l: Linter) {
+  let allowed: Vec<Regex> = []
+  for word in l.words("allow") { allowed.push(Regex.parse(word, "u") catch { BadPattern { .. } => continue }) }
+  let is_allowed_name = l.flag("allowAsImport", false)
+  let is_declared = l.a.component.js.atoms.find("require") is .Some(atom) && l.names.variables.any({ variable => variable.name == atom && !variable.definitions.is_empty() })
+  for kind in [runes.js.NodeKind.Call, .ExternalModule] {
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      if kind == .Call && (!l.is_name(node.a, "require") || is_declared && l.names.variable_of(node.a) is .Some(_)) { continue }
+      let path = if kind == .ExternalModule { node.a } else if l.list(node.b).is_empty() { 0 } else { l.list(node.b)[0] }
+      if path != 0 && l.kind(path) is .String | .Template && l.literal_text(path) is .Some(text) && allowed.any({ regex => regex.matches(text) }) { continue }
+      if kind == .ExternalModule && is_allowed_name { continue }
+      l.report(node.span, "A `require()` style import is forbidden.")
+    }
+  }
+}
+
+priv fn ts_no_this_alias(mut l: Linter) {
+  let allows_parts = l.flag("allowDestructuring", true)
+  let allowed = l.words("allowedNames")
+  for kind in [runes.js.NodeKind.Declarator, .Assign] {
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      if node.b == 0 || l.kind(node.b) != .This { continue }
+      let is_name = l.kind(node.a) == .Identifier
+      if !is_name && allows_parts || is_name && allowed.contains(l.name(node.a)) { continue }
+      l.report(l.span(node.a), if is_name { "Unexpected aliasing of 'this' to local variable." } else { "Unexpected aliasing of members of 'this' to local variables." })
+    }
+  }
+}
+
+/// Whether the value of an expression does nothing when nobody takes it.
+priv fn is_idle(l: Linter, id: u32, allows_short: bool, allows_choice: bool, allows_tag: bool) -> bool {
+  let node = l.a.js(id)
+  match node.kind {
+    .Array | .Arrow | .Binary | .ClassExpression | .FunctionExpression | .Identifier | .Member | .Index | .MetaProperty | .Object | .Sequence | .Template | .This => true
+    .Chain | .AsExpression | .TypeAssertion | .NonNull | .Instantiation => is_idle(l, node.a, allows_short, allows_choice, allows_tag)
+    .Conditional => !allows_choice || is_idle(l, node.b, allows_short, allows_choice, allows_tag) || is_idle(l, node.c, allows_short, allows_choice, allows_tag)
+    .Logical => !allows_short || is_idle(l, node.b, allows_short, allows_choice, allows_tag)
+    .TaggedTemplate => !allows_tag
+    .Unary => !(node.op is .Void | .Delete)
+    kind => is_literal(kind)
+  }
+}
+
+priv fn is_fine_statement(l: Linter, id: u32, allows_short: bool, allows_choice: bool) -> bool {
+  let node = l.a.js(id)
+  if node.kind == .Logical && allows_short { return is_fine_statement(l, node.b, allows_short, allows_choice) }
+  if node.kind == .Conditional && allows_choice { return is_fine_statement(l, node.b, allows_short, allows_choice) && is_fine_statement(l, node.c, allows_short, allows_choice) }
+  node.kind == .ImportCall || node.kind == .Chain && l.kind(node.a) == .Call
+}
+
+priv fn ts_no_unused_expressions(mut l: Linter) {
+  let allows_short = l.flag("allowShortCircuit", false)
+  let allows_choice = l.flag("allowTernary", false)
+  let allows_tag = l.flag("allowTaggedTemplates", false)
+  for id in l.all(.ExpressionStatement).to_vec() {
+    let node = l.a.js(id)
+    if node.has(runes.js.FLAG_DIRECTIVE) || is_fine_statement(l, node.a, allows_short, allows_choice) || !is_idle(l, node.a, allows_short, allows_choice, allows_tag) { continue }
+    if (l.flag("ignoreDirectives", false) || l.up(id) != 0 && l.kind(l.up(id)) == .ModuleBlock) && is_directive_place(l, id) { continue }
+    l.report(node.span, "Expected an assignment or function call and instead saw an expression.")
+  }
+}
+
+priv fn is_directive_place(l: Linter, id: u32) -> bool {
+  let parent = l.up(id)
+  if parent == 0 || !(l.kind(parent) is .Program | .ModuleBlock || l.kind(parent) == .Block && l.up(parent) != 0 && is_function(l.kind(l.up(parent)))) { return false }
+  for statement in l.list(l.a.js(parent).a) {
+    if l.kind(statement) != .ExpressionStatement || l.kind(l.a.js(statement).a) != .String { return false }
+    if statement == id { return true }
+  }
+  false
+}
+
+// Types
+
+const ABOUT_EMPTY: str = "allows any non-nullish value, including literals like `0` and `\"\"`.\n- If that's what you want, disable this lint rule with an inline comment or configure the 'OPTION' rule option.\n- If you want a type meaning \"any object\", you probably want `object` instead.\n- If you want a type meaning \"any value\", you probably want `unknown` instead."
+
+priv fn ts_no_empty_object_type(mut l: Linter) {
+  let interfaces = l.choice("allowInterfaces", "never")
+  let allowed = named_pattern(l, "allowWithName")
+  if interfaces != "always" {
+    for id in l.all(.InterfaceDeclaration).to_vec() {
+      let node = l.a.js(id)
+      let fact = l.a.component.js.fact(id)
+      let bases: Vec<u32> = if fact.heritage == 0 { [] } else { l.list(fact.heritage).to_vec() }
+      if is_match(allowed, l.name(node.a)) || !l.list(l.a.js(node.b).a).is_empty() || bases.len() > 1 || bases.len() == 1 && interfaces == "with-single-extends" { continue }
+      let has_types = fact.type_parameters != 0
+      let is_merged = !has_types && l.names.variables.any({ variable => variable.definitions.any({ definition => definition.node == id }) && variable.definitions.any({ definition => definition.node != id && definition.node != 0 && l.kind(definition.node) is .ClassDeclaration | .InterfaceDeclaration }) })
+      let can_replace = !is_merged && !(l.up(id) != 0 && l.kind(l.up(id)) == .ExportDefault)
+      let head = "type ${l.code(node.a)}${if has_types { l.code(fact.type_parameters) } else { "" }} ="
+      let suggestions: Vec<Suggestion> = []
+      if bases.is_empty() {
+        if can_replace { for word in ["object", "unknown"] { suggestions.push(Suggestion { description: "Replace empty interface with `$word`.", edits: [Edit { span: node.span, text: "$head $word" }] }) } }
+        l.report_with(l.span(node.a), "An empty interface declaration ${ABOUT_EMPTY.replace("OPTION", "allowInterfaces")}", [], suggestions)
+      } else {
+        if can_replace { suggestions.push(Suggestion { description: "Replace empty interface with a type alias.", edits: [Edit { span: node.span, text: "$head ${l.code(bases[0])}" }] }) }
+        l.report_with(l.span(node.a), "An interface declaring no members is equivalent to its supertype.", [], suggestions)
+      }
+    }
+  }
+  if l.choice("allowObjectTypes", "never") == "always" { return }
+  for id in l.all(.TypeLiteral).to_vec() {
+    let parent = up_type(l, id)
+    if !l.list(l.a.js(id).a).is_empty() || parent != 0 && (l.kind(parent) == .IntersectionType || l.kind(parent) == .TypeAlias && is_match(allowed, l.name(l.a.js(parent).a))) { continue }
+    let suggestions: Vec<Suggestion> = []
+    for word in ["object", "unknown"] { suggestions.push(Suggestion { description: "Replace `{}` with `$word`.", edits: [Edit { span: l.span(id), text: word.clone() }] }) }
+    l.report_with(l.span(id), "The `{}` (\"empty object\") type ${ABOUT_EMPTY.replace("OPTION", "allowObjectTypes")}", [], suggestions)
+  }
+}
+
+priv const USE_UNKNOWN: str = "Use `unknown` instead, this will force you to explicitly, and safely assert the type is correct."
+
+priv const USE_NEVER: str = "Use `never` instead, this is useful when instantiating generic type parameters that you don't need to know the type of."
+
+/// `...a: T` as a parameter
+priv fn is_rest_parameter(l: Linter, id: u32) -> bool { id != 0 && l.kind(id) == .Rest && l.up(id) != 0 && l.kind(l.up(id)) is .Arrow | .FunctionDeclaration | .FunctionExpression | .CallSignature | .ConstructorType | .ConstructSignature | .DeclareFunction | .DeclareMethod | .FunctionType | .MethodSignature }
+
+priv fn ts_no_explicit_any(mut l: Linter) {
+  let fixes = l.flag("fixToUnknown", false)
+  let ignores_rest = l.flag("ignoreRestArgs", false)
+  for id in l.all(.KeywordType).to_vec() {
+    if !l.a.text(l.a.js(id).a).eq("any") { continue }
+    let parent = up_type(l, id)
+    let second = if parent == 0 { 0 } else { up_type(l, parent) }
+    let third = if second == 0 { 0 } else { up_type(l, second) }
+    if ignores_rest && third != 0 {
+      let around = l.a.js(second)
+      let is_list = around.kind == .TypeOperator && l.a.text(around.b).eq("readonly") || around.kind == .TypeReference && (l.is_name(around.a, "Array") || l.is_name(around.a, "ReadonlyArray"))
+      if is_rest_parameter(l, third) || is_list && is_rest_parameter(l, up_type(l, third)) { continue }
+    }
+    let span = l.span(id)
+    let is_key = parent != 0 && l.kind(parent) == .TypeOperator && l.a.text(l.a.js(parent).b).eq("keyof")
+    let better = if is_key { Edit { span: l.span(parent), text: "PropertyKey" } } else { Edit { span, text: if parent != 0 && l.kind(parent) == .TypeAnnotation && is_rest_parameter(l, second) { "unknown[]" } else { "unknown" } } }
+    let suggestions: Vec<Suggestion> = if is_key { [Suggestion { description: "Use `PropertyKey` instead, this is more explicit than `keyof any`.", edits: [better.clone()] }] } else { [
+      Suggestion { description: USE_UNKNOWN, edits: [better.clone()] },
+      Suggestion { description: USE_NEVER, edits: [Edit { span, text: "never" }] },
+    ] }
+    l.report_with(span, "Unexpected any. Specify a different type.", if fixes { [better] } else { [] }, suggestions)
+  }
+}
+
+/// The name in `: Name`, or an empty text.
+priv fn annotated_name(l: Linter, annotation: u32) -> str {
+  let id = annotation
+  if id != 0 && l.kind(id) == .TypeAnnotation { id = l.a.js(id).a }
+  if id != 0 && l.kind(id) == .TypeReference { id = l.a.js(id).a } else { return "" }
+  if l.kind(id) == .Identifier { l.name(id) } else { "" }
+}
+
+priv fn ts_no_misused_new(mut l: Linter) {
+  for id in l.all(.Method).to_vec() {
+    let node = l.a.js(id)
+    if l.kind(node.a) != .Identifier || !l.is_name(node.a, "new") || l.kind(node.b) != .DeclareMethod { continue }
+    let class = l.a.js(l.up(l.up(id)))
+    if class.a != 0 && annotated_name(l, l.a.component.js.fact(node.b).annotation) == l.name(class.a) { l.report(node.span, "Class cannot have method named `new`.") }
+  }
+  for id in l.all(.ConstructSignature).to_vec() {
+    let body = l.up(id)
+    if body == 0 || l.kind(body) != .InterfaceBody { continue }
+    if annotated_name(l, l.a.js(id).c) == l.name(l.a.js(l.up(body)).a) { l.report(l.span(id), "Interfaces cannot be constructed, only classes.") }
+  }
+  for id in l.all(.MethodSignature).to_vec() { if l.is_name(l.a.js(id).a, "constructor") { l.report(l.span(id), "Interfaces cannot be constructed, only classes.") } }
+}
+
+priv fn ts_no_namespace(mut l: Linter) {
+  let allows_declared = l.flag("allowDeclarations", false)
+  for id in l.all(.ModuleDeclaration).to_vec() {
+    let node = l.a.js(id)
+    let parent = l.up(id)
+    if node.has(runes.js.FLAG_GLOBAL) || l.kind(node.a) == .String || parent != 0 && l.kind(parent) == .ModuleDeclaration { continue }
+    let around = id
+    while around != 0 && !(l.kind(around) == .ModuleDeclaration && l.is_declared_only(around)) { around = l.up(around) }
+    if !(allows_declared && around != 0) { l.report(node.span, "ES2015 module syntax is preferred over namespaces.") }
+  }
+}
+
+priv fn ts_prefer_namespace_keyword(mut l: Linter) {
+  for id in l.all(.ModuleDeclaration).to_vec() {
+    let node = l.a.js(id)
+    let parent = l.up(id)
+    if l.kind(node.a) == .String || node.has(runes.js.FLAG_GLOBAL) || parent != 0 && l.kind(parent) == .ModuleDeclaration { continue }
+    let end = l.token_end_before(l.span(node.a).start)
+    if end >= 6 && l.source()[end.to_u64() - 6..end.to_u64()].eq(b"module") { l.report_with(node.span, "Use 'namespace' instead of 'module' to declare custom TypeScript modules.", [Edit { span: runes.js.Span { start: end - 6, end }, text: "namespace" }], []) }
+  }
+}
+
+priv fn ts_no_unnecessary_type_constraint(mut l: Linter) {
+  for id in l.all(.TypeParameter).to_vec() {
+    let node = l.a.js(id)
+    if node.b == 0 || l.kind(node.b) != .KeywordType || l.kind(l.up(id)) != .TypeParameters { continue }
+    let bound = l.code(node.b)
+    if !(bound is "any" | "unknown") { continue }
+    l.report_with(node.span, "Constraining the generic type `${l.name(id)}` to `$bound` does nothing and is unnecessary.", [], [Suggestion { description: "Remove the unnecessary `$bound` constraint.", edits: [removal(runes.js.Span { start: l.name_span(id).end, end: l.span(node.b).end })] }])
+  }
+}
+
+priv fn ts_no_unsafe_declaration_merging(mut l: Linter) {
+  for variable in l.names.variables.clone() {
+    if variable.definitions.len() < 2 || l.names.scope_kind(variable.scope) == .Class { continue }
+    for definition in variable.definitions {
+      if definition.node == 0 { continue }
+      let wanted: runes.js.NodeKind = match l.kind(definition.node) {
+        .ClassDeclaration => .InterfaceDeclaration
+        // One with type parameters has a scope of its own, and there the rule finds nothing.
+        .InterfaceDeclaration => if l.a.component.js.fact(definition.node).type_parameters != 0 { continue } else { .ClassDeclaration }
+        _ => continue
+      }
+      if variable.definitions.any({ other => other.node != 0 && l.kind(other.node) == wanted }) { l.report(l.span(definition.name), "Unsafe declaration merging between classes and interfaces.") }
+    }
+  }
+}
+
+/// The names of global types in annotations and after `extends` and `implements`, and whether they are annotations.
+priv fn global_types(l: Linter) -> Vec<(u32, bool)> {
+  let out: Vec<(u32, bool)> = []
+  for kind in [runes.js.NodeKind.TypeReference, .Heritage] {
+    for id in l.all(kind) {
+      let name = l.a.js(id).a
+      if l.kind(name) == .Identifier && l.names.variable_of(name) is .None { out.push((name, kind == .TypeReference)) }
+    }
+  }
+  out
+}
+
+priv fn ts_no_unsafe_function_type(mut l: Linter) {
+  for (id, _) in global_types(l) { if l.is_name(id, "Function") { l.report(l.span(id), "The `Function` type accepts any function-like value.\nPrefer explicitly defining any function parameters and return type.") } }
+}
+
+priv fn ts_no_wrapper_object_types(mut l: Linter) {
+  for (id, can_fix) in global_types(l) {
+    let name = l.name(id)
+    if !(name is "BigInt" | "Boolean" | "Number" | "Object" | "String" | "Symbol") { continue }
+    let better = name.lower()
+    let fix: Vec<Edit> = if can_fix { [Edit { span: l.span(id), text: better.clone() }] } else { [] }
+    l.report_with(l.span(id), "Prefer using the primitive `$better` as a type name, rather than the upper-cased `$name`.", fix, [])
+  }
+}
+
+priv fn ts_prefer_as_const(mut l: Linter) {
+  for kind in [runes.js.NodeKind.AsExpression, .TypeAssertion, .Declarator, .Field] {
+    let is_cast = kind is .AsExpression | .TypeAssertion
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      let annotation = match kind {
+        .Declarator => l.a.component.js.fact(node.a).annotation
+        .Field => l.a.component.js.fact(id).annotation
+        _ => node.b
+      }
+      let value = if is_cast { node.a } else { node.b }
+      if annotation == 0 || value == 0 || !is_literal(l.kind(value)) { continue }
+      let type_ = if is_cast { annotation } else { l.a.js(annotation).a }
+      if l.kind(type_) != .LiteralType || !is_literal(l.kind(l.a.js(type_).a)) || l.code(type_) != l.code(value) { continue }
+      let span = l.span(type_)
+      if is_cast { l.report_with(span, "Expected a `const` instead of a literal type assertion.", [Edit { span, text: "const" }], []) }
+      else { l.report_with(span, "Expected a `const` assertion instead of a literal type annotation.", [], [Suggestion { description: "You should use `as const` instead of type annotation.", edits: [removal(l.span(annotation)), insertion(l.span(value).end, " as const")] }]) }
+    }
+  }
+}

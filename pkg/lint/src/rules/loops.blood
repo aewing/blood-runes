@@ -1,0 +1,136 @@
+namespace runes.lint
+
+// `$:` runs once for all changes that happen at the same moment. A change of one of its own variables that
+// comes later, after an `await` or in a timer, starts it again, and so on without an end.
+
+priv struct Search {
+  /// The variables that the statement depends on.
+  names: std.IdSet
+  /// Calls whose arguments run later.
+  timers: Vec<u32>
+  /// What was looked at. Functions can call each other.
+  seen: std.IdSet
+  /// The names of the functions on the way here.
+  callers: Vec<u32>
+  /// The statement itself.
+  body: u32
+  found: Vec<(u32, str)>
+}
+
+priv fn infinite_reactive_loop(mut l: Linter) {
+  let statements = l.reactive_statements()
+  if statements.is_empty() { return }
+  let timers: Vec<u32> = []
+  for use_ in l.calls_of("svelte", ["tick"]) { timers.push(use_.call) }
+  for use_ in l.calls_of_globals(["setTimeout", "setInterval", "queueMicrotask"]) { timers.push(use_.call) }
+  for id in statements {
+    let span = l.a.js(id).span
+    let search = Search { names: std.IdSet.new(), timers: timers.clone(), seen: std.IdSet.new(), callers: [], body: l.a.js(id).b, found: [] }
+    for name in l.all(.Identifier) {
+      let at = l.a.js(name).span
+      if at.start >= span.start && at.end <= span.end && is_reactive_name(l, name) { let _ = search.names.insert(l.a.js(name).a) }
+    }
+    search_body(l, mut search, l.a.js(id).b, true)
+    for (place, message) in search.found { l.report(l.a.js(place).span, message) }
+  }
+}
+
+priv fn is_called(l: Linter, id: u32) -> bool {
+  let parent = l.up(id)
+  if parent == 0 || l.a.js(parent).kind != .Call { return false }
+  let callee = l.a.js(l.a.js(parent).a)
+  callee.kind == .Identifier && callee.a == l.a.js(id).a
+}
+
+/// Whether this is a variable of the component that isn't called right here.
+priv fn is_reactive_name(l: Linter, id: u32) -> bool {
+  if !l.a.component.js.is_reference(id, l.up(id)) || is_called(l, id) { return false }
+  let binding = l.binding_of(id)
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return false
+  binding != 0 && (found.scope == l.a.scopes.instance || found.scope == l.a.scopes.module)
+}
+
+/// Whether a name is given a value here, or a part of it is.
+priv fn is_assigned(l: Linter, id: u32) -> bool {
+  let parent = l.up(id)
+  if parent == 0 { return false }
+  let name = l.a.js(id).a
+  if l.a.js(parent).kind == .Assign {
+    let left = l.a.js(l.a.js(parent).a)
+    return left.kind == .Identifier && left.a == name
+  }
+  let outer = l.up(parent)
+  if !(l.a.js(parent).kind is .Member | .Index) || outer == 0 || l.a.js(outer).kind != .Assign { return false }
+  let left = l.a.js(l.a.js(outer).a)
+  left.kind is .Member | .Index && l.a.js(left.a).kind == .Identifier && l.a.js(left.a).a == name
+}
+
+/// The function that a call leads to: its body, or `NONE`.
+priv fn called_body(l: Linter, name: u32) -> u32 {
+  let binding = l.binding_of(name)
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return 0
+  let .Js(value) = found.initial else { return 0 }
+  if binding != 0 && l.a.js(value).kind.is_function() { l.a.js(value).c } else { 0 }
+}
+
+/// Whether this node only runs once a promise is settled.
+priv fn runs_later(l: Linter, s: Search, id: u32) -> bool {
+  let parent = l.up(id)
+  if parent == 0 { return false }
+  let around = l.a.js(parent)
+  if l.a.js(id).kind == .Arrow && around.kind == .Call && l.a.js(around.a).kind == .Member && l.property_name(around.a) is "then" | "catch" { return true }
+  if around.kind == .Assign && around.a == id && l.a.js(around.b).kind == .Await { return true }
+  let outer = parent
+  while outer != 0 {
+    if s.timers.contains(outer) { return true }
+    outer = l.up(outer)
+  }
+  false
+}
+
+@derive(Copy)
+priv struct Visit { node: u32, is_leaving: bool, is_later: bool = false }
+
+priv fn search_body(l: Linter, mut s: Search, body: u32, starts_same: bool) {
+  if !s.seen.insert(body) { return }
+  let same = starts_same
+  let open: Vec<Visit> = [Visit { node: body, is_leaving: false }]
+  loop {
+    let visit = open.pop() catch { std.NotFound { .. } => break }
+    let node = l.a.js(visit.node)
+    if visit.is_leaving {
+      if node.kind == .Await && !(body == s.body && is_in_async_function(l, visit.node)) { same = false }
+      if visit.is_later { same = true }
+      continue
+    }
+    let is_later = runs_later(l, s, visit.node)
+    if is_later { same = false }
+    if node.kind == .Identifier && is_called(l, visit.node) {
+      let next = called_body(l, visit.node)
+      if next != 0 {
+        s.callers.push(visit.node)
+        search_body(l, mut s, next, same)
+        let _ = s.callers.pop() ?? 0
+      }
+    }
+    if !same && node.kind == .Identifier && s.names.contains(node.a) && is_reactive_name(l, visit.node) && is_assigned(l, visit.node) {
+      s.found.push((visit.node, "Possibly it may occur an infinite reactive loop."))
+      for caller in s.callers.clone() { s.found.push((caller, "Possibly it may occur an infinite reactive loop because this function may update `${l.name(visit.node)}`.")) }
+    }
+    open.push(Visit { node: visit.node, is_leaving: true, is_later })
+    let children: Vec<u32> = []
+    l.a.component.js.children(visit.node, mut children)
+    for i in 0..children.len() { open.push(Visit { node: children[children.len() - 1 - i], is_leaving: false }) }
+  }
+}
+
+priv fn is_in_async_function(l: Linter, id: u32) -> bool {
+  let outer = l.up(id)
+  while outer != 0 {
+    let node = l.a.js(outer)
+    if node.kind == .FunctionDeclaration && node.has(runes.js.FLAG_ASYNC) { return true }
+    if node.kind == .Declarator && node.b != 0 && l.a.js(node.b).kind is .Arrow | .FunctionExpression && l.a.js(node.b).has(runes.js.FLAG_ASYNC) { return true }
+    outer = l.up(outer)
+  }
+  false
+}
