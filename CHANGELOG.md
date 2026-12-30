@@ -2,7 +2,7 @@
 
 What changed for people who use Blood Runes. Each [release](https://github.com/aewing/blood-runes/releases) lists its pull requests.
 
-## Unreleased
+## 0.13.0
 
 - `runes lint` finds problems in components: the rules of `eslint-plugin-svelte`, the recommended ones of ESLint and typescript-eslint, and rules that need types. `runes lint --init` takes over the config of your ESLint, and `runes lsp` shows the problems. It is experimental.
 - Components with more than 2,000 elements or blocks inside of each other are an error. They could stop the compiler.

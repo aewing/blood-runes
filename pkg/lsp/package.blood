@@ -2,7 +2,7 @@
 /// through `runes.check`. Problems are judged by the same rules as in `runes check`.
 Package {
     name: "runes.lsp"
-    version: "0.12.0"
+    version: "0.13.0"
     src: "src"
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler, .Process]
     // What gives a program an input of ours when it starts. All but `dup2` is for Windows.

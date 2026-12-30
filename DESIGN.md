@@ -592,7 +592,7 @@ Linux on x64 with 4 threads of a Xeon at 2.6 GHz, Node 22.24, December 2026, wit
 
 ## Where it stands
 
-This is version 0.12.0, in December 2026.
+This is version 0.13.0, in December 2026.
 
 | Part | State |
 |---|---|
@@ -606,7 +606,7 @@ This is version 0.12.0, in December 2026.
 
 What comes next, roughly in this order:
 
-1. Renames in Blood code, for names that stay in it. Reviews of [four versions](https://github.com/aewing/blood-runes/issues/43) found names shared with JavaScript that changed what an app does, without an error. Those will be refused.
+1. Renames in Blood code, for names that stay in it. Reviews of [five versions](https://github.com/aewing/blood-runes/issues/43) found names that changed what an app does, without an error. Those shared with JavaScript will be refused.
 2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
 3. A formatter and a linter that aren't experimental any more.
 4. [Template languages](#stage-3-template-languages).
