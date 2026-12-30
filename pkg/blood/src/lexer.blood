@@ -175,6 +175,9 @@ priv fn read_tokens(mut code: Code, mut at: u64, to: u64, is_inserted: bool) fai
   }
 }
 
+/// Names in Blood are ASCII.
+priv fn is_name_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
 priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 0x80 }
 
 priv fn read_number(mut code: Code, mut at: u64, to: u64) {
@@ -263,11 +266,12 @@ priv fn read_text(mut code: Code, mut at: u64, to: u64, from: u64) fails { runes
       code.tokens.push(Token { kind: .Symbol, start: at.to_u32(), end: at.to_u32() + 1, pair: open.to_u32() })
       at += 1
       start = at
-    } else if byte == '$' && at + 1 < to && is_word(code.source[at + 1]) && !std.text.is_ascii_digit(code.source[at + 1]) {
+    } else if byte == '$' && at + 1 < to && is_name_byte(code.source[at + 1]) && !std.text.is_ascii_digit(code.source[at + 1]) {
       add(mut code, .Text, start, at)
       let word = at
       at += 1
-      while at < to && is_word(code.source[at]) { at += 1 }
+      // `$price€` is a price and a sign.
+      while at < to && is_name_byte(code.source[at]) { at += 1 }
       add(mut code, .Inserted, word, at)
       start = at
     } else {

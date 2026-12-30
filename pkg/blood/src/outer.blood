@@ -124,3 +124,26 @@ priv fn module_parts(f: Finder, source: [u8]) -> Vec<ModulePart> {
   }
   result
 }
+
+/// The names that a `<script module>` exports. Files that import them aren't known: the typings don't have them.
+priv fn module_exports(f: Finder, source: [u8]) -> Vec<str> {
+  let result: Vec<str> = []
+  let c = f.template
+  if c.module == runes.template.NONE { return result }
+  let .Script(data) = c.node(c.module).data else { return result }
+  if data.program == runes.js.NONE { return result }
+  for id in c.js.list(c.js.node(data.program).a) {
+    let node = c.js.node(id)
+    if node.kind != .ExportNamed { continue }
+    if node.a == runes.js.NONE {
+      // `export { a, b as c }`
+      for item in c.js.list(node.b) { result.push(std.text.from_utf8_lossy(c.js.slice(c.js.node(c.js.node(item).a).span))) }
+      continue
+    }
+    let declared = c.js.node(node.a)
+    if declared.kind == .VariableDeclaration {
+      for declarator in c.js.list(declared.a) { for name in c.js.identifiers(c.js.node(declarator).a) { result.push(std.text.from_utf8_lossy(c.js.slice(c.js.node(name).span))) } }
+    } else { result.push(std.text.from_utf8_lossy(c.js.slice(c.js.node(declared.a).span))) }
+  }
+  result
+}

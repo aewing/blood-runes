@@ -8,11 +8,15 @@
 // Blood confirm that each project is right before, and that some of the results are. With --render, some are also
 // built with Vite, and the pages have to look the same before and after.
 //
+// With --programs, each result in Blood code is built, and has to be the same program as before: `same-program.mjs`
+// compares the WebAssembly. That needs no idea of what can go wrong. For this, each project also has a component made of
+// forms in which the same word means several things.
+//
 // Most names that others can use are refused. The test says how many are, because a server that refuses everything is
 // never wrong. Few words are used for everything, so that different things often have the same name. A rename that
 // starts in TypeScript is TypeScript's own, and only must not touch Blood code.
 //
-// usage: node tests/rename-random.mjs [--seed 1] [--rounds 10] [--render] [--keep] [--verbose] [--all]. Needs out/runes, Blood, and `npm ci --prefix
+// usage: node tests/rename-random.mjs [--seed 1] [--rounds 10] [--render] [--programs] [--odd] [--keep] [--verbose] [--all]. Needs out/runes, Blood, and `npm ci --prefix
 // tests/check --ignore-scripts`. With --keep, a project with a wrong rename stays in tests/check/.random-N.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,6 +24,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from './lsp-client.mjs';
+import { builder, judge_program } from './same-program.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const runes = process.env.RUNES ?? path.join(root, 'out/runes');
@@ -27,6 +32,8 @@ const option = (name, fallback) => (process.argv.includes(name) ? Number(process
 const first = option('--seed', 1);
 const rounds = option('--rounds', 10);
 const renders = process.argv.includes('--render');
+const builds = process.argv.includes('--programs');
+const only_odd = process.argv.includes('--odd');
 const keep = process.argv.includes('--keep');
 const asks_all = process.argv.includes('--all');
 const verbose = process.argv.includes('--verbose');
@@ -478,7 +485,7 @@ function make(seed) {
 // The judge
 
 const wrong = [];
-const counts = { elsewhere: 0, rendered: 0, projects: 0, renamed: 0, refused: 0, nothing: 0, confirmed: 0 };
+const counts = { odd: 0, built: 0, late: 0, elsewhere: 0, rendered: 0, projects: 0, renamed: 0, refused: 0, nothing: 0, confirmed: 0 };
 const reasons = new Map();
 
 const position = (source, offset) => {
@@ -607,7 +614,128 @@ async function render_all(seed, versions) {
 
 const is_blood = (source) => source.includes('<script lang="blood">');
 
-async function try_project(seed, blood) {
+/** A component with Blood in which few words mean many things. */
+function odd(seed) {
+	const { pick, maybe, below } = chance(seed);
+	const words = ['price', 'theme', 'label', 'row', 'state'];
+	const types = ['Note', 'Todo', 'URL', 'Circle'];
+	const taken = new Set();
+	const free = (list) => {
+		const word = pick(list.filter((one) => !taken.has(one)).concat(`${pick(list)}${taken.size}`));
+		taken.add(word);
+		return word;
+	};
+	const [script, tags, imports] = [[], [], []];
+	/** Names of fields and variants that constants and types have as well */
+	const shared = [];
+	let module = '';
+	const pieces = [
+		() => {
+			const [type, value] = [free(types), free(words)];
+			const [a, b] = [maybe(0.5) ? pick(types) : pick(words), pick(['id', 'more'])];
+			shared.push(a);
+			const [derive, shown] = pick([['', ''], ['@derive(Eq)', ''], ['@derive(std.Json)', `{std.json.encode(${value})}`], ['@derive(Show)', `{"$${value}"}`], ['@derive(Eq, std.Show)', `{"\${${value}}"}`]]);
+			script.push(`${derive}${derive && pick([' ', '\n\t'])}${pick(['', 'priv ', 'pub '])}struct ${type} { ${a}: str, ${b}: i64 }`, `let ${value}: ${type} = $state(${type} { ${a}: "a", ${b}: 1 })`);
+			tags.push(`{${value}.${a}}{${value}.${b}}${shown}`);
+		},
+		() => {
+			const [fn, a] = [free(words), pick(words)];
+			const after = pick(['€', '°', '…', '–', 'é', ' ', '.', '-', '', '😀']);
+			script.push(pick([`fn ${fn}(${a}: i64) -> str { let ${a} = ${a} * 2; "$${a}${after}" }`, `fn ${fn}(${a}: i64) -> str { let one = ${a} + 1; if one > 2 { let ${a} = one * 3; return "$${a}${after}" }; "\${${a}}${after}$$${a}" }`, `fn ${fn}(${a}: i64) -> str { let all = ""; for ${a} in 0..${a} { all.push("$${a}${after}") }; "$all$${a}${after}" }`]));
+			tags.push(`{${fn}(3)}`);
+		},
+		() => {
+			const same = shared.filter((one) => types.includes(one) && !taken.has(one));
+			const constant = same.length ? free([pick(same)]) : free(types);
+			script.push(`const ${constant}: i64 = 3`);
+			tags.push(`{${constant} + 1}`);
+		},
+		() => {
+			const [type, value] = [free(types), free(words)];
+			const [a, b] = [pick(types), 'Last'];
+			const [derive, shown] = pick([['', ''], ['@derive(Copy, Eq) ', ''], ['@derive(Copy, Show) ', `{"$${value}"}`]]);
+			script.push(`${derive}${pick(['', 'priv '])}enum ${type} { ${a}, ${b} }`, `let ${value}: ${type} = $state(.${a})`);
+			tags.push(`{#if ${value} is .${a}}1{:else}2{/if}${shown}`, `{match ${value} { .${a} => 5i64, ${type}.${b} => 6 }}`);
+		},
+		() => {
+			const [type, value, inner] = [free(types), free(words), free(types)];
+			const a = pick(words);
+			script.push(`struct ${inner} { ${a}: i64 }`, `enum ${type} { ${inner}(${inner}), Nothing }`, `let ${value}: ${type} = $state(${type}.${inner}(${inner} { ${a}: 4 }))`);
+			tags.push(`{#if ${value} is .${inner}(${a})}{${a}.${a}}{/if}`);
+		},
+		() => {
+			const [value, a] = [free(words), pick(words)];
+			script.push(`let ${value}: Vec<i64> = $state([1, 2, 3])`);
+			tags.push(`{#each ${value} as ${a}, i}{${a}}{#each ${value}.filter({ ${a} => ${a} > 1 }) as ${a}}{${a} + i.to_i64()}{/each}{/each}`, `{${value}.len()}`);
+		},
+		() => {
+			const name = free(['row', 'cell']);
+			const a = pick(words);
+			tags.push(`{#snippet ${name}(${a}: i64)}<b>{${a}}{"$${a}€"}</b>{/snippet}{@render ${name}(2)}`);
+		},
+		() => {
+			const name = free(words);
+			module = `<script module>\n\tconst ${pick(['hidden', name])} = 1;\n</script>\n\n`;
+			imports.push(`import { ${pick([name, `other as ${name}`])} } from './other.js'`);
+			tags.push(`<button onclick={() => ${name}(1)}>a</button>`);
+		}
+	];
+	for (let i = 0, count = 3 + below(3); i < count; i++) pick(pieces)();
+	if (shared.some((one) => types.includes(one)) && maybe(0.7)) pieces[2]();
+	if (maybe(0.3)) script.push('$effect { console.log(1) }');
+	return `${module}<script lang="blood">\n${[...imports, ...script].map((line) => `\t${line}\n`).join('')}</script>\n\n${tags.join('\n')}\n`;
+}
+
+/** Renames every word of an odd component. Whether that is right is only for the programs to say. */
+async function try_odd(seed, blood, build) {
+	let source;
+	for (let i = 0; i < 40 && !source; i++) {
+		const text = odd(seed * 40 + i);
+		if (!(await blood.check(text)).length && (await build(text).catch(() => undefined))) source = text;
+	}
+	if (!source) return;
+	counts.odd++;
+	const { maybe, pick } = chance(seed + 0.7);
+	const folder = path.join(root, 'tests/check/blood');
+	const file = uri(path.join(folder, `src/Odd${seed}.svelte`));
+	const client = new Client(runes, ['lsp'], { cwd: folder });
+	await client.start();
+	client.notify('textDocument/didOpen', { textDocument: { uri: file, languageId: 'svelte', version: 1, text: source } });
+	const seen = new Set();
+	for (const match of source.matchAll(/[A-Za-z_]\w*/g)) {
+		const old = match[0];
+		const name = maybe(0.35) ? (/^[A-Z]/.test(old) ? pick(['Note', 'Todo', 'URL', 'Last', 'Kind']) : pick(['price', 'theme', 'row', 'hidden', 'state', 'derived', 'effect', 'props'])) : /^[A-Z]/.test(old) ? 'Zed' : 'zed';
+		if (name === old) continue;
+		const answer = await client.request('textDocument/rename', { textDocument: { uri: file }, position: position(source, match.index), newName: name }).catch((error) => error.message.replace('textDocument/rename: ', ''));
+		const edits = typeof answer === 'string' ? undefined : answer?.changes?.[file];
+		if (typeof answer === 'string') refuse(answer, `odd ${seed}: ${old}`);
+		if (!edits?.length || seen.has(JSON.stringify(edits))) continue;
+		seen.add(JSON.stringify(edits));
+		counts.renamed++;
+		counts.built++;
+		const problem = await judge_program(build, source, edits, old, name);
+		if (problem) report_odd(seed, `${old} at ${position(source, match.index).line + 1} to ${name}: ${problem}`, source);
+	}
+	await client.stop();
+}
+
+function report_odd(seed, what, source) {
+	wrong.push(`odd ${seed}: ${what}`);
+	if (verbose) console.log(`${wrong.at(-1)}\n${keep ? source : ''}`);
+}
+
+/** Counts a refusal. One that is only about time says nothing about names. */
+function refuse(answer, at) {
+	if (answer.includes('takes too long')) {
+		counts.late++;
+		return;
+	}
+	counts.refused++;
+	const reason = answer.replace(/`[^`]*`/g, '`…`').replace(/\b[\w.]+\.(svelte|ts|js)(:\d+)?/g, '….$1');
+	reasons.set(reason, [...(reasons.get(reason) ?? []), at]);
+}
+
+async function try_project(seed, blood, build) {
 	const project = make(seed);
 	const { next, maybe, pick } = chance(seed + 0.5);
 	const folder = path.join(root, `tests/check/.random-${seed}`);
@@ -643,6 +771,7 @@ async function try_project(seed, blood) {
 	if (saved !== texts) lay(folder, saved);
 	if (all) for (const file of texts.keys()) open(file);
 	const seen = new Set();
+	const programs = new Set();
 	/** Results to render, those that reach other files first. */
 	const samples = [];
 	// One use of each name in a file and two in a project, or all of them with --all
@@ -668,9 +797,7 @@ async function try_project(seed, blood) {
 				const at = `${file}:${position(source, one.start).line + 1} ${written}, ${match[0]} (${one.things.map((item) => item.what).join(', ')})`;
 				if (typeof answer === 'string') {
 					if (!is_blood(source)) continue;
-					counts.refused++;
-					const reason = answer.replace(/`[^`]*`/g, '`…`').replace(/\b[\w.]+\.(svelte|ts|js)(:\d+)?/g, '….$1');
-					reasons.set(reason, [...(reasons.get(reason) ?? []), `seed ${seed}: ${at}`]);
+					refuse(answer, `seed ${seed}: ${at}`);
 					continue;
 				}
 				const list = Object.entries(answer?.changes ?? Object.fromEntries((answer?.documentChanges ?? []).map((change) => [change.textDocument.uri, change.edits])));
@@ -691,6 +818,12 @@ async function try_project(seed, blood) {
 				if (problems.length) {
 					report(`${at}: ${problems.join('; ')}`);
 					continue;
+				}
+				if (build && !programs.has(JSON.stringify([...changes]))) {
+					programs.add(JSON.stringify([...changes]));
+					counts.built++;
+					const problem = await judge_program(build, source, changes.get(file), match[0], name);
+					if (problem) report(`${at} to ${name}: another program: ${problem}`);
 				}
 				samples.push({ at: `${at} to ${name}`, after, rank: (changes.size > 1 ? 1 : 0) + (name === 'zed' || upper ? 0 : 1) + next() });
 				// A look at some results by those who know the languages, in case the model is wrong
@@ -727,13 +860,19 @@ async function try_project(seed, blood) {
 
 const seeds = Array.from({ length: rounds }, (_, i) => first + i);
 await Promise.all(
-	[1, 2, 3, 4].map(async () => {
+	[1, 2, 3, 4].map(async (worker) => {
 		const blood = await blood_judge();
-		for (let seed; (seed = seeds.shift()) !== undefined; ) await try_project(seed, blood);
+		const built = path.join(root, `out/programs/${process.pid}-${worker}`);
+		const build = builds ? await builder(built) : undefined;
+		for (let seed; (seed = seeds.shift()) !== undefined; ) {
+			if (!only_odd) await try_project(seed, blood, build);
+			if (build) await try_odd(seed, blood, build);
+		}
 		await blood.stop();
+		fs.rmSync(built, { recursive: true, force: true });
 	})
 );
 for (const line of wrong.slice(0, 40)) console.log(`WRONG: ${line}`);
 for (const [reason, places] of [...reasons].sort((a, b) => b[1].length - a[1].length)) console.log(`${reason === 'nothing' ? 'no answer' : 'refused'} ${places.length} times: ${reason} (${places[0]})`);
-console.log(`${counts.projects} projects from seed ${first}: ${counts.renamed} renames, ${counts.confirmed} of them checked by the languages and ${counts.rendered} rendered, ${counts.refused} refused (${Math.round((100 * counts.refused) / (counts.refused + counts.renamed))}%), ${counts.nothing} without an answer, ${counts.elsewhere} from TypeScript, ${wrong.length} wrong`);
+console.log(`${counts.projects} projects and ${counts.odd} odd components from seed ${first}: ${counts.renamed} renames, ${counts.confirmed} of them checked by the languages and ${counts.rendered} rendered, ${counts.built} built, ${counts.refused} refused (${Math.round((100 * counts.refused) / (counts.refused + counts.renamed))}%), ${counts.late} out of time, ${counts.nothing} without an answer, ${counts.elsewhere} from TypeScript, ${wrong.length} wrong`);
 process.exit(wrong.length || !counts.renamed ? 1 : 0);

@@ -549,6 +549,9 @@ async function crossing() {
 	// What there is next to Child.svelte, and where the rename starts
 	const cases = {
 		'a field that JSON has': [{ 'Saved.svelte': blood('@derive(std.Json)\n\tstruct Saved { theme: str }\n\tlet one: Saved = $state(Saved { theme: "a" })\n\tlet text: str = $derived(std.json.encode(one))', '<p data-saved={text}>a</p>') }, 'Saved.svelte', 'theme: str'],
+		'a field that JSON has, of a type with `priv`': [{ 'Saved.svelte': blood('@derive(std.Json) priv struct Saved { theme: str }\n\tlet one: Saved = $state(Saved { theme: "a" })', '{std.json.encode(one)}') }, 'Saved.svelte', 'theme: str'],
+		'a field for a callback that nobody calls': [{ 'Call.svelte': blood('struct Item { key: i64 }\n\tlet { pick }: { pick: (Vec<Item>) -> () } = $props()\n\tlet all: Vec<Item> = $state([Item { key: 1 }])', '{all[0].key}') }, 'Call.svelte', 'key: i64'],
+		'a snippet that a module script exports': [{ 'Row.svelte': `<script module>\n\texport { row };\n</script>\n\n${blood('let a = $state(1)', '{#snippet row()}b{/snippet}{@render row()}{a}')}` }, 'Row.svelte', 'row()'],
 		'a variant that a text has': [{ 'Way.svelte': blood('@derive(Copy, Show)\n\tenum Way { Up, Down }\n\tlet way: Way = $state(.Up)', '{"$way"}') }, 'Way.svelte', 'Up, Down', 'Top'],
 		'a child with typed rest props': [{ 'Rest.svelte': typed('let { on, ...rest }: { on: boolean; size?: number } = $props();', '{on}{rest.size}'), 'Page.svelte': blood("import Rest from './Rest.svelte'", '<Rest on={true} size={3} />') }, 'Page.svelte', 'size'],
 		'a child behind a wrapper with rest props': [{ 'Wrap.svelte': typed(`${from_child}\n\tlet { ...rest }: { size?: number; on?: boolean } = $props();`, '<Child {...rest} />'), 'Page.svelte': blood("import Wrap from './Wrap.svelte'", '<Wrap size={3} />') }, 'Page.svelte', 'size'],
@@ -596,6 +599,12 @@ async function crossing() {
 	check('a field that another type has too', count(await rename(client, client.at('src/Own.svelte', 'id: i64'))), [6]);
 	check('a function of a type', count(await rename(client, client.at('src/Own.svelte', 'next(item'))), [2]);
 	check('a function that gets a name of Blood', count(await rename(client, client.at('src/Own.svelte', 'next(item'), 'clone')).startsWith('With the name `clone`, Blood refuses the code: '), true);
+	const words = '<script lang="blood">\n\tconst URL: i64 = 3\n\tstruct Opts { URL: str }\n\tlet o: Opts = $state(Opts { URL: "a" })\n\tfn label(price: i64) -> str { let price = price * 2; "$price€ $price…" }\n</script>\n\n{o.URL}{URL}{label(3)}\n';
+	client.open('src/Words.svelte', words);
+	const at = (word) => ({ textDocument: { uri: uri(path.join(project, 'src/Words.svelte')) }, position: { line: words.slice(0, words.indexOf(word)).split('\n').length - 1, character: words.indexOf(word) - words.lastIndexOf('\n', words.indexOf(word)) - 1 } });
+	check('a constant with the name of a field', count(await rename(client, at('URL: i64'), 'LINK')), [2]);
+	check('a name with a sign behind it in a text', count(await rename(client, at('price = price'))), [3]);
+	check('and how a rename of it begins', (await client.request('textDocument/prepareRename', at('price€'))).placeholder, 'price');
 	check('a place without a name', await rename(client, client.at('src/Own.svelte', '\n\n')), null);
 	// Programs of components that nobody has open any more
 	const programs = path.join(root, 'tests/check/node_modules/.runes/blood/component/src');

@@ -77,6 +77,7 @@ pub fn rename(source: [u8], offset: u32, name: str) -> Option<Renaming> fails { 
     if f.passed.contains(found.definition) { fail Unclear { message: "This snippet belongs to the element around it, which decides what it is called." } }
     check_inner(name)?
     let old = name_of(f, found.start, found.end)
+    check_outside(f, source, found.definition, old, name)?
     check_case(old, name)?
     let edits: Vec<NameEdit> = []
     for place in f.places { if place.definition == found.definition { edits.push(edit_of(f, place, name)) } }
@@ -119,10 +120,23 @@ priv fn shows_names(f: Finder, name: str) -> bool {
     }
     if (f.code.is(at, end, "struct") || f.code.is(at, end, "enum")) && f.code.is(at + 1, end, name) { return is_shown }
     // Attributes stand in front of what they are about.
-    if f.code.kind(at, end) != .Line && !f.code.is(at, end, "pub") { is_shown = false }
+    if f.code.kind(at, end) != .Line && !(f.code.text(at) is "pub" | "priv" | "linear") { is_shown = false }
     at += 1
   }
   false
+}
+
+/// Imports and snippets are names of the JavaScript around the Blood too, which has some of its own.
+priv fn check_outside(f: Finder, source: [u8], definition: u32, old: str, name: str) fails { Unclear } {
+  let is_snippet = std.slice.any(f.template.nodes, { node => node.data is .SnippetBlock(block) && f.template.js.node(block.name).span.start == definition })
+  if !is_snippet && !is_imported(f, definition) { return }
+  if module_exports(f, source).contains(old) { fail Unclear { message: CROSSING } }
+  if std.bytes.find(source, 0, source.len(), "$$$name") < source.len() && name is "state" | "derived" | "props" | "effect" | "bindable" | "inspect" | "host" { fail Unclear { message: "The component uses `$$$name`, so nothing from JavaScript can have the name `$name`." } }
+  if f.template.module == runes.template.NONE { return }
+  let .Script(data) = f.template.node(f.template.module).data else { return }
+  if data.program == runes.js.NONE { return }
+  let span = f.template.js.node(data.program).span
+  for node in f.template.js.nodes { if node.kind == .Identifier && node.span.start >= span.start && node.span.end <= span.end && f.template.js.slice(node.span).eq(name) { fail Unclear { message: "The `<script module>` already has the name `$name`." } } }
 }
 
 priv fn given_at(f: Finder, start: u32) -> Option<Given> {

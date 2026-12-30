@@ -504,6 +504,8 @@ We tried four times to rename across the border between Blood and JavaScript as 
 
 `tests/rename-random.mjs` writes projects from a model that knows what each name stands for, renames the names, compares the text with the model, and renders the pages before and after. The last is for names in texts, whose loss is no error for anybody.
 
+A model only has the cases that somebody thought of. So with `--programs` each rename is also judged without one: another name must not change what the code does, so the WebAssembly before and after has to be the same. `tests/same-program.mjs` compares the two, function by function from the exports. Only the hashes that Blood makes of names may differ, and with them the order of functions. `runes lsp` can't do this itself, because the builds take one to several seconds and need Clang.
+
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## A formatter and a linter

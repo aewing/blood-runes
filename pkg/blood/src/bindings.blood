@@ -472,12 +472,20 @@ priv fn find_in_parts(mut f: Finder, parts: runes.template.Value, locals: Vec<Lo
 }
 
 /// The types and constants with a capital letter. They can be in any type, and nothing hides them.
+/// Uses of types, constants and the like, which start with a capital letter. A field or variant can have the same name,
+/// and is none of them.
 priv fn find_types(mut f: Finder) {
+  let members = std.Set<u32>.new()
+  for label in f.labels { members.insert(label.token) }
+  for item in f.script.types {
+    for field in item.fields { members.insert(field.token) }
+    for token in item.variant_tokens { members.insert(token) }
+  }
   let .Some(places) = f.script.names.places else { return }
   let found: Vec<Bound> = []
   for at in 0..f.code.tokens.len().to_u32() {
     let token = f.code.token(at)
-    if token.kind != .Word || !starts_upper(f.code.slice(at)) || at > 0 && f.code.is(at - 1, at, ".") { continue }
+    if token.kind != .Word || !starts_upper(f.code.slice(at)) || at > 0 && f.code.is(at - 1, at, ".") || members.contains(at) { continue }
     let definition = places.lookup(f.code.text(at)) ?? continue
     // What JavaScript gives is no type here, even if it is called `Self`.
     if !is_imported(f, definition) { found.push(Bound { start: token.start, end: token.end, definition, form: .Plain }) }

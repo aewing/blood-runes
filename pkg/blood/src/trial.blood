@@ -60,6 +60,8 @@ priv fn trial_at(f: Finder, source: [u8], offset: u32) -> Option<Trial> fails { 
   }
   // JavaScript never sees a method.
   let is_data = std.slice.any(f.script.types, { item => item.name == owner && (std.slice.any(item.fields, { field => field.name == old }) || std.slice.any(item.variant_tokens, { token => f.code.text(token) == old })) })
+  // Even if a callback is never called, other files see its types.
+  if is_data && std.slice.any(prop_types(f), { ty => std.slice.any(holders_of(f, owner), { name => has_word(ty, name) }) }) { fail Unclear { message: CROSSING } }
   // The type behind `$props()` has the names of the props.
   let is_prop = std.slice.any(f.keys, { key => key.name == old && std.slice.any(key.places, { place => place.owner == owner }) })
   if is_data && (is_prop || shows_names(f, owner)) { fail Unclear { message: CROSSING } }
@@ -76,6 +78,26 @@ priv fn trial_at(f: Finder, source: [u8], offset: u32) -> Option<Trial> fails { 
   let fresh = start.clone()
   while std.bytes.find(source, 0, source.len(), fresh) < source.len() { fresh.push("q") }
   .Some(Trial { owner, old, fresh, source: source.to_vec(), list, types: if is_data { holders_of(f, owner) } else { [] } })
+}
+
+/// The types that the props have, as they are written.
+priv fn prop_types(f: Finder) -> Vec<str> {
+  let types: Vec<str> = [root.ty.clone() for root in f.script.roots if root.kind == .Prop]
+  for item in f.script.outsides { if item.prop is .Some(_) && item.types is .Some(list) { for ty in list { types.push(ty.clone()) } } }
+  for item in f.script.foreigns { types.push(item.ty.clone()) }
+  types
+}
+
+priv fn has_word(text: str, word: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(bytes, at, bytes.len(), std.bytes.of_str(word))
+    let end = at + word.len()
+    if at >= bytes.len() { return false }
+    if !(at > 0 && is_name_byte(bytes[at - 1])) && !(end < bytes.len() && is_name_byte(bytes[end])) { return true }
+    at = end
+  }
 }
 
 /// The types that have a type in them, and itself.

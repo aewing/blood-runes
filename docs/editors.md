@@ -107,7 +107,7 @@ A rename changes every use, or nothing. So only names that stay inside of the co
 
 For a refused name, use "Find references", and change the uses by hand.
 
-A field also needs a component without errors in its Blood code. Blood checks each result before you get it, which takes 130 to 170 ms for a variable and about 320 ms for a field. If Blood doesn't answer for ten seconds, there is no rename.
+A field also needs a component without errors in its Blood code. Blood checks each result before you get it, which takes 130 to 170 ms for a variable and about 320 ms for a field on four threads of an Intel Xeon at 2.1 GHz. On a slower or busy machine it can be a second. If Blood doesn't answer for ten seconds, there is no rename.
 
 A rename that starts in TypeScript or JavaScript works as in any project. It is refused if TypeScript finds the name in a component with Blood. TypeScript doesn't know that a field in one of its types and one in a Blood struct are the same, so change the struct by hand.
 

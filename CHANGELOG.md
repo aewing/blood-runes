@@ -6,6 +6,7 @@ What changed for people who use Blood Runes. Each [release](https://github.com/a
 
 - `runes lsp` renames names in Blood code that stay inside of a component. A name that JavaScript or another file can use is refused.
 - `runes lsp` finds references in Blood code.
+- `"$price€"` in Blood is the value of `price` and a sign, as in Blood itself. With state, such a component didn't build.
 
 ## 0.12.0
 

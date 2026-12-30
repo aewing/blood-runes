@@ -47,7 +47,11 @@ fn Server.answer_name(mut s: Server, id: str, method: str, params: std.json.Curs
   let places: Vec<Reach> = [Reach { start: place.0.to_u64(), end: place.1.to_u64() } for place in uses.places]
   let list: Vec<str> = []
   match method {
-    "textDocument/prepareRename" => s.tell_editor(answer(id, placeholder(text, word_at(text, offset))))
+    "textDocument/prepareRename" => {
+      let here = word_at(text, offset)
+      for reach in places { if reach.start <= offset && offset <= reach.end { here = reach } }
+      s.tell_editor(answer(id, placeholder(text, here)))
+    }
     "textDocument/documentHighlight" => {
       if uses.is_member {
         s.tell_editor(answer(id, "null"))

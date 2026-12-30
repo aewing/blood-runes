@@ -150,6 +150,19 @@ test "what others have to know is code for TypeScript" {
   for part in outer.copies { assert outer.text[part.at.to_u64()..(part.at + part.length).to_u64()] == source[part.from.to_u64()..(part.from + part.length).to_u64()] }
 }
 
+test "one word that means several things" {
+  assert renamed_to(with("const ^URL: i64 = 1\nstruct Opts { URL: str }\nlet o: Opts = $$state(Opts { URL: \"a\" })", "{o.URL}{URL}"), "Zed")? == with("const Zed: i64 = 1\nstruct Opts { URL: str }\nlet o: Opts = $$state(Opts { URL: \"a\" })", "{o.URL}{Zed}")
+  assert renamed_to(with("struct ^Note { a: i64 }\nenum Kind { Note, Todo }\nenum Shape { Note(Note) }\nlet k: Kind = $$state(.Note)", "{#if k is .Note}{Note { a: 1 }.a}{/if}"), "Zed")? == with("struct Zed { a: i64 }\nenum Kind { Note, Todo }\nenum Shape { Note(Zed) }\nlet k: Kind = $$state(.Note)", "{#if k is .Note}{Zed { a: 1 }.a}{/if}")
+  assert renamed(with("fn f(price: i64) -> str { let ^price = price * 2; \"$$price€ $$price° $${price}é\" }", "{f(1)}"))? == with("fn f(price: i64) -> str { let other = price * 2; \"$$other€ $$other° $${other}é\" }", "{f(1)}")
+}
+
+test "imports and snippets are names of the JavaScript around" {
+  let script = "import { ^log } from './x.js'\nlet a = $$state(0)"
+  assert renamed_to(with(script, "<button onclick={() => log(a)}>a</button>"), "state")? == "The component uses `$$state`, so nothing from JavaScript can have the name `state`."
+  assert renamed_to("<script module>\nconst taken = 1;\n</script>\n${with(script, "<button onclick={() => log(a)}>a</button>")}", "taken")? == "The `<script module>` already has the name `taken`."
+  assert renamed("<script module>\nexport { row };\n</script>\n${with("let a = $$state(0)", "{#snippet ^row()}b{/snippet}{@render row()}{a}")}")? == "crosses"
+}
+
 test "names that a type shows stay" {
   for derive in ["Show", "Copy, std.Show", "std.Json", "Eq, std.Name", "std.EnumTag"] {
     let script = "@derive($derive)\nstruct Item { id: i64 }\nlet a: Item = $$state(Item { id: 1 })"
@@ -158,5 +171,6 @@ test "names that a type shows stay" {
     assert renamed_to(with(script.replace("struct Item", "struct ^Item"), "{a.id}"), "Thing")? == "crosses"
     assert renamed_to(with("@derive($derive)\n@derive(Copy)\npub enum Way { ^Up, Down }\nlet way: Way = $$state(.Up)", "a"), "Top")? == "crosses"
   }
+  for before in ["@derive(Show) priv", "@derive(std.Json)\npub", "@derive(Copy)\n@derive(Show)\npriv"] { assert renamed(with("$before struct Item { ^id: i64 }\nlet a: Item = $$state(Item { id: 1 })", "{a.id}"))? == "crosses" }
   for derive in ["Copy", "Copy, Eq", "std.Eq, std.Ord, Hash"] { assert renamed(with("@derive($derive)\nstruct Item { ^id: i64 }\nlet a: Item = $$state(Item { id: 1 })", "{a.id}"))?.starts_with("trial: ") }
 }
