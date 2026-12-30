@@ -287,15 +287,25 @@ priv fn blood_component(source: [u8], options: runes.tsx.Options) -> runes.tsx.O
   let identifier = ""
   for byte in std.bytes.of_str(name) { if byte < 128 && is_word(byte) && byte != '$' { identifier.push_byte(byte) } }
   if identifier == "" || std.text.is_ascii_digit(std.bytes.of_str(identifier)[0]) { identifier = "Component" }
-  let code: Vec<u8> = []
+  // What it uses of others needs the same types as a converted component. A project can have nothing else.
+  let code = if options.is_editor { runes.tsx.references(options) } else { [] }
   let typings = try { runes.blood.typings(source, identifier)? } catch {
     // A mistake in the template changes nothing about the props.
     runes.diagnostics.Diagnostic { .. } => runes.blood.typings(without_template(source), identifier)?
   }
   code.push_bytes(std.bytes.of_str(typings))
-  let mappings = if options.is_editor { map_typings(source, code) } else { [] }
+  let mappings: Vec<runes.tsx.Mapping> = []
+  if options.is_editor {
+    mappings = map_typings(source, code)
+    // What it uses of other files, so that TypeScript finds it. A rename that reaches it is refused by the server.
+    let outer = runes.blood.outer_code(source, "${identifier}__SvelteComponent_") ?? runes.blood.Outer {}
+    for part in outer.copies { mappings.push(runes.tsx.Mapping { at: code.len().to_u32() + part.at, length: part.length, from: part.from, original: part.length, atom: false, features: OUTER_FEATURES }) }
+    code.push_bytes(std.bytes.of_str(outer.text))
+  }
   runes.tsx.Output { code, is_ts: true, mappings, ignored: [] }
 }
+
+priv const OUTER_FEATURES: u32 = runes.tsx.FEATURE_HOVER | runes.tsx.FEATURE_DEFINITION | runes.tsx.FEATURE_REFERENCES | runes.tsx.FEATURE_HIGHLIGHTS | runes.tsx.FEATURE_RENAME
 
 priv fn without_template(source: [u8]) -> Vec<u8> {
   let text = source.to_vec()

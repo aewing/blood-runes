@@ -67,6 +67,8 @@ node tests/libraries.mjs out/libraries          # downloads the components of 59
 node tests/libraries.mjs out/npm --all && node tests/api.mjs SVELTE @out/npm/components.txt --builds   # thousands of npm packages. Takes about 10 minutes and 4 GB, so not on GitHub
 node tests/app.mjs                      # a whole SvelteKit app with each compiler. `npm ci --prefix tests/app --ignore-scripts` first
 (cd tests/blood && npm ci && npm test)  # components with Blood in a browser. `node bench.js` measures them
+node tests/blood-names.mjs [WORD]       # another name for every name in components with Blood. Blood says whether all of it still fits
+node tests/rename-random.mjs --seed 1 --rounds 10  # renames in random projects, whose components use each other in random ways. The test knows what each name stands for, so it sees a use that is missed. With `--render`, it also compares the pages before and after, for which it needs `tools/build-wasm.sh`, `npm ci --prefix tests/blood` and Clang 21. With `--programs`, it builds the Blood code before and after each rename, and both have to be the same program (tests/same-program.mjs). `--odd` only does this for components in which one word means many things. With `--keep`, a project with a mistake stays in tests/check/.random-N
 (cd site && npm ci && node --no-concurrent-sparkplug --test --test-force-exit dev.test.js)  # the same with SvelteKit's development server
 node tests/blood-damage.mjs --seed 1    # broken components with Blood
 node tools/methods.mjs                  # after an upgrade of Blood: which of its methods change something

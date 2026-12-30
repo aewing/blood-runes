@@ -491,6 +491,21 @@ Attributes and imports come from TypeScript. What else editors ask for is answer
 | Only one program changes at a time, and one with a syntax error is emptied once the error is shown | Blood doesn't look at types while anything in the package can't be read. A dot without a name is such an error, so the others would lose their problems on almost every completion. |
 | A completion after a dot asks for a method that doesn't exist | `blood lsp` has no completions, but its error says of which type the value is. `blood map std --sig` says which methods that has, so they are always those of the installed Blood. |
 
+**Renames in Blood** are our own, because `blood lsp` has none. A use that is missed does the same damage as a wrong one, so they stay inside of the Blood code of one component, where every use is known:
+
+| Which uses | Who knows them |
+|---|---|
+| Names in a component | The compiler's own walk over the code. Afterwards the component is read again: every use has to lead to the same definition as before, and the compiler has to accept it. |
+| Fields, variants and methods | Blood. The definition and all that could be a use get a name that is nowhere else, and an error marks each one that is of another type. That takes one check, and one more for each round of mistakes. Without the code that turns the type into an object of JavaScript, there is also an error if the type goes there. |
+
+At the end, Blood checks the component with its new name.
+
+We tried four times to rename across the border between Blood and JavaScript as well. First we compared names and paths as text, then we let TypeScript find the uses, then we asked it about each use that would stay, and last we allowed only uses of a known kind. Each review found names that were lost without an error: props in objects, `...rest` in a wrapper, paths with a query, saved JSON. JavaScript can use a name in more ways than a program can list, so these names are refused now. "Find references" still crosses the border, because a list that isn't complete does no damage.
+
+`tests/rename-random.mjs` writes projects from a model that knows what each name stands for, renames the names, compares the text with the model, and renders the pages before and after. The last is for names in texts, whose loss is no error for anybody.
+
+A model only has the cases that somebody thought of. So with `--programs` each rename is also judged without one: another name must not change what the code does, so the WebAssembly before and after has to be the same. `tests/same-program.mjs` compares the two, function by function from the exports. Only the hashes that Blood makes of names may differ, and with them the order of functions. `runes lsp` can't do this itself, because the builds take one to several seconds and need Clang.
+
 For the extension of VS Code we wrote a small grammar instead of taking the one of the official extension, so that Blood has its colours and nothing else has to be installed. Expressions in the template always get the colours of TypeScript, also in components with Blood, because a grammar for VS Code can't tell which language the script has.
 
 ## A formatter and a linter
@@ -606,10 +621,9 @@ This is version 0.13.0, in December 2026.
 
 What comes next, roughly in this order:
 
-1. Renames in Blood code, for names that stay in it. Reviews of [five versions](https://github.com/aewing/blood-runes/issues/43) found names that changed what an app does, without an error. Those shared with JavaScript will be refused.
-2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-3. A formatter and a linter that aren't experimental any more.
-4. [Template languages](#stage-3-template-languages).
+1. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
+2. A formatter and a linter that aren't experimental any more.
+3. [Template languages](#stage-3-template-languages).
 
 ## Build order
 

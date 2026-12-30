@@ -52,6 +52,8 @@ test "fields and labels" {
 
 test "strings" {
   assert found(r#""$count $$items ${count + double} r" "#)? == "$$count count double"
+  // Names are ASCII, so the sign isn't one.
+  assert found(r#""$count€ $double°""#)? == "$$count $$double"
 }
 
 test "a statement goes on over lines" {

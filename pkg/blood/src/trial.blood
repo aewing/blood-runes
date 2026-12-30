@@ -1,0 +1,184 @@
+namespace runes.blood
+
+// Which uses of a field, variant or method belong to a type of the component. Only Blood knows the type of a value,
+// and its language server doesn't say it. But it reports a field that doesn't exist. So the definition gets a name
+// that is nowhere else, and everything that can be a use gets it as well. Each error is then one that is of another
+// type, or that was left out. Without an error, the uses are exactly those.
+
+@derive(Copy)
+priv struct Candidate {
+  start: u32
+  end: u32
+  is_shorthand: bool
+  /// The type is written next to it.
+  is_certain: bool
+  /// Whether it has the new name in this trial.
+  is_use: bool = true
+  changes: u32 = 0
+}
+
+pub struct Trial {
+  pub owner: str
+  pub old: str
+  priv fresh: str
+  pub source: Vec<u8>
+  priv list: Vec<Candidate>
+  /// The types with the owner in them, and itself. For a method there are none.
+  priv types: Vec<str>
+  priv rounds: u32 = 0
+}
+
+/// What Blood says about a trial. The places are those in `Trial.text`.
+pub struct TrialError { pub start: u64, pub end: u64, pub message: str }
+
+pub enum Verdict { Right, Again, Refused(str) }
+
+priv const MAX_ROUNDS: u32 = 16
+
+/// The types of the component with a field, variant or method of this name.
+priv fn owners_of(f: Finder, name: str) -> Vec<str> {
+  let owners: Vec<str> = []
+  for item in f.script.types { if std.slice.any(item.fields, { field => field.name == name }) || std.slice.any(item.variant_tokens, { token => f.code.text(token) == name }) { owners.push(item.name.clone()) } }
+  for function in f.script.functions {
+    let owner = function.name.strip_suffix(".$name") ?? continue
+    if !owners.contains(owner) { owners.push(owner.clone()) }
+  }
+  owners
+}
+
+priv fn trial_at(f: Finder, source: [u8], offset: u32) -> Option<Trial> fails { Unclear } {
+  let wanted: Option<Member> = .None
+  for member in f.members { if member.start <= offset && offset <= member.end { wanted = .Some(member.clone()) } }
+  let member = wanted ?? return .None
+  let old = name_of(f, member.start, member.end)
+  let owners = owners_of(f, old)
+  let owner = member.owner.clone()
+  if !owners.contains(owner) {
+    if owner != "" || owners.is_empty() { return .None }
+    if owners.len() > 1 { fail Unclear { message: "Several types have `$old`, so it isn't clear which one this is. Start where it is defined." } }
+    owner = owners[0].clone()
+  }
+  // JavaScript never sees a method.
+  let is_data = std.slice.any(f.script.types, { item => item.name == owner && (std.slice.any(item.fields, { field => field.name == old }) || std.slice.any(item.variant_tokens, { token => f.code.text(token) == old })) })
+  // Even if a callback is never called, other files see its types.
+  if is_data && std.slice.any(prop_types(f), { ty => std.slice.any(holders_of(f, owner), { name => has_word(ty, name) }) }) { fail Unclear { message: CROSSING } }
+  // The type behind `$props()` has the names of the props.
+  let is_prop = std.slice.any(f.keys, { key => key.name == old && std.slice.any(key.places, { place => place.owner == owner }) })
+  if is_data && (is_prop || shows_names(f, owner)) { fail Unclear { message: CROSSING } }
+  if is_data && std.slice.any(f.script.functions, { function => function.name == "$owner.$old" }) { fail Unclear { message: "`$owner` has both a field and a function with the name `$old`, so it isn't clear which one this is." } }
+  for item in f.script.types { if item.name == owner && item.is_generic { fail Unclear { message: "`$owner` is generic, and what JavaScript gets of it can't be checked." } } }
+  let list: Vec<Candidate> = []
+  for other in f.members {
+    if name_of(f, other.start, other.end) != old || other.owner != "" && other.owner != owner { continue }
+    if std.slice.any(list, { known => known.start == other.start }) { continue }
+    list.push(Candidate { start: other.start, end: other.end, is_shorthand: other.is_shorthand, is_certain: other.owner == owner })
+  }
+  list.sort_by { (a: Candidate, b: Candidate) -> Ordering => a.start.cmp(b.start) }
+  let start = if starts_upper(std.bytes.of_str(old)) { "Runeq" } else { "runeq" }
+  let fresh = start.clone()
+  // Not shorter than the old name, so that places only move to the right
+  while fresh.len() < old.len() || std.bytes.find(source, 0, source.len(), fresh) < source.len() { fresh.push("q") }
+  .Some(Trial { owner, old, fresh, source: source.to_vec(), list, types: if is_data { holders_of(f, owner) } else { [] } })
+}
+
+/// The types that the props have, as they are written.
+priv fn prop_types(f: Finder) -> Vec<str> {
+  let types: Vec<str> = [root.ty.clone() for root in f.script.roots if root.kind == .Prop]
+  for item in f.script.outsides { if item.prop is .Some(_) && item.types is .Some(list) { for ty in list { types.push(ty.clone()) } } }
+  for item in f.script.foreigns { types.push(item.ty.clone()) }
+  types
+}
+
+priv fn has_word(text: str, word: str) -> bool {
+  let bytes = std.bytes.of_str(text)
+  let at: u64 = 0
+  loop {
+    at = std.bytes.find(bytes, at, bytes.len(), std.bytes.of_str(word))
+    let end = at + word.len()
+    if at >= bytes.len() { return false }
+    if !(at > 0 && is_name_byte(bytes[at - 1])) && !(end < bytes.len() && is_name_byte(bytes[end])) { return true }
+    at = end
+  }
+}
+
+/// The types that have a type in them, and itself.
+priv fn holders_of(f: Finder, owner: str) -> Vec<str> {
+  let found = [owner.clone()].to_vec()
+  let i: u64 = 0
+  while i < found.len() {
+    for item in f.script.types {
+      if found.contains(item.name) { continue }
+      for at in item.parts.from..item.parts.to { if f.code.is(at, item.parts.to, found[i]) {
+        found.push(item.name.clone())
+        break
+      } }
+    }
+    i += 1
+  }
+  found
+}
+
+priv fn Trial.edits_with(t: Trial, name: str) -> Vec<NameEdit> { [NameEdit { start: item.start, end: item.end, text: if item.is_shorthand { "$name: ${t.old}" } else { name.clone() } } for item in t.list if item.is_use] }
+
+/// The component as Blood should check it.
+pub fn Trial.text(t: Trial) -> Vec<u8> { apply_edits(t.source, t.edits_with(t.fresh)) }
+
+/// The program without what turns the type into a value of JavaScript. If something needs that, it is an error,
+/// and JavaScript sees the name.
+pub fn Trial.program(t: Trial, code: [u8]) -> Vec<u8> {
+  let result = code.to_vec()
+  for name in t.types { for part in ["Put", "Take"] {
+    let intro = std.bytes.of_str("\nimpl runes.bridge.$part for $name {\n")
+    let start = std.bytes.find(code, 0, code.len(), intro)
+    if start >= code.len() { continue }
+    let end = std.bytes.find(code, start + 1, code.len(), "\n}\n")
+    for i in start + 1..std.num.min(end + 2, code.len()) { if result[i] != '\n' { result[i] = ' ' } }
+  } }
+  result
+}
+
+/// Learns from what Blood says about the last text.
+pub fn Trial.judge(mut t: Trial, errors: [TrialError]) -> Verdict {
+  if errors.is_empty() { return .Right }
+  for error in errors { if error.message.contains("runes.bridge.Put") || error.message.contains("runes.bridge.Take") { return .Refused(CROSSING) } }
+  t.rounds += 1
+  if t.rounds > MAX_ROUNDS { return .Refused(t.doubt()) }
+  // `bind:value` reads and writes the same place, so it can have two errors.
+  let learnt: Vec<u64> = []
+  for error in errors {
+    // Where the candidates are in the text of this trial
+    let moved: u64 = 0
+    let best: Option<u64> = .None
+    for i in 0..t.list.len() {
+      let item = t.list[i]
+      let start = item.start.to_u64() + moved
+      // `fresh`, or `fresh: old`
+      let length = if !item.is_use { t.old.len() } else if item.is_shorthand { t.fresh.len() + 2 + t.old.len() } else { t.fresh.len() }
+      let end = start + length
+      moved = moved + length - t.old.len()
+      if item.is_certain || item.changes > 1 || start < error.start || end > error.end { continue }
+      // A message about the one name isn't about a use that has the other.
+      if error.message.contains(t.fresh) && !item.is_use && !error.message.contains("`${t.old}`") { continue }
+      // `value.field` ends with it.
+      if end == error.end { best = .Some(i) } else if best is .None { best = .Some(i) }
+    }
+    if best is .Some(i) && !learnt.contains(i) { learnt.push(i) }
+  }
+  for i in learnt {
+    t.list[i].is_use = !t.list[i].is_use
+    t.list[i].changes += 1
+  }
+  if !learnt.is_empty() { .Again } else { .Refused(t.doubt()) }
+}
+
+priv fn Trial.doubt(t: Trial) -> str { "Blood can't tell for every `${t.old}` whether it is of `${t.owner}`." }
+
+/// The edits for a name, after the verdict `Right`.
+pub fn Trial.edits(t: Trial, name: str) -> Vec<NameEdit> fails { runes.diagnostics.Diagnostic, Unclear } {
+  let edits = t.edits_with(name)
+  check_edits(read_bindings(t.source)?, t.source, edits, name, [])?
+  edits
+}
+
+/// The definition and the uses.
+pub fn Trial.places(t: Trial) -> Vec<(u32, u32)> { [(item.start, item.end) for item in t.list if item.is_use] }

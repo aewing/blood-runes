@@ -1,0 +1,149 @@
+namespace runes.blood
+
+// What a component with Blood uses of other files, as code for TypeScript. It resolves the imports, so it finds these
+// uses when someone looks for references, through whatever aliases and `index.ts` they come. Nobody sees this code, and
+// `runes check` doesn't have it: what is wrong inside of a component is the compiler's to say.
+
+/// A part of the code that is a copy, and where from.
+@derive(Copy)
+pub struct Copied { pub at: u32, pub length: u32, pub from: u32 }
+
+pub struct Outer { pub text: str = "", pub copies: Vec<Copied> = [] }
+
+priv fn Outer.take(mut o: Outer, source: [u8], start: u32, end: u32) {
+  if end <= start { return }
+  o.copies.push(Copied { at: o.text.len().to_u32(), length: end - start, from: start })
+  o.text.push(std.text.from_utf8_lossy(source[start.to_u64()..end.to_u64()]))
+}
+
+/// `own` is what the component is called in its typings.
+pub fn outer_code(source: [u8], own: str) -> Outer fails { runes.diagnostics.Diagnostic } {
+  let f = read_bindings(source)?
+  let o = Outer {}
+  for part in module_parts(f, source) {
+    if part.is_from { o.text.push("import ") }
+    o.take(source, part.start, part.end)
+    o.text.push("\n")
+  }
+  for span in f.script.imports {
+    o.take(source, span.start, span.end)
+    o.text.push("\n")
+  }
+  for i in 0..f.children.len() {
+    let child = f.children[i]
+    o.text.push("() => { const $$$$_C$i = __sveltets_2_ensureComponent(")
+    if child.is_self { o.text.push(own) } else { o.take(source, child.names[0].start, child.names[0].end) }
+    o.text.push("); new $$$$_C$i({ target: __sveltets_2_any(), props: { ")
+    for item in child.given {
+      let quote = if is_name(name_of(f, item.start, item.end)) { "" } else { "\"" }
+      o.text.push(quote)
+      o.take(source, item.start, item.end)
+      o.text.push("$quote: ")
+      o.text.push("__sveltets_2_any(0), ")
+    }
+    o.text.push("} }); ")
+    if child.names.len() > 1 { o.take(source, child.names[1].start, child.names[1].end) }
+    o.text.push(" };\n")
+  }
+  for chain in outside_chains(f) {
+    o.text.push("() => { ")
+    o.take(source, f.code.token(chain.from).start, f.code.token(chain.to - 1).end)
+    o.text.push(" };\n")
+  }
+  // `use:tools.focus`
+  for node in f.template.nodes {
+    let .Directive(directive) = node.data else { continue }
+    if !(directive.kind is .Use | .In | .Out | .Transition | .Animate) { continue }
+    o.text.push("() => { ")
+    o.take(source, directive.name.start, directive.name.end)
+    o.text.push(" };\n")
+  }
+  o
+}
+
+/// Imported names with what is behind their dots.
+priv fn outside_chains(f: Finder) -> Vec<Range> {
+  let result: Vec<Range> = []
+  let end = f.code.tokens.len().to_u32()
+  for at in 0..end {
+    let token = f.code.token(at)
+    if token.kind != .Word || at > 0 && f.code.is(at - 1, end, ".") { continue }
+    let place = bound_at(f, token.start) ?? continue
+    if place.start == place.definition || !is_imported(f, place.definition) { continue }
+    let last = at + 1
+    while f.code.is(last, end, ".") && f.code.kind(last + 1, end) == .Word && is_adjacent(f.code, last) { last += 2 }
+    result.push(Range { from: at, to: last })
+  }
+  result
+}
+
+/// Whether the dot at `at` stands between two words. The next token can also be from other braces of the template.
+priv fn is_adjacent(code: Code, at: u32) -> bool { code.token(at - 1).end == code.token(at).start && code.token(at).end == code.token(at + 1).start }
+
+priv fn is_imported(f: Finder, definition: u32) -> bool { std.slice.any(f.script.imports, { span => span.start <= definition && definition < span.end }) }
+
+priv fn bound_at(f: Finder, start: u32) -> Option<Bound> {
+  let low: u64 = 0
+  let high = f.places.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if f.places[middle].start == start { return .Some(f.places[middle]) }
+    if f.places[middle].start < start { low = middle + 1 } else { high = middle }
+  }
+  .None
+}
+
+/// Where a component has its props, and the fields of its structs. The first is the struct, or "" for a prop.
+pub fn declared_names(source: [u8]) -> Vec<(str, str, u32)> fails { runes.diagnostics.Diagnostic } {
+  let f = read_bindings(source)?
+  let result: Vec<(str, str, u32)> = []
+  for key in f.keys { result.push(("", key.name.clone(), key.places[0].start)) }
+  for item in f.script.types { for field in item.fields { result.push((item.name.clone(), field.name.clone(), f.code.token(field.token).start)) } }
+  result
+}
+
+/// A statement of a `<script module>`. `is_from` is for `export … from`, which imports as well.
+@derive(Copy)
+priv struct ModulePart { start: u32, end: u32, is_from: bool }
+
+/// The plain JavaScript next to the Blood, without its exports.
+priv fn module_parts(f: Finder, source: [u8]) -> Vec<ModulePart> {
+  let result: Vec<ModulePart> = []
+  let c = f.template
+  if c.module == runes.template.NONE { return result }
+  let .Script(data) = c.node(c.module).data else { return result }
+  if data.program == runes.js.NONE { return result }
+  for id in c.js.list(c.js.node(data.program).a) {
+    let node = c.js.node(id)
+    if node.kind == .ExportNamed {
+      if node.a != runes.js.NONE { result.push(ModulePart { start: c.js.node(node.a).span.start, end: node.span.end, is_from: false }) } else if node.c != runes.js.NONE {
+        let start = runes.js.after_white_space(source, node.span.start.to_u64() + 6)
+        result.push(ModulePart { start: start.to_u32(), end: node.span.end, is_from: true })
+      }
+    } else if node.kind != .ExportAll { result.push(ModulePart { start: node.span.start, end: node.span.end, is_from: false }) }
+  }
+  result
+}
+
+/// The names that a `<script module>` exports. Files that import them aren't known: the typings don't have them.
+priv fn module_exports(f: Finder, source: [u8]) -> Vec<str> {
+  let result: Vec<str> = []
+  let c = f.template
+  if c.module == runes.template.NONE { return result }
+  let .Script(data) = c.node(c.module).data else { return result }
+  if data.program == runes.js.NONE { return result }
+  for id in c.js.list(c.js.node(data.program).a) {
+    let node = c.js.node(id)
+    if node.kind != .ExportNamed { continue }
+    if node.a == runes.js.NONE {
+      // `export { a, b as c }`
+      for item in c.js.list(node.b) { result.push(std.text.from_utf8_lossy(c.js.slice(c.js.node(c.js.node(item).a).span))) }
+      continue
+    }
+    let declared = c.js.node(node.a)
+    if declared.kind == .VariableDeclaration {
+      for declarator in c.js.list(declared.a) { for name in c.js.identifiers(c.js.node(declarator).a) { result.push(std.text.from_utf8_lossy(c.js.slice(c.js.node(name).span))) } }
+    } else { result.push(std.text.from_utf8_lossy(c.js.slice(c.js.node(declared.a).span))) }
+  }
+  result
+}

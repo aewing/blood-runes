@@ -140,7 +140,7 @@ fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) 
     if !s.changed.is_empty() {
       // Everything that is there comes first, so that fast typing is one check and not ten.
       if events.try_recv() is .Ok(event) { next = .Some(move event) }
-    } else if s.refresh_at is .Some(time) {
+    } else if s.next_time() is .Some(time) {
       if events.recv_timeout(time.saturating_sub(std.sys.Clock.now())) is .Ok(event) { next = .Some(move event) }
     } else { next = try { .Some(events.recv()?) } catch { std.sync.ChannelClosed { .. } => return } }
     if move next is .Some(event) {
@@ -167,11 +167,18 @@ fn Server.serve(mut s: Server, events: std.sync.Channel<Event>, starts: Starts) 
       for path in std.mem.take(mut s.changed) { s.check(path) }
       continue
     }
+    s.end_late_trial()
     if s.refresh_at is .Some(time) && std.sys.Clock.now() >= time {
       s.refresh_at = .None
       for path in s.documents.keys_view().to_vec() { s.check(path) }
     }
   }
+}
+
+/// When there is something to do without news.
+fn Server.next_time(s: Server) -> Option<u64> {
+  if s.blood.trial is .None { return s.refresh_at }
+  .Some(std.num.min(s.refresh_at ?? std.u64.MAX, s.blood.trial_until))
 }
 
 priv fn write_frame(text: str) -> str { "Content-Length: ${text.len()}\r\n\r\n$text" }
@@ -274,7 +281,7 @@ fn Server.take_from_editor(mut s: Server, body: [u8], starts: Starts) -> bool ne
 }
 
 /// Answers what can be answered without TypeScript, and gives `false` for the rest.
-fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cursor, document: Document) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let text = document.text.view_of()
   match method {
     "textDocument/documentSymbol" => {
@@ -297,7 +304,9 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
       s.tell_editor(answer(id, write_ways(params)?))
       return true
     }
+    "textDocument/references" | "textDocument/documentHighlight" => return if runes.check.is_blood(text) { s.answer_name(id, method, params, document)? } else { false }
     "textDocument/linkedEditingRange" | "textDocument/prepareRename" | "textDocument/rename" => {
+      if method != "textDocument/linkedEditingRange" && runes.check.is_blood(text) && s.answer_name(id, method, params, document)? { return true }
       let offset = offset_of(text, params.field("position")?)?
       if method == "textDocument/linkedEditingRange" { s.tell_editor(answer(id, linked(text, offset))) } else {
         // A component is a name of the script.
@@ -361,7 +370,7 @@ fn Server.answer_alone(mut s: Server, id: str, method: str, params: std.json.Cur
 }
 
 /// Lets TypeScript answer a request.
-fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Handles } fails { std.json.Bad } {
+fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Handles } fails { std.json.Bad } {
   let params = message.field("params")?
   let kind: Kind = match method {
     "textDocument/definition" | "textDocument/typeDefinition" | "textDocument/implementation" | "textDocument/references" => .Places
@@ -394,7 +403,7 @@ fn Server.pass_on(mut s: Server, id: str, method: str, message: std.json.Cursor)
   }
   let store: Option<str> = .None
   if is_component(path) && !(kind is .Other | .Completion | .Details | .Actions) && s.documents.get_view(path) is .Some(document) {
-    if aim_at_store(document.text, params)? is .Some(aimed) {
+    if !runes.check.is_blood(document.text) && aim_at_store(document.text, params)? is .Some(aimed) {
       wanted = aimed
       store = store_name(document.text, params)?
     }

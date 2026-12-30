@@ -168,6 +168,7 @@ jobs:
       - run: npm ci --prefix tests/lsp --ignore-scripts
       - run: node tests/lsp.mjs
       - run: node tests/lsp-session.mjs
+      - run: node tests/blood-names.mjs
       - run: node tests/lsp-official.mjs
       - run: node tests/typing.mjs tests/lsp/app tests/check/app tests/check/broken tests/check/blood tests/blood/src docs/examples
       - run: node tests/typing.mjs "$SVELTE/tests" --every 11
@@ -308,6 +309,33 @@ jobs:
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: tools/build-wasm.sh
       - run: ${{ matrix.run }}
+
+  # Renames in the editor: every name of random projects, whose components use each other in random ways. Some of them
+  # are built, and their pages have to stay the same.
+  renames:
+    name: renames from ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 101, 201, 301, 401, 501, 601, 701]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/check --ignore-scripts
+      - run: npm ci --prefix tests/blood --ignore-scripts
+      - run: tools/build-wasm.sh
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: node tests/rename-random.mjs --seed ${{ matrix.seed }} --rounds 30 --verbose --render
+      # Each rename is built here, which takes longer, so these are fewer projects.
+      - run: |
+          export BLOOD_CC="$HOME/.cache/blood-runes/wasi-sdk-35/bin/clang" PATH="$HOME/.cache/blood-runes/wasi-sdk-35/bin:$PATH"
+          node tests/rename-random.mjs --seed $((${{ matrix.seed }} + 50)) --rounds 8 --verbose --programs
 
   # A whole SvelteKit app: its build, its dev server and hot reload in a browser, with each compiler.
   app:

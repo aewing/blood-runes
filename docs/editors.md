@@ -90,7 +90,27 @@ They need [Blood itself](blood-components.md#what-you-need), as building them do
 - Parents know the props. They get errors for wrong ones, and "go to definition" leads to the prop in the Blood script.
 - The VS Code extension colours the script.
 
-An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types. Names in Blood can't be renamed yet. If you rename a prop in a component with TypeScript, change its parents with Blood by hand: they keep the old name.
+An error needs about 160 ms after a key, and Blood takes 170 MB of memory. Variables inside a function have no hovers, because Blood's language server doesn't tell their types.
+
+### References and renames
+
+"Find references" works for everything that a component defines, and lists its uses in other files too. That part can be incomplete: what is in an object, in `import.meta.glob` or in the files of another tool isn't found.
+
+A rename changes every use, or nothing. So only names that stay inside of the component's Blood code can have another one:
+
+| Renamed | Refused |
+|---|---|
+| Variables, functions, parameters, and names from the template such as those of `{#each}` | The name of a prop for others. The variable that it has inside can be renamed: `{ size }` becomes `{ size: width }` |
+| Snippets of the component's own | Snippets that a component gets between its tags |
+| The local name of an import: `{ save }` becomes `{ save as store }` | What another file exports |
+| Types with their fields, variants and functions | Fields and variants of a type whose values go to JavaScript or come from there, as in a prop or a call of an imported function |
+| | Types that derive anything besides `Copy`, `Eq`, `Ord` and `Hash`, because `Show`, `std.Json` and others put their names in texts |
+
+For a refused name, use "Find references", and change the uses by hand.
+
+A field also needs a component without errors in its Blood code. Blood checks each result before you get it, which takes 90 to 170 ms for a variable and 220 to 320 ms for a field on four threads of an Intel Xeon at 2.1 GHz. On a slower or busy machine it can be a second. If Blood doesn't answer for ten seconds, there is no rename.
+
+A rename that starts in TypeScript or JavaScript works as in any project. It is refused if TypeScript finds the name in a component with Blood. TypeScript doesn't know that a field in one of its types and one in a Blood struct are the same, so change the struct by hand.
 
 ## What it leaves out
 

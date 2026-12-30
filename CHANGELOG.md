@@ -2,6 +2,12 @@
 
 What changed for people who use Blood Runes. Each [release](https://github.com/aewing/blood-runes/releases) lists its pull requests.
 
+## Unreleased
+
+- `runes lsp` renames names in Blood code that stay inside of a component. A name that JavaScript or another file can use is refused.
+- `runes lsp` finds references in Blood code.
+- `"$price€"` in Blood is the value of `price` and a sign, as in Blood itself. With state, such a component didn't build.
+
 ## 0.13.0
 
 - `runes lint` finds problems in components: the rules of `eslint-plugin-svelte`, the recommended ones of ESLint and typescript-eslint, and rules that need types. `runes lint --init` takes over the config of your ESLint, and `runes lsp` shows the problems. It is experimental.

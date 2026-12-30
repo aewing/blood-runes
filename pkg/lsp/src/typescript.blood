@@ -81,15 +81,37 @@ priv fn write_to_program(messages: std.sync.Channel<str>, input: i32) needs { st
 /// Reads which functions Blood has, once there is a component with Blood.
 priv fn read_library_of(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>) needs { std.sys.Process } {
   let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-  let command = std.sys.command(launch.program)
-  command.args = ["map", "std", "--sig", "--all"]
-  command.cwd = launch.folder.clone()
+  let command = std.sys.RawCommand { argv: argv_of([launch.program.clone(), "map", "std", "--sig", "--all"]), cwd: launch.folder.clone() }
+  let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
   // Without it there are fewer completions, and nothing else.
-  let output = try { std.sys.Process.run(command)?.stdout } catch {
-    std.sys.IoError { .. } => return
-    std.sys.Nonzero { .. } => return
+  let child = try { std.sys.spawn_stdout_raw(command, options)? } catch { std.sys.IoError { .. } => return }
+  let output = std.bytes.Bytes.new()
+  loop {
+    let count = try { child.read_within(mut output, 500000000)? } catch {
+      std.sys.IoError { kind: .TimedOut, .. } => {
+        // The server ends, and this program may never do.
+        if launches.is_closed() {
+          child.abort()
+          return
+        }
+        continue
+      }
+      std.sys.IoError { .. } => 0
+    }
+    if count == 0 { break }
   }
-  let _ = events.send(.Library(output))
+  let _ = try { child.close()? } catch { std.sys.IoError { .. } => return }
+  let _ = events.send(.Library(text_of(output.view_of())))
+}
+
+priv fn argv_of(words: [str]) -> Vec<std.bytes.Bytes> {
+  let argv: Vec<std.bytes.Bytes> = []
+  for word in words {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(word)
+    argv.push(move bytes)
+  }
+  argv
 }
 
 /// Reads what the editor sends, until it leaves.
@@ -115,15 +137,9 @@ priv fn listen_to_editor(input: i32, events: std.sync.Channel<Event>) needs { st
 priv fn listen_to_program(launches: std.sync.Channel<Launch>, events: std.sync.Channel<Event>, is_blood: bool, output: i32, inputs: std.sync.Mutex<Inputs>) needs { std.sys.Process, std.os.Libc, Handles, Places } {
   let launch = try { launches.recv()? } catch { std.sync.ChannelClosed { .. } => return }
   defer give_up_input(output)
-  let argv: Vec<std.bytes.Bytes> = []
   let words = if is_blood { [launch.program.clone(), "lsp"].to_vec() } else { [launch.program.clone(), "--lsp", "--stdio"].to_vec() }
-  for word in words {
-    let bytes = std.bytes.Bytes.new()
-    bytes.push_str(word)
-    argv.push(move bytes)
-  }
   let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
-  let command = std.sys.RawCommand { argv, cwd: launch.folder.clone() }
+  let command = std.sys.RawCommand { argv: argv_of(words), cwd: launch.folder.clone() }
   let child = try { inputs.with { mut i => i.start(command, options, is_blood)? } } catch {
     std.sys.IoError { kind, .. } => {
       let _ = events.send(left(is_blood, "${launch.program} can't be started: ${kind.message()}"))
