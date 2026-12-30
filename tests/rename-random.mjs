@@ -617,8 +617,8 @@ const is_blood = (source) => source.includes('<script lang="blood">');
 /** A component with Blood in which few words mean many things. */
 function odd(seed) {
 	const { pick, maybe, below } = chance(seed);
-	const words = ['price', 'theme', 'label', 'row', 'state'];
-	const types = ['Note', 'Todo', 'URL', 'Circle'];
+	const words = ['price', 'theme', 'description', 'row', 'state'];
+	const types = ['Note', 'Todo', 'URL', 'Subscription'];
 	const taken = new Set();
 	const free = (list) => {
 		const word = pick(list.filter((one) => !taken.has(one)).concat(`${pick(list)}${taken.size}`));
@@ -703,6 +703,7 @@ async function try_odd(seed, blood, build) {
 	client.notify('textDocument/didOpen', { textDocument: { uri: file, languageId: 'svelte', version: 1, text: source } });
 	const seen = new Set();
 	for (const match of source.matchAll(/[A-Za-z_]\w*/g)) {
+		if (client.ended !== undefined) break;
 		const old = match[0];
 		const name = maybe(0.35) ? (/^[A-Z]/.test(old) ? pick(['Note', 'Todo', 'URL', 'Last', 'Kind']) : pick(['price', 'theme', 'row', 'hidden', 'state', 'derived', 'effect', 'props'])) : /^[A-Z]/.test(old) ? 'Zed' : 'zed';
 		if (name === old) continue;
@@ -716,7 +717,8 @@ async function try_odd(seed, blood, build) {
 		const problem = await judge_program(build, source, edits, old, name);
 		if (problem) report_odd(seed, `${old} at ${position(source, match.index).line + 1} to ${name}: ${problem}`, source);
 	}
-	await client.stop();
+	if (client.ended === undefined) await client.stop();
+	else report_odd(seed, `the server ended with ${client.ended}: ${client.errors.slice(0, 200)}`, source);
 }
 
 function report_odd(seed, what, source) {

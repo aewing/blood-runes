@@ -4,8 +4,8 @@
 // A name leaves traces that don't matter. Blood makes hashes of the names of types and functions, and orders functions by
 // them. So functions are paired, from the exports and through each call, and each pair has to have the same
 // instructions. Numbers can only differ if they are such hashes, or places in the table of functions. A name that a text
-// shows is a difference in the data, or in a number that has its letters. The only text that may change is our own message
-// that a value from JavaScript has the wrong type, because it says the name of that value.
+// shows is a difference in the data, or in a number that has its letters. The only texts that may change are our own messages
+// that a value from JavaScript has the wrong type, because they say the names of that value and of its type.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -191,8 +191,9 @@ export async function builder(folder) {
 	return async (source) => {
 		const { blood } = compile(source, { filename: 'Same.svelte', generate: 'client', warningFilter: () => false });
 		const unit = units.list.get(blood.name);
-		// "it expected `price` to be i64, …" says the name of a value from JavaScript, and has to say the new one.
-		const code = unit.code.replace(/(?<=want: "`)\w+(?=` to be \$want")/g, (name) => 'x'.repeat(name.length));
+		// "expected `price` to be i64" and "expected a `Note` with `id`" say the name of a value or a type, and have to say the
+		// new one. Not `id`, because a field that JavaScript uses can't have another name.
+		const code = unit.code.replace(/(?<=want: "`)\w+(?=` to be \$want")|(?<=want: "(?:the name of )?a `)\w+(?=`)/g, (name) => 'x'.repeat(name.length));
 		return { code: blood.code, bytes: fs.readFileSync(await programs.build({ ...unit, code })) };
 	};
 }

@@ -332,6 +332,10 @@ jobs:
       - run: tools/build-wasm.sh
       - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
       - run: node tests/rename-random.mjs --seed ${{ matrix.seed }} --rounds 30 --verbose --render
+      # Each rename is built here, which takes longer, so these are fewer projects.
+      - run: |
+          export BLOOD_CC="$HOME/.cache/blood-runes/wasi-sdk-35/bin/clang" PATH="$HOME/.cache/blood-runes/wasi-sdk-35/bin:$PATH"
+          node tests/rename-random.mjs --seed $((${{ matrix.seed }} + 50)) --rounds 8 --verbose --programs
 
   # A whole SvelteKit app: its build, its dev server and hot reload in a browser, with each compiler.
   app:

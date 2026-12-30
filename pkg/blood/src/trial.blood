@@ -76,7 +76,8 @@ priv fn trial_at(f: Finder, source: [u8], offset: u32) -> Option<Trial> fails { 
   list.sort_by { (a: Candidate, b: Candidate) -> Ordering => a.start.cmp(b.start) }
   let start = if starts_upper(std.bytes.of_str(old)) { "Runeq" } else { "runeq" }
   let fresh = start.clone()
-  while std.bytes.find(source, 0, source.len(), fresh) < source.len() { fresh.push("q") }
+  // Not shorter than the old name, so that places only move to the right
+  while fresh.len() < old.len() || std.bytes.find(source, 0, source.len(), fresh) < source.len() { fresh.push("q") }
   .Some(Trial { owner, old, fresh, source: source.to_vec(), list, types: if is_data { holders_of(f, owner) } else { [] } })
 }
 

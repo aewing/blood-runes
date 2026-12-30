@@ -665,10 +665,11 @@ async function crossing() {
 	check('a field that another type has too', count(await rename(client, client.at('src/Own.svelte', 'id: i64'))), [6]);
 	check('a function of a type', count(await rename(client, client.at('src/Own.svelte', 'next(item'))), [2]);
 	check('a function that gets a name of Blood', count(await rename(client, client.at('src/Own.svelte', 'next(item'), 'clone')).startsWith('With the name `clone`, Blood refuses the code: '), true);
-	const words = '<script lang="blood">\n\tconst URL: i64 = 3\n\tstruct Opts { URL: str }\n\tlet o: Opts = $state(Opts { URL: "a" })\n\tfn label(price: i64) -> str { let price = price * 2; "$price€ $price…" }\n</script>\n\n{o.URL}{URL}{label(3)}\n';
+	const words = '<script lang="blood">\n\tconst URL: i64 = 3\n\tstruct Opts { URL: str }\n\tlet o: Opts = $state(Opts { URL: "a" })\n\tfn label(price: i64) -> str { let price = price * 2; "$price€ $price…" }\n\tstruct Task { description: str }\n\tstruct Tag { description: str }\n\tlet task: Task = $state(Task { description: "a" })\n\tlet tag: Tag = $state(Tag { description: "b" })\n</script>\n\n{task.description}{tag.description}{o.URL}{URL}{label(3)}\n';
 	client.open('src/Words.svelte', words);
 	const at = (word) => ({ textDocument: { uri: uri(path.join(project, 'src/Words.svelte')) }, position: { line: words.slice(0, words.indexOf(word)).split('\n').length - 1, character: words.indexOf(word) - words.lastIndexOf('\n', words.indexOf(word)) - 1 } });
 	check('a constant with the name of a field', count(await rename(client, at('URL: i64'), 'LINK')), [2]);
+	check('a long name that two types have', count(await rename(client, at('description: str'))), [3]);
 	check('a name with a sign behind it in a text', count(await rename(client, at('price = price'))), [3]);
 	check('and how a rename of it begins', (await client.request('textDocument/prepareRename', at('price€'))).placeholder, 'price');
 	check('a place without a name', await rename(client, client.at('src/Own.svelte', '\n\n')), null);

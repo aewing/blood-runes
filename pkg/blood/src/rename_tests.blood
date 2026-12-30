@@ -137,6 +137,9 @@ test "what Blood says decides about fields" {
   // The wrong one was blamed first.
   assert tried(with(script, "{t.end}"), ["r.runeq + t.runeq", "r.runeq", "t.end"])? == with("struct T { other: u64 }\nlet t: T = $$state(T { other: 1 })\nfn f(r: std.Range) -> u64 { r.end + t.other }", "{t.other}")
   assert tried(with(script, "{t.end}"), ["let t"])?.starts_with("Blood can't tell")
+  // A name longer than the one in the trials
+  let longer = "struct T { ^description: u64 }\nstruct U { description: u64 }\nlet t: T = $$state(T { description: 1 })\nlet u: U = $$state(U { description: 1 })"
+  assert tried(with(longer, "{t.description}{u.description}"), ["u.runeqqqqqqq"])? == with("struct T { other: u64 }\nstruct U { description: u64 }\nlet t: T = $$state(T { other: 1 })\nlet u: U = $$state(U { description: 1 })", "{t.other}{u.description}")
   // An event is of JavaScript.
   assert tried(with("struct T { ^key: str }\nlet t: T = $$state(T { key: \"\" })", "<input onkeydown={(event) => t.key = event.key} />"), [])? == with("struct T { other: str }\nlet t: T = $$state(T { other: \"\" })", "<input onkeydown={(event) => t.other = event.key} />")
 }
