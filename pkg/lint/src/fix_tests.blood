@@ -1,0 +1,30 @@
+namespace runes.lint
+
+// Repairs that are safer than ESLint's.
+
+priv fn repaired(source: str, rule: str, options: str) -> str fails { BadConfig } {
+  let config = Config.parse(std.bytes.of_str("{ \"rules\": { \"svelte/$rule\": [\"error\"$options] } }"))?
+  std.text.from_utf8_lossy(lint_and_fix(std.bytes.of_str(source), "x.svelte", config, Project {}, false).source)
+}
+
+test "a repair keeps the code whole" {
+  let cases = [
+    // The parentheses around a condition belong to it.
+    ("prefer-style-directive", "", "<p style=\"{(a || b) ? 'color: red' : ''}\"></p>", "<p style:color={(a || b) ? 'red' : null}></p>"),
+    ("prefer-style-directive", "", "<p style='font-family: \"x\"'></p>", "<p style:font-family='\"x\"'></p>"),
+    // A directive would win over the second declaration.
+    ("prefer-style-directive", "", "<p style=\"color: red; color: blue\"></p>", "<p style=\"color: red; color: blue\"></p>"),
+    ("prefer-style-directive", "", "<p style=\"{a ? 'color: red !important' : ''}\"></p>", "<p style=\"{a ? 'color: red !important' : ''}\"></p>"),
+    ("prefer-class-directive", "", "<p class=\"{(a) === (b) ? '' : 'x'}\"></p>", "<p class:x={(a) !== (b)}></p>"),
+    // With `class:on={b}` off, the other `on` would be gone too.
+    ("prefer-class-directive", "", "<p class=\"on {b ? 'on' : ''}\"></p>", "<p class=\"on {b ? 'on' : ''}\"></p>"),
+    ("prefer-class-directive", "", "<p class=\"{a ? 'on' : ''} {b ? 'on' : ''}\"></p>", "<p class=\"{a ? 'on' : ''} {b ? 'on' : ''}\"></p>"),
+    ("prefer-class-directive", "", "<p class=\"icon-on {b ? 'on' : ''}\"></p>", "<p class=\"icon-on\" class:on={b}></p>"),
+    ("html-closing-bracket-new-line", "", "<p\n  a /* b */></p>", "<p\n  a /* b */></p>"),
+    ("html-self-closing", "", "<Cell>&nbsp;</Cell>", "<Cell>&nbsp;</Cell>"),
+    ("no-trailing-spaces", "", "<p></p> \n<i></i>  \n\t", "<p></p>\n<i></i>\n"),
+    // `{ #if }` is a mistake in runes mode.
+    ("mustache-spacing", ", { \"tags\": { \"openingBrace\": \"always\" } }", "<script>let a = $$state(1)</script>{#if a}b{/if}", "<script>let a = $$state(1)</script>{#if a}b{/if}"),
+  ]
+  for (rule, options, source, wanted) in cases { assert repaired(source, rule, options)? == wanted }
+}

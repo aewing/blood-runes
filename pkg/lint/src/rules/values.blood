@@ -1,0 +1,79 @@
+namespace runes.lint
+
+// Values of the wrong kind for the place they are in.
+
+/// The events that handlers are known for, without `on`. Those of the second list don't exist while
+/// capturing.
+priv const EVENTS: str = " copy cut paste compositionend compositionstart compositionupdate focus focusin focusout blur change beforeinput input reset submit invalid formdata load error beforetoggle toggle contentvisibilityautostatechange keydown keypress keyup abort canplay canplaythrough cuechange durationchange emptied encrypted ended loadeddata loadedmetadata loadstart pause play playing progress ratechange seeked seeking stalled suspend timeupdate volumechange waiting auxclick click contextmenu dblclick drag dragend dragenter dragexit dragleave dragover dragstart drop mousedown mousemove mouseout mouseover mouseup select selectionchange selectstart touchcancel touchend touchmove touchstart gotpointercapture pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup lostpointercapture scroll scrollend resize wheel animationstart animationend animationiteration transitionstart transitionrun transitionend transitioncancel outrostart outroend introstart introend message messageerror visibilitychange beforematch cancel close fullscreenchange fullscreenerror "
+priv const EVENTS_WITHOUT_CAPTURE: str = " mouseenter mouseleave gamepadconnected gamepaddisconnected "
+
+/// Whether an attribute such as `onclick` or `onclickcapture` listens for an event.
+fn is_event_attribute(name: str) -> bool {
+  let event = name.strip_prefix("on") ?? return false
+  let bare = event.strip_suffix("capture") ?? event
+  if event.is_empty() || event.contains(" ") { return false }
+  EVENTS.contains(" $event ") || EVENTS_WITHOUT_CAPTURE.contains(" $event ") || !bare.is_empty() && EVENTS.contains(" $bare ")
+}
+
+priv fn no_not_function_handler(mut l: Linter) {
+  let handlers: Vec<u32> = []
+  for id in l.every(.Directive) { if l.a.data(id) is .Directive(directive) && directive.kind == .On && directive.expression != 0 { handlers.push(directive.expression) } }
+  for id in l.every(.Attribute) {
+    let .Attribute(attribute) = l.a.data(id) else { continue }
+    if attribute.shorthand || !is_event_attribute(l.text(attribute.name)) { continue }
+    for part in l.parts(attribute.value) { if l.a.data(part) is .ExpressionTag { expression } { handlers.push(expression) } }
+  }
+  for handler in handlers {
+    let what = match l.a.js(l.root_value(handler)).kind {
+      .Object => "object"
+      .Array => "array"
+      .ClassExpression => "class"
+      .Template => "string value"
+      .Regex => "regex value"
+      .BigInt => "bigint value"
+      .String => "string value"
+      .Number => "number value"
+      .Boolean => "boolean value"
+      _ => continue
+    }
+    l.report(l.a.js(handler).span, "Unexpected $what in event handler.")
+  }
+}
+
+priv fn no_object_in_text_mustaches(mut l: Linter) {
+  for id in l.every(.ExpressionTag).to_vec() {
+    let .ExpressionTag { expression } = l.a.data(id) else { continue }
+    let what = match l.a.js(expression).kind {
+      .Object => "object"
+      .Array => "array"
+      .Arrow | .FunctionExpression => "function"
+      .ClassExpression => "class"
+      _ => continue
+    }
+    if l.a.data(l.a.component.node(id).parent) is .Directive(_) { continue }
+    // The whole value of an attribute can be a prop.
+    if l.a.data(l.a.component.node(id).parent) is .Attribute(attribute) && l.parts(attribute.value).len() == 1 { continue }
+    l.report_at(id, "Unexpected $what in text mustache interpolation.")
+  }
+}
+
+priv fn no_svelte_internal(mut l: Linter) {
+  for kind in [runes.js.NodeKind.Import, .ImportCall, .ExportNamed, .ExportAll] {
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      let from = match kind {
+        .Import | .ExportAll => node.b
+        .ImportCall => node.a
+        _ => if node.c == 0 { 0 } else { l.a.component.js.list(node.c)[0] }
+      }
+      if from == 0 || l.a.js(from).kind != .String { continue }
+      let name = l.name(from)
+      if name == "svelte/internal" || name.starts_with("svelte/internal/") { l.report(node.span, "Using svelte/internal is prohibited. This will be removed in Svelte 6.") }
+    }
+  }
+}
+
+priv fn no_inspect(mut l: Linter) {
+  if !l.has_runes { return }
+  for id in l.all(.Identifier).to_vec() { if l.a.text(l.a.js(id).a).eq("$$inspect") { l.report(l.a.js(id).span, "Do not use $$inspect directive") } }
+}

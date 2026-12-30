@@ -1,0 +1,61 @@
+namespace runes.lint
+
+// What an editor needs, where the text isn't saved yet. Nothing here asks TypeScript, so rules that can't do
+// without types find nothing.
+
+/// A config and the folder that it is for.
+pub struct Setup {
+  config: Config
+  folder: str
+  project: Project
+}
+
+/// What applies to the files of a folder, or nothing if there is no config at it or above it.
+pub fn setup_for(folder: str) -> Option<Setup> needs { std.sys.Fs } fails { BadConfig } {
+  let path = nearest_config(folder) ?? return .None
+  let config = read_config(path)?
+  // Editors show the warnings of the compiler already.
+  config.sections.push(Section { settings: [Setting { rule: .ValidCompile, level: .Off }] })
+  .Some(Setup { config, folder: runes.check.folder_of(path) ?? "/", project: find_project(folder) })
+}
+
+/// The rules in the config that don't exist here.
+pub fn Setup.unknown(s: Setup) -> str { std.text.join(s.config.unknown, ", ") }
+
+/// Finds the problems in a text that the editor has for a file. Gives nothing for one that can't be read.
+pub fn Setup.lint(s: Setup, file: str, source: [u8]) -> Option<Vec<Finding>> needs { std.sys.Fs } {
+  let path = std.path.relative(s.folder, file)
+  if s.config.ignores_file(path) { return .Some([]) }
+  let findings = lint(source, path, s.config, s.project_of(file, path))
+  if findings.any({ finding => finding.rule == "" }) { return .None }
+  // A comment can be there for a rule that needs types.
+  findings.retain { finding => finding.rule != Rule.CommentDirective.name() }
+  .Some(findings)
+}
+
+/// The text with all fixes, or nothing if there are none.
+pub fn Setup.repair(s: Setup, file: str, source: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } {
+  let path = std.path.relative(s.folder, file)
+  if s.config.ignores_file(path) { return .None }
+  let report = lint_and_fix(source, path, s.config, s.project_of(file, path), false)
+  if report.is_changed { .Some(report.source) } else { .None }
+}
+
+/// Whether the compiler takes a changed text as well as before.
+pub fn Setup.takes(s: Setup, file: str, source: [u8], next: [u8]) -> bool { Judge.new(source, std.path.relative(s.folder, file), s.project).takes(next) }
+
+fn Setup.project_of(s: Setup, file: str, path: str) -> Project needs { std.sys.Fs } {
+  let project = s.project.clone()
+  if s.config.rules_for(path).any({ active => active.rule == .NoConflictingModuleNames }) { project.twin = twin_of(file) }
+  project
+}
+
+/// The page about a rule.
+pub fn Finding.address(f: Finding) -> str {
+  let name = std.path.file_name(f.rule) ?? f.rule
+  if name == UNKNOWN { return "https://runes.vibes.dev/docs/linting/#what-is-missing" }
+  if name == UNUSED { return "https://eslint.org/docs/latest/use/configure/rules#report-unused-eslint-disable-comments" }
+  if f.rule.starts_with("svelte/") { return "https://sveltejs.github.io/eslint-plugin-svelte/rules/$name/" }
+  if f.rule.starts_with("@typescript-eslint/") { return "https://typescript-eslint.io/rules/$name/" }
+  "https://eslint.org/docs/latest/rules/$name"
+}

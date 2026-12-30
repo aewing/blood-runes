@@ -1,0 +1,283 @@
+namespace runes.lint
+
+// What names stand for: where they come from, and whether a use reads or writes.
+
+@derive(Copy, Eq, Show)
+enum Usage { Read, Write, Both }
+
+/// Whether an identifier is read, written, or both, as in `a += 1` and `bind:value={a}`.
+fn Linter.usage(l: Linter, id: u32) -> Usage {
+  let child = id
+  loop {
+    let above = l.a.parent(.Js(child))
+    if above is .Template(holder) && l.a.data(holder) is .Directive(directive) && directive.kind == .Bind { return .Both }
+    let .Js(parent) = above else { return .Read }
+    let node = l.a.js(parent)
+    match node.kind {
+      .Assign => return if node.a != child { .Read } else if node.op == .None { .Write } else { .Both }
+      .Update => return .Both
+      .ForIn | .ForOf => return if node.a == child { .Write } else { .Read }
+      .Declarator => return if node.a == child { .Write } else { .Read }
+      .ArrayPattern | .ObjectPattern | .Rest => {}
+      .Property => if node.b != child || !(l.a.parent(.Js(parent)) is .Js(outer) && l.a.js(outer).kind == .ObjectPattern) { return .Read }
+      .AssignPattern => if node.a != child { return .Read }
+      _ => return .Read
+    }
+    child = parent
+  }
+}
+
+/// The parent of a JavaScript node in the JavaScript tree, or `NONE`.
+fn Linter.up(l: Linter, id: u32) -> u32 { if l.a.parent(.Js(id)) is .Js(parent) { parent } else { 0 } }
+
+/// The parent, past `?.` chains and what TypeScript puts around values.
+fn Linter.up_value(l: Linter, id: u32) -> u32 {
+  let parent = l.up(id)
+  while parent != 0 && l.a.js(parent).kind == .Chain { parent = l.up(parent) }
+  parent
+}
+
+/// The name in `a.name` or `a["name"]`, or an empty text.
+fn Linter.property_name(l: Linter, member: u32) -> str {
+  let node = l.a.js(member)
+  let key = l.a.js(node.b)
+  if node.kind == .Member && key.kind == .Identifier || node.kind == .Index && key.kind == .String { return l.name(node.b) }
+  if node.kind == .Index && key.kind == .Template && l.a.component.js.list(key.b).is_empty() {
+    let text = l.a.js(l.a.component.js.list(key.a)[0])
+    return l.a.name(text.a)
+  }
+  ""
+}
+
+fn Linter.is_name(l: Linter, id: u32, name: str) -> bool { l.a.js(id).kind == .Identifier && l.a.text(l.a.js(id).a).eq(name) }
+
+/// A call or `new` of something that a module exports.
+@derive(Copy)
+struct ImportedCall {
+  call: u32
+  /// The name in the module, as an index into the names that were asked for.
+  name: u64
+}
+
+/// The calls of exports of a module, under whatever name they were imported.
+fn Linter.calls_of(l: Linter, module: str, names: [str]) -> Vec<ImportedCall> {
+  let out: Vec<ImportedCall> = []
+  for id in l.all(.Import) {
+    if l.name(l.a.js(id).b) != module { continue }
+    for specifier in l.a.component.js.list(l.a.js(id).a) {
+      let item = l.a.js(specifier)
+      match item.kind {
+        .ImportSpecifier => {
+          let name = l.name(item.a)
+          for i in 0..names.len { if names[i] == name { for use_ in l.uses_of(item.b) { l.add_calls(use_, i, mut out) } } }
+        }
+        .ImportNamespace => for use_ in l.uses_of(item.a) { for i in 0..names.len { for read in l.reads_of(use_, names[i]) { l.add_calls(read, i, mut out) } } }
+        _ => {}
+      }
+    }
+  }
+  out.sort_by_key { found => l.a.js(found.call).span.start }
+  out
+}
+
+/// The other uses of a declared name.
+fn Linter.uses_of(l: Linter, declared: u32) -> Vec<u32> {
+  let binding = l.a.scopes.get(l.scope_of(.Js(declared)), l.a.js(declared).a)
+  let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return []
+  let out: Vec<u32> = []
+  for id in found.references { if id != declared && id != found.node { out.push(id) } }
+  out
+}
+
+/// Every expression that holds the same value as this one: what is around it, as `a ?? b` around `a`, and
+/// the uses of the names that it is given to.
+fn Linter.holders(l: Linter, node: u32) -> Vec<u32> {
+  let out: Vec<u32> = [node]
+  let i: u64 = 0
+  while i < out.len() {
+    let id = out[i]
+    i += 1
+    let parent = l.up(id)
+    if parent == 0 { continue }
+    let around = l.a.js(parent)
+    let is_same = match around.kind {
+      .Chain | .Logical => true
+      .Conditional => around.a != id
+      .Sequence => {
+        let list = l.a.component.js.list(around.a)
+        list[list.len - 1] == id
+      }
+      .Assign => around.b == id
+      _ => around.kind.is_type_wrapper() && around.kind != .TypeAssertion || around.kind == .TypeAssertion || around.kind == .Instantiation || around.kind == .Parenthesized
+    }
+    if is_same && !out.contains(parent) { out.push(parent) }
+    let target = if around.kind is .Declarator | .AssignPattern | .Assign && around.b == id { around.a } else { 0 }
+    if target != 0 && l.a.js(target).kind == .Identifier { for use_ in l.uses_of(target) { if l.usage(use_) != .Write && !out.contains(use_) { out.push(use_) } } }
+  }
+  out
+}
+
+/// The places that read a property of a value, also by taking it apart, as in `const { name } = value`.
+fn Linter.reads_of(l: Linter, value: u32, name: str) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in l.holders(value) {
+    let parent = l.up(id)
+    if parent == 0 { continue }
+    let around = l.a.js(parent)
+    if around.kind is .Member | .Index && around.a == id { if l.property_name(parent) == name { out.push(parent) } }
+    if !(around.kind is .Declarator | .AssignPattern | .Assign) || around.b != id || l.a.js(around.a).kind != .ObjectPattern { continue }
+    for property in l.a.component.js.list(l.a.js(around.a).a) {
+      let item = l.a.js(property)
+      if item.kind != .Property || item.has(runes.js.FLAG_COMPUTED) || !(l.a.js(item.a).kind is .Identifier | .String) || l.name(item.a) != name { continue }
+      let local = if l.a.js(item.b).kind == .AssignPattern { l.a.js(item.b).a } else { item.b }
+      if l.a.js(local).kind == .Identifier { for use_ in l.uses_of(local) { out.push(use_) } }
+    }
+  }
+  out
+}
+
+/// Adds the calls of a function, under any name.
+fn Linter.add_calls(l: Linter, function: u32, name: u64, mut out: Vec<ImportedCall>) {
+  for callee in l.holders(function) {
+    let parent = l.up(callee)
+    if parent != 0 && l.a.js(parent).kind is .Call | .New && l.a.js(parent).a == callee && !out.any({ found => found.call == parent }) { out.push(ImportedCall { call: parent, name }) }
+  }
+}
+
+/// The uses of globals, also as `window.name`.
+fn Linter.uses_of_globals(l: Linter, names: [str]) -> Vec<(u32, u64)> {
+  let out: Vec<(u32, u64)> = []
+  for id in l.all(.Identifier) {
+    let parent = l.up(id)
+    if !l.a.component.js.is_reference(id, parent) || l.a.scopes.get(l.scope_of(.Js(id)), l.a.js(id).a) != 0 { continue }
+    let name = l.name(id)
+    let is_window = name is "window" | "globalThis" | "self" | "global"
+    for i in 0..names.len {
+      if names[i] == name { out.push((id, i)) }
+      if is_window { for read in l.reads_of(id, names[i]) { out.push((read, i)) } }
+    }
+  }
+  out
+}
+
+/// The calls of globals, under any name.
+fn Linter.calls_of_globals(l: Linter, names: [str]) -> Vec<ImportedCall> {
+  let out: Vec<ImportedCall> = []
+  for (use_, name) in l.uses_of_globals(names) { l.add_calls(use_, name, mut out) }
+  out.sort_by_key { found => l.a.js(found.call).span.start }
+  out
+}
+
+// Options
+
+/// What a JSON object has under these keys, one inside the other, as JSON.
+fn json_at(text: str, keys: [str]) -> Option<str> {
+  let current = text.clone()
+  for key in keys { current = json_field(current, key) ?? return .None }
+  .Some(current)
+}
+
+priv fn json_field(text: str, key: str) -> Option<str> {
+  try {
+    let object = std.json.Cursor.new(std.bytes.of_str(text))
+    if !(object.kind()? is .Object) { return .None }
+    if object.get_field(key)? is .Some(found) { .Some(std.text.from_utf8_lossy(found.raw()?)) } else { .None }
+  } catch { std.json.Bad { .. } => .None }
+}
+
+/// The texts in a JSON array, or none if it is something else.
+/// The items of a list, as JSON.
+fn json_items(text: str) -> Vec<str> {
+  let out: Vec<str> = []
+  try {
+    let list = std.json.Cursor.new(std.bytes.of_str(text))
+    if !(list.kind()? is .Array) { return out }
+    while list.next_elem()? is .Some(item) { out.push(std.text.from_utf8_lossy(item.raw()?)) }
+    out
+  } catch { std.json.Bad { .. } => [] }
+}
+
+fn json_words(text: str) -> Vec<str> { strings(std.json.Cursor.new(std.bytes.of_str(text))) ?? [] }
+
+/// A JSON string without its quotes.
+fn json_text(text: str) -> Option<str> { try { .Some(std.json.Cursor.new(std.bytes.of_str(text)).as_str()?) } catch { std.json.Bad { .. } => .None } }
+
+/// One of the options, as JSON. Most rules only have the first.
+fn Linter.option_at(l: Linter, index: u64) -> Option<str> {
+  let items = json_items(l.options)
+  if index < items.len() { .Some(items[index].clone()) } else { .None }
+}
+
+/// An option, as JSON, in the object that most rules take.
+fn Linter.option(l: Linter, name: str) -> Option<str> { json_field(l.option_at(0) ?? return .None, name) }
+
+/// A part of `settings.svelte`, as JSON.
+fn Linter.setting(l: Linter, keys: [str]) -> Option<str> { json_at(json_at(l.shared, ["svelte"]) ?? return .None, keys) }
+
+fn Linter.flag(l: Linter, name: str, fallback: bool) -> bool {
+  match l.option(name) {
+    .Some(text) => text == "true"
+    .None => fallback
+  }
+}
+
+fn Linter.words(l: Linter, name: str) -> Vec<str> { json_words(l.option(name) ?? return []) }
+
+/// Whether this name exists in browsers without being declared.
+fn is_global(name: str) -> bool { is_in(LANGUAGE, name) || is_in(BROWSER_AND_NODE, name) || is_in(ONLY_BROWSER, name) }
+
+/// What is known about a name that nothing declares, or nothing if there is no such global.
+fn Linter.global(l: Linter, name: str) -> Option<Global> {
+  let found: Option<Global> = .None
+  for noted in l.noted { if !noted.is_exported && noted.name == name { found = .Some(noted.global) } }
+  if found is .None { l.global_without_comments(name) } else if found == .Some(.Off) { .None } else { found }
+}
+
+/// The same without what comments such as `/* global a */` say.
+fn Linter.global_without_comments(l: Linter, name: str) -> Option<Global> {
+  if l.globals.lookup(name) is .Some(found) { return if found == .Off { .None } else { .Some(found) } }
+  let is_known = is_in(LANGUAGE, name) || is_in(BROWSER_AND_NODE, name) && (l.environment.has_browser || l.environment.has_node) || is_in(ONLY_BROWSER, name) && l.environment.has_browser || is_in(ONLY_NODE, name) && l.environment.has_node || is_in(RUNES, name) || l.path.ends_with(".svelte") && name is "$$$$slots" | "$$$$props" | "$$$$restProps"
+  if !is_known { .None } else if name is "location" | "exports" || name.starts_with("on") { .Some(.Writable) } else { .Some(.ReadOnly) }
+}
+
+/// The names in comments such as `/* global a, b:writable */`.
+fn Linter.find_noted_names(l: Linter) -> Vec<NotedName> {
+  let out: Vec<NotedName> = []
+  for comment in l.a.component.js.comments {
+    if !comment.block { continue }
+    let text = l.a.component.js.slice(runes.js.Span { start: comment.span.start + 2, end: comment.span.end - 2 })
+    let end = end_of_directive(text)
+    let at: u64 = 0
+    while at < end && std.text.is_ascii_space(text[at]) { at += 1 }
+    let first = at
+    while at < end && !std.text.is_ascii_space(text[at]) { at += 1 }
+    let word = std.text.from_utf8_lossy(text[first..at])
+    if !(word is "global" | "globals" | "exported") { continue }
+    let is_exported = word == "exported"
+    loop {
+      while at < end && (std.text.is_ascii_space(text[at]) || text[at] == ',') { at += 1 }
+      if at >= end { break }
+      let start = at
+      while at < end && !std.text.is_ascii_space(text[at]) && !(text[at] is ',' | ':') { at += 1 }
+      let name_end = at
+      let after = at
+      while after < end && std.text.is_ascii_space(text[after]) { after += 1 }
+      let value = ""
+      if after < end && text[after] == ':' {
+        after += 1
+        while after < end && std.text.is_ascii_space(text[after]) { after += 1 }
+        let from = after
+        while after < end && !std.text.is_ascii_space(text[after]) && text[after] != ',' { after += 1 }
+        value = std.text.from_utf8_lossy(text[from..after])
+        at = after
+      }
+      if name_end == start {
+        at += 1
+        continue
+      }
+      let base = comment.span.start + 2
+      out.push(NotedName { name: std.text.from_utf8_lossy(text[start..name_end]), span: runes.js.Span { start: base + start.to_u32(), end: base + name_end.to_u32() }, comment: comment.span, global: global_of(value) ?? .ReadOnly, is_exported })
+    }
+  }
+  out
+}

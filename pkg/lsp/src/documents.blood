@@ -27,6 +27,8 @@ struct Document {
   is_unreadable: bool = false
   /// What Blood says about it.
   blood_findings: Vec<runes.check.Finding> = []
+  /// What the linter says about the text.
+  lint: Vec<runes.lint.Finding> = []
 }
 
 /// Takes over what the editor changed. Without a range it is the whole text.

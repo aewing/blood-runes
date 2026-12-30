@@ -110,6 +110,28 @@ jobs:
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37
       - run: node tests/tsx.mjs tests/check "$SVELTE/tests" --known 37 --mode isolated
 
+  # `runes lint` against ESLint: the test cases of all three sets of rules, a config that `--init` takes over, and
+  # the rules that need types.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: tools/setup.sh "$GITHUB_WORKSPACE/../svelte"
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: npm ci --prefix tests/lint --ignore-scripts
+      - run: mkdir -p out && blood build runes.cli.main --release -o out/runes
+      - run: node tests/lint-types.mjs
+      - run: node tests/lint.mjs
+      - run: node tests/lint-core.mjs
+      - run: node tests/lint-unused.mjs
+      - run: node tests/lint-init.mjs
+      - run: node tests/lint-command.mjs
+      - run: node tests/lint-repairs.mjs
+
   # `runes format` next to Prettier, on its own tests, two projects and the published libraries.
   format:
     runs-on: ubuntu-latest

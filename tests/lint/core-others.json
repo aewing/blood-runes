@@ -1,0 +1,18 @@
+{
+  // Rules that the recommended configs only have for `.ts` files, or with an option.
+  "rules": {
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "no-unused-vars": "error",
+    "no-constant-binary-expression": ["error", { "checkRelationalComparisons": true }],
+    "no-extra-boolean-cast": ["error", { "enforceForInnerExpressions": true }],
+    "no-unsafe-optional-chaining": ["error", { "disallowArithmeticOperators": true }],
+    "no-irregular-whitespace": ["error", { "skipStrings": false }],
+    "no-constant-condition": ["error", { "checkLoops": "all" }],
+    "no-empty-pattern": "error",
+    "no-undef": ["error", { "typeof": true }],
+    "valid-typeof": ["error", { "requireStringLiterals": true }]
+  }
+}

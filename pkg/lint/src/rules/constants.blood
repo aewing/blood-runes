@@ -1,0 +1,179 @@
+namespace runes.lint
+
+// Variables that could be constants.
+
+/// A variable with the place that would become its declaration.
+@derive(Copy)
+priv struct Candidate {
+  /// The declarator or assignment that writes to it, or `NONE`.
+  group: u32
+  /// The identifier to report, or `NONE` if it can't be a constant.
+  name: u32
+}
+
+/// The declarator or assignment that gives a name in it a value, or `NONE`.
+priv fn writer_around(l: Linter, name: u32) -> u32 {
+  let node = l.up(name)
+  while node != 0 && l.a.js(node).kind is .ObjectPattern | .ArrayPattern | .AssignPattern | .Rest | .Property { node = l.up(node) }
+  if node != 0 && l.a.js(node).kind is .Declarator | .Assign { node } else { 0 }
+}
+
+/// Whether a `const` can stand where a value is written.
+priv fn can_declare(l: Linter, writer: u32) -> bool {
+  if writer == 0 { return false }
+  if l.a.js(writer).kind == .Declarator { return true }
+  let statement = l.up(writer)
+  if statement == 0 || l.a.js(statement).kind != .ExpressionStatement { return false }
+  let host = l.up(statement)
+  // At the top of a component ESLint doesn't look for a declaration that comes later.
+  host != 0 && (l.a.js(host).kind is .Block | .StaticBlock | .SwitchCase || l.a.js(host).kind == .Program && !l.path.ends_with(".svelte"))
+}
+
+priv fn has_member(l: Linter, pattern: u32) -> bool {
+  if pattern == 0 { return false }
+  let node = l.a.js(pattern)
+  match node.kind {
+    .Member | .Index => true
+    .ObjectPattern | .ArrayPattern => {
+      for part in l.a.component.js.list(node.a) { if has_member(l, part) { return true } }
+      false
+    }
+    .Property => has_member(l, node.b)
+    .AssignPattern | .Rest => has_member(l, node.a)
+    _ => false
+  }
+}
+
+/// Whether an assignment such as `({ a, b } = x)` writes to variables from further out too.
+priv fn writes_elsewhere(l: Linter, pattern: u32, scope: u32) -> bool {
+  let node = l.a.js(pattern)
+  if !(node.kind is .ObjectPattern | .ArrayPattern) { return false }
+  if has_member(l, pattern) { return true }
+  for part in l.a.component.js.list(node.a) {
+    if part == 0 { continue }
+    let name = if l.a.js(part).kind == .Property { l.a.js(part).b } else { part }
+    if l.a.js(name).kind != .Identifier { continue }
+    let binding = l.binding_of(name)
+    if binding != 0 && (l.a.scopes.bindings[binding.to_u64()].scope != scope || l.a.scopes.bindings[binding.to_u64()].declaration is .Param | .RestParam) { return true }
+  }
+  false
+}
+
+/// The identifier to report for a variable, or `NONE`, and the groups that it is written in.
+priv fn find_candidates(l: Linter, declared: u32, has_value: bool, skips_early_reads: bool, mut out: Vec<Candidate>) {
+  let binding = l.a.scopes.bindings[l.binding_of(declared).to_u64()]
+  let writes: Vec<u32> = []
+  let is_read_first = false
+  let uses = l.uses_of(declared)
+  if has_value { uses.push(declared) }
+  uses.sort_by_key { id => l.a.js(id).span.start }
+  // Those through a cast, as in `(a as number) = 1` and `a!++`, only show in the names.
+  let written: Vec<u32> = []
+  let is_shared = false
+  if l.names.declared.lookup(declared) is .Some(index) {
+    let variable = l.names.variables[index.to_u64()]
+    // Another component can write to it.
+    is_shared = variable.is_prop
+    for at in variable.uses { if l.names.uses[at.to_u64()].writes && !l.names.uses[at.to_u64()].is_first_value { written.push(l.names.uses[at.to_u64()].id) } }
+  }
+  for use_ in uses { if use_ == declared || written.contains(use_) || l.usage(use_) != .Read { writes.push(use_) } else if writes.is_empty() { is_read_first = true } }
+  let name: u32 = 0
+  if writes.len() == 1 && !is_shared && !(is_read_first && skips_early_reads) {
+    let writer = writer_around(l, writes[0])
+    let is_fine = can_declare(l, writer) && l.scope_of(.Js(writes[0])) == binding.scope && !(l.a.js(writer).kind == .Assign && writes_elsewhere(l, l.a.js(writer).a, binding.scope))
+    if is_fine { name = if is_read_first { declared } else { writes[0] } }
+  }
+  for id in writes {
+    let group = writer_around(l, id)
+    if group != 0 { out.push(Candidate { group, name }) }
+  }
+}
+
+/// What a declaration's value calls: `$derived` for `$derived.by(…)`.
+priv fn called_by(l: Linter, value: u32) -> str {
+  if value == 0 || l.a.js(value).kind != .Call { return "" }
+  let callee = l.a.js(value).a
+  if l.a.js(callee).kind == .Member { callee = l.a.js(callee).a }
+  if l.a.js(callee).kind == .Identifier { l.name(callee) } else { "" }
+}
+
+/// The declaration around a name, if there is no statement in between, or `NONE`.
+priv fn declaration_around(l: Linter, name: u32) -> u32 {
+  let node = name
+  while node != 0 && !(l.a.js(node).kind is .ExpressionStatement | .Block | .Program | .VariableDeclaration) { node = l.up(node) }
+  if node != 0 && l.a.js(node).kind == .VariableDeclaration { node } else { 0 }
+}
+
+priv fn prefer_const(mut l: Linter) {
+  let excluded: Vec<str> = if l.option("excludedRunes") is .Some(text) { json_words(text) } else { ["$$props", "$$derived"] }
+  find_constants(mut l, excluded)
+}
+
+priv fn core_prefer_const(mut l: Linter) { find_constants(mut l, []) }
+
+priv fn find_constants(mut l: Linter, excluded: [str]) {
+  let any_of_group = l.choice("destructuring", "any") != "all"
+  let skips_early_reads = l.flag("ignoreReadBeforeAssign", false)
+  let candidates: Vec<Candidate> = []
+  for id in l.all(.VariableDeclaration) {
+    let node = l.a.js(id)
+    let around = l.up(id)
+    if node.op != .Let || around != 0 && l.a.js(around).kind == .For && l.a.component.js.list(l.a.js(around).a)[0] == id { continue }
+    let declarators = l.a.component.js.list(node.a)
+    if declarators.any({ part => excluded.any({ name => name == called_by(l, l.a.js(part).b) }) }) || is_prop(l, around) { continue }
+    let is_loop = around != 0 && l.a.js(around).kind is .ForIn | .ForOf && l.a.js(around).a == id
+    for part in declarators { for name in l.a.component.js.identifiers(l.a.js(part).a) { find_candidates(l, name, l.a.js(part).b != 0 || is_loop, skips_early_reads, mut candidates) } }
+  }
+  let done = std.IdSet.new()
+  // How many names of a declaration with several parts are reported so far.
+  let counted: u32 = 0
+  let count: u64 = 0
+  for candidate in candidates {
+    if !done.insert(candidate.group) { continue }
+    let names: Vec<u32> = []
+    let total: u64 = 0
+    let first: Option<u32> = .None
+    for other in candidates {
+      if other.group != candidate.group { continue }
+      if first is .None { first = .Some(other.name) }
+      total += 1
+      if other.name != 0 { names.push(other.name) }
+    }
+    if !any_of_group && names.len() != total { continue }
+    let declaration = declaration_around(l, first ?? 0)
+    let can_fix = declaration != 0 && names.len() == total
+    if declaration != 0 {
+      let parts = l.a.component.js.list(l.a.js(declaration).a)
+      let around = l.up(declaration)
+      if !(around != 0 && l.a.js(around).kind is .ForIn | .ForOf) && !parts.all({ part => l.a.js(part).b != 0 }) { can_fix = false }
+      if counted != declaration {
+        counted = declaration
+        count = 0
+      }
+      count += names.len()
+      if parts.len > 1 {
+        let all: u64 = 0
+        for part in parts {
+          let pattern = l.a.js(l.a.js(part).a)
+          all += if pattern.kind is .ObjectPattern | .ArrayPattern { l.a.component.js.list(pattern.a).len } else { 1 }
+        }
+        if count != all { can_fix = false }
+      }
+    }
+    for name in names {
+      let fix: Vec<Edit> = []
+      if can_fix {
+        let span = l.a.js(declaration).span
+        // No other change may touch this declaration in the same round.
+        fix.push(Edit { span: runes.js.Span { start: span.start, end: span.start + 3 }, text: "const" })
+        fix.push(Edit { span: runes.js.Span { start: span.end, end: span.end }, text: "" })
+      }
+      l.report_with(l.a.js(name).span, "'${l.name(name)}' is never reassigned. Use 'const' instead.", fix, [])
+    }
+  }
+}
+
+/// Whether this is the `export` of a component's prop, which its parent can write to.
+priv fn is_prop(l: Linter, around: u32) -> bool {
+  around != 0 && l.a.js(around).kind == .ExportNamed && l.path.ends_with(".svelte") && !l.is_in_module(l.a.js(around).span.start)
+}

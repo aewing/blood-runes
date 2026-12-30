@@ -1,0 +1,1025 @@
+namespace runes.lint
+
+// The ways that code can take, as ESLint works them out. A port of its code path analysis, so that a rule
+// comes to the same answer in every corner. A segment is a piece of code that runs from its start to its end.
+// A fork holds the segments that the code can be in. Inside `finally` there are two for each, since it also
+// runs on the way out.
+
+struct Segment {
+  next: Vec<u32> = []
+  prev: Vec<u32> = []
+  all_next: Vec<u32> = []
+  all_prev: Vec<u32> = []
+  /// The ones that come back from the end of a loop.
+  looped: Vec<u32> = []
+  is_reachable: bool
+  is_used: bool = false
+}
+
+@derive(Copy, Eq, Show)
+enum FlowEvent {
+  PathStart(u32)
+  PathEnd(u32)
+  SegmentStart(u32)
+  SegmentEnd(u32)
+  Enter(u32)
+  Leave(u32)
+}
+
+/// The code of a function, a field, a static block or the whole file.
+struct CodePath {
+  node: u32
+  first: u32
+  returned: Vec<u32> = []
+}
+
+struct Flow {
+  events: Vec<FlowEvent> = []
+  segments: Vec<Segment> = []
+  paths: Vec<CodePath> = []
+}
+
+priv struct Fork {
+  upper: u32
+  count: u64
+  list: Vec<Vec<u32>> = []
+}
+
+@derive(Copy, Eq, Show)
+priv enum ChoiceKind { And, Or, Coalesce, Condition, Loop }
+
+@derive(Copy)
+priv struct Choice {
+  kind: ChoiceKind
+  passes_on: bool
+  /// Forks for true, false and nullish.
+  yes: u32
+  no: u32
+  nullish: u32
+  is_done: bool = false
+}
+
+@derive(Copy)
+priv struct Breakable {
+  takes_plain_break: bool
+  label: u32
+  broken: u32
+}
+
+priv struct Loop {
+  kind: runes.js.NodeKind
+  label: u32
+  broken: u32
+  is_endless: bool = false
+  /// Where `continue` goes to, once it is known.
+  target: Vec<u32> = []
+  continued: u32 = 0
+  entry: Vec<u32> = []
+  after_start: Vec<u32> = []
+  condition: Vec<u32> = []
+  after_condition: Vec<u32> = []
+  update: Vec<u32> = []
+  after_update: Vec<u32> = []
+}
+
+priv struct SwitchState {
+  has_case: bool
+  default_at: Vec<u32> = []
+  default_body: Vec<u32> = []
+  has_empty_default: bool = false
+  ends_with_default: bool = false
+  forks: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+priv enum TryPart { Try, Catch, Finally }
+
+@derive(Copy)
+priv struct TryState {
+  has_finally: bool
+  part: TryPart = TryPart.Try
+  returned: u32
+  thrown: u32
+  leaves_try: bool = false
+  leaves_catch: bool = false
+}
+
+priv struct PathState {
+  path: u32
+  fork: u32
+  choices: Vec<Choice> = []
+  switches: Vec<SwitchState> = []
+  tries: Vec<TryState> = []
+  loops: Vec<Loop> = []
+  breaks: Vec<Breakable> = []
+  /// How many choices each `?.` chain has opened.
+  chains: Vec<u64> = []
+  current: Vec<u32> = []
+}
+
+struct Walk {
+  flow: Flow = Flow {}
+  forks: Vec<Fork> = []
+  states: Vec<PathState> = []
+  node: u32 = 0
+  watch: Watch = Watch {}
+}
+
+const NO_LABEL: u32 = runes.js.NOWHERE
+
+/// The ways through the whole file.
+fn Linter.find_flow(l: Linter) -> Flow {
+  let w = Walk {}
+  walk_file(l, mut w)
+  let Walk { flow, .. } = move w
+  flow
+}
+
+priv fn walk_file(l: Linter, mut w: Walk) {
+  start_path(l, mut w, l.a.component.js.root)
+  let roots: Vec<(u32, u32)> = []
+  if l.path.ends_with(".svelte") {
+    for i in 1..l.a.scopes.parents.len() {
+      let id = i.to_u32()
+      if l.a.scopes.parents[i] is .Template(_) && l.span(id).start != runes.js.NOWHERE { roots.push((l.span(id).start, id)) }
+    }
+    for id in l.all(.Program) { if !(l.a.scopes.parents[id.to_u64()] is .Template(_)) { roots.push((l.span(id).start, id)) } }
+    roots.sort_by_key { root => root }
+  } else { roots.push((0, l.a.component.js.root)) }
+  for (_, id) in roots { if l.kind(id) == .Program { for statement in l.list(l.a.js(id).a) { walk(l, mut w, statement) } } else { walk(l, mut w, id) } }
+  end_path(l, mut w)
+}
+
+priv fn walk(l: Linter, mut w: Walk, id: u32) {
+  if id == 0 { return }
+  let node = l.a.js(id)
+  let parent = l.up(id)
+  w.node = id
+  before(l, mut w, id, parent)
+  let is_field_value = parent != 0 && l.kind(parent) == .Field && l.a.js(parent).b == id
+  if is_field_value { start_inner_path(l, mut w, id) }
+  let is_path = is_function(node.kind) || node.kind == .StaticBlock
+  if is_path { start_inner_path(l, mut w, id) } else { enter(l, mut w, id, node) }
+  move_on(l, mut w)
+  w.flow.events.push(.Enter(id))
+  watch_enter(l, mut w, id, node)
+  let children = kids(l, id)
+  // The tree has types after everything else.
+  if l.a.component.js.typescript { children.sort_by_key { child => l.span(child).start } }
+  for child in children { walk(l, mut w, child) }
+  w.node = id
+  if leave(l, mut w, id, node, parent) { move_on(l, mut w) }
+  w.flow.events.push(.Leave(id))
+  watch_leave(l, mut w, id, node)
+  if is_path { end_path(l, mut w) } else if node.kind == .Call && node.has(runes.js.FLAG_OPTIONAL) && l.list(node.b).is_empty() { optional_right(mut w) }
+  if is_field_value { end_path(l, mut w) }
+}
+
+// Segments
+
+priv fn is_reachable(w: Walk, segments: [u32]) -> bool {
+  for id in segments { if w.flow.segments[id.to_u64()].is_reachable { return true } }
+  false
+}
+
+priv fn add_segment(mut w: Walk, move from: Vec<u32>, reachable: bool) -> u32 {
+  let prev: Vec<u32> = []
+  for id in from { if w.flow.segments[id.to_u64()].is_reachable { prev.push(id) } }
+  w.flow.segments.push(Segment { prev, all_prev: from, is_reachable: reachable })
+  (w.flow.segments.len() - 1).to_u32()
+}
+
+/// Takes the segments in front of those that were never entered.
+priv fn entered(w: Walk, segments: [u32]) -> Vec<u32> {
+  let out: Vec<u32> = []
+  for id in segments {
+    if out.contains(id) { continue }
+    if w.flow.segments[id.to_u64()].is_used { out.push(id) } else { for before in w.flow.segments[id.to_u64()].all_prev { if !out.contains(before) { out.push(before) } } }
+  }
+  out
+}
+
+priv fn use_segment(mut w: Walk, id: u32) {
+  let at = id.to_u64()
+  if w.flow.segments[at].is_used { return }
+  w.flow.segments[at].is_used = true
+  let reachable = w.flow.segments[at].is_reachable
+  for before in w.flow.segments[at].all_prev.clone() {
+    w.flow.segments[before.to_u64()].all_next.push(id)
+    if reachable { w.flow.segments[before.to_u64()].next.push(id) }
+  }
+}
+
+priv fn next_segment(mut w: Walk, from: [u32]) -> u32 {
+  let reachable = is_reachable(w, from)
+  let before = entered(w, from)
+  add_segment(mut w, before, reachable)
+}
+
+// Forks
+
+@derive(Copy, Eq, Show)
+priv enum Made { Next, Unreachable, Apart }
+
+priv fn new_fork(mut w: Walk, parent: u32, is_double: bool) -> u32 {
+  let count = w.forks[parent.to_u64()].count * (if is_double { 2 } else { 1 })
+  w.forks.push(Fork { upper: parent, count })
+  (w.forks.len() - 1).to_u32()
+}
+
+priv fn top(w: Walk) -> u64 { w.states.len() - 1 }
+
+priv fn fork_of(w: Walk) -> u32 { w.states[top(w)].fork }
+
+priv fn head_of(w: Walk, fork: u32) -> Vec<u32> {
+  let list = w.forks[fork.to_u64()].list
+  if list.is_empty() { [] } else { list[list.len() - 1].clone() }
+}
+
+priv fn head(w: Walk) -> Vec<u32> { head_of(w, fork_of(w)) }
+
+/// New segments after all of a fork, or only after its last ones.
+priv fn make(mut w: Walk, fork: u32, only_last: bool, how: Made) -> Vec<u32> {
+  let at = fork.to_u64()
+  let size = w.forks[at].list.len()
+  let first = if only_last { size - 1 } else { 0 }
+  let out: Vec<u32> = []
+  for i in 0..w.forks[at].count {
+    let from: Vec<u32> = []
+    for j in first..size { from.push(w.forks[at].list[j][i]) }
+    let made = match how {
+      .Next => next_segment(mut w, from)
+      .Unreachable => {
+        let before = entered(w, from)
+        let id = add_segment(mut w, before, false)
+        use_segment(mut w, id)
+        id
+      }
+      .Apart => {
+        let reachable = is_reachable(w, from)
+        add_segment(mut w, [], reachable)
+      }
+    }
+    out.push(made)
+  }
+  out
+}
+
+priv fn merged(mut w: Walk, count: u64, move segments: Vec<u32>) -> Vec<u32> {
+  let current = segments
+  while current.len() > count {
+    let half = current.len() / 2
+    let next: Vec<u32> = []
+    for i in 0..half {
+      let pair = [current[i], current[i + half]]
+      next.push(next_segment(mut w, pair))
+    }
+    current = next
+  }
+  current
+}
+
+priv fn add_to(mut w: Walk, fork: u32, move segments: Vec<u32>) {
+  let count = w.forks[fork.to_u64()].count
+  let added = merged(mut w, count, segments)
+  w.forks[fork.to_u64()].list.push(added)
+}
+
+priv fn replace_head(mut w: Walk, move segments: Vec<u32>) {
+  let fork = fork_of(w).to_u64()
+  let count = w.forks[fork].count
+  let added = merged(mut w, count, segments)
+  let size = w.forks[fork].list.len()
+  if size > 0 { w.forks[fork].list.truncate(size - 1) }
+  w.forks[fork].list.push(added)
+}
+
+priv fn add_all(mut w: Walk, to: u32, from: u32) { for segments in w.forks[from.to_u64()].list.clone() { w.forks[to.to_u64()].list.push(segments.clone()) } }
+
+priv fn is_empty(w: Walk, fork: u32) -> bool { w.forks[fork.to_u64()].list.is_empty() }
+
+priv fn push_fork(mut w: Walk, is_double: bool) {
+  let parent = fork_of(w)
+  let made = new_fork(mut w, parent, is_double)
+  let at = top(w)
+  w.states[at].fork = made
+}
+
+priv fn pop_fork(mut w: Walk) {
+  let last = fork_of(w)
+  let at = top(w)
+  w.states[at].fork = w.forks[last.to_u64()].upper
+  let after = make(mut w, last, false, .Next)
+  replace_head(mut w, after)
+}
+
+/// Continues with all of a fork.
+priv fn go_after(mut w: Walk, fork: u32) {
+  let after = make(mut w, fork, false, .Next)
+  replace_head(mut w, after)
+}
+
+priv fn go_nowhere(mut w: Walk) {
+  let fork = fork_of(w)
+  let after = make(mut w, fork, true, .Unreachable)
+  replace_head(mut w, after)
+}
+
+priv fn add_head_to(mut w: Walk, fork: u32) {
+  let segments = head(w)
+  add_to(mut w, fork, segments)
+}
+
+// Paths
+
+priv fn start_path(l: Linter, mut w: Walk, node: u32) {
+  w.forks.push(Fork { upper: 0, count: 1 })
+  let fork = (w.forks.len() - 1).to_u32()
+  let first = add_segment(mut w, [], true)
+  w.forks[fork.to_u64()].list.push([first])
+  w.flow.paths.push(CodePath { node, first })
+  let path = (w.flow.paths.len() - 1).to_u32()
+  w.states.push(PathState { path, fork })
+  w.flow.events.push(.PathStart(path))
+  watch_path(l, mut w, node)
+  move_on(l, mut w)
+}
+
+priv fn start_inner_path(l: Linter, mut w: Walk, node: u32) {
+  move_on(l, mut w)
+  start_path(l, mut w, node)
+}
+
+priv fn end_path(l: Linter, mut w: Walk) {
+  let at = top(w)
+  let current = w.states[at].current.clone()
+  let path = w.states[at].path
+  if !current.is_empty() && w.flow.segments[current[0].to_u64()].is_reachable { for id in current { w.flow.paths[path.to_u64()].returned.push(id) } }
+  for id in current { w.flow.events.push(.SegmentEnd(id)) }
+  w.flow.events.push(.PathEnd(path))
+  end_watch(l, mut w, path)
+  w.states.truncate(at)
+}
+
+/// Leaves the segments that the code was in for those that it is in now.
+priv fn move_on(l: Linter, mut w: Walk) {
+  let at = top(w)
+  let before = w.states[at].current.clone()
+  let after = head(w)
+  for i in 0..before.len() { if i >= after.len() || before[i] != after[i] { w.flow.events.push(.SegmentEnd(before[i])) } }
+  w.states[at].current = after.clone()
+  for i in 0..after.len() {
+    if i < before.len() && before[i] == after[i] { continue }
+    use_segment(mut w, after[i])
+    w.flow.events.push(.SegmentStart(after[i]))
+    watch_segment(l, mut w, after[i])
+  }
+}
+
+priv fn remove_one(mut list: Vec<u32>, id: u32) {
+  if list.is_empty() { return }
+  let at = list.len() - 1
+  for i in 0..list.len() { if list[i] == id && at == list.len() - 1 { at = i } }
+  let _ = list.remove(at) catch { std.NotFound { .. } => 0 }
+}
+
+priv fn loop_back(mut w: Walk, from: [u32], to: [u32]) {
+  let starts = entered(w, from)
+  let ends = entered(w, to)
+  for i in 0..std.num.min(starts.len(), ends.len()) {
+    let a = starts[i]
+    let b = ends[i]
+    let is_from_reachable = w.flow.segments[a.to_u64()].is_reachable
+    let is_to_reachable = w.flow.segments[b.to_u64()].is_reachable
+    if is_to_reachable { w.flow.segments[a.to_u64()].next.push(b) }
+    if is_from_reachable { w.flow.segments[b.to_u64()].prev.push(a) }
+    w.flow.segments[a.to_u64()].all_next.push(b)
+    w.flow.segments[b.to_u64()].all_prev.push(a)
+    if w.flow.segments[b.to_u64()].all_prev.len() >= 2 { w.flow.segments[b.to_u64()].looped.push(a) }
+    if is_from_reachable && is_to_reachable { watch_loop(mut w, a, b) }
+  }
+}
+
+// Choices
+
+priv fn push_choice(mut w: Walk, kind: ChoiceKind, passes_on: bool) {
+  let fork = fork_of(w)
+  let yes = new_fork(mut w, fork, false)
+  let no = new_fork(mut w, fork, false)
+  let nullish = new_fork(mut w, fork, false)
+  let at = top(w)
+  w.states[at].choices.push(Choice { kind, passes_on, yes, no, nullish })
+}
+
+priv fn choice_of(w: Walk) -> Choice { w.states[top(w)].choices[w.states[top(w)].choices.len() - 1] }
+
+priv fn set_done(mut w: Walk, is_done: bool) {
+  let at = top(w)
+  let last = w.states[at].choices.len() - 1
+  w.states[at].choices[last].is_done = is_done
+}
+
+priv fn pop_choice(mut w: Walk) -> Choice {
+  let at = top(w)
+  let choice = choice_of(w)
+  w.states[at].choices.truncate(w.states[at].choices.len() - 1)
+  match choice.kind {
+    .And | .Or | .Coalesce => {
+      if !choice.is_done { for fork in [choice.yes, choice.no, choice.nullish] { add_head_to(mut w, fork) } }
+      if choice.passes_on {
+        let outer = choice_of(w)
+        add_all(mut w, outer.yes, choice.yes)
+        add_all(mut w, outer.no, choice.no)
+        add_all(mut w, outer.nullish, choice.nullish)
+        set_done(mut w, true)
+        return choice
+      }
+    }
+    .Condition => {
+      let kept = if choice.is_done { choice.no } else { choice.yes }
+      w.forks[kept.to_u64()].list.clear()
+      add_head_to(mut w, kept)
+    }
+    .Loop => return choice
+  }
+  add_all(mut w, choice.yes, choice.no)
+  go_after(mut w, choice.yes)
+  choice
+}
+
+/// The right side of `&&`, `||` and `??`, or what follows `?.`.
+priv fn logical_right(mut w: Walk) {
+  let choice = choice_of(w)
+  if choice.is_done {
+    let from = match choice.kind {
+      .And => choice.yes
+      .Or => choice.no
+      _ => choice.nullish
+    }
+    go_after(mut w, from)
+    w.forks[from.to_u64()].list.clear()
+    set_done(mut w, false)
+    return
+  }
+  match choice.kind {
+    .And => {
+      add_head_to(mut w, choice.no)
+      add_head_to(mut w, choice.nullish)
+    }
+    .Or => add_head_to(mut w, choice.yes)
+    _ => {
+      add_head_to(mut w, choice.yes)
+      add_head_to(mut w, choice.no)
+    }
+  }
+  let fork = fork_of(w)
+  let after = make(mut w, fork, true, .Next)
+  replace_head(mut w, after)
+}
+
+priv fn optional_right(mut w: Walk) { if !w.states[top(w)].chains.is_empty() { logical_right(mut w) } }
+
+priv fn if_consequent(mut w: Walk) {
+  let choice = choice_of(w)
+  if !choice.is_done { for fork in [choice.yes, choice.no, choice.nullish] { add_head_to(mut w, fork) } }
+  set_done(mut w, false)
+  go_after(mut w, choice.yes)
+}
+
+priv fn if_alternate(mut w: Walk) {
+  let choice = choice_of(w)
+  w.forks[choice.yes.to_u64()].list.clear()
+  add_head_to(mut w, choice.yes)
+  set_done(mut w, true)
+  go_after(mut w, choice.no)
+}
+
+// `break` and `switch`
+
+priv fn push_break(mut w: Walk, takes_plain_break: bool, label: u32) -> u32 {
+  let fork = fork_of(w)
+  let broken = new_fork(mut w, fork, false)
+  let at = top(w)
+  w.states[at].breaks.push(Breakable { takes_plain_break, label, broken })
+  broken
+}
+
+priv fn pop_break(mut w: Walk) -> u32 {
+  let at = top(w)
+  let last = w.states[at].breaks.len() - 1
+  let ended = w.states[at].breaks[last]
+  w.states[at].breaks.truncate(last)
+  if !ended.takes_plain_break && !is_empty(w, ended.broken) {
+    add_head_to(mut w, ended.broken)
+    go_after(mut w, ended.broken)
+  }
+  ended.broken
+}
+
+priv fn pop_switch(mut w: Walk) {
+  let at = top(w)
+  let last = w.states[at].switches.len() - 1
+  let (forks, ends_with_default, default_at, default_body) = (w.states[at].switches[last].forks, w.states[at].switches[last].ends_with_default, w.states[at].switches[last].default_at.clone(), w.states[at].switches[last].default_body.clone())
+  w.states[at].switches.truncate(last)
+  let broken = pop_break(mut w)
+  if forks == 0 {
+    if !is_empty(w, broken) {
+      let fork = fork_of(w)
+      let after = make(mut w, fork, true, .Next)
+      add_to(mut w, broken, after)
+      go_after(mut w, broken)
+    }
+    return
+  }
+  let last_segments = head(w)
+  bypass(mut w)
+  let last_case = head(w)
+  add_to(mut w, broken, last_segments)
+  if !ends_with_default {
+    if default_body.is_empty() { add_to(mut w, broken, last_case) } else {
+      for i in 0..default_at.len() {
+        let a = default_at[i].to_u64()
+        let b = default_body[i].to_u64()
+        remove_one(mut w.flow.segments[a].next, default_body[i])
+        remove_one(mut w.flow.segments[a].all_next, default_body[i])
+        remove_one(mut w.flow.segments[b].prev, default_at[i])
+        remove_one(mut w.flow.segments[b].all_prev, default_at[i])
+      }
+      loop_back(mut w, last_case, default_body)
+    }
+  }
+  for _ in 0..forks {
+    let fork = fork_of(w)
+    w.states[at].fork = w.forks[fork.to_u64()].upper
+  }
+  go_after(mut w, broken)
+}
+
+priv fn switch_case_body(mut w: Walk, has_no_body: bool, is_default: bool) {
+  let at = top(w)
+  let last = w.states[at].switches.len() - 1
+  if !w.states[at].switches[last].has_case { return }
+  let parent = fork_of(w)
+  push_fork(mut w, false)
+  let after = make(mut w, parent, false, .Next)
+  let fork = fork_of(w)
+  add_to(mut w, fork, after)
+  let body = head(w)
+  if is_default {
+    w.states[at].switches[last].default_at = head_of(w, parent)
+    if has_no_body { w.states[at].switches[last].has_empty_default = true } else { w.states[at].switches[last].default_body = body }
+  } else if !has_no_body && w.states[at].switches[last].has_empty_default {
+    w.states[at].switches[last].has_empty_default = false
+    w.states[at].switches[last].default_body = body
+  }
+  w.states[at].switches[last].ends_with_default = is_default
+  w.states[at].switches[last].forks += 1
+}
+
+/// Another way that starts where the one around it is, or that is the same.
+priv fn fork_path(mut w: Walk) {
+  let fork = fork_of(w)
+  let parent = w.forks[fork.to_u64()].upper
+  let after = make(mut w, parent, true, .Next)
+  add_to(mut w, fork, after)
+}
+
+priv fn bypass(mut w: Walk) {
+  let fork = fork_of(w)
+  let segments = head_of(w, w.forks[fork.to_u64()].upper)
+  add_to(mut w, fork, segments)
+}
+
+// `try`, and leaving a function
+
+/// Adds what leaves to the innermost `finally`, or to the ends of the function.
+priv fn add_returned(mut w: Walk, segments: Vec<u32>) {
+  let at = top(w)
+  for k in 0..w.states[at].tries.len() {
+    let state = w.states[at].tries[w.states[at].tries.len() - 1 - k]
+    if state.has_finally && state.part != .Finally {
+      add_to(mut w, state.returned, segments.clone())
+      return
+    }
+  }
+  let path = w.states[at].path.to_u64()
+  for id in segments { w.flow.paths[path].returned.push(id) }
+}
+
+/// The `try` that catches what is thrown here, as its place in the list.
+priv fn catcher(w: Walk) -> Option<u64> {
+  let tries = w.states[top(w)].tries
+  for k in 0..tries.len() {
+    let i = tries.len() - 1 - k
+    if tries[i].part == .Try || tries[i].has_finally && tries[i].part == .Catch { return .Some(i) }
+  }
+  .None
+}
+
+priv fn add_thrown(mut w: Walk, move segments: Vec<u32>) {
+  if catcher(w) is .Some(i) {
+    let fork = w.states[top(w)].tries[i].thrown
+    add_to(mut w, fork, segments)
+  }
+}
+
+priv fn pop_try(mut w: Walk) {
+  let at = top(w)
+  let last = w.states[at].tries.len() - 1
+  let state = w.states[at].tries[last]
+  w.states[at].tries.truncate(last)
+  if state.part == .Catch {
+    pop_fork(mut w)
+    return
+  }
+  if is_empty(w, state.returned) && is_empty(w, state.thrown) { return }
+  let segments = head(w)
+  let fork = fork_of(w)
+  w.states[at].fork = w.forks[fork.to_u64()].upper
+  let half = segments.len() / 2
+  let leaving = segments[half..segments.len()].to_vec()
+  if !is_empty(w, state.returned) { add_returned(mut w, leaving) }
+  if !is_empty(w, state.thrown) { add_thrown(mut w, leaving) }
+  replace_head(mut w, segments[0..half].to_vec())
+}
+
+priv fn catch_block(mut w: Walk) {
+  let at = top(w)
+  let last = w.states[at].tries.len() - 1
+  let fork = fork_of(w)
+  let thrown = w.states[at].tries[last].thrown
+  let fresh = new_fork(mut w, fork, false)
+  let segments = head(w)
+  w.states[at].tries[last].part = .Catch
+  w.states[at].tries[last].thrown = fresh
+  w.states[at].tries[last].leaves_try = is_reachable(w, segments)
+  add_to(mut w, thrown, segments)
+  let after = make(mut w, thrown, false, .Next)
+  push_fork(mut w, false)
+  bypass(mut w)
+  let inner = fork_of(w)
+  add_to(mut w, inner, after)
+}
+
+priv fn finally_block(mut w: Walk) {
+  let at = top(w)
+  let last = w.states[at].tries.len() - 1
+  let state = w.states[at].tries[last]
+  let leaving = head(w)
+  if state.part == .Catch { pop_fork(mut w) }
+  w.states[at].tries[last].part = .Finally
+  if is_empty(w, state.returned) && is_empty(w, state.thrown) { return }
+  let fork = fork_of(w)
+  let segments = make(mut w, fork, true, .Next)
+  for i in 0..w.forks[fork.to_u64()].count {
+    let from: Vec<u32> = [leaving[i]]
+    for other in [state.returned, state.thrown] { for list in w.forks[other.to_u64()].list { from.push(list[i]) } }
+    segments.push(next_segment(mut w, from))
+  }
+  push_fork(mut w, true)
+  let inner = fork_of(w)
+  add_to(mut w, inner, segments)
+}
+
+/// Code that can throw. The first in a `try` is another way into its `catch`.
+priv fn first_throw(mut w: Walk) {
+  if !is_reachable(w, head(w)) { return }
+  let i = catcher(w) ?? return
+  let state = w.states[top(w)].tries[i]
+  if !is_empty(w, state.thrown) { return }
+  add_head_to(mut w, state.thrown)
+  let fork = fork_of(w)
+  let after = make(mut w, fork, true, .Next)
+  replace_head(mut w, after)
+}
+
+// Loops
+
+priv fn push_loop(mut w: Walk, kind: runes.js.NodeKind, label: u32) {
+  let fork = fork_of(w)
+  let broken = push_break(mut w, true, label)
+  if !(kind is .ForIn | .ForOf) { push_choice(mut w, .Loop, false) }
+  let continued = new_fork(mut w, fork, false)
+  let at = top(w)
+  w.states[at].loops.push(Loop { kind, label, broken, continued })
+}
+
+priv fn loop_at(w: Walk) -> (u64, u64) { (top(w), w.states[top(w)].loops.len() - 1) }
+
+priv fn pop_loop(mut w: Walk) {
+  let (at, last) = loop_at(w)
+  let kind = w.states[at].loops[last].kind
+  let target = w.states[at].loops[last].target.clone()
+  let entry = w.states[at].loops[last].entry.clone()
+  let is_endless = w.states[at].loops[last].is_endless
+  w.states[at].loops.truncate(last)
+  let broken = pop_break(mut w)
+  match kind {
+    .While | .For => {
+      let _ = pop_choice(mut w)
+      let from = head(w)
+      loop_back(mut w, from, target)
+    }
+    .DoWhile => {
+      let choice = pop_choice(mut w)
+      if !choice.is_done {
+        add_head_to(mut w, choice.yes)
+        add_head_to(mut w, choice.no)
+      }
+      if !is_endless { add_all(mut w, broken, choice.no) }
+      for segments in w.forks[choice.yes.to_u64()].list.clone() { loop_back(mut w, segments, entry) }
+    }
+    _ => {
+      add_head_to(mut w, broken)
+      let from = head(w)
+      loop_back(mut w, from, entry)
+    }
+  }
+  if is_empty(w, broken) { go_nowhere(mut w) } else { go_after(mut w, broken) }
+}
+
+priv fn end_condition(mut w: Walk) {
+  let (at, last) = loop_at(w)
+  let choice = choice_of(w)
+  if !choice.is_done { for fork in [choice.yes, choice.no, choice.nullish] { add_head_to(mut w, fork) } }
+  if !w.states[at].loops[last].is_endless {
+    let broken = w.states[at].loops[last].broken
+    add_all(mut w, broken, choice.no)
+  }
+}
+
+/// Before a part of a loop.
+priv fn enter_loop_part(l: Linter, mut w: Walk, around: runes.js.Node, id: u32) {
+  let (at, last) = loop_at(w)
+  let fork = fork_of(w)
+  let is_always = is_literal(l.kind(id)) && (l.kind(id) == .Regex || l.fixed_value(id, 0).truthy())
+  match around.kind {
+    .While => if around.a == id {
+      let segments = make(mut w, fork, false, .Next)
+      w.states[at].loops[last].is_endless = is_always
+      w.states[at].loops[last].target = segments.clone()
+      replace_head(mut w, segments)
+    } else {
+      end_condition(mut w)
+      go_after(mut w, choice_of(w).yes)
+    }
+    .DoWhile => if around.a == id {
+      let segments = make(mut w, fork, true, .Next)
+      w.states[at].loops[last].entry = segments.clone()
+      replace_head(mut w, segments)
+    } else {
+      w.states[at].loops[last].is_endless = is_always
+      let continued = w.states[at].loops[last].continued
+      if !is_empty(w, continued) {
+        add_head_to(mut w, continued)
+        go_after(mut w, continued)
+      }
+    }
+    .For => {
+      let parts = l.list(around.a)
+      if parts[1] == id {
+        w.states[at].loops[last].is_endless = is_always
+        w.states[at].loops[last].after_start = head(w)
+        let segments = make(mut w, fork, true, .Next)
+        w.states[at].loops[last].condition = segments.clone()
+        w.states[at].loops[last].target = segments.clone()
+        replace_head(mut w, segments)
+      } else if parts[2] == id {
+        if w.states[at].loops[last].condition.is_empty() { w.states[at].loops[last].after_start = head(w) } else { end_for_condition(mut w) }
+        let segments = make(mut w, fork, true, .Apart)
+        w.states[at].loops[last].update = segments.clone()
+        w.states[at].loops[last].target = segments.clone()
+        replace_head(mut w, segments)
+      } else if around.c == id { for_body(mut w) }
+    }
+    _ => if around.a == id {
+      let segments = make(mut w, fork, true, .Apart)
+      w.states[at].loops[last].after_start = head(w)
+      w.states[at].loops[last].entry = segments.clone()
+      w.states[at].loops[last].target = segments.clone()
+      replace_head(mut w, segments)
+    } else {
+      let from = if around.b == id { w.states[at].loops[last].after_start.clone() } else { w.states[at].loops[last].after_condition.clone() }
+      let temporary = new_fork(mut w, fork, false)
+      add_to(mut w, temporary, from)
+      let segments = make(mut w, temporary, true, .Next)
+      if around.b == id { w.states[at].loops[last].after_condition = head(w) } else {
+        let entry = w.states[at].loops[last].entry.clone()
+        let now = head(w)
+        loop_back(mut w, now, entry)
+        let broken = w.states[at].loops[last].broken
+        add_head_to(mut w, broken)
+      }
+      replace_head(mut w, segments)
+    }
+  }
+}
+
+priv fn end_for_condition(mut w: Walk) {
+  let (at, last) = loop_at(w)
+  end_condition(mut w)
+  let yes = choice_of(w).yes
+  let segments = make(mut w, yes, false, .Next)
+  w.states[at].loops[last].after_condition = segments
+}
+
+priv fn for_body(mut w: Walk) {
+  let (at, last) = loop_at(w)
+  let has_condition = !w.states[at].loops[last].condition.is_empty()
+  if !w.states[at].loops[last].update.is_empty() {
+    let now = head(w)
+    w.states[at].loops[last].after_update = now.clone()
+    if has_condition {
+      let condition = w.states[at].loops[last].condition.clone()
+      loop_back(mut w, now, condition)
+    }
+  } else if has_condition { end_for_condition(mut w) } else { w.states[at].loops[last].after_start = head(w) }
+  let body = w.states[at].loops[last].after_condition.clone()
+  if body.is_empty() {
+    let fork = fork_of(w)
+    let temporary = new_fork(mut w, fork, false)
+    let start = w.states[at].loops[last].after_start.clone()
+    let update = w.states[at].loops[last].after_update.clone()
+    add_to(mut w, temporary, start)
+    if !update.is_empty() { add_to(mut w, temporary, update) }
+    body = make(mut w, temporary, false, .Next)
+  }
+  if w.states[at].loops[last].target.is_empty() { w.states[at].loops[last].target = body.clone() }
+  replace_head(mut w, body)
+}
+
+priv fn go_on_from(mut w: Walk, label: u32) {
+  if !is_reachable(w, head(w)) { return }
+  let at = top(w)
+  for k in 0..w.states[at].loops.len() {
+    let i = w.states[at].loops.len() - 1 - k
+    if label != NO_LABEL && w.states[at].loops[i].label != label { continue }
+    let target = w.states[at].loops[i].target.clone()
+    if target.is_empty() {
+      let continued = w.states[at].loops[i].continued
+      add_head_to(mut w, continued)
+    } else {
+      let from = head(w)
+      loop_back(mut w, from, target)
+      let broken = w.states[at].loops[i].broken
+      if w.states[at].loops[i].kind is .ForIn | .ForOf { add_head_to(mut w, broken) }
+    }
+    break
+  }
+  go_nowhere(mut w)
+}
+
+priv fn break_out(mut w: Walk, label: u32) {
+  if !is_reachable(w, head(w)) { return }
+  let at = top(w)
+  for k in 0..w.states[at].breaks.len() {
+    let state = w.states[at].breaks[w.states[at].breaks.len() - 1 - k]
+    if if label != NO_LABEL { state.label != label } else { !state.takes_plain_break } { continue }
+    add_head_to(mut w, state.broken)
+    break
+  }
+  go_nowhere(mut w)
+}
+
+// Nodes
+
+priv fn is_logical_assignment(node: runes.js.Node) -> bool { node.kind == .Assign && node.op is .And | .Or | .Coalesce }
+
+/// What the place of a node in its parent means.
+priv fn before(l: Linter, mut w: Walk, id: u32, parent: u32) {
+  if parent == 0 { return }
+  let around = l.a.js(parent)
+  match around.kind {
+    .Call => if around.has(runes.js.FLAG_OPTIONAL) && !l.list(around.b).is_empty() && l.list(around.b)[0] == id { optional_right(mut w) }
+    .Member | .Index => if around.has(runes.js.FLAG_OPTIONAL) && around.b == id { optional_right(mut w) }
+    .Logical => if around.b == id { logical_right(mut w) }
+    .Assign => if around.b == id && is_logical_assignment(around) { logical_right(mut w) }
+    .Conditional | .If => if around.b == id { if_consequent(mut w) } else if around.c == id { if_alternate(mut w) }
+    .SwitchCase => if !l.list(around.b).is_empty() && l.list(around.b)[0] == id { switch_case_body(mut w, false, around.a == 0) }
+    .Try => if around.b == id { catch_block(mut w) } else if around.c == id { finally_block(mut w) }
+    .While | .DoWhile | .For | .ForIn | .ForOf => enter_loop_part(l, mut w, around, id)
+    .AssignPattern => if around.b == id {
+      push_fork(mut w, false)
+      bypass(mut w)
+      fork_path(mut w)
+    }
+    _ => {}
+  }
+}
+
+/// Whether the truth of an expression decides where its parent goes.
+priv fn is_deciding(l: Linter, id: u32) -> bool {
+  let parent = l.up(id)
+  if parent == 0 { return false }
+  l.test_of(parent) == id || l.kind(parent) == .Logical || is_logical_assignment(l.a.js(parent))
+}
+
+priv fn label_of(l: Linter, id: u32) -> u32 {
+  let parent = l.up(id)
+  if parent != 0 && l.kind(parent) == .Labeled { l.a.js(l.a.js(parent).a).a } else { NO_LABEL }
+}
+
+priv fn choice_kind(op: runes.js.Op) -> ChoiceKind {
+  match op {
+    .And => .And
+    .Or => .Or
+    _ => .Coalesce
+  }
+}
+
+priv fn takes_break(kind: runes.js.NodeKind) -> bool { kind is .While | .DoWhile | .For | .ForIn | .ForOf | .Switch }
+
+priv fn enter(l: Linter, mut w: Walk, id: u32, node: runes.js.Node) {
+  let at = top(w)
+  match node.kind {
+    .Chain => w.states[at].chains.push(0)
+    .Call | .Member | .Index => if node.has(runes.js.FLAG_OPTIONAL) && !w.states[at].chains.is_empty() {
+      let last = w.states[at].chains.len() - 1
+      w.states[at].chains[last] += 1
+      push_choice(mut w, .Coalesce, false)
+    }
+    .Logical => push_choice(mut w, choice_kind(node.op), is_deciding(l, id))
+    .Assign => if is_logical_assignment(node) { push_choice(mut w, choice_kind(node.op), is_deciding(l, id)) }
+    .Conditional | .If => push_choice(mut w, .Condition, false)
+    .Switch => {
+      w.states[at].switches.push(SwitchState { has_case: l.list(node.b).any({ part => l.a.js(part).a != 0 }) })
+      let _ = push_break(mut w, true, label_of(l, id))
+    }
+    .Try => {
+      let fork = fork_of(w)
+      let returned = new_fork(mut w, fork, false)
+      let thrown = new_fork(mut w, fork, false)
+      w.states[at].tries.push(TryState { has_finally: node.c != 0, returned, thrown })
+    }
+    .SwitchCase => if l.list(l.a.js(l.up(id)).b)[0] != id { fork_path(mut w) }
+    .While | .DoWhile | .For | .ForIn | .ForOf => push_loop(mut w, node.kind, label_of(l, id))
+    .Labeled => if !takes_break(l.kind(node.b)) { let _ = push_break(mut w, false, l.a.js(node.a).a) }
+    _ => {}
+  }
+}
+
+/// Whether a name is read or written, and not only a label or a declaration.
+priv fn is_name_use(l: Linter, id: u32, parent: u32) -> bool {
+  if parent == 0 { return true }
+  let around = l.a.js(parent)
+  match around.kind {
+    .Labeled | .Break | .Continue | .ArrayPattern | .Rest | .ImportSpecifier | .ImportDefault | .ImportNamespace | .CatchClause => false
+    .FunctionDeclaration | .FunctionExpression | .ClassDeclaration | .ClassExpression | .Declarator => around.a != id
+    .Property | .Field | .Method => around.a != id || around.has(runes.js.FLAG_COMPUTED) || around.has(runes.js.FLAG_SHORTHAND)
+    _ => true
+  }
+}
+
+/// At the end of a node. Says whether to go on with the segments that follow.
+priv fn leave(l: Linter, mut w: Walk, id: u32, node: runes.js.Node, parent: u32) -> bool {
+  let at = top(w)
+  match node.kind {
+    .Chain => {
+      let last = w.states[at].chains.len() - 1
+      let count = w.states[at].chains[last]
+      w.states[at].chains.truncate(last)
+      for _ in 0..count { let _ = pop_choice(mut w) }
+    }
+    .If | .Conditional | .Logical => { let _ = pop_choice(mut w) }
+    .Assign => if is_logical_assignment(node) { let _ = pop_choice(mut w) }
+    .Switch => pop_switch(mut w)
+    .SwitchCase => {
+      if l.list(node.b).is_empty() { switch_case_body(mut w, true, node.a == 0) }
+      return !is_reachable(w, head(w))
+    }
+    .Try => pop_try(mut w)
+    .Break | .Continue | .Return | .Throw => {
+      move_on(l, mut w)
+      let label = if node.kind is .Break | .Continue && node.a != 0 { l.a.js(node.a).a } else { NO_LABEL }
+      match node.kind {
+        .Break => break_out(mut w, label)
+        .Continue => go_on_from(mut w, label)
+        _ => if is_reachable(w, head(w)) {
+          let segments = head(w)
+          if node.kind == .Return { add_returned(mut w, segments) } else { add_thrown(mut w, segments) }
+          go_nowhere(mut w)
+        }
+      }
+      return false
+    }
+    .Identifier => if is_name_use(l, id, parent) {
+      first_throw(mut w)
+      return false
+    }
+    .Call | .ImportCall | .Member | .Index | .New => first_throw(mut w)
+    .Yield => if is_reachable(w, head(w)) {
+      let segments = head(w)
+      add_returned(mut w, segments)
+      add_thrown(mut w, segments)
+      let fork = fork_of(w)
+      let after = make(mut w, fork, true, .Next)
+      replace_head(mut w, after)
+    }
+    .While | .DoWhile | .For | .ForIn | .ForOf => pop_loop(mut w)
+    .AssignPattern => pop_fork(mut w)
+    .Labeled => if !takes_break(l.kind(node.b)) { let _ = pop_break(mut w) }
+    _ => {}
+  }
+  true
+}
+

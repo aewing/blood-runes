@@ -1,7 +1,7 @@
 /// Runs one phase of the compiler over many files, for the comparison tests. Not part of the product.
 Package {
     name: "runes.phases"
-    version: "0.12.0"
+    version: "0.13.0"
     src: "src"
     entry: "runes.phases.main"
     caps: [.Env, .Fs, .Stdio]

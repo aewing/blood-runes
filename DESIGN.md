@@ -607,7 +607,7 @@ Linux on x64 with 4 threads of a Xeon at 2.6 GHz, Node 22.24, December 2026, wit
 
 ## Where it stands
 
-This is version 0.12.0, in December 2026.
+This is version 0.13.0, in December 2026.
 
 | Part | State |
 |---|---|
@@ -615,15 +615,15 @@ This is version 0.12.0, in December 2026.
 | `runes check` | Takes the place of `svelte-check`, except for [what it leaves out](docs/type-checking.md#what-it-leaves-out) |
 | `runes lsp` | Works in VS Code and Neovim, except for [what it leaves out](docs/editors.md#what-it-leaves-out) |
 | `runes format` | Experimental. The same bytes as Prettier 3.10.3 with its plugin 4.2.0 for [the components that we compare](docs/formatting.md#how-close-it-is) |
+| `runes lint` | Experimental. The findings of ESLint, except for [these differences](docs/linting.md#differences-from-eslint) |
 | Blood components | Experimental: the limits are [in the docs](docs/blood-components.md) |
 | Platforms | Linux on x64 and arm64, also Alpine, Windows on x64, Macs with Apple silicon and Intel |
 
 What comes next, roughly in this order:
 
-1. [The linter](#a-formatter-and-a-linter), the one tool for Svelte that nothing here replaces. It is written, and a review found repairs that damage code, which have to be right first.
-2. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
-3. A formatter that isn't experimental any more.
-4. [Template languages](#stage-3-template-languages).
+1. The extension in the Visual Studio Marketplace and on Open VSX, so that nobody has to build it.
+2. A formatter and a linter that aren't experimental any more.
+3. [Template languages](#stage-3-template-languages).
 
 ## Build order
 

@@ -7,6 +7,12 @@ fn Server.publish(s: Server, mut document: Document, items: [u8]) needs { std.sy
     if document.component is .Some(component) { write_problems(mut w, component, items, document.blood_findings)? } else if items.len == 0 { w.raw("[]")? } else { w.raw(text_of(items))? }
   } catch { std.json.Bad { .. } => return }
   let problems = w.finish()
+  let more = try { lint_problems(document.text, document.lint)? } catch { std.json.Bad { .. } => return }
+  if !more.is_empty() {
+    let others = problems.trim()[1..problems.trim().len() - 1].trim().clone()
+    if others != "" { more.insert(0, others) ?? () }
+    problems = "[${std.text.join(more, ",")}]"
+  }
   let shown = "{\"uri\":${std.json.encode(document.uri)},\"version\":${document.version},\"diagnostics\":$problems}"
   // A check for the sake of another document often changes nothing.
   if shown == document.shown { return }

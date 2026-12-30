@@ -1,0 +1,328 @@
+namespace runes.lint
+
+// What the rules work with. One walk sorts the nodes of a component by their kind, and each rule looks
+// only at the kinds it is about.
+
+/// What a node of the template is, for finding all nodes of a kind.
+@repr(u8)
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+enum Kind {
+  Other
+  Text
+  Comment
+  ExpressionTag
+  HtmlTag
+  RenderTag
+  ConstTag
+  DeclarationTag
+  DebugTag
+  IfBlock
+  EachBlock
+  AwaitBlock
+  KeyBlock
+  SnippetBlock
+  Element
+  Attribute
+  SpreadAttribute
+  AttachTag
+  Directive
+  StyleDirective
+  Script
+  Style
+}
+
+priv fn kind_of(data: runes.template.Data) -> Kind {
+  match data {
+    .None | .Fragment(_) => .Other
+    .Text(_) => .Text
+    .Comment(_) => .Comment
+    .ExpressionTag { .. } => .ExpressionTag
+    .HtmlTag { .. } => .HtmlTag
+    .RenderTag { .. } => .RenderTag
+    .ConstTag { .. } => .ConstTag
+    .DeclarationTag { .. } => .DeclarationTag
+    .DebugTag { .. } => .DebugTag
+    .IfBlock(_) => .IfBlock
+    .EachBlock(_) => .EachBlock
+    .AwaitBlock(_) => .AwaitBlock
+    .KeyBlock { .. } => .KeyBlock
+    .SnippetBlock(_) => .SnippetBlock
+    .Element(_) => .Element
+    .Attribute(_) => .Attribute
+    .SpreadAttribute { .. } => .SpreadAttribute
+    .AttachTag { .. } => .AttachTag
+    .Directive(_) => .Directive
+    .StyleDirective(_) => .StyleDirective
+    .Script(_) => .Script
+    .Style(_) => .Style
+  }
+}
+
+/// Replaces a part of the source. Places are bytes.
+@derive(Eq, Show)
+pub struct Edit {
+  pub span: runes.js.Span
+  pub text: str
+}
+
+@derive(Eq, Show)
+pub struct Suggestion {
+  pub description: str
+  pub edits: Vec<Edit>
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+  /// The rule with its plugin, as in `svelte/no-at-html-tags`. Empty for what isn't from a rule.
+  pub rule: str
+  pub message: str
+  pub is_error: bool
+  pub span: runes.js.Span
+  /// The changes that repair it, in order and apart from each other.
+  pub fix: Vec<Edit> = []
+  pub suggestions: Vec<Suggestion> = []
+  /// Only the start is known, as ESLint has it for some.
+  pub is_point: bool = false
+}
+
+pub struct Linter {
+  a: runes.analyze.Analysis
+  /// The whole file. The tree leaves out the white space at the end, and has names after it that the compiler adds.
+  file: Vec<u8>
+  path: str
+  project: Project = Project {}
+  /// The nodes of each kind, in the order of the source.
+  js: Vec<Vec<u32>>
+  template: Vec<Vec<u32>>
+  lines: runes.js.Positions
+  findings: Vec<Finding> = []
+  /// The rule that runs, its level and its options as JSON.
+  rule: Rule = Rule.NoAtDebugTags
+  is_error: bool = true
+  options: str = "[]"
+  /// The `settings` of the config, as JSON.
+  shared: str = "{}"
+  /// The component is in runes mode, or this is a module.
+  has_runes: bool = true
+  /// What rules want to know about types, while they are asked for that, and the questions that hold.
+  questions: Vec<Question> = []
+  answers: Vec<Question> = []
+  is_asking: bool = false
+  environment: Environment = Environment {}
+  /// The globals from the config, and what comments say about names.
+  globals: Map<str, Global> = Map.new()
+  noted: Vec<NotedName> = []
+  /// Nodes for names that the tree has none for, as in `<Foo>` and `use:act`, by where they start.
+  loose: Map<u32, u32> = Map.new()
+  /// Only filled for rules that look at them.
+  names: Names = Names {}
+}
+
+/// A name in `/* global a, b:writable */` or `/* exported a */`.
+struct NotedName {
+  name: str
+  span: runes.js.Span
+  comment: runes.js.Span
+  global: Global
+  is_exported: bool
+}
+
+fn Linter.new(move a: runes.analyze.Analysis, file: [u8], path: str) -> Linter {
+  let l = Linter {
+    lines: runes.js.Positions.with_all_breaks(file),
+    file: file.to_vec(),
+    has_runes: a.component.instance == 0 && a.component.module == 0 && !path.ends_with(".svelte") || a.shows_runes(),
+    a: move a,
+    path: path.clone(),
+    js: Vec.filled(runes.js.NodeKind.TypePredicate.index() + 1, []),
+    template: Vec.filled(Kind.Style.index() + 1, []),
+  }
+  add_type_parents(mut l)
+  sort_nodes(mut l)
+  l
+}
+
+/// The compiler has no use for the parents of types.
+priv fn add_type_parents(mut l: Linter) {
+  if !l.a.component.js.typescript { return }
+  for script in [l.a.component.module, l.a.component.instance] {
+    if script != 0 && l.a.data(script) is .Script(data) && data.generics != 0 {
+      while l.a.scopes.parents.len() <= data.generics.to_u64() { l.a.scopes.parents.push(.None) }
+      l.a.scopes.parents[data.generics.to_u64()] = .Template(script)
+    }
+  }
+  let open: Vec<u32> = []
+  for i in 1..l.a.scopes.parents.len() { if !(l.a.scopes.parents[i] is .None) || l.a.component.js.nodes[i].kind == .Program { open.push(i.to_u32()) } }
+  let at: u64 = 0
+  while at < open.len() {
+    let id = open[at]
+    at += 1
+    for child in kids(l, id) {
+      if !(l.a.scopes.parents[child.to_u64()] is .None) || l.a.component.js.nodes[child.to_u64()].kind == .Program { continue }
+      l.a.scopes.parents[child.to_u64()] = .Js(id)
+      open.push(child)
+    }
+  }
+}
+
+/// Puts each node into the list of its kind.
+priv fn sort_nodes(mut l: Linter) {
+  let ids: Vec<(u32, u32)> = []
+  for i in 1..l.a.component.nodes.len() { ids.push((l.a.component.nodes[i].start, i.to_u32())) }
+  ids.sort_by_key { id => id }
+  for (_, id) in ids {
+    // The parser makes a tag for the value of a directive too, but doesn't use it.
+    if l.a.data(id) is .ExpressionTag { .. } && l.a.component.nodes[id.to_u64()].parent == 0 { continue }
+    l.template[kind_of(l.a.data(id)).index()].push(id)
+  }
+  // Only nodes with a parent are part of the component. The parser leaves others behind when it reads
+  // something a second time.
+  ids.clear()
+  for i in 1..l.a.scopes.parents.len() {
+    if !(l.a.scopes.parents[i] is .None) && l.a.component.js.nodes[i].span.start != runes.js.NOWHERE { ids.push((l.a.component.js.nodes[i].span.start, i.to_u32())) }
+  }
+  for script in [l.a.component.module, l.a.component.instance] {
+    if script != 0 && l.a.data(script) is .Script(data) { ids.push((l.a.js(data.program).span.start, data.program)) }
+  }
+  ids.sort_by_key { id => id }
+  for (_, id) in ids { l.js[l.a.js(id).kind.index()].push(id) }
+}
+
+fn Linter.all(l: Linter, kind: runes.js.NodeKind) -> [u32] { l.js[kind.index()] }
+
+fn Linter.every(l: Linter, kind: Kind) -> [u32] { l.template[kind.index()] }
+
+fn Linter.source(l: Linter) -> [u8] { l.a.component.js.source }
+
+fn Linter.text(l: Linter, span: runes.js.Span) -> str { std.text.from_utf8_lossy(l.a.component.js.slice(span)) }
+
+fn Linter.report(mut l: Linter, span: runes.js.Span, message: str) { l.report_with(span, message, [], []) }
+
+fn Linter.report_with(mut l: Linter, span: runes.js.Span, message: str, move fix: Vec<Edit>, move suggestions: Vec<Suggestion>) {
+  l.findings.push(Finding { rule: l.rule.name(), message: message.clone(), is_error: l.is_error, span, fix, suggestions })
+}
+
+fn removal(span: runes.js.Span) -> Edit { Edit { span, text: "" } }
+
+/// The place after white space and comments.
+fn Linter.skip_space(l: Linter, from: u32) -> u32 {
+  let source = l.source()
+  let at = from.to_u64()
+  while at < source.len {
+    let width = runes.js.white_space_at(source, at)
+    if width > 0 { at += width } else if source[at..].starts_with(b"//") { at = std.bytes.find_byte(source, at, source.len, '\n') }
+    else if source[at..].starts_with(b"/*") { at = std.num.min(std.bytes.find(source, at + 2, source.len, b"*/") + 2, source.len) }
+    else { break }
+  }
+  at.to_u32()
+}
+
+fn Linter.report_at(mut l: Linter, id: u32, message: str) { l.report(l.a.component.span(id), message) }
+
+/// The text of an identifier or of a string.
+fn Linter.name(l: Linter, id: u32) -> str { l.a.name(l.a.js(id).a) }
+
+fn Linter.line(l: Linter, at: u32) -> u32 { l.lines.location(at).line }
+
+/// The attributes, directives and spreads of an element.
+fn Linter.attributes(l: Linter, element: u32) -> Vec<u32> {
+  match l.a.data(element) {
+    .Element(data) => l.a.component.siblings(data.attributes)
+    .Script(data) => l.a.component.siblings(data.attributes)
+    .Style(data) => l.a.component.siblings(data.attributes)
+    _ => []
+  }
+}
+
+/// The parts of a value, which are texts and expressions. `""` has none.
+fn Linter.parts(l: Linter, value: runes.template.Value) -> Vec<u32> {
+  let out = match value {
+    .True => []
+    .Expression(first) | .Parts(first) => l.a.component.siblings(first)
+  }
+  out.retain { id => l.a.component.node(id).end > l.a.component.node(id).start }
+  out
+}
+
+/// The scope that a node is in.
+fn Linter.scope_of(l: Linter, node: runes.analyze.Ref) -> u32 {
+  let current = node
+  while !(current is .None) {
+    let scope = l.a.scopes.at(current)
+    if scope != 0 { return scope }
+    current = l.a.parent(current)
+  }
+  if l.a.scopes.instance != 0 { l.a.scopes.instance } else { l.a.scopes.module }
+}
+
+/// The binding of an identifier, or `NONE`. `$store` leads to `store`.
+fn Linter.binding_of(l: Linter, id: u32) -> u32 {
+  let scope = l.scope_of(.Js(id))
+  let found = l.a.scopes.get(scope, l.a.js(id).a)
+  if found != 0 { return found }
+  let name = l.a.text(l.a.js(id).a)
+  if name.is_empty() || name[0] != '$' { return 0 }
+  let atom = l.a.component.js.atoms.find(name[1..]) ?? return 0
+  l.a.scopes.get(scope, atom)
+}
+
+/// What an expression stands for: a name that is a `const` leads to the value it was given.
+fn Linter.root_value(l: Linter, expression: u32) -> u32 {
+  let id = expression
+  for _ in 0..64 {
+    if l.a.js(id).kind != .Identifier { return id }
+    let binding = l.binding_of(id)
+    if binding == 0 { return id }
+    let found = l.a.scopes.bindings.get_view(binding.to_u64()) ?? return id
+    if found.declaration != .Const || !found.declared_by_statement { return id }
+    let .Js(initial) = found.initial else { return id }
+    id = initial
+  }
+  id
+}
+
+priv fn is_word_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte is '_' | '$' || byte >= 0x80 }
+
+/// Whether two pieces of code have the same tokens.
+fn Linter.same_code(l: Linter, a: runes.js.Span, b: runes.js.Span) -> bool {
+  let source = l.source()
+  let i = a.start
+  let j = b.start
+  let last: u8 = ' '
+  loop {
+    let after_i = std.num.min(l.skip_space(i), a.end)
+    let after_j = std.num.min(l.skip_space(j), b.end)
+    if after_i >= a.end || after_j >= b.end { return after_i >= a.end && after_j >= b.end }
+    let byte = source[after_i.to_u64()]
+    if byte != source[after_j.to_u64()] { return false }
+    // Space only matters between two words, or two signs that could be one.
+    if (after_i == i) != (after_j == j) && (is_word_byte(last) && is_word_byte(byte) || last == byte && byte is '+' | '-') { return false }
+    i = after_i + 1
+    j = after_j + 1
+    last = byte
+    if byte is '"' | '\'' | '`' {
+      // Everything counts in text.
+      loop {
+        if i >= a.end || j >= b.end { return i >= a.end && j >= b.end }
+        let inside = source[i.to_u64()]
+        if inside != source[j.to_u64()] { return false }
+        i += 1
+        j += 1
+        if inside == byte { break }
+        if inside == '\\' && i < a.end && j < b.end {
+          if source[i.to_u64()] != source[j.to_u64()] { return false }
+          i += 1
+          j += 1
+        }
+      }
+    }
+  }
+}
+
+fn Linter.is_in_script(l: Linter, at: u32) -> bool {
+  for id in l.every(.Script) { if l.a.data(id) is .Script(script) && l.a.js(script.program).span.start <= at && at < l.a.js(script.program).span.end { return true } }
+  false
+}
+
+/// `settings.svelte.ignoreWarnings`: rules that say nothing outside of scripts.
+fn Linter.ignored_warnings(l: Linter) -> Vec<Matcher> { matchers_of(json_words(l.setting(["ignoreWarnings"]) ?? return [])) }

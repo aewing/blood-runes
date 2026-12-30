@@ -1,0 +1,583 @@
+namespace runes.lint
+
+// Rules of ESLint about statements and other syntax that says something else than was meant.
+
+priv fn no_debugger(mut l: Linter) { for id in l.all(.Debugger).to_vec() { l.report(l.span(id), "Unexpected 'debugger' statement.") } }
+
+/// The places in an expression that change a counter.
+priv fn changes_of(l: Linter, id: u32, counter: u32, mut out: Vec<u32>) {
+  let node = l.a.js(id)
+  if node.kind == .Sequence { for part in l.list(node.a) { changes_of(l, part, counter, mut out) } }
+  else if node.kind is .Update | .Assign && l.kind(node.a) == .Identifier && l.a.js(node.a).a == counter { out.push(id) }
+}
+
+/// Which way a change goes: up, down, or not known.
+priv fn direction_of(l: Linter, change: u32) -> i32 {
+  let node = l.a.js(change)
+  if node.op == .Increment { return 1 }
+  if node.op == .Decrement { return -1 }
+  if !(node.op is .Add | .Subtract) || node.kind != .Assign { return 0 }
+  let value = l.fixed_value(node.b, 0)
+  if !(value is .Number(_) | .Boolean(_) | .BigInt(_)) { return 0 }
+  let by = value.to_number()
+  let sign: i32 = if by.is_nan() || by == 0.0 { 0 } else if by > 0.0 { 1 } else { -1 }
+  if node.op == .Add { sign } else { -sign }
+}
+
+priv fn for_direction(mut l: Linter) {
+  for id in l.all(.For).to_vec() {
+    let node = l.a.js(id)
+    let condition = l.list(node.a)[1]
+    let update = l.list(node.a)[2]
+    if condition == 0 || update == 0 || l.kind(condition) != .Binary { continue }
+    let comparison = l.a.js(condition)
+    if !(comparison.op is .Less | .LessEqual | .Greater | .GreaterEqual) { continue }
+    for is_left in [true, false] {
+      let counter = if is_left { comparison.a } else { comparison.b }
+      if l.kind(counter) != .Identifier { continue }
+      let changes: Vec<u32> = []
+      changes_of(l, update, l.a.js(counter).a, mut changes)
+      let wrong: i32 = if (comparison.op is .Less | .LessEqual) == is_left { -1 } else { 1 }
+      if changes.len() == 1 && direction_of(l, changes[0]) == wrong {
+        l.report(runes.js.Span { start: node.span.start, end: l.token_end_before(l.span(node.c).start) }, "The update clause in this loop moves the variable in the wrong direction.")
+      }
+    }
+  }
+}
+
+priv fn no_async_promise_executor(mut l: Linter) {
+  for id in l.all(.New).to_vec() {
+    let node = l.a.js(id)
+    let arguments = l.list(node.b)
+    if arguments.is_empty() || !is_function(l.kind(arguments[0])) || !l.a.js(arguments[0]).has(runes.js.FLAG_ASYNC) || !l.is_global_use(node.a, "Promise") { continue }
+    let start = l.span(arguments[0]).start
+    l.report(runes.js.Span { start, end: start + 5 }, "Promise executor functions should not be async.")
+  }
+}
+
+priv fn no_case_declarations(mut l: Linter) {
+  for id in l.all(.SwitchCase).to_vec() {
+    let statements = l.list(l.a.js(id).b).to_vec()
+    for statement in statements {
+      let node = l.a.js(statement)
+      if !(node.kind is .FunctionDeclaration | .ClassDeclaration || node.kind == .VariableDeclaration && node.op != .Var) { continue }
+      let start = l.span(statements[0]).start
+      let end = l.span(statements[statements.len() - 1]).end
+      l.report_with(node.span, "Unexpected lexical declaration in case block.", [], [Suggestion { description: "Add {} brackets around the case block.", edits: [insertion(start, "{ "), insertion(end, " }")] }])
+    }
+  }
+}
+
+fn insertion(at: u32, text: str) -> Edit { Edit { span: runes.js.Span { start: at, end: at }, text: text.clone() } }
+
+priv fn is_negative_zero(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  if node.kind != .Unary || node.op != .Minus { return false }
+  l.kind(node.a) == .Number && l.a.component.js.numbers[l.a.js(node.a).a.to_u64()] == 0.0
+}
+
+priv fn in_parentheses_if_sequence(l: Linter, id: u32) -> str { if l.kind(id) == .Sequence { "(${l.code(id)})" } else { l.code(id) } }
+
+priv fn no_compare_neg_zero(mut l: Linter) {
+  for id in l.all(.Binary).to_vec() {
+    let node = l.a.js(id)
+    if !(node.op is .Less | .LessEqual | .Greater | .GreaterEqual | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual) { continue }
+    let edits: Vec<Edit> = []
+    for side in [node.a, node.b] { if is_negative_zero(l, side) { edits.push(Edit { span: l.span(side), text: "0" }) } }
+    if edits.is_empty() { continue }
+    let suggestions: Vec<Suggestion> = [Suggestion { description: "Replace '-0' with '0' (keeps the current comparison behavior).", edits }]
+    if node.op is .StrictEqual | .StrictNotEqual && !l.has_comment(node.span) && l.has_plain_global("Object") {
+      let sign = if node.op == .StrictEqual { "" } else { "!" }
+      suggestions.push(Suggestion { description: "Replace with '${sign}Object.is()' (changes the comparison to distinguish -0 from +0).", edits: [Edit { span: node.span, text: "${sign}Object.is(${in_parentheses_if_sequence(l, node.a)}, ${in_parentheses_if_sequence(l, node.b)})" }] })
+    }
+    l.report_with(node.span, "Do not use the '${node.op.text()}' operator to compare against -0.", [], suggestions)
+  }
+}
+
+priv fn no_cond_assign(mut l: Linter) {
+  if json_text(l.option_at(0) ?? "") == .Some("always") {
+    for id in l.all(.Assign).to_vec() {
+      let child = id
+      let holder = l.up(child)
+      while holder != 0 && l.test_of(holder) != child && !is_function(l.kind(child)) {
+        child = holder
+        holder = l.up(child)
+      }
+      if holder == 0 || is_function(l.kind(child)) { continue }
+      let what = match l.kind(holder) {
+        .DoWhile => "a 'do...while' statement"
+        .For => "a 'for' statement"
+        .If => "an 'if' statement"
+        .While => "a 'while' statement"
+        _ => "ConditionalExpression"
+      }
+      l.report(l.span(id), "Unexpected assignment within $what.")
+    }
+    return
+  }
+  for id in l.all(.Assign).to_vec() {
+    let holder = l.up(id)
+    if holder == 0 || l.test_of(holder) != id { continue }
+    if !l.is_in_parentheses(id, if l.kind(holder) == .For { 1 } else { 2 }) { l.report(l.span(id), "Expected a conditional expression and instead saw an assignment.") }
+  }
+}
+
+/// What a name already stands for in a class or an object.
+@derive(Copy)
+priv struct Taken {
+  is_plain: bool = false
+  has_getter: bool = false
+  has_setter: bool = false
+}
+
+priv fn no_dupe_class_members(mut l: Linter) {
+  for body in l.all(.ClassBody).to_vec() {
+    let taken: Map<str, Taken> = Map.new()
+    for id in l.list(l.a.js(body).a).to_vec() {
+      let node = l.a.js(id)
+      if !(node.kind is .Method | .Field) || node.kind == .Method && (node.op == .Constructor || l.kind(node.b) == .DeclareMethod) { continue }
+      let .Some(name) = l.key_text(id) else { continue }
+      let key = if node.has(runes.js.FLAG_STATIC) { "static $name" } else { "own $name" }
+      let state = taken.lookup(key) ?? Taken {}
+      let is_repeated = match node.op {
+        .Get => state.is_plain || state.has_getter
+        .Set => state.is_plain || state.has_setter
+        _ => state.is_plain || state.has_getter || state.has_setter
+      }
+      match node.op {
+        .Get => state.has_getter = true
+        .Set => state.has_setter = true
+        _ => state.is_plain = true
+      }
+      taken.insert(key, state)
+      if is_repeated { l.report(l.span(node.a), "Duplicate name '$name'.") }
+    }
+  }
+}
+
+priv fn no_dupe_keys(mut l: Linter) {
+  for object in l.all(.Object).to_vec() {
+    let taken: Map<str, Taken> = Map.new()
+    for id in l.list(l.a.js(object).a).to_vec() {
+      let node = l.a.js(id)
+      if node.kind != .Property { continue }
+      let .Some(name) = l.key_text(id) else { continue }
+      let is_plain = !(node.op is .Get | .Set)
+      if name == "__proto__" && is_plain && !node.has(runes.js.FLAG_COMPUTED) && !node.has(runes.js.FLAG_SHORTHAND) && !node.has(runes.js.FLAG_METHOD) { continue }
+      let state = taken.lookup(name) ?? Taken {}
+      if node.op != .Set && state.has_getter || node.op != .Get && state.has_setter { l.report(l.span(node.a), "Duplicate key '$name'.") }
+      if node.op != .Set { state.has_getter = true }
+      if node.op != .Get { state.has_setter = true }
+      taken.insert(name, state)
+    }
+  }
+}
+
+priv fn no_duplicate_case(mut l: Linter) {
+  for id in l.all(.Switch).to_vec() {
+    let seen: Vec<u32> = []
+    for part in l.list(l.a.js(id).b).to_vec() {
+      let condition = l.a.js(part).a
+      if condition == 0 { continue }
+      if seen.any({ other => l.kind(other) == l.kind(condition) && l.same_code(l.span(other), l.span(condition)) }) { l.report(l.span(part), "Duplicate case label.") } else { seen.push(condition) }
+    }
+  }
+}
+
+priv fn no_empty(mut l: Linter) {
+  let allows_catch = l.flag("allowEmptyCatch", false)
+  for id in l.all(.Block).to_vec() {
+    let node = l.a.js(id)
+    let parent = l.up(id)
+    if !l.list(node.a).is_empty() || parent != 0 && (is_function(l.kind(parent)) || allows_catch && l.kind(parent) == .CatchClause) || l.has_comment(node.span) { continue }
+    report_empty(mut l, node.span, "block")
+  }
+  for id in l.all(.Switch).to_vec() {
+    let node = l.a.js(id)
+    if !l.list(node.b).is_empty() { continue }
+    let open = l.skip_space(l.span(node.a).end)
+    while l.source()[open.to_u64()] == ')' { open = l.skip_space(open + 1) }
+    let span = runes.js.Span { start: open, end: node.span.end }
+    if !l.has_comment(span) { report_empty(mut l, span, "switch") }
+  }
+}
+
+priv fn report_empty(mut l: Linter, span: runes.js.Span, what: str) {
+  l.report_with(span, "Empty $what statement.", [], [Suggestion { description: "Add comment inside empty $what statement.", edits: [Edit { span: runes.js.Span { start: span.start + 1, end: span.end - 1 }, text: " /* empty */ " }] }])
+}
+
+priv fn no_empty_pattern(mut l: Linter) {
+  let allows_parameters = l.flag("allowObjectPatternsAsParameters", false)
+  for id in l.all(.ObjectPattern).to_vec() {
+    let node = l.a.js(id)
+    if !l.list(node.a).is_empty() { continue }
+    let parent = l.up(id)
+    if allows_parameters && parent != 0 {
+      if is_function(l.kind(parent)) { continue }
+      let around = l.a.js(parent)
+      if around.kind == .AssignPattern && is_function(l.kind(l.up(parent))) && l.kind(around.b) == .Object && l.list(l.a.js(around.b).a).is_empty() { continue }
+    }
+    l.report(node.span, "Unexpected empty object pattern.")
+  }
+  for id in l.all(.ArrayPattern).to_vec() { if l.list(l.a.js(id).a).is_empty() { l.report(l.span(id), "Unexpected empty array pattern.") } }
+}
+
+priv fn no_empty_static_block(mut l: Linter) {
+  for id in l.all(.StaticBlock).to_vec() {
+    let node = l.a.js(id)
+    let open = l.skip_space(node.span.start + 6)
+    let span = runes.js.Span { start: open, end: node.span.end }
+    if !l.list(node.a).is_empty() || l.has_comment(span) { continue }
+    l.report_with(span, "Unexpected empty static block.", [], [Suggestion { description: "Add comment inside empty static block.", edits: [Edit { span: runes.js.Span { start: open + 1, end: node.span.end - 1 }, text: " /* empty */ " }] }])
+  }
+}
+
+priv fn is_after_optional(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  if !(node.kind is .Member | .Index | .Call) { return false }
+  node.has(runes.js.FLAG_OPTIONAL) || is_after_optional(l, node.a)
+}
+
+priv fn no_prototype_builtins(mut l: Linter) {
+  for id in l.all(.Call).to_vec() {
+    let node = l.a.js(id)
+    let callee = l.inside_chain(node.a)
+    let member = l.a.js(callee)
+    if !(member.kind is .Member | .Index) { continue }
+    let .Some(name) = l.key_text(callee) else { continue }
+    if !(name is "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable") { continue }
+    let suggestions: Vec<Suggestion> = []
+    if !is_after_optional(l, id) && l.kind(node.a) != .Chain && l.kind(member.a) != .Super && l.has_plain_global("Object") {
+      let object = if l.precedence(member.a) == 0 { "(${l.code(member.a)})" } else { l.code(member.a) }
+      let open = l.skip_space(l.type_arguments_end(id))
+      while l.source()[open.to_u64()] == ')' { open = l.skip_space(open + 1) }
+      let comma = if l.list(node.b).is_empty() { "" } else { ", " }
+      suggestions.push(Suggestion { description: "Call Object.prototype.$name explicitly.", edits: [Edit { span: member.span, text: "Object.prototype.$name.call" }, insertion(open + 1, "$object$comma")] })
+    }
+    l.report_with(l.span(member.b), "Do not access Object.prototype method '$name' from target object.", [], suggestions)
+  }
+}
+
+/// Where the callee of a call ends, with its type arguments.
+fn Linter.type_arguments_end(l: Linter, call: u32) -> u32 {
+  let arguments = l.a.component.js.fact(call).type_arguments
+  if arguments != 0 { l.span(arguments).end } else { l.span(l.a.js(call).a).end }
+}
+
+/// Whether two expressions stand for the same thing.
+fn Linter.is_same_place(l: Linter, a: u32, b: u32) -> bool {
+  let left = l.a.js(l.inside_chain(a))
+  let right = l.a.js(l.inside_chain(b))
+  match left.kind {
+    .This | .Super => right.kind == left.kind
+    .Identifier | .PrivateName => right.kind == left.kind && left.a == right.a
+    .Member | .Index => {
+      if !(right.kind is .Member | .Index) || !l.is_same_place(left.a, right.a) { return false }
+      if l.key_text(a) is .Some(name) { return l.key_text(b) == .Some(name) }
+      left.kind == right.kind && l.key_text(b) is .None && l.is_same_place(left.b, right.b)
+    }
+    _ => is_literal(left.kind) && left.kind == right.kind && l.literal_text(a) == l.literal_text(b)
+  }
+}
+
+priv fn find_self_assigned(l: Linter, left: u32, right: u32, has_members: bool, mut out: Vec<u32>) {
+  if left == 0 || right == 0 { return }
+  let a = l.a.js(left)
+  let b = l.a.js(right)
+  match (a.kind, b.kind) {
+    (.Identifier, .Identifier) => if a.a == b.a { out.push(right) }
+    (.ArrayPattern, .Array) => {
+      let targets = l.list(a.a)
+      let values = l.list(b.a)
+      for i in 0..std.num.min(targets.len, values.len) {
+        if targets[i] != 0 && l.kind(targets[i]) == .Rest && i + 1 < values.len { break }
+        find_self_assigned(l, targets[i], values[i], has_members, mut out)
+        if values[i] != 0 && l.kind(values[i]) == .Spread { break }
+      }
+    }
+    (.Rest, .Spread) => find_self_assigned(l, a.a, b.a, has_members, mut out)
+    (.ObjectPattern, .Object) => {
+      let values = l.list(b.a)
+      let from: u64 = 0
+      for i in 0..values.len { if l.kind(values[i]) == .Spread { from = i + 1 } }
+      for target in l.list(a.a) { for i in from..values.len { find_self_assigned(l, target, values[i], has_members, mut out) } }
+    }
+    (.Property, .Property) => if !(b.op is .Get | .Set) && !b.has(runes.js.FLAG_METHOD) && l.key_text(left) is .Some(name) && l.key_text(right) == .Some(name) { find_self_assigned(l, a.b, b.b, has_members, mut out) }
+    _ => if has_members && l.kind(l.inside_chain(left)) is .Member | .Index && l.kind(l.inside_chain(right)) is .Member | .Index && l.is_same_place(left, right) { out.push(right) }
+  }
+}
+
+priv fn no_self_assign(mut l: Linter) {
+  let has_members = l.flag("props", true)
+  for id in l.all(.Assign).to_vec() {
+    let node = l.a.js(id)
+    if !(node.op is .None | .And | .Or | .Coalesce) { continue }
+    let found: Vec<u32> = []
+    find_self_assigned(l, node.a, node.b, has_members, mut found)
+    for value in found {
+      let name = l.code(value)
+      for space in [" ", "\n", "\t", "\r"] { name = name.replace(space, "") }
+      l.report(l.span(value), "'$name' is assigned to itself.")
+    }
+  }
+}
+
+priv fn no_unsafe_finally(mut l: Linter) {
+  for kind in [runes.js.NodeKind.Return, .Throw, .Break, .Continue] {
+    for id in l.all(kind).to_vec() {
+      let label = if kind is .Break | .Continue { l.a.js(id).a } else { 0 }
+      let is_label_inside = false
+      let child = id
+      while child != 0 {
+        let around = l.kind(child)
+        if is_function(around) || around is .Program | .ClassDeclaration | .ClassExpression { break }
+        if label == 0 && kind is .Break | .Continue && (around is .While | .DoWhile | .For | .ForIn | .ForOf || kind == .Break && around == .Switch) { break }
+        let parent = l.up(child)
+        if parent == 0 { break }
+        let holder = l.a.js(parent)
+        if holder.kind == .Labeled && label != 0 && l.a.js(holder.a).a == l.a.js(label).a { is_label_inside = true }
+        if holder.kind == .Try && holder.c == child {
+          if !is_label_inside { l.report(l.span(id), "Unsafe usage of ${match kind { .Return => "Return", .Throw => "Throw", .Break => "Break", _ => "Continue" }}Statement.") }
+          break
+        }
+        child = parent
+      }
+    }
+  }
+}
+
+priv fn no_unsafe_negation(mut l: Linter) {
+  let checks_order = l.flag("enforceForOrderingRelations", false)
+  for id in l.all(.Binary).to_vec() {
+    let node = l.a.js(id)
+    if !(node.op is .In | .Instanceof || checks_order && node.op is .Less | .LessEqual | .Greater | .GreaterEqual) { continue }
+    let left = l.a.js(node.a)
+    if left.kind != .Unary || left.op != .Not || l.is_in_parentheses(node.a, 1) { continue }
+    let op = node.op.text()
+    let rest = runes.js.Span { start: left.span.start + 1, end: node.span.end }
+    l.report_with(left.span, "Unexpected negating the left operand of '$op' operator.", [], [
+      Suggestion { description: "Negate '$op' expression instead of its left operand. This changes the current behavior.", edits: [Edit { span: rest, text: "(${l.text(rest)})" }] },
+      Suggestion { description: "Wrap negation in '()' to make the intention explicit. This preserves the current behavior.", edits: [Edit { span: left.span, text: "(${l.text(left.span)})" }] },
+    ])
+  }
+}
+
+/// Reports the `a?.b` that an expression can come from, when `undefined` would be a mistake there.
+priv fn check_short_circuit(mut l: Linter, id: u32, message: str) {
+  if id == 0 { return }
+  let node = l.a.js(id)
+  match node.kind {
+    .Logical => {
+      if node.op == .And { check_short_circuit(mut l, node.a, message) }
+      check_short_circuit(mut l, node.b, message)
+    }
+    .Sequence => check_short_circuit(mut l, l.list(node.a)[l.list(node.a).len - 1], message)
+    .Conditional => {
+      check_short_circuit(mut l, node.b, message)
+      check_short_circuit(mut l, node.c, message)
+    }
+    .Await => check_short_circuit(mut l, node.a, message)
+    .Chain => l.report(node.span, message)
+    _ => {}
+  }
+}
+
+priv fn no_unsafe_optional_chaining(mut l: Linter) {
+  let unsafe_use = "Unsafe usage of optional chaining. If it short-circuits with 'undefined' the evaluation will throw TypeError."
+  let unsafe_math = "Unsafe arithmetic operation on optional chaining. It can result in NaN."
+  if l.all(.Chain).is_empty() { return }
+  let checks_math = l.flag("disallowArithmeticOperators", false)
+  for kind in [runes.js.NodeKind.Assign, .AssignPattern, .ClassDeclaration, .ClassExpression, .Call, .New, .Declarator, .Member, .Index, .TaggedTemplate, .ForOf, .Spread, .Yield, .Binary, .Unary] {
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      let checked: u32 = match kind {
+        .Assign | .AssignPattern | .Declarator => if l.kind(node.a) is .ObjectPattern | .ArrayPattern { node.b } else { 0 }
+        .ClassDeclaration | .ClassExpression => node.b
+        .Call | .Member | .Index => if node.has(runes.js.FLAG_OPTIONAL) { 0 } else { node.a }
+        .New | .TaggedTemplate => node.a
+        .ForOf => node.b
+        .Spread => if l.up(id) != 0 && l.kind(l.up(id)) == .Object { 0 } else { node.a }
+        .Yield => if node.has(runes.js.FLAG_DELEGATE) { node.a } else { 0 }
+        .Binary => if node.op is .In | .Instanceof { node.b } else { 0 }
+        _ => 0
+      }
+      check_short_circuit(mut l, checked, unsafe_use)
+      if !checks_math { continue }
+      if kind is .Binary | .Assign && node.op is .Add | .Subtract | .Multiply | .Divide | .Remainder | .Exponent {
+        check_short_circuit(mut l, node.b, unsafe_math)
+        if kind == .Binary { check_short_circuit(mut l, node.a, unsafe_math) }
+      }
+      if kind == .Unary && node.op is .Plus | .Minus { check_short_circuit(mut l, node.a, unsafe_math) }
+    }
+  }
+}
+
+priv fn no_unused_labels(mut l: Linter) {
+  let used = std.IdSet.new()
+  for kind in [runes.js.NodeKind.Break, .Continue] {
+    for id in l.all(kind) {
+      let label = l.a.js(id).a
+      let around = l.up(id)
+      while label != 0 && around != 0 {
+        if l.kind(around) == .Labeled && l.a.js(l.a.js(around).a).a == l.a.js(label).a {
+          let _ = used.insert(around)
+          break
+        }
+        around = l.up(around)
+      }
+    }
+  }
+  for id in l.all(.Labeled).to_vec() {
+    let node = l.a.js(id)
+    // `$$:` means something else in components without runes, and `eslint-plugin-svelte` leaves it alone.
+    if used.contains(id) || l.path.ends_with(".svelte") && l.is_name(node.a, "$$") { continue }
+    let start = l.span(node.b).start
+    let fix: Vec<Edit> = if can_remove_label(l, id) { [removal(runes.js.Span { start: node.span.start, end: start })] } else { [] }
+    l.report_with(l.span(node.a), "'${l.name(node.a)}:' is defined but never used.", fix, [])
+  }
+}
+
+priv fn can_remove_label(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  if l.has_comment(runes.js.Span { start: l.span(node.a).end, end: l.span(node.b).start }) { return false }
+  let outer = l.up(id)
+  while outer != 0 && l.kind(outer) == .Labeled { outer = l.up(outer) }
+  let is_body = outer != 0 && (l.kind(outer) == .Program && !l.path.ends_with(".svelte") || l.kind(outer) == .Block && is_function(l.kind(l.up(outer))))
+  let body = l.a.js(node.b)
+  // It would become a directive.
+  if is_body && body.kind == .ExpressionStatement && (l.kind(body.a) == .String || l.kind(body.a) == .Template && l.list(l.a.js(body.a).b).is_empty()) { return false }
+  let before = l.byte_before(node.span.start)
+  before is ':' | ';' | '{' | ' ' || !(l.source()[l.span(node.b).start.to_u64()] is '[' | '(' | '-' | '+' | '/' | '`')
+}
+
+priv fn no_useless_catch(mut l: Linter) {
+  for id in l.all(.CatchClause).to_vec() {
+    let node = l.a.js(id)
+    let body = l.list(l.a.js(node.b).a)
+    if node.a == 0 || l.kind(node.a) != .Identifier || body.is_empty() || l.kind(body[0]) != .Throw { continue }
+    let thrown = l.a.js(l.a.js(body[0]).a)
+    if thrown.kind != .Identifier || thrown.a != l.a.js(node.a).a { continue }
+    let around = l.up(id)
+    if l.a.js(around).c != 0 { l.report(node.span, "Unnecessary catch clause.") } else { l.report(l.span(around), "Unnecessary try/catch wrapper.") }
+  }
+}
+
+/// The function that a node is in, or `NONE`.
+fn Linter.function_around(l: Linter, id: u32) -> u32 {
+  let around = l.up(id)
+  while around != 0 && !is_function(l.kind(around)) { around = l.up(around) }
+  around
+}
+
+/// The part of a function before its body, which is where ESLint reports what is wrong with the whole.
+fn Linter.function_head(l: Linter, id: u32) -> runes.js.Span {
+  let node = l.a.js(id)
+  let parent = l.up(id)
+  let is_member = parent != 0 && l.kind(parent) is .Property | .Method | .Field && l.a.js(parent).b == id
+  if node.kind == .Arrow && !is_member {
+    let end = l.arrow_end(id)
+    return runes.js.Span { start: end - 2, end }
+  }
+  let start = if is_member { l.span(parent).start } else { node.span.start }
+  let end = l.skip_space(node.span.start)
+  if node.kind != .Arrow || node.has(runes.js.FLAG_ASYNC) {
+    // The first `(` that isn't in the name or the types.
+    if l.a.component.js.fact(id).type_parameters != 0 { end = l.span(l.a.component.js.fact(id).type_parameters).end } else if node.a != 0 && node.kind != .Arrow { end = l.span(node.a).end }
+    while l.source()[end.to_u64()] != '(' && end < node.span.end { end = l.skip_space(end + 1) }
+  }
+  runes.js.Span { start, end }
+}
+
+/// The end of the `=>` of a function.
+fn Linter.arrow_end(l: Linter, id: u32) -> u32 {
+  let at = l.span(l.a.js(id).c).start
+  loop {
+    at = l.token_end_before(at)
+    if at < 2 || l.source()[at.to_u64() - 2..at.to_u64()].eq(b"=>") { return at }
+    at -= 1
+  }
+}
+
+/// What ESLint calls a function in messages: `async arrow function` or `getter 'name'`.
+fn Linter.function_title(l: Linter, id: u32) -> str {
+  let node = l.a.js(id)
+  let parent = l.up(id)
+  let around = l.a.js(parent)
+  let words: Vec<str> = []
+  let is_member = parent != 0 && around.kind is .Property | .Method | .Field && around.b == id
+  let is_private = is_member && l.kind(around.a) == .PrivateName
+  if is_member && around.kind != .Property {
+    if around.op == .Constructor { return "constructor" }
+    if around.has(runes.js.FLAG_STATIC) { words.push("static") }
+    if is_private { words.push("private") }
+  }
+  if node.has(runes.js.FLAG_ASYNC) { words.push("async") }
+  if node.has(runes.js.FLAG_GENERATOR) { words.push("generator") }
+  if is_member { words.push(if around.op == .Get { "getter" } else if around.op == .Set { "setter" } else { "method" }) } else {
+    if node.kind == .Arrow { words.push("arrow") }
+    words.push("function")
+  }
+  if is_private { words.push("#${l.name(around.a)}") }
+  else if is_member && l.key_text(parent) is .Some(name) { words.push("'$name'") }
+  else if node.kind != .Arrow && node.a != 0 { words.push("'${l.name(node.a)}'") }
+  std.text.join(words, " ")
+}
+
+priv fn require_yield(mut l: Linter) {
+  let yielding = std.IdSet.new()
+  for id in l.all(.Yield) { let _ = yielding.insert(l.function_around(id)) }
+  for kind in [runes.js.NodeKind.FunctionDeclaration, .FunctionExpression] {
+    for id in l.all(kind).to_vec() {
+      let node = l.a.js(id)
+      if node.has(runes.js.FLAG_GENERATOR) && !yielding.contains(id) && !l.list(l.a.js(node.c).a).is_empty() { l.report(l.function_head(id), "This generator function does not have 'yield'.") }
+    }
+  }
+}
+
+priv fn no_dupe_else_if(mut l: Linter) {
+  for id in l.all(.If).to_vec() {
+    let condition = l.a.js(id).a
+    let checked: Vec<u32> = [condition]
+    if l.kind(condition) == .Logical && l.a.js(condition).op == .And { checked.append_cloned(operands(l, condition, .And)) }
+    let left: Vec<Vec<Vec<u32>>> = []
+    for part in checked {
+      let ways: Vec<Vec<u32>> = []
+      for way in operands(l, part, .Or) { ways.push(operands(l, way, .And)) }
+      left.push(ways)
+    }
+    let child = id
+    loop {
+      let around = l.up(child)
+      if around == 0 || l.kind(around) != .If || l.a.js(around).c != child { break }
+      child = around
+      let earlier: Vec<Vec<u32>> = []
+      for way in operands(l, l.a.js(around).a, .Or) { earlier.push(operands(l, way, .And)) }
+      for i in 0..left.len() {
+        let kept: Vec<Vec<u32>> = []
+        for way in left[i] { if !earlier.any({ one => is_covered(l, one, way) }) { kept.push(way.clone()) } }
+        left[i] = kept
+      }
+      if left.any({ ways => ways.is_empty() }) {
+        l.report(l.span(condition), "This branch can never execute. Its condition is a duplicate or covered by previous conditions in the if-else-if chain.")
+        break
+      }
+    }
+  }
+}
+
+priv fn no_sparse_arrays(mut l: Linter) {
+  for id in l.all(.Array).to_vec() {
+    let node = l.a.js(id)
+    let items = l.list(node.a).to_vec()
+    if !items.contains(0) { continue }
+    let at = node.span.start + 1
+    for i in 0..items.len() {
+      if i + 1 == items.len() && items[i] != 0 { break }
+      if items[i] != 0 { at = l.span(items[i]).end }
+      let comma = l.skip_space(at)
+      while l.source()[comma.to_u64()] == ')' { comma = l.skip_space(comma + 1) }
+      at = comma + 1
+      if items[i] == 0 { l.report(runes.js.Span { start: comma, end: at }, "Unexpected comma in middle of array.") }
+    }
+  }
+}

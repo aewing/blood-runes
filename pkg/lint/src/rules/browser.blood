@@ -1,0 +1,146 @@
+namespace runes.lint
+
+// Globals of the browser that code uses while the server renders.
+
+/// Where something is known to run in the browser, or a global to be there.
+priv struct Guard {
+  spans: Vec<runes.js.Span>
+  /// The global, or nothing for the whole browser.
+  name: Option<str>
+}
+
+priv fn is_browser_global(name: str) -> bool { name is "window" | "document" || is_in(ONLY_BROWSER, name) }
+
+/// Whether code runs as soon as the component does, and isn't inside a function or a type.
+priv fn runs_at_once(l: Linter, id: u32) -> bool {
+  let current = runes.analyze.Ref.Js(id)
+  loop {
+    match current {
+      .Js(node) => if l.a.js(node).kind.is_function() || l.a.js(node).kind is .Method | .TypeAnnotation | .TypeArguments | .TypeReference | .TypeQuery | .TypeLiteral | .InterfaceDeclaration | .TypeAlias { return false }
+      .Template(node) => if l.a.data(node) is .SnippetBlock(_) { return false }
+      .None => return true
+    }
+    current = l.a.parent(current)
+  }
+}
+
+/// The node around this one, without parentheses.
+priv fn around(l: Linter, id: u32) -> u32 {
+  let parent = l.up(id)
+  while parent != 0 && l.a.js(parent).kind == .Parenthesized { parent = l.up(parent) }
+  parent
+}
+
+/// Where a condition is known to be true, or false if `is_not`.
+priv fn where_true(l: Linter, condition: u32, is_not: bool) -> Vec<runes.js.Span> {
+  if l.a.parent(.Js(condition)) is .Template(holder) {
+    let .IfBlock(block) = l.a.data(holder) else { return [] }
+    let first = l.a.component.siblings(l.a.component.first(block.consequent))
+    let end = if first.is_empty() { l.a.component.node(block.consequent).start } else { l.a.component.node(first[first.len() - 1]).end }
+    if is_not { return if block.alternate == 0 { [] } else { [runes.js.Span { start: end, end: l.a.component.node(holder).end }] } }
+    return if first.is_empty() { [] } else { [runes.js.Span { start: l.a.component.node(first[0]).start, end }] }
+  }
+  let parent = around(l, condition)
+  if parent == 0 { return [] }
+  let node = l.a.js(parent)
+  match node.kind {
+    .Conditional => [l.a.js(if is_not { node.c } else { node.b }).span]
+    .Unary => if node.op == .Not { where_true(l, parent, !is_not) } else { [] }
+    .If => {
+      if !is_not { return [l.a.js(node.b).span] }
+      if node.c != 0 { return [l.a.js(node.c).span] }
+      let outer = l.up(parent)
+      if !always_leaves(l, node.b) || outer == 0 || l.a.js(outer).kind != .Block { return [] }
+      [runes.js.Span { start: node.span.end, end: l.a.js(outer).span.end }]
+    }
+    .Logical => {
+      if !is_not && node.op == .And {
+        let out = where_true(l, parent, false)
+        if node.a == condition { out.push(l.a.js(node.b).span) }
+        return out
+      }
+      if is_not && node.op == .Or { where_true(l, parent, true) } else { [] }
+    }
+    _ => []
+  }
+}
+
+/// Whether a statement always ends with `return`, `break` or `continue`.
+priv fn always_leaves(l: Linter, id: u32) -> bool {
+  if id == 0 { return false }
+  let node = l.a.js(id)
+  match node.kind {
+    .Return | .Break | .Continue => true
+    .Block => {
+      for inner in l.a.component.js.list(node.a) { if always_leaves(l, inner) { return true } }
+      false
+    }
+    .If => always_leaves(l, node.b) && always_leaves(l, node.c)
+    _ => false
+  }
+}
+
+/// Where a check such as `typeof window !== 'undefined'` makes sure of a global. Nothing if this use is no check.
+priv fn guarded_by(l: Linter, use_: u32) -> Vec<runes.js.Span> {
+  let is_member = l.a.js(use_).kind is .Member | .Index
+  let parent = around(l, use_)
+  if parent == 0 { return if is_member { where_true(l, use_, false) } else { [] } }
+  let node = l.a.js(parent)
+  if node.kind == .Binary {
+    if node.op == .Instanceof && node.a == use_ && is_member { return where_true(l, parent, false) }
+    if !is_member { return [] }
+    let other = if node.a == use_ { node.b } else { node.a }
+    let is_null = l.a.js(other).kind == .Null
+    if !is_null && !(l.is_name(other, "undefined") || l.a.js(other).kind == .Unary && l.a.js(other).op == .Void) { return [] }
+    if node.op == .NotEqual || node.op == .StrictNotEqual && !is_null { return where_true(l, parent, false) }
+    if node.op == .Equal || node.op == .StrictEqual && !is_null { return where_true(l, parent, true) }
+    return []
+  }
+  if node.kind == .Unary && node.op == .Typeof {
+    let outer = around(l, parent)
+    if outer == 0 || l.a.js(outer).kind != .Binary { return [] }
+    let comparison = l.a.js(outer)
+    let kind = l.static_text(if comparison.a == parent { comparison.b } else { comparison.a }) ?? return []
+    if !(kind is "undefined" | "object") { return [] }
+    if comparison.op is .NotEqual | .StrictNotEqual { return where_true(l, outer, kind != "undefined") }
+    if comparison.op is .Equal | .StrictEqual { return where_true(l, outer, kind == "undefined") }
+    return []
+  }
+  if !is_member { return [] }
+  if node.kind is .Call | .Member | .Index && node.a == use_ && node.has(runes.js.FLAG_OPTIONAL) { return [l.a.js(use_).span] }
+  where_true(l, use_, false)
+}
+
+priv fn no_top_level_browser_globals(mut l: Linter) {
+  let guards: Vec<Guard> = []
+  for (module, name) in [("esm-env", "BROWSER"), ("$$app/environment", "browser"), ("$$app/env", "browser")] {
+    let uses = l.uses_of_exports(module, [name.clone()])
+    for kind in [runes.js.NodeKind.Identifier, .Member] { for id in l.all(kind) { if uses.contains(id) && runs_at_once(l, id) { guards.push(Guard { spans: where_true(l, id, false), name: .None }) } } }
+  }
+  for id in l.all(.MetaProperty) {
+    if l.a.js(id).op != .ImportMeta { continue }
+    for env in l.reads_of(id, "env") { for read in l.reads_of(env, "SSR") { guards.push(Guard { spans: where_true(l, read, true), name: .None }) } }
+  }
+  let uses: Vec<(u32, str)> = []
+  for id in l.all(.Identifier) {
+    if !l.a.component.js.is_reference(id, l.up(id)) || l.binding_of(id) != 0 { continue }
+    let name = l.name(id)
+    if name == "globalThis" {
+      for holder in l.holders(id) {
+        let member = l.up(holder)
+        if member != 0 && l.a.js(member).kind is .Member | .Index && l.a.js(member).a == holder && is_browser_global(l.property_name(member)) { uses.push((member, l.property_name(member))) }
+      }
+    } else if is_browser_global(name) { uses.push((id, name)) }
+  }
+  let found: Vec<(u32, str)> = []
+  for (id, name) in uses {
+    if !runs_at_once(l, id) || l.usage(id) == .Write { continue }
+    let spans = guarded_by(l, id)
+    if spans.is_empty() { found.push((id, name.clone())) } else { guards.push(Guard { spans, name: if name is "window" | "document" { .None } else { .Some(name.clone()) } }) }
+  }
+  for (id, name) in found {
+    let span = l.a.js(id).span
+    let is_fine = guards.any({ guard => (guard.name is .None || guard.name == .Some(name.clone())) && guard.spans.any({ inside => inside.start <= span.start && span.end <= inside.end }) })
+    if !is_fine { l.report(span, "Unexpected top-level browser global variable \"$name\".") }
+  }
+}

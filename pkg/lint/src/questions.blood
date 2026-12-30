@@ -1,0 +1,183 @@
+namespace runes.lint
+
+// What rules want to know about types. A program that knows TypeScript only runs rules, so a question becomes code
+// in a copy of the component: `(is_store(x) ? 0 : 0, x)`, where `is_store` returns a promise for a store. The rule
+// `no-misused-promises` then finds the places where that is so.
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+enum TypeQuestion {
+  /// Some of what an expression can be is a store.
+  SomeStore
+  /// All of it is.
+  Store
+  /// Some of it is a store, and none a function.
+  UncallableStore
+  /// The type is SvelteKit's `ResolvedPathname`.
+  Path
+  PathOrNullish
+  /// A type, instead of an expression, that has only functions without a result.
+  NoResult
+  /// The same, where a promise of nothing is fine too.
+  NoAwaitedResult
+}
+
+@derive(Eq, Show)
+struct Question {
+  kind: TypeQuestion
+  /// What it is about.
+  span: runes.js.Span
+  /// The expression that the code goes around.
+  anchor: runes.js.Span
+  /// The type to ask about instead of that of an expression.
+  type_: str = ""
+}
+
+priv const HELPERS: str = "
+;declare const __runes: {
+  some_store<T>(x: T): __If<__IsStore<T>>;
+  store<T>(x: T): __IfAll<__IsStore<T>>;
+  uncallable_store<T>(x: T): true extends __IsFunction<T> ? 1 : __If<__IsStore<T>>;
+  path<T>(x: T): __IfAll<__IsPath<T>>;
+  path_or_nullish<T>(x: T): [T] extends [null | undefined] ? __IfAll<__IsNullish<T>> : __IfAll<__IsPath<NonNullable<T>>>;
+  no_result<T>(): 0 extends 1 & T ? 1 : 'other' extends T ? 1 : 'void' extends T ? Promise<1> : 1;
+  no_awaited_result<T>(): 0 extends 1 & T ? 1 : 'other' extends T ? 1 : Promise<1>;
+};
+type __If<C> = 0 extends 1 & C ? 1 : true extends C ? Promise<1> : 1;
+type __IfAll<C> = 0 extends 1 & C ? 1 : [C] extends [never] ? 1 : [C] extends [true] ? Promise<1> : 1;
+type __IsNullish<T> = 0 extends 1 & T ? false : [T] extends [never] ? false : true;
+type __IsFunction<T> = 0 extends 1 & T ? false : T extends (...a: any) => any ? true : false;
+type __TakesTwo<S> = 0 extends 1 & S ? false : S extends (...a: infer A) => any ? Required<A> extends [infer P, infer Q, ...any[]] ? true extends __IsFunction<P> ? true extends __IsFunction<Q> ? true : false : false : false : false;
+type __IsStore<T> = 0 extends 1 & T ? false : T extends { subscribe: infer S } ? true extends __TakesTwo<S> ? true : false : false;
+type __IsPath<T, R = import('$$app/types').ResolvedPathname> = 0 extends 1 & R ? false : 0 extends 1 & T ? false : [T] extends [never] ? false : [T] extends [R] ? [R] extends [T] ? true : false : false;
+type __Result<R> = 0 extends 1 & R ? 'other' : unknown extends R ? 'other' : [R] extends [never] ? 'other' : R extends void | undefined | null ? 'void' : R extends { then: any } ? __Awaited<R> extends 'other' ? 'other' : 'async' : 'other';
+type __Awaited<R, V = Awaited<R>> = 0 extends 1 & V ? 'other' : unknown extends V ? 'other' : [V] extends [never] ? 'other' : [V] extends [void | undefined | null] ? 'void' : 'other';
+"
+
+/// Whether something about a type holds. It never does as long as nobody knows the types.
+fn Linter.holds(mut l: Linter, kind: TypeQuestion, id: u32) -> bool {
+  let span = l.a.js(id).span
+  l.holds_for(Question { kind, span, anchor: span })
+}
+
+fn Linter.holds_for(mut l: Linter, question: Question) -> bool {
+  if l.is_asking {
+    if !l.questions.any({ other => other == question }) { l.questions.push(question.clone()) }
+    return false
+  }
+  l.answers.any({ other => other.kind == question.kind && other.span == question.span })
+}
+
+fn Rule.asks_types(rule: Rule) -> bool { rule is .RequireStoreReactiveAccess | .NoNavigationWithoutResolve | .RequireEventPrefix }
+
+/// Whether a rule finds nothing at all without types.
+fn Rule.needs_answers(rule: Rule) -> bool { rule == .RequireEventPrefix }
+
+/// What the rules want to know about this file.
+priv fn questions_of(source: [u8], path: str, config: Config, project: Project) -> Vec<Question> {
+  let a = try { read(source, path, project.with_settings(config.shared))? } catch { runes.diagnostics.Diagnostic { .. } => return [] }
+  if !a.component.typescript && !path.ends_with(".ts") { return [] }
+  let l = Linter.new(move a, source, path)
+  l.shared = config.shared.clone()
+  l.project = project.with_settings(config.shared)
+  l.is_asking = true
+  for active in config.rules_for(path) {
+    if !active.rule.asks_types() { continue }
+    l.rule = active.rule
+    l.options = active.options.clone()
+    run_rule(mut l)
+  }
+  l.questions
+}
+
+/// Code with the questions in it, and where each of them is.
+priv struct Asked {
+  code: Vec<u8>
+  /// The start of each call, with its end and the question as an index.
+  places: std.Map<u32, (u32, u64)>
+}
+
+/// Puts questions into the code that a component became.
+priv fn ask_in(code: [u8], mappings: [runes.tsx.Mapping], questions: [Question]) -> Asked {
+  // Starts from the outside in, and ends the other way round.
+  let marks: Vec<(u32, i64, u64)> = []
+  let spans: Vec<runes.js.Span> = []
+  for i in 0..questions.len {
+    let anchor = questions[i].anchor
+    let place = if mappings.len == 0 { Option.Some(anchor) } else { converted_place(mappings, anchor) }
+    let span = place ?? runes.js.Span { start: 0, end: 0 }
+    spans.push(span)
+    if span.start == span.end { continue }
+    marks.push((span.start, 0x1_0000_0000 - span.end.to_i64(), i * 2))
+    marks.push((span.end, 0 - span.start.to_i64(), i * 2 + 1))
+  }
+  marks.sort_by_key { mark => (mark.0, mark.1, mark.2) }
+  let out: Vec<u8> = []
+  let places = std.Map<u32, (u32, u64)>.new()
+  let at: u32 = 0
+  for (position, _, which) in marks {
+    out.push_bytes(code[at.to_u64()..position.to_u64()])
+    at = position
+    let question = questions[which / 2]
+    if which % 2 == 1 {
+      out.push(')')
+      continue
+    }
+    // The first question about a place is the outermost.
+    let is_first = out.len() == 0 || !std.slice.eq(out[out.len() - std.num.min(out.len(), 10)..], b" ? 0 : 0, ")
+    if is_first && is_short_property(code, spans[which / 2]) {
+      out.push_bytes(code[position.to_u64()..spans[which / 2].end.to_u64()])
+      out.push(':')
+    }
+    out.push('(')
+    let start = out.len().to_u32()
+    let name = match question.kind { .SomeStore => "some_store", .Store => "store", .UncallableStore => "uncallable_store", .Path => "path", .PathOrNullish => "path_or_nullish", .NoResult => "no_result", .NoAwaitedResult => "no_awaited_result" }
+    out.push_bytes(std.bytes.of_str("__runes.$name"))
+    if question.type_ != "" && question.kind is .Path | .PathOrNullish { out.push_bytes(std.bytes.of_str("(null! as ${question.type_})")) } else if question.type_ != "" { out.push_bytes(std.bytes.of_str("<${question.type_}>()")) } else {
+      let subject = if mappings.len == 0 { question.span } else { converted_place(mappings, question.span) ?? spans[which / 2] }
+      out.push('(')
+      out.push_bytes(code[subject.start.to_u64()..subject.end.to_u64()])
+      out.push(')')
+    }
+    places.insert(start, (out.len().to_u32(), which / 2))
+    out.push_bytes(b" ? 0 : 0, ")
+  }
+  out.push_bytes(code[at.to_u64()..code.len])
+  out.push_bytes(std.bytes.of_str(HELPERS))
+  Asked { code: out, places }
+}
+
+/// Where a piece of the component is in the converted code.
+priv fn converted_place(mappings: [runes.tsx.Mapping], span: runes.js.Span) -> Option<runes.js.Span> {
+  for first in mappings {
+    if first.atom || span.start < first.from || span.start >= first.from + first.length { continue }
+    let start = first.at + (span.start - first.from)
+    for last in mappings {
+      if last.atom || last.at < first.at || span.end <= last.from || span.end > last.from + last.length { continue }
+      return .Some(runes.js.Span { start, end: last.at + (span.end - last.from) })
+    }
+  }
+  .None
+}
+
+/// Whether a name is all of a property, as in `{ store }`.
+priv fn is_short_property(code: [u8], span: runes.js.Span) -> bool {
+  if !code[span.start.to_u64()..span.end.to_u64()].all({ byte => std.text.is_ascii_alnum(byte) || byte is '_' | '$' }) { return false }
+  let before = span.start.to_u64()
+  while before > 0 && std.text.is_ascii_space(code[before - 1]) { before -= 1 }
+  let after = span.end.to_u64()
+  while after < code.len && std.text.is_ascii_space(code[after]) { after += 1 }
+  if before == 0 || after == code.len || !(code[before - 1] is '{' | ',') || !(code[after] is '}' | ',') { return false }
+  // The bracket around it tells an object from a list and a call.
+  let depth: u32 = 0
+  while before > 0 {
+    before -= 1
+    if code[before] is ')' | ']' | '}' { depth += 1 }
+    if code[before] is '(' | '[' | '{' {
+      // `${name}` in a text is no object.
+      if depth == 0 { return code[before] == '{' && (before == 0 || code[before - 1] != '$') }
+      depth -= 1
+    }
+  }
+  false
+}

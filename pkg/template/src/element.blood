@@ -329,6 +329,7 @@ priv fn parse_script(mut p: Parser, start: u32) fails { runes.diagnostics.Diagno
   let program = try { p.js.program(from, end.to_u32())? } catch { runes.js.Error { span, message } => { fail js_error(p, span.start, message, true) } }
   p.index = after
   let module = false
+  let generics = NONE
   for id in attributes {
     let node = node_at(p, id)
     let .Attribute(attribute) = node.data else { continue }
@@ -338,6 +339,9 @@ priv fn parse_script(mut p: Parser, start: u32) fails { runes.diagnostics.Diagno
     }
     if !contains(["context", "generics", "lang", "module"], name) {
       p.warnings.push(runes.diagnostics.warnings.script_unknown_attribute(node.start, node.end))
+    }
+    if name.view_of().eq("generics") && p.typescript && p.keeps_types && attribute.value is .Parts(first) && first != NONE && node_at(p, first).data is .Text(text) && text.decoded is .None {
+      generics = p.js.bare_type_parameters(node_at(p, first).start, node_at(p, first).end)
     }
     if name.view_of().eq("module") {
       if attribute.value is .Parts(_) { fail runes.diagnostics.errors.script_invalid_attribute_value(node.start, node.end, "module") }
@@ -357,7 +361,7 @@ priv fn parse_script(mut p: Parser, start: u32) fails { runes.diagnostics.Diagno
   let end = at(p)
   let id = add_node(mut p, Node { start, end, data: .None })
   let first = chain(mut p, attributes, id)
-  p.nodes[id.to_u64()].data = .Script(Script { module, program, attributes: first, comments: list })
+  p.nodes[id.to_u64()].data = .Script(Script { module, program, attributes: first, comments: list, generics })
   if module { p.module = id } else { p.instance = id }
 }
 

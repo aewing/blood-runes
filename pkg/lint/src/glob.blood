@@ -1,0 +1,113 @@
+namespace runes.lint
+
+/// Whether a path matches a pattern as ESLint's configs have them: `*` and `?` inside a name, `**` for any
+/// folders, `{a,b}` and `[a-z]`. Paths have `/` between their parts.
+priv fn glob_matches(pattern: [u8], path: [u8]) -> bool {
+  for one in spread_braces(pattern) { if matches_from(one, 0, path, 0) { return true } }
+  false
+}
+
+/// `x.{js,ts}` as `x.js` and `x.ts`.
+priv fn spread_braces(pattern: [u8]) -> Vec<Vec<u8>> {
+  let done: Vec<Vec<u8>> = []
+  let open: Vec<Vec<u8>> = [pattern.to_vec()]
+  loop {
+    let text = open.pop() catch { std.NotFound { .. } => break }
+    let start = std.bytes.find_byte(text, 0, text.len(), '{')
+    let depth: u64 = 0
+    let from = start + 1
+    let parts: Vec<Vec<u8>> = []
+    let end: Option<u64> = .None
+    let i = start
+    while i < text.len() && end is .None {
+      match text[i] {
+        '\\' => i += 1
+        '{' => depth += 1
+        '}' => {
+          depth -= 1
+          if depth == 0 {
+            parts.push(text[from..i].to_vec())
+            end = .Some(i + 1)
+          }
+        }
+        ',' => if depth == 1 {
+          parts.push(text[from..i].to_vec())
+          from = i + 1
+        }
+        _ => {}
+      }
+      i += 1
+    }
+    let .Some(rest) = end else {
+      done.push(text.clone())
+      continue
+    }
+    for part in parts {
+      let whole = text[..start].to_vec()
+      whole.push_bytes(part)
+      whole.push_bytes(text[rest..])
+      open.push(whole)
+    }
+  }
+  done
+}
+
+priv fn matches_from(pattern: [u8], p: u64, path: [u8], at: u64) -> bool {
+  let i = p
+  let j = at
+  while i < pattern.len {
+    if pattern[i..].starts_with(b"**") && (i == 0 || pattern[i - 1] == '/') && (i + 2 == pattern.len || pattern[i + 2] == '/') {
+      if i + 2 == pattern.len { return true }
+      // Any number of whole names, also none.
+      let next = j
+      loop {
+        if matches_from(pattern, i + 3, path, next) { return true }
+        let slash = std.bytes.find_byte(path, next, path.len, '/')
+        if slash >= path.len { return false }
+        next = slash + 1
+      }
+    }
+    if pattern[i] == '*' {
+      while i < pattern.len && pattern[i] == '*' { i += 1 }
+      let end = std.bytes.find_byte(path, j, path.len, '/')
+      for next in j..=end { if matches_from(pattern, i, path, next) { return true } }
+      return false
+    }
+    if j >= path.len { return false }
+    if pattern[i] == '[' {
+      let close = std.bytes.find_byte(pattern, i + 2, pattern.len, ']')
+      if close < pattern.len {
+        let k = i + 1
+        let negated = pattern[k] is '!' | '^'
+        if negated { k += 1 }
+        let inside = false
+        while k < close {
+          if k + 2 < close && pattern[k + 1] == '-' {
+            if path[j] >= pattern[k] && path[j] <= pattern[k + 2] { inside = true }
+            k += 3
+          } else {
+            if path[j] == pattern[k] { inside = true }
+            k += 1
+          }
+        }
+        if inside == negated || path[j] == '/' { return false }
+        i = close + 1
+        j += 1
+        continue
+      }
+    }
+    let escaped = pattern[i] == '\\' && i + 1 < pattern.len
+    if escaped { i += 1 }
+    if !(pattern[i] == '?' && !escaped && path[j] != '/') && pattern[i] != path[j] { return false }
+    i += 1
+    j += 1
+  }
+  j == path.len
+}
+
+test "patterns of paths" {
+  let yes = [("**/*.svelte", "a.svelte"), ("**/*.svelte", "a/b/c.svelte"), ("src/**", "src/a/b"), ("*.{js,ts}", "x.ts"), ("a/[x-z]?.js", "a/yq.js"), ("**/dist/**", "a/dist/b"), ("+page.svelte", "+page.svelte"), ("a\\[b\\].js", "a[b].js")]
+  for (pattern, path) in yes { assert glob_matches(std.bytes.of_str(pattern), std.bytes.of_str(path)) }
+  let no = [("*.svelte", "a/b.svelte"), ("src/*", "src/a/b"), ("*.{js,ts}", "x.tsx"), ("a?b", "a/b"), ("**/dist/**", "distant/b")]
+  for (pattern, path) in no { assert !glob_matches(std.bytes.of_str(pattern), std.bytes.of_str(path)) }
+}

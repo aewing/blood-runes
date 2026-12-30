@@ -1,0 +1,682 @@
+namespace runes.lint
+
+// Variables and their uses the way ESLint sees them, with the types of TypeScript. The scopes of the compiler
+// leave out what it doesn't need: types, names of function expressions, and which use reads or writes.
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+enum ScopeKind { Module, Function, FunctionName, Class, Block, Catch, Type, Enum, Namespace }
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+enum DefinitionKind { Variable, Function, FunctionName, Parameter, Class, Import, Catch, Type, Enum, EnumMember, Namespace, Reactive, Template }
+
+@derive(Copy)
+struct Definition {
+  kind: DefinitionKind
+  /// The identifier, or the type parameter.
+  name: u32
+  /// The declarator, function, class, import specifier, clause or type.
+  node: u32
+}
+
+struct Variable {
+  name: u32
+  scope: u32
+  definitions: Vec<Definition> = []
+  /// Indexes into `Names.uses`, in the order of the source.
+  uses: Vec<u32> = []
+  is_type: bool = false
+  is_value: bool = false
+  /// The parent of the component reads and writes it too.
+  is_prop: bool = false
+  /// Something that isn't in `uses` reads it.
+  is_seen: bool = false
+}
+
+@derive(Copy)
+struct Use {
+  id: u32
+  scope: u32
+  reads: bool
+  writes: bool
+  /// The write of a declaration with a value.
+  is_first_value: bool = false
+  /// It can stand for a type, or for a value.
+  is_type: bool = false
+  is_value: bool = true
+  /// `a` in the type `a.b`, which has to be a namespace.
+  is_qualifier: bool = false
+  /// What is written, or `NONE`.
+  value: u32 = 0
+  /// The variable, or `NOWHERE`.
+  variable: u32 = runes.js.NOWHERE
+}
+
+struct NameScope {
+  kind: ScopeKind
+  parent: u32
+  node: u32
+  variables: Map<u32, u32> = Map.new()
+}
+
+struct Names {
+  scopes: Vec<NameScope> = []
+  variables: Vec<Variable> = []
+  uses: Vec<Use> = []
+  /// The use that an identifier is.
+  of_node: Map<u32, u32> = Map.new()
+  /// The variable that a declared name stands for.
+  declared: Map<u32, u32> = Map.new()
+  /// Names of the compiler such as `$x` for a store `x`, as their atoms.
+  is_component: bool = false
+  /// Where `infer T` declares its name.
+  infers_in: u32 = NO_VARIABLE
+}
+
+const NO_VARIABLE: u32 = runes.js.NOWHERE
+
+fn Names.scope_kind(n: Names, scope: u32) -> ScopeKind { n.scopes[scope.to_u64()].kind }
+
+/// The variable that an identifier stands for, or nothing.
+fn Names.variable_of(n: Names, id: u32) -> Option<u32> {
+  let use_ = n.of_node.lookup(id) ?? return .None
+  let found = n.uses[use_.to_u64()].variable
+  if found == NO_VARIABLE { .None } else { .Some(found) }
+}
+
+/// The function or the whole module that a scope belongs to.
+fn Names.function_scope(n: Names, scope: u32) -> u32 {
+  let at = scope
+  while !(n.scopes[at.to_u64()].kind is .Function | .Module | .Namespace) { at = n.scopes[at.to_u64()].parent }
+  at
+}
+
+priv struct NameReader {
+  l: Linter
+  names: Names
+  scope: u32
+}
+
+/// Gives each name that the parser keeps as a text a node of its own.
+fn Linter.add_loose_nodes(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let spans: Vec<runes.js.Span> = []
+  for id in l.every(.EachBlock) { if l.a.data(id) is .EachBlock(block) && block.index is .Some(span) { spans.push(span) } }
+  for id in l.every(.Element) { if l.a.data(id) is .Element(data) && data.kind == .Component { spans.push(first_part(l, data.name)) } }
+  for id in l.every(.StyleDirective) { if l.a.data(id) is .StyleDirective(directive) && directive.value is .True { spans.push(directive.name) } }
+  for id in l.every(.Directive) { if l.a.data(id) is .Directive(directive) && directive.kind is .Let | .Use | .Transition | .In | .Out | .Animate { spans.push(if directive.kind == .Let { directive.name } else { first_part(l, directive.name) }) } }
+  for span in spans {
+    let text = l.a.component.slice(span).to_vec()
+    let atom = l.a.component.js.atoms.intern(text)
+    l.loose.insert(span.start, l.a.component.js.nodes.len().to_u32())
+    l.a.component.js.nodes.push(runes.js.Node { kind: .Identifier, span, a: atom })
+    l.a.scopes.parents.push(.None)
+  }
+}
+
+/// Whether a node is a name such as in `<Foo>`, which stands outside of all expressions.
+fn Linter.is_loose(l: Linter, id: u32) -> bool { l.loose.lookup(l.a.js(id).span.start) == .Some(id) }
+
+/// `a` in `use:a.b`.
+priv fn first_part(l: Linter, name: runes.js.Span) -> runes.js.Span {
+  let text = l.a.component.slice(name)
+  let end: u64 = 0
+  while end < text.len() && text[end] != '.' { end += 1 }
+  runes.js.Span { start: name.start, end: name.start + end.to_u32() }
+}
+
+fn Linter.find_names(l: Linter) -> Names {
+  let names = Names { is_component: l.path.ends_with(".svelte") }
+  names.scopes.push(NameScope { kind: .Module, parent: 0, node: 0 })
+  let component = l.a.component
+  if names.is_component {
+    // Both scripts and the template share one scope at the top. `generics` is for all of it.
+    for part in [component.module, component.instance] { if part != 0 && l.a.data(part) is .Script(script) { read_types(l, mut names, 0, script.generics) } }
+    for part in [component.module, component.instance] { if part != 0 && l.a.data(part) is .Script(script) { read_list(l, mut names, 0, component.js.list(l.a.js(script.program).a)) } }
+    read_fragment(l, mut names, 0, component.fragment)
+    for id in l.every(.Element) { if l.a.data(id) is .Element(data) && data.kind == .SvelteOptions { read_template(l, mut names, 0, id) } }
+  } else { read_list(l, mut names, 0, component.js.list(l.a.js(component.js.root).a)) }
+  resolve(l, mut names)
+  if names.is_component { mark_props(l, mut names) }
+  names
+}
+
+/// Marks what other components can read and write.
+priv fn mark_props(l: Linter, mut n: Names) {
+  if l.a.component.instance == 0 { return }
+  let .Script(script) = l.a.data(l.a.component.instance) else { return }
+  let found: Vec<u32> = []
+  for id in l.list(l.a.js(script.program).a) {
+    let node = l.a.js(id)
+    if node.kind == .ExportNamed {
+      if node.a != 0 && l.kind(node.a) == .VariableDeclaration { for part in l.list(l.a.js(node.a).a) { for name in l.a.component.js.identifiers(l.a.js(part).a) { found.push(name) } } }
+      for part in l.list(node.b) { if l.kind(l.a.js(part).a) == .Identifier { found.push(l.a.js(part).a) } }
+    }
+    if node.kind != .VariableDeclaration || !l.has_runes { continue }
+    for part in l.list(node.a) {
+      let value = l.a.js(part).b
+      while value != 0 && l.kind(value).is_type_wrapper() { value = l.a.js(value).a }
+      if value == 0 || l.kind(value) != .Call || !l.is_name(l.a.js(value).a, "$$props") || l.kind(l.a.js(part).a) != .ObjectPattern { continue }
+      for property in l.list(l.a.js(l.a.js(part).a).a) {
+        let target = if l.kind(property) == .Property { l.a.js(l.a.js(property).b) } else { continue }
+        if target.kind == .AssignPattern && l.kind(target.a) == .Identifier && l.kind(target.b) == .Call && l.is_name(l.a.js(target.b).a, "$$bindable") { found.push(target.a) }
+      }
+    }
+  }
+  for name in found { if n.scopes[0].variables.lookup(l.a.js(name).a) is .Some(index) { n.variables[index.to_u64()].is_prop = true } }
+}
+
+priv fn open_scope(mut n: Names, kind: ScopeKind, parent: u32, node: u32) -> u32 {
+  n.scopes.push(NameScope { kind, parent, node })
+  (n.scopes.len() - 1).to_u32()
+}
+
+/// Declares a name. `is_type` and `is_value` say what it can stand for.
+priv fn add_name(l: Linter, mut n: Names, scope: u32, id: u32, definition: Definition, is_type: bool, is_value: bool) {
+  let atom = l.a.js(id).a
+  let index = n.scopes[scope.to_u64()].variables.lookup(atom) ?? {
+    n.variables.push(Variable { name: atom, scope })
+    let made = (n.variables.len() - 1).to_u32()
+    n.scopes[scope.to_u64()].variables.insert(atom, made)
+    made
+  }
+  let at = index.to_u64()
+  n.variables[at].definitions.push(definition)
+  n.declared.insert(id, index)
+  if is_type { n.variables[at].is_type = true }
+  if is_value { n.variables[at].is_value = true }
+}
+
+priv fn add_use(mut n: Names, move use_: Use) {
+  n.of_node.insert(use_.id, n.uses.len().to_u32())
+  n.uses.push(use_)
+}
+
+priv fn read_list(l: Linter, mut n: Names, scope: u32, ids: [u32]) { for id in ids { if id != 0 { read_node(l, mut n, scope, id) } } }
+
+priv fn read_types(l: Linter, mut n: Names, scope: u32, id: u32) {
+  if id != 0 { read_node(l, mut n, scope, id) }
+}
+
+/// The names in a pattern, with their default values and types read on the way. `value` is what they get, or
+/// `NONE`, and then nothing is written.
+priv fn read_pattern(l: Linter, mut n: Names, scope: u32, pattern: u32, target: u32, definition: Definition, value: u32, writes: bool) {
+  if pattern == 0 { return }
+  let node = l.a.js(pattern)
+  let fact = l.a.component.js.fact(pattern)
+  match node.kind {
+    .Identifier => {
+      let own = definition
+      own.name = pattern
+      // `this` as the first parameter is only a type.
+      if !l.is_name(pattern, "this") { add_name(l, mut n, target, pattern, own, false, true) }
+      if writes { add_use(mut n, Use { id: pattern, scope, reads: false, writes: true, is_first_value: true, value }) }
+      read_types(l, mut n, scope, fact.annotation)
+    }
+    // `let:item={{ a }}` is an expression for the parser.
+    .ObjectPattern | .ArrayPattern | .Object | .Array => {
+      for part in l.a.component.js.list(node.a) { read_pattern(l, mut n, scope, part, target, definition, value, writes) }
+      read_types(l, mut n, scope, fact.annotation)
+    }
+    .Property => {
+      if node.has(runes.js.FLAG_COMPUTED) { read_node(l, mut n, scope, node.a) }
+      read_pattern(l, mut n, scope, node.b, target, definition, value, writes)
+    }
+    .AssignPattern => {
+      read_pattern(l, mut n, scope, node.a, target, definition, node.b, true)
+      if writes { read_second_write(l, mut n, scope, node.a, value) }
+      read_types(l, mut n, scope, fact.annotation)
+      read_node(l, mut n, scope, node.b)
+    }
+    .Rest | .Spread => {
+      read_pattern(l, mut n, scope, node.a, target, definition, value, writes)
+      read_types(l, mut n, scope, fact.annotation)
+    }
+    .ParameterProperty => read_pattern(l, mut n, scope, node.a, target, definition, value, writes)
+    _ => read_node(l, mut n, scope, pattern)
+  }
+}
+
+/// A name with a default is written twice: with the default, and with what it is given.
+priv fn read_second_write(l: Linter, mut n: Names, scope: u32, pattern: u32, value: u32) {
+  if l.a.js(pattern).kind != .Identifier { return }
+  n.uses.push(Use { id: pattern, scope, reads: false, writes: true, is_first_value: true, value })
+}
+
+/// The targets of an assignment.
+priv fn read_target(l: Linter, mut n: Names, scope: u32, target: u32, reads: bool, value: u32) {
+  if target == 0 { return }
+  let node = l.a.js(target)
+  match node.kind {
+    .Identifier => add_use(mut n, Use { id: target, scope, reads, writes: true, value })
+    .ObjectPattern | .ArrayPattern => for part in l.a.component.js.list(node.a) { read_target(l, mut n, scope, part, reads, value) }
+    .Property => {
+      if node.has(runes.js.FLAG_COMPUTED) { read_node(l, mut n, scope, node.a) }
+      read_target(l, mut n, scope, node.b, reads, value)
+    }
+    .AssignPattern => {
+      if l.a.js(node.a).kind == .Identifier { n.uses.push(Use { id: node.a, scope, reads: false, writes: true, value: node.b }) }
+      read_target(l, mut n, scope, node.a, reads, value)
+      read_node(l, mut n, scope, node.b)
+    }
+    .Rest | .Parenthesized => read_target(l, mut n, scope, node.a, reads, value)
+    .AsExpression | .SatisfiesExpression | .NonNull => {
+      read_target(l, mut n, scope, node.a, reads, value)
+      if node.kind != .NonNull { read_types(l, mut n, scope, node.b) }
+    }
+    .TypeAssertion => {
+      read_types(l, mut n, scope, node.b)
+      read_target(l, mut n, scope, node.a, reads, value)
+    }
+    _ => read_node(l, mut n, scope, target)
+  }
+}
+
+priv fn read_function(l: Linter, mut n: Names, outer: u32, id: u32) {
+  let node = l.a.js(id)
+  let fact = l.a.component.js.fact(id)
+  let around = outer
+  if node.kind == .FunctionExpression && node.a != 0 {
+    around = open_scope(mut n, .FunctionName, outer, id)
+    add_name(l, mut n, around, node.a, Definition { kind: .FunctionName, name: node.a, node: id }, false, true)
+  }
+  let scope = open_scope(mut n, .Function, around, id)
+  if node.kind is .FunctionDeclaration | .FunctionExpression && l.a.component.js.atoms.find("arguments") is .Some(atom) {
+    n.variables.push(Variable { name: atom, scope, is_value: true })
+    n.scopes[scope.to_u64()].variables.insert(atom, (n.variables.len() - 1).to_u32())
+  }
+  read_types(l, mut n, scope, fact.type_parameters)
+  // Those of a method are at the method.
+  let holder = l.up(id)
+  if holder != 0 && l.kind(holder) is .Method | .Property && l.a.js(holder).b == id { read_types(l, mut n, scope, l.a.component.js.fact(holder).type_parameters) }
+  let nothing: u32 = 0
+  let (parameters, body, result) = if node.kind is .FunctionDeclaration | .FunctionExpression | .Arrow | .DeclareFunction | .DeclareMethod { (node.b, node.c, fact.annotation) } else { (node.b, nothing, node.c) }
+  for parameter in l.a.component.js.list(parameters) {
+    let holder = parameter
+    while holder != 0 {
+      let decorators = l.a.component.js.fact(holder).decorators
+      if decorators != 0 { read_list(l, mut n, outer, l.a.component.js.list(decorators)) }
+      holder = if l.a.js(holder).kind is .ParameterProperty | .AssignPattern | .Rest { l.a.js(holder).a } else { 0 }
+    }
+    read_pattern(l, mut n, scope, parameter, scope, Definition { kind: .Parameter, name: 0, node: id }, 0, false)
+  }
+  read_types(l, mut n, scope, result)
+  if body == 0 { return }
+  if l.a.js(body).kind == .Block { read_list(l, mut n, scope, l.a.component.js.list(l.a.js(body).a)) } else { read_node(l, mut n, scope, body) }
+}
+
+priv fn read_class(l: Linter, mut n: Names, outer: u32, id: u32) {
+  let node = l.a.js(id)
+  let fact = l.a.component.js.fact(id)
+  if fact.decorators != 0 { read_list(l, mut n, outer, l.a.component.js.list(fact.decorators)) }
+  if node.kind == .ClassDeclaration && node.a != 0 { add_name(l, mut n, outer, node.a, Definition { kind: .Class, name: node.a, node: id }, true, true) }
+  let scope = open_scope(mut n, .Class, outer, id)
+  if node.a != 0 { add_name(l, mut n, scope, node.a, Definition { kind: .Class, name: node.a, node: id }, true, true) }
+  if node.b != 0 { read_node(l, mut n, scope, node.b) }
+  read_types(l, mut n, scope, fact.type_parameters)
+  read_types(l, mut n, scope, fact.type_arguments)
+  if fact.heritage != 0 { read_list(l, mut n, scope, l.a.component.js.list(fact.heritage)) }
+  for member in l.a.component.js.list(l.a.js(node.c).a) {
+    let item = l.a.js(member)
+    let own = l.a.component.js.fact(member)
+    if own.decorators != 0 { read_list(l, mut n, scope, l.a.component.js.list(own.decorators)) }
+    if item.kind == .StaticBlock {
+      let inside = open_scope(mut n, .Function, scope, member)
+      read_list(l, mut n, inside, l.a.component.js.list(item.a))
+    } else if item.kind is .Method | .Field {
+      if item.has(runes.js.FLAG_COMPUTED) { read_node(l, mut n, scope, item.a) }
+      read_types(l, mut n, scope, own.annotation)
+      if item.b != 0 {
+        let inside = if item.kind == .Field { open_scope(mut n, .Function, scope, member) } else { scope }
+        read_node(l, mut n, inside, item.b)
+      }
+    } else { read_node(l, mut n, scope, member) }
+  }
+}
+
+priv fn read_node(l: Linter, mut n: Names, scope: u32, id: u32) {
+  if id == 0 { return }
+  let node = l.a.js(id)
+  let fact = l.a.component.js.fact(id)
+  let js = l.a.component.js
+  match node.kind {
+    .Identifier => {
+      add_use(mut n, Use { id, scope, reads: true, writes: false })
+      read_types(l, mut n, scope, fact.annotation)
+    }
+    .VariableDeclaration => {
+      let target = if node.op == .Var { n.function_scope(scope) } else { scope }
+      for part in js.list(node.a) {
+        let item = l.a.js(part)
+        read_pattern(l, mut n, scope, item.a, target, Definition { kind: .Variable, name: 0, node: part }, item.b, item.b != 0)
+        if item.b != 0 { read_node(l, mut n, scope, item.b) }
+      }
+    }
+    .FunctionDeclaration | .DeclareFunction => {
+      if node.a != 0 { add_name(l, mut n, scope, node.a, Definition { kind: .Function, name: node.a, node: id }, false, true) }
+      read_function(l, mut n, scope, id)
+    }
+    .FunctionExpression | .Arrow | .DeclareMethod => read_function(l, mut n, scope, id)
+    .FunctionType | .ConstructorType | .CallSignature | .ConstructSignature => read_function(l, mut n, scope, id)
+    .MethodSignature => {
+      if node.has(runes.js.FLAG_COMPUTED) { read_node(l, mut n, scope, node.a) }
+      read_function(l, mut n, scope, id)
+    }
+    .ClassDeclaration | .ClassExpression => read_class(l, mut n, scope, id)
+    .Block | .ModuleBlock => {
+      let inside = open_scope(mut n, .Block, scope, id)
+      read_list(l, mut n, inside, js.list(node.a))
+    }
+    .For => {
+      let inside = open_scope(mut n, .Block, scope, id)
+      read_list(l, mut n, inside, js.list(node.a))
+      read_node(l, mut n, inside, node.c)
+    }
+    .ForIn | .ForOf => {
+      let inside = open_scope(mut n, .Block, scope, id)
+      let left = l.a.js(node.a)
+      if left.kind == .VariableDeclaration {
+        let target = if left.op == .Var { n.function_scope(scope) } else { inside }
+        for part in js.list(left.a) { read_pattern(l, mut n, inside, l.a.js(part).a, target, Definition { kind: .Variable, name: 0, node: part }, node.b, true) }
+      } else { read_target(l, mut n, inside, node.a, false, node.b) }
+      read_node(l, mut n, inside, node.b)
+      read_node(l, mut n, inside, node.c)
+    }
+    .Switch => {
+      read_node(l, mut n, scope, node.a)
+      let inside = open_scope(mut n, .Block, scope, id)
+      for part in js.list(node.b) {
+        read_node(l, mut n, inside, l.a.js(part).a)
+        read_list(l, mut n, inside, js.list(l.a.js(part).b))
+      }
+    }
+    .CatchClause => {
+      let inside = open_scope(mut n, .Catch, scope, id)
+      if node.a != 0 { read_pattern(l, mut n, inside, node.a, inside, Definition { kind: .Catch, name: 0, node: id }, 0, false) }
+      read_node(l, mut n, inside, node.b)
+    }
+    .Labeled => {
+      let body = l.a.js(node.b)
+      // `$: a = b` declares `a` in a component, if nothing else does.
+      if n.is_component && scope == 0 && l.is_name(node.a, "$$") && body.kind == .ExpressionStatement && l.a.js(body.a).kind == .Assign {
+        for name in js.identifiers(l.a.js(body.a).a) { if !is_declared(l, n, name) { add_name(l, mut n, 0, name, Definition { kind: .Reactive, name, node: id }, false, true) } }
+      }
+      read_node(l, mut n, scope, node.b)
+    }
+    .Break | .Continue | .PrivateName | .MetaProperty => {}
+    .Import => for part in js.list(node.a) {
+      let item = l.a.js(part)
+      let name = if item.kind == .ImportSpecifier { item.b } else { item.a }
+      add_name(l, mut n, scope, name, Definition { kind: .Import, name, node: part }, true, true)
+    }
+    .ExportNamed => {
+      if node.a != 0 { read_node(l, mut n, scope, node.a) }
+      if node.c != 0 && js.list(node.c)[0] != 0 { return }
+      for part in js.list(node.b) { if l.a.js(l.a.js(part).a).kind == .Identifier { add_use(mut n, Use { id: l.a.js(part).a, scope, reads: true, writes: false, is_type: true, is_value: !node.has(runes.js.FLAG_TYPE_ONLY) && !l.a.js(part).has(runes.js.FLAG_TYPE_ONLY) }) } }
+    }
+    .ExportDefault | .ExportAssignment => if l.a.js(node.a).kind == .Identifier { add_use(mut n, Use { id: node.a, scope, reads: true, writes: false, is_type: true }) } else { read_node(l, mut n, scope, node.a) }
+    .ExportAll | .NamespaceExport | .ExternalModule => {}
+    .ImportEquals => {
+      add_name(l, mut n, scope, node.a, Definition { kind: .Import, name: node.a, node: id }, true, true)
+      read_entity(l, mut n, scope, node.b, true)
+    }
+    .Property => {
+      if node.has(runes.js.FLAG_COMPUTED) { read_node(l, mut n, scope, node.a) }
+      read_node(l, mut n, scope, node.b)
+    }
+    .Member => read_node(l, mut n, scope, node.a)
+    .Assign => {
+      read_target(l, mut n, scope, node.a, node.op != .None, node.b)
+      read_node(l, mut n, scope, node.b)
+    }
+    .Update => read_target(l, mut n, scope, node.a, true, 0)
+    .Decorator => read_node(l, mut n, scope, node.a)
+
+    // Types
+    .TypeAnnotation | .TypeParameters | .TypeArguments => for child in kids(l, id) { read_node(l, mut n, scope, child) }
+    .TypeReference | .Heritage => {
+      read_entity(l, mut n, scope, node.a, false)
+      read_types(l, mut n, scope, node.b)
+    }
+    .TypeQuery => {
+      read_entity(l, mut n, scope, node.a, true)
+      read_types(l, mut n, scope, node.b)
+    }
+    .TypeParameter => {
+      add_name(l, mut n, scope, id, Definition { kind: .Type, name: id, node: id }, true, false)
+      read_types(l, mut n, scope, node.b)
+      read_types(l, mut n, scope, node.c)
+    }
+    .TypeAlias => {
+      add_name(l, mut n, scope, node.a, Definition { kind: .Type, name: node.a, node: id }, true, false)
+      let inside = open_scope(mut n, .Type, scope, id)
+      read_types(l, mut n, inside, fact.type_parameters)
+      read_types(l, mut n, inside, node.b)
+    }
+    .InterfaceDeclaration => {
+      add_name(l, mut n, scope, node.a, Definition { kind: .Type, name: node.a, node: id }, true, false)
+      let inside = open_scope(mut n, .Type, scope, id)
+      read_types(l, mut n, inside, fact.type_parameters)
+      if fact.heritage != 0 { read_list(l, mut n, inside, js.list(fact.heritage)) }
+      read_types(l, mut n, inside, node.b)
+    }
+    .EnumDeclaration => {
+      add_name(l, mut n, scope, node.a, Definition { kind: .Enum, name: node.a, node: id }, true, true)
+      let inside = open_scope(mut n, .Enum, scope, id)
+      for member in js.list(node.b) {
+        if l.a.js(l.a.js(member).a).kind == .Identifier { add_name(l, mut n, inside, l.a.js(member).a, Definition { kind: .EnumMember, name: l.a.js(member).a, node: member }, true, true) }
+        read_node(l, mut n, inside, l.a.js(member).b)
+      }
+    }
+    .ModuleDeclaration => {
+      if l.a.js(node.a).kind == .Identifier && !node.has(runes.js.FLAG_GLOBAL) && !is_dotted(l, id) { add_name(l, mut n, scope, node.a, Definition { kind: .Namespace, name: node.a, node: id }, true, true) }
+      if node.b == 0 { return }
+      let inside = open_scope(mut n, .Namespace, scope, id)
+      if l.a.js(node.b).kind == .ModuleBlock { read_list(l, mut n, inside, js.list(l.a.js(node.b).a)) } else { read_node(l, mut n, inside, node.b) }
+    }
+    .ConditionalType => {
+      let inside = open_scope(mut n, .Type, scope, id)
+      let sides = js.list(node.c)
+      read_types(l, mut n, inside, node.a)
+      let outer = n.infers_in
+      n.infers_in = inside
+      read_types(l, mut n, inside, node.b)
+      n.infers_in = outer
+      read_types(l, mut n, inside, sides[0])
+      read_types(l, mut n, scope, sides[1])
+    }
+    .InferType => {
+      let at = if n.infers_in == NO_VARIABLE { scope } else { n.infers_in }
+      add_name(l, mut n, at, node.a, Definition { kind: .Type, name: node.a, node: node.a }, true, false)
+      read_types(l, mut n, scope, l.a.js(node.a).b)
+    }
+    .MappedType => {
+      let inside = open_scope(mut n, .Type, scope, id)
+      for child in kids(l, id) { read_node(l, mut n, inside, child) }
+    }
+    .TypePredicate => {
+      if l.a.js(node.a).kind == .Identifier { add_use(mut n, Use { id: node.a, scope, reads: true, writes: false }) }
+      read_types(l, mut n, scope, node.b)
+    }
+    .ImportType => for child in kids(l, id) { if l.a.js(child).kind == .TypeArguments { read_node(l, mut n, scope, child) } }
+    .NamedTupleMember => read_types(l, mut n, scope, node.b)
+    .IndexSignature => {
+      let inside = open_scope(mut n, .Function, scope, id)
+      for part in [node.a, fact.annotation] { if part != 0 { if l.a.js(part).kind == .Identifier { read_types(l, mut n, inside, js.fact(part).annotation) } else { read_node(l, mut n, inside, part) } } }
+    }
+    .PropertySignature => {
+      if node.has(runes.js.FLAG_COMPUTED) { read_node(l, mut n, scope, node.a) }
+      read_types(l, mut n, scope, fact.annotation)
+    }
+    _ => for child in kids(l, id) { read_node(l, mut n, scope, child) }
+  }
+}
+
+/// `namespace a.b {}`, which declares no name.
+priv fn is_dotted(l: Linter, id: u32) -> bool {
+  let node = l.a.js(id)
+  node.b != 0 && l.a.js(node.b).kind == .ModuleDeclaration || l.up(id) != 0 && l.kind(l.up(id)) == .ModuleDeclaration
+}
+
+fn kids(l: Linter, id: u32) -> Vec<u32> {
+  let out: Vec<u32> = []
+  l.a.component.js.children(id, mut out)
+  out
+}
+
+/// `a.b.c` in a type. Only `a` is a name.
+priv fn read_entity(l: Linter, mut n: Names, scope: u32, id: u32, is_value: bool) {
+  let first = id
+  let is_part = false
+  while first != 0 && l.a.js(first).kind is .QualifiedName | .Member {
+    first = l.a.js(first).a
+    is_part = true
+  }
+  if first == 0 { return }
+  if l.a.js(first).kind != .Identifier { if l.a.js(first).kind != .ThisType && l.a.js(first).kind != .This { read_node(l, mut n, scope, first) } }
+  // The namespace in front of a type is found as a type or a value.
+  else if !l.is_name(first, "const") && !l.is_name(first, "this") { add_use(mut n, Use { id: first, scope, reads: true, writes: false, is_type: !is_value, is_value, is_qualifier: is_part && !is_value }) }
+}
+
+/// Whether something other than `$:` declares a name at the top.
+priv fn is_declared(l: Linter, n: Names, name: u32) -> bool {
+  let binding = l.binding_of(name)
+  n.scopes[0].variables.lookup(l.a.js(name).a) is .Some(_) || binding != 0 && l.a.scopes.bindings[binding.to_u64()].kind != .LegacyReactive
+}
+
+// The template
+
+priv fn read_fragment(l: Linter, mut n: Names, scope: u32, fragment: u32) {
+  if fragment == 0 { return }
+  let own = scope
+  let children = l.a.component.siblings(l.a.component.first(fragment))
+  // `{@const}` and `{#snippet}` are for the block they are in.
+  if fragment != l.a.component.fragment && children.any({ id => l.a.data(id) is .ConstTag { .. } | .DeclarationTag { .. } | .SnippetBlock(_) }) { own = open_scope(mut n, .Block, scope, 0) }
+  for id in children { read_template(l, mut n, own, id) }
+}
+
+priv fn read_template(l: Linter, mut n: Names, scope: u32, id: u32) {
+  let js = l.a.component.js
+  match l.a.data(id) {
+    .ExpressionTag { expression } | .HtmlTag { expression } | .RenderTag { expression } | .SpreadAttribute { expression } | .AttachTag { expression } => read_node(l, mut n, scope, expression)
+    .ConstTag { declaration } | .DeclarationTag { declaration } => read_node(l, mut n, scope, declaration)
+    .DebugTag { names } => read_list(l, mut n, scope, l.a.component.list(names))
+    .IfBlock(block) => {
+      read_node(l, mut n, scope, block.condition)
+      read_fragment(l, mut n, scope, block.consequent)
+      read_fragment(l, mut n, scope, block.alternate)
+    }
+    .EachBlock(block) => {
+      read_node(l, mut n, scope, block.expression)
+      let inside = open_scope(mut n, .Block, scope, 0)
+      if block.pattern != 0 { read_pattern(l, mut n, inside, block.pattern, inside, Definition { kind: .Template, name: 0, node: 0 }, 0, false) }
+      if block.index is .Some(span) { add_loose_name(l, mut n, inside, span) }
+      if block.key != 0 { read_node(l, mut n, inside, block.key) }
+      read_fragment(l, mut n, inside, block.body)
+      read_fragment(l, mut n, scope, block.fallback)
+    }
+    .AwaitBlock(block) => {
+      read_node(l, mut n, scope, block.expression)
+      read_fragment(l, mut n, scope, block.pending)
+      for (fragment, pattern) in [(block.fulfilled, block.value), (block.rejected, block.error)] {
+        let inside = open_scope(mut n, .Block, scope, 0)
+        if pattern != 0 { read_pattern(l, mut n, inside, pattern, inside, Definition { kind: .Template, name: 0, node: 0 }, 0, false) }
+        read_fragment(l, mut n, inside, fragment)
+      }
+    }
+    .KeyBlock { expression, fragment } => {
+      read_node(l, mut n, scope, expression)
+      read_fragment(l, mut n, scope, fragment)
+    }
+    .SnippetBlock(block) => {
+      add_name(l, mut n, scope, block.name, Definition { kind: .Function, name: block.name, node: 0 }, false, true)
+      // Right inside a component it is a prop of that.
+      let holder = l.a.component.node(l.a.component.node(id).parent).parent
+      if l.a.data(holder) is .Element(data) && (data.kind is .Component | .SvelteComponent | .SvelteBoundary) && n.scopes[scope.to_u64()].variables.lookup(l.a.js(block.name).a) is .Some(index) { n.variables[index.to_u64()].is_seen = true }
+      let inside = open_scope(mut n, .Block, scope, 0)
+      for parameter in js.list(block.parameters) { read_pattern(l, mut n, inside, parameter, inside, Definition { kind: .Parameter, name: 0, node: 0 }, 0, false) }
+      read_fragment(l, mut n, inside, block.body)
+    }
+    .Element(data) => {
+      if data.kind == .Component { use_loose_name(l, mut n, scope, data.name) }
+      if data.this is .Expression(expression) { read_node(l, mut n, scope, expression) }
+      let inside = scope
+      for part in l.attributes(id) {
+        if l.a.data(part) is .Directive(directive) && directive.kind == .Let {
+          if inside == scope { inside = open_scope(mut n, .Block, scope, 0) }
+          if directive.expression != 0 { read_pattern(l, mut n, inside, directive.expression, inside, Definition { kind: .Template, name: 0, node: 0 }, 0, false) } else { add_loose_name(l, mut n, inside, directive.name) }
+        }
+      }
+      for part in l.attributes(id) { read_attribute(l, mut n, scope, part) }
+      read_fragment(l, mut n, inside, data.fragment)
+    }
+    _ => {}
+  }
+}
+
+priv fn read_attribute(l: Linter, mut n: Names, scope: u32, id: u32) {
+  match l.a.data(id) {
+    .Attribute(attribute) => for part in l.parts(attribute.value) { read_template(l, mut n, scope, part) }
+    .StyleDirective(directive) => if directive.value is .True { use_loose_name(l, mut n, scope, directive.name) } else { for part in l.parts(directive.value) { read_template(l, mut n, scope, part) } }
+    .Directive(directive) => {
+      if directive.kind == .Let { return }
+      if directive.kind is .Use | .Transition | .In | .Out | .Animate { use_loose_name(l, mut n, scope, directive.name) }
+      if directive.expression == 0 { return }
+      if directive.kind == .Bind && l.a.js(directive.expression).kind != .Sequence { read_target(l, mut n, scope, directive.expression, true, 0) } else { read_node(l, mut n, scope, directive.expression) }
+    }
+    _ => read_template(l, mut n, scope, id)
+  }
+}
+
+/// A name such as in `use:action`. Only its first part is a name in `use:a.b`.
+priv fn use_loose_name(l: Linter, mut n: Names, scope: u32, name: runes.js.Span) {
+  add_use(mut n, Use { id: l.loose.lookup(name.start) ?? return, scope, reads: true, writes: false })
+}
+
+priv fn add_loose_name(l: Linter, mut n: Names, scope: u32, name: runes.js.Span) {
+  let node = l.loose.lookup(name.start) ?? return
+  add_name(l, mut n, scope, node, Definition { kind: .Template, name: node, node: 0 }, false, true)
+}
+
+/// Finds the variable of each use.
+priv fn resolve(l: Linter, mut n: Names) {
+  for i in 0..n.uses.len() {
+    let use_ = n.uses[i]
+    let atom = l.a.js(use_.id).a
+    let found = find_variable(n, use_, atom)
+    if found == NO_VARIABLE && n.is_component {
+      let text = l.a.text(atom)
+      // `$x` is what the store `x` has.
+      if text.len() > 1 && text[0] == '$' && !(l.has_runes && is_in(RUNES, std.text.from_utf8_lossy(text))) && text[1] != '$' && l.a.component.js.atoms.find(text[1..]) is .Some(store) {
+        found = find_variable(n, use_, store)
+        if found != NO_VARIABLE {
+          // `$x = 1` writes to what the store has, so it needs the store.
+          if use_.writes { n.variables[found.to_u64()].is_seen = true }
+          n.uses[i].reads = true
+          n.uses[i].writes = false
+        }
+      }
+    }
+    n.uses[i].variable = found
+    if found != NO_VARIABLE { n.variables[found.to_u64()].uses.push(i.to_u32()) }
+  }
+  for i in 0..n.variables.len() {
+    let ordered = n.variables[i].uses.clone()
+    ordered.sort_by_key { at => (l.a.js(n.uses[at.to_u64()].id).span.start, at) }
+    n.variables[i].uses = ordered
+  }
+}
+
+priv fn find_variable(n: Names, use_: Use, atom: u32) -> u32 {
+  let scope = use_.scope
+  loop {
+    if n.scopes[scope.to_u64()].variables.lookup(atom) is .Some(at) {
+      let variable = n.variables[at.to_u64()]
+      let can_qualify = !use_.is_qualifier || variable.definitions.is_empty() || variable.definitions.any({ definition => definition.kind is .Import | .Enum | .Namespace })
+      if can_qualify && (use_.is_type && variable.is_type || use_.is_value && variable.is_value) { return at }
+    }
+    if scope == 0 { return NO_VARIABLE }
+    scope = n.scopes[scope.to_u64()].parent
+  }
+}

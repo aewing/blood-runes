@@ -1,0 +1,194 @@
+namespace runes.lint
+
+/// Texts and patterns. A pattern that we can't read matches nothing.
+fn matchers_of(words: [str]) -> Vec<Matcher> {
+  let out: Vec<Matcher> = []
+  for word in words { out.push(Matcher.parse(word) catch { BadPattern { .. } => continue }) }
+  out
+}
+
+fn Linter.matchers(l: Linter, name: str) -> Vec<Matcher> { matchers_of(l.words(name)) }
+
+priv fn any_matches(list: [Matcher], text: str) -> bool {
+  for matcher in list { if matcher.matches(text) { return true } }
+  false
+}
+
+/// The `-webkit-` in front of a property, or an empty text. A variable such as `--x` has none.
+priv fn vendor_prefix(name: str) -> str {
+  let bytes = std.bytes.of_str(name)
+  let at: u64 = 1
+  while at < bytes.len() && (std.text.is_ascii_alnum(bytes[at]) || bytes[at] == '_') { at += 1 }
+  if name.starts_with("-") && at > 1 && at < bytes.len() && bytes[at] == '-' { name[0..at + 1].clone() } else { "" }
+}
+
+priv fn no_unknown_style_directive_property(mut l: Linter) {
+  let ignored = l.matchers("ignoreProperties")
+  let skips_prefixed = l.flag("ignorePrefixed", true)
+  for id in l.every(.StyleDirective).to_vec() {
+    let .StyleDirective(directive) = l.a.data(id) else { continue }
+    let name = l.text(directive.name)
+    if name.starts_with("--") || is_in(CSS_PROPERTIES, name) || any_matches(ignored, name) || skips_prefixed && vendor_prefix(name) != "" { continue }
+    l.report(directive.name, "Unexpected unknown style directive property '$name'.")
+  }
+}
+
+priv fn no_dupe_style_properties(mut l: Linter) {
+  for element in l.every(.Element).to_vec() {
+    let before = std.Map<str, runes.js.Span>.new()
+    let reported = std.IdSet.new()
+    for group in l.style_groups(element) {
+      for name in group {
+        let text = l.text(name)
+        let .Some(first) = before.lookup(text) else { continue }
+        for place in [first, name] { if reported.insert(place.start) { l.report(place, "Duplicate property '$text'.") } }
+      }
+      for name in group { before.insert(l.text(name), name) }
+    }
+  }
+}
+
+priv fn no_shorthand_style_property_overrides(mut l: Linter) {
+  for element in l.every(.Element).to_vec() {
+    let before: Vec<str> = []
+    for group in l.style_groups(element) {
+      for name in group {
+        let text = l.text(name)
+        let prefix = vendor_prefix(text)
+        let bare = text[prefix.len()..text.len()].clone()
+        for entry in SHORTHANDS {
+          if !entry.starts_with("$bare ") { continue }
+          let others = entry[bare.len() + 1..entry.len()].clone()
+          for other in others.split(" ") {
+            if before.contains("$prefix$other") { l.report(name, "Unexpected shorthand '$text' after '$prefix$other'.") }
+          }
+        }
+      }
+      for name in group { before.push(l.text(name)) }
+    }
+  }
+}
+
+priv fn require_optimized_style_attribute(mut l: Linter) {
+  for id in l.every(.Attribute).to_vec() {
+    let .Attribute(attribute) = l.a.data(id) else { continue }
+    if !l.a.component.slice(attribute.name).eq("style") { continue }
+    let whole = l.a.component.span(id)
+    if attribute.shorthand {
+      l.report(whole, "It cannot be optimized because style attribute is specified using shorthand.")
+      continue
+    }
+    let parts = l.parts(attribute.value)
+    if parts.is_empty() { continue }
+    let .Some(items) = l.read_style_attribute(attribute.value) else {
+      l.report(whole, "It cannot be optimized because too complex.")
+      continue
+    }
+    for item in items {
+      match item {
+        .Comment(span) => l.report(span, "It cannot be optimized because contains comments.")
+        .Alone(hole) => l.report(hole.span, "It cannot be optimized because too complex.")
+        .Declaration(declaration) => {
+          let is_unknown = false
+          let is_in_name = false
+          for part in parts {
+            let span = l.a.component.span(part)
+            if !(l.a.data(part) is .ExpressionTag { .. }) || span.start < declaration.whole.start || span.start >= declaration.whole.end { continue }
+            if span.start < declaration.property.end { is_in_name = true } else if span.start < declaration.value.start || span.start >= declaration.value.end { is_unknown = true }
+          }
+          if is_unknown { l.report(declaration.whole, "It cannot be optimized because too complex.") }
+          else if is_in_name { l.report(declaration.property, "It cannot be optimized because property of style declaration contain interpolation.") }
+        }
+      }
+    }
+  }
+}
+
+/// Where an item is, with the `;` after a declaration.
+priv fn item_span(item: StyleItem) -> runes.js.Span {
+  match item {
+    .Declaration(declaration) => declaration.whole
+    .Alone(hole) => hole.span
+    .Comment(span) => span
+  }
+}
+
+/// Moves a style out of the attribute, into a directive before or after it.
+priv fn style_fix(l: Linter, attribute: u32, items: [StyleItem], at: u64, directive: str) -> Vec<Edit> {
+  let whole = l.a.component.span(attribute)
+  if items.len == 1 { return [Edit { span: whole, text: directive.clone() }] }
+  let span = item_span(items[at])
+  if at + 1 < items.len { span = runes.js.Span { start: span.start, end: item_span(items[at + 1]).start } } else { span = runes.js.Span { start: item_span(items[at - 1]).end, end: span.end } }
+  if at == 0 { [Edit { span: runes.js.Span { start: whole.start, end: whole.start }, text: "$directive " }, removal(span)] }
+  else { [removal(span), Edit { span: runes.js.Span { start: whole.end, end: whole.end }, text: " $directive" }] }
+}
+
+priv fn is_important(l: Linter, value: runes.js.Span) -> bool {
+  let text = l.text(value).lower().replace(" ", "")
+  text.ends_with("!important")
+}
+
+priv fn prefer_style_directive(mut l: Linter) {
+  for id in l.every(.Attribute).to_vec() {
+    let .Attribute(attribute) = l.a.data(id) else { continue }
+    let element = l.a.component.node(id).parent
+    let .Element(data) = l.a.data(element) else { continue }
+    if attribute.shorthand || !is_html(data.kind) || !l.a.component.slice(attribute.name).eq("style") { continue }
+    let items = l.read_style_attribute(attribute.value) ?? continue
+    let directives: Vec<str> = []
+    for other in l.attributes(element) { if l.a.data(other) is .StyleDirective(directive) { directives.push(l.text(directive.name)) } }
+    let holes: Vec<runes.js.Span> = []
+    for part in l.parts(attribute.value) { if l.a.data(part) is .ExpressionTag { .. } { holes.push(l.a.component.span(part)) } }
+    for i in 0..items.len() {
+      match items[i] {
+        .Declaration(declaration) => {
+          let name = l.text(declaration.property)
+          let value = declaration.value
+          let is_odd = holes.any({ hole => hole.start >= declaration.whole.start && hole.start < declaration.whole.end && (hole.start < value.start || hole.start >= value.end) })
+          if is_odd || is_important(l, value) || directives.contains(name) { continue }
+          let text = l.text(value)
+          let quote = if text.contains("\"") { "'" } else { "\"" }
+          // The directive would win over a later declaration of the same property.
+          let is_twice = false
+          for j in 0..items.len() { if j != i && items[j] is .Declaration(other) && l.a.component.slice(other.property).eq(name) { is_twice = true } }
+          let fix = if is_twice || text.contains(quote) { [] } else { style_fix(l, id, items, i, "style:$name=$quote$text$quote") }
+          l.report_with(declaration.whole, "Can use style directives instead.", fix, [])
+        }
+        .Alone(hole) => {
+          let node = l.a.js(hole.expression)
+          if node.kind != .Conditional || l.a.js(node.b).kind != .String || l.a.js(node.c).kind != .String { continue }
+          if l.name(node.b) != "" && l.name(node.c) != "" { continue }
+          let is_positive = l.name(node.c) == ""
+          let string = if is_positive { node.b } else { node.c }
+          let inner = l.read_style_string(string) ?? continue
+          if inner.len() != 1 { continue }
+          let .Declaration(declaration) = inner[0] else { continue }
+          let name = l.text(declaration.property)
+          if directives.contains(name) { continue }
+          let value = l.a.js(string).span
+          let quote = l.text(runes.js.Span { start: value.start, end: value.start + 1 })
+          let other = l.a.js(if is_positive { node.c } else { node.b }).span
+          let kept = Edit { span: value, text: "$quote${l.text(declaration.value)}$quote" }
+          let nothing = Edit { span: other, text: "null" }
+          let code = with_edits(l, node.span, if is_positive { [kept, nothing] } else { [nothing, kept] })
+          let fix = if is_important(l, declaration.value) { [] } else { style_fix(l, id, items, i, "style:$name={$code}") }
+          l.report_with(node.span, "Can use style directives instead.", fix, [])
+        }
+        .Comment(_) => {}
+      }
+    }
+  }
+}
+
+/// A piece of the source after changes in it.
+fn with_edits(l: Linter, span: runes.js.Span, edits: [Edit]) -> str {
+  let out = ""
+  let at = span.start
+  for edit in edits {
+    out.push(l.text(runes.js.Span { start: at, end: edit.span.start }))
+    out.push(edit.text)
+    at = edit.span.end
+  }
+  out.push(l.text(runes.js.Span { start: at, end: span.end }))
+  out
+}

@@ -3,17 +3,17 @@ namespace runes.check
 // `warningFilter` of the Svelte config, such as `(warning) => !warning.code.startsWith('a11y')`. The usual
 // ones only compare the code, so they can be told without running JavaScript.
 
-struct Filter {
+pub struct Filter {
   /// The function, or nothing if there is none or it is too much for `value_of`.
   tree: Option<runes.js.Tree> = .None
   function: u32 = 0
-  is_unclear: bool = false
+  pub is_unclear: bool = false
 }
 
 @derive(Eq)
 priv enum Value { Truth(bool), Text(str), Texts(Vec<str>), Unknown }
 
-priv fn read_filter(source: str) -> Filter {
+pub fn read_filter(source: str) -> Filter {
   if source == "" { return Filter {} }
   // A method such as `warningFilter(warning) { … }` has the source of its function without the word.
   let text = if source.starts_with("(") && !source.contains("=>") { "(function $source)" } else { "($source)" }
@@ -28,7 +28,7 @@ priv fn read_filter(source: str) -> Filter {
 }
 
 /// Whether a warning is wanted, if that can be told.
-fn Filter.keeps(f: Filter, code: str, message: str) -> Option<bool> {
+pub fn Filter.keeps(f: Filter, code: str, message: str) -> Option<bool> {
   let tree = if f.tree is .Some(tree) { tree } else { return .Some(true) }
   let function = tree.node(f.function)
   let parameters = tree.list(function.b)

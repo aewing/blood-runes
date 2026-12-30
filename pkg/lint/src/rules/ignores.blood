@@ -1,0 +1,182 @@
+namespace runes.lint
+
+// `svelte-ignore` comments that do nothing. The compiler can tell: without the code it says the same.
+
+/// A code in such a comment.
+priv struct Code {
+  span: runes.js.Span
+  name: str
+  /// Svelte reads it in runes mode, where only a comma goes on with the list.
+  is_read: bool
+}
+
+priv fn no_unused_svelte_ignore(mut l: Linter) {
+  let codes: Vec<Code> = []
+  let source = l.source().to_vec()
+  let comments: Vec<(runes.js.Span, runes.js.Span)> = []
+  for comment in l.a.component.js.comments { comments.push((comment.span, runes.js.Span { start: comment.span.start + 2, end: if comment.block { comment.span.end - 2 } else { comment.span.end } })) }
+  for id in l.every(.Comment) { if l.a.data(id) is .Comment(inner) { comments.push((l.a.component.span(id), inner)) } }
+  for (whole, inner) in comments {
+    let at = l.white_space_end(inner.start)
+    if at >= inner.end { continue }
+    if !source[at.to_u64()..inner.end.to_u64()].starts_with(b"svelte-ignore") { continue }
+    let start = l.white_space_end(at + 13)
+    if start == at + 13 { continue }
+    let list = source[std.num.min(start, inner.end).to_u64()..inner.end.to_u64()].to_vec()
+    if !add_codes(list, start, mut codes) { l.report(whole, "svelte-ignore comment must include the code") }
+  }
+  if codes.is_empty() || !l.path.ends_with(".svelte") { return }
+  let without: std.Map<str, u64> = std.Map.new()
+  for i in 0..codes.len() {
+    let current = runes.diagnostics.current_code(codes[i].name)
+    let is_runtime = if l.has_runes { codes[i].is_read && is_runtime_code(codes[i].name) } else { is_runtime_code(current) || is_runtime_code(codes[i].name.replace("-", "_")) }
+    if is_runtime { continue }
+    // Without Sass and the like there is no telling which selectors are unused.
+    if (current.starts_with("css_") || codes[i].name.starts_with("css-")) && has_foreign_style(l) { continue }
+    // Two comments around each other can both be about the same warning, so each has to hide something alone.
+    let none = without.lookup(current) ?? {
+      let .Some(count) = warnings_of(l, without_codes(source, codes, current, .None)) else { return }
+      without.insert(current.clone(), count)
+      count
+    }
+    let .Some(alone) = warnings_of(l, without_codes(source, codes, current, .Some(i))) else { return }
+    if alone >= none { l.report(codes[i].span, "svelte-ignore comment is used, but not warned") }
+  }
+}
+
+/// The source with spaces for each use of a code, but one.
+priv fn without_codes(source: [u8], codes: [Code], name: str, kept: Option<u64>) -> Vec<u8> {
+  let out = source.to_vec()
+  for i in 0..codes.len {
+    if kept == .Some(i) || runes.diagnostics.current_code(codes[i].name) != name { continue }
+    for at in codes[i].span.start.to_u64()..codes[i].span.end.to_u64() { out[at] = ' ' }
+  }
+  out
+}
+
+fn Linter.white_space_end(l: Linter, from: u32) -> u32 {
+  let source = l.source()
+  let at = from.to_u64()
+  loop {
+    let width = runes.js.white_space_at(source, at)
+    if width == 0 { return at.to_u32() }
+    at += width
+  }
+}
+
+priv fn is_runtime_code(name: str) -> bool {
+  for known in runes.diagnostics.RUNTIME_CODES { if known == name { return true } }
+  false
+}
+
+/// Adds the codes of a list. Gives false if there are none. Notes in parentheses don't count.
+priv fn add_codes(list: Vec<u8>, start: u32, mut out: Vec<Code>) -> bool {
+  let text = list.clone()
+  let i: u64 = 0
+  while i < text.len() {
+    if text[i] == '(' {
+      let close = std.bytes.find_byte(text, i, text.len(), ')')
+      if close < text.len() { for k in i..=close { text[k] = ' ' } }
+    }
+    i += 1
+  }
+  // In runes mode the list ends at the first code without a comma.
+  let read_until: u64 = 0
+  i = 0
+  while i < list.len() {
+    if !is_code_byte(list[i]) {
+      i += 1
+      continue
+    }
+    read_until = i
+    while i < list.len() && is_code_byte(list[i]) { i += 1 }
+    if i >= list.len() || list[i] != ',' { break }
+  }
+  let found: Vec<(u64, u64)> = []
+  i = 0
+  let last_is_open = false
+  loop {
+    while i < text.len() && (runes.js.white_space_at(text, i) > 0 || text[i] == ',') { i += std.num.max(runes.js.white_space_at(text, i), 1) }
+    if i >= text.len() { break }
+    let from = i
+    while i < text.len() && runes.js.white_space_at(text, i) == 0 && text[i] != ',' { i += 1 }
+    found.push((from, i))
+    last_is_open = i >= text.len()
+  }
+  if found.is_empty() { return false }
+  // `eslint-plugin-svelte` doesn't see the last code if nothing follows it, unless it is the only one.
+  if last_is_open && found.len() > 1 { let _ = found.pop() ?? (0, 0) }
+  for (from, to) in found { out.push(Code { span: runes.js.Span { start: start + from.to_u32(), end: start + to.to_u32() }, name: std.text.from_utf8_lossy(text[from..to]), is_read: from <= read_until }) }
+  true
+}
+
+priv fn is_code_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte is '_' | '$' | '-' }
+
+/// The language of a style that isn't CSS.
+priv fn has_foreign_style(l: Linter) -> bool {
+  for id in l.every(.Style) { if !(l.language_of(id) is "" | "css" | "postcss") { return true } }
+  false
+}
+
+/// The `lang` of a script or style, or "".
+fn Linter.language_of(l: Linter, id: u32) -> str {
+  for attribute in l.attributes(id) {
+    let .Attribute(data) = l.a.data(attribute) else { continue }
+    if !l.a.component.slice(data.name).eq("lang") { continue }
+    let parts = l.parts(data.value)
+    if parts.len() == 1 && l.a.data(parts[0]) is .Text(_) { return std.text.from_utf8_lossy(l.a.component.data(parts[0])) }
+  }
+  ""
+}
+
+/// How many warnings the compiler has, except for those about the comments themselves. Nothing if it fails.
+priv fn warnings_of(l: Linter, source: [u8]) -> Option<u64> {
+  let done = compiled(l, source, false)
+  if done.error is .Some(_) { return .None }
+  let count: u64 = 0
+  for warning in done.warnings { if !(warning.code is "unknown_code" | "legacy_code") { count += 1 } }
+  .Some(count)
+}
+
+priv fn compiled(l: Linter, source: [u8], custom_element: bool) -> runes.compiler.Compiled {
+  let request = runes.compiler.Request { filename: .Some(l.path.clone()), generate: "none", is_async: l.project.is_async, runes: l.project.runes, custom_element }
+  match runes.compiler.compile(without_foreign_styles(source), request) {
+    .Done(done) => done
+    .Asking(pending) => runes.compiler.resume(move pending, "")
+  }
+}
+
+priv fn valid_compile(mut l: Linter) {
+  if !l.path.ends_with(".svelte") { return }
+  let done = compiled(l, l.file, l.a.component.options.custom_element is .Some(_))
+  if done.error is .Some(problem) {
+    // An enum and the like take a preprocessor, and then there is no telling what Svelte would say.
+    return if problem.code != "typescript_invalid_feature" { report_problem(mut l, problem) }
+  }
+  if l.flag("ignoreWarnings", false) { return }
+  let filter = runes.check.read_filter(l.project.warning_filter)
+  let is_global = l.every(.Style).any({ id => l.attributes(id).any({ part => l.a.data(part) is .Attribute(attribute) && l.a.component.slice(attribute.name).eq("global") }) })
+  for warning in done.warnings {
+    if is_global && warning.code == "css_unused_selector" || filter.keeps(warning.code, warning.message) == .Some(false) { continue }
+    report_problem(mut l, warning)
+  }
+}
+
+priv fn report_problem(mut l: Linter, problem: runes.compiler.Problem) {
+  let span = runes.js.Span { start: 0, end: 0 }
+  if problem.place is .Some(place) { span = runes.js.Span { start: l.offset_of(place.start), end: l.offset_of(place.end) } }
+  l.report(span, "${problem.message}(${problem.code})")
+}
+
+/// The byte at a line and a column of UTF-16.
+priv fn Linter.offset_of(l: Linter, place: runes.js.Location) -> u32 {
+  let line = l.file_lines()[(place.line - l.line(0)).to_u64()]
+  let at = line.start
+  let column: u32 = 0
+  while at < line.end && column < place.column {
+    let byte = l.file[at.to_u64()]
+    at += if byte < 0x80 { 1 } else if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 }
+    column += if byte < 0xf0 { 1 } else { 2 }
+  }
+  at
+}

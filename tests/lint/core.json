@@ -1,0 +1,4 @@
+{
+  // The recommended rules of ESLint itself and of typescript-eslint.
+  "extends": ["eslint:recommended", "typescript-eslint:recommended"]
+}
