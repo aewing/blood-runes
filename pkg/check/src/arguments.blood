@@ -1,7 +1,6 @@
 namespace runes.check
 
-/// Checks a project: the types in components and scripts, and what the compiler has to say. It takes the
-/// options of `svelte-check` and gives the same output.
+/// Checks a project: the types in components and scripts, and what the compiler has to say. It takes the options of `svelte-check` and gives the same output.
 @derive(cli.Command)
 @cli.Command(name: "runes check")
 pub struct Arguments {

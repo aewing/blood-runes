@@ -52,7 +52,7 @@ Put a `runes-lint.json` into the folder of your project. Each file has the one t
 | `noInlineConfig` | `true` if comments in scripts may not change what the rules do |
 | `reportUnusedDisableDirectives` | What an `eslint-disable` without a use is, `"warn"` if you don't say |
 
-It names the rules in your config that it doesn't have, so you know what nothing checks. A key, an option or a value that it doesn't know is an error. The comments of ESLint work: `eslint-disable` and its relatives in scripts and in HTML comments, and `/* eslint no-empty: "off" */`, `/* global gtag */` and `/* exported name */` in scripts.
+It names the rules in your config that it doesn't have, so you know what nothing checks. A key, an option or a value that it doesn't know is an error, except in `settings`, where ESLint allows any. The comments of ESLint work: `eslint-disable` and its relatives in scripts and in HTML comments, and `/* eslint no-empty: "off" */` and `/* global gtag */` in scripts.
 
 ## Rules that need types
 

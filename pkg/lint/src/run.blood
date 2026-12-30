@@ -1,7 +1,6 @@
 namespace runes.lint
 
-/// Finds problems in Svelte components, with the rules of `eslint-plugin-svelte`. Experimental: rules and
-/// options can still change.
+/// Finds problems in Svelte components, with the rules of `eslint-plugin-svelte`. Experimental: rules and options can still change.
 @derive(cli.Command)
 @cli.Command(name: "runes lint")
 pub struct Arguments {
